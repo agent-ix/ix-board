@@ -31,7 +31,10 @@ pub const QUIET_AFTER_SECONDS: u64 = crate::logjam::DEFAULT_STUCK_AFTER_SECONDS;
 pub enum Blocker {
     /// The plan holds it.
     Hold {
-        /// What it waits on.
+        /// The recorded gate, when supplied.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<super::document::WaitKind>,
+        /// Who clears the gate, or what it waits on.
         on: Option<String>,
         /// Why.
         reason: String,
@@ -269,6 +272,7 @@ struct Context<'a> {
 fn blocker(hold: Hold) -> Blocker {
     match hold {
         Hold::ManualHold { wait } => Blocker::Hold {
+            kind: wait.kind,
             on: wait.on,
             reason: wait.reason,
         },
@@ -533,6 +537,7 @@ fn projection_waits(ticket: &TicketProjection) -> BTreeSet<&str> {
         .waits_for
         .iter()
         .filter(|wait: &&WaitsFor| matches!(wait.kind.as_str(), "dependency" | "hold"))
+        .filter(|wait| wait.wait_kind.is_none())
         .filter_map(|wait| wait.on.as_deref())
         .collect()
 }
@@ -565,7 +570,7 @@ fn disagreements(
                 Hold::WaitsOnBatch { batch } => {
                     dispatch.insert(batch);
                 }
-                Hold::ManualHold { wait } => dispatch.extend(wait.on),
+                Hold::ManualHold { wait } if wait.kind.is_none() => dispatch.extend(wait.on),
                 _ => {}
             }
         }
@@ -695,7 +700,14 @@ fn motion_text(motion: &Motion, eligible_now: bool) -> String {
 
 fn blocker_text(blocker: &Blocker) -> String {
     match blocker {
-        Blocker::Hold { on, reason } => match on {
+        Blocker::Hold {
+            kind: Some(kind),
+            on: Some(on),
+            reason,
+        } => {
+            format!("{}: {reason} (cleared by {on})", kind.as_str())
+        }
+        Blocker::Hold { on, reason, .. } => match on {
             Some(on) => format!("held on {on}: {reason}"),
             None => format!("held: {reason}"),
         },

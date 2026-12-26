@@ -103,6 +103,7 @@ pub(super) fn intent<'a>(
             Payload::PlanHoldReleased(p) => {
                 if let Some(status) = plan.status_mut(p.item.as_str()) {
                     status.wait = Some(Wait {
+                        kind: None,
                         reason: "hold predates recorded history".into(),
                         on: None,
                         since_ms: status.since_ms,
@@ -136,6 +137,7 @@ pub(super) fn intent<'a>(
             Payload::PlanHoldSet(p) => {
                 if let Some(s) = plan.status_mut(p.item.as_str()) {
                     s.wait = Some(Wait {
+                        kind: p.kind,
                         reason: p.reason.clone(),
                         on: p.on.clone(),
                         by: "plan".into(),

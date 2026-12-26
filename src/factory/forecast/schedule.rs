@@ -13,6 +13,7 @@ use super::resources::{Choices, Demand, Resources};
 use super::{Binding, Constraint, Finish, invalid};
 use crate::factory::error::FactoryError;
 use crate::factory::model::ItemId;
+use crate::factory::view::{Evidence, Hold, eligibility};
 use crate::plan::document::{Batch, Plan};
 use crate::plan::queue::Footprint;
 use crate::project::model::Span;
@@ -42,34 +43,30 @@ fn open_members(plan: &Plan, batch: &Batch) -> Vec<String> {
         .collect()
 }
 
-fn predecessors(plan: &Plan, id: &str, batch: Option<&Batch>) -> Vec<(String, Constraint)> {
+/// Replay the same plan gates as dispatch. Live capacity and file reservations
+/// belong to the simulated calendar. A named clearer has no inferred finish.
+pub(super) fn predecessors(plan: &Plan, id: &str) -> Result<Vec<(String, Constraint)>, Finish> {
     let mut after = Vec::new();
-    if let Some(b) = batch {
-        for wait in &b.waits_on {
-            if !plan.status(wait).is_some_and(|s| s.ended) {
-                after.push((wait.clone(), Constraint::Dependency));
+    for hold in eligibility(plan, id, &[], &Evidence::default()) {
+        match hold {
+            Hold::WaitsOnBatch { batch } => after.push((batch, Constraint::Dependency)),
+            Hold::DependencyOpen { ticket, .. } if plan.change(id).is_some() => {
+                after.push((ticket, Constraint::Dependency));
             }
-        }
-    }
-    if let Some(radius) = plan.change(id).and_then(|c| c.radius.as_ref()) {
-        for ticket in &radius.depends_on {
-            if plan.change(ticket).is_some_and(|c| !c.status.ended) {
-                after.push((ticket.clone(), Constraint::Dependency));
+            Hold::ManualHold { wait } => {
+                if wait.kind.is_some() {
+                    return Err(missing(
+                        format!("{id} waits on {}", wait.description()),
+                        0,
+                        1,
+                    ));
+                }
+                after.push((wait.on.unwrap_or(wait.reason), Constraint::Hold));
             }
+            _ => {}
         }
     }
-    for status in [plan.status(id), batch.map(|b| &b.status)]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(wait) = &status.wait {
-            after.push((
-                wait.on.clone().unwrap_or_else(|| wait.reason.clone()),
-                Constraint::Hold,
-            ));
-        }
-    }
-    after
+    Ok(after)
 }
 
 fn landing_order(plan: &Plan) -> BTreeMap<String, String> {
@@ -145,20 +142,25 @@ pub(super) fn jobs(
             })
         });
         // A batch reserves its own remaining stages after its open members.
-        let paths = history.samples(&id, status).map(|draws| {
-            draws
-                .into_iter()
-                .map(|path| {
-                    path.into_iter()
-                        .map(|stage| Step {
-                            ms: stage.ms,
-                            choices: pool.stage(&stage.name, batch, lane, repo),
+        let (mut after, paths) = match predecessors(plan, &id) {
+            Ok(required) => {
+                let paths = history.samples(&id, status).map(|draws| {
+                    draws
+                        .into_iter()
+                        .map(|path| {
+                            path.into_iter()
+                                .map(|stage| Step {
+                                    ms: stage.ms,
+                                    choices: pool.stage(&stage.name, batch, lane, repo),
+                                })
+                                .collect()
                         })
                         .collect()
-                })
-                .collect()
-        });
-        let mut after = predecessors(plan, &id, batch);
+                });
+                (required, paths)
+            }
+            Err(hold) => (Vec::new(), Err(hold)),
+        };
         after.extend(members.iter().map(|m| (m.clone(), Constraint::Dependency)));
         result.push(Job {
             id: ItemId::new(&id)?,

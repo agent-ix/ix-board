@@ -278,13 +278,16 @@ fn item_tickets(plan: &Plan, item: &ItemKey) -> Vec<String> {
 }
 
 fn wait_has_active_cause(wait: &Wait, flag: &Flag) -> bool {
+    if let Some(kind) = wait.kind {
+        return flag.cause == Cause::RecordedWait(kind) || flag.cause == Cause::NotRecorded;
+    }
     if flag.cause == Cause::NotRecorded {
         return true;
     }
     if flag.cause == Cause::ApiLimit {
         return true;
     }
-    let Some(on) = wait.on.as_deref() else {
+    let Some(on) = wait.target() else {
         return false;
     };
     if flag.cause == Cause::WaitingOnOwner {
@@ -781,6 +784,7 @@ mod tests {
         let resolved = make_plan(
             "Building",
             Some(Wait {
+                kind: None,
                 reason: "waiting for SWM-2".to_owned(),
                 on: Some("SWM-2".to_owned()),
                 since_ms: 1,
@@ -812,6 +816,7 @@ mod tests {
         let plan = make_plan(
             "Building",
             Some(Wait {
+                kind: None,
                 reason: "waiting for SWM-2".to_owned(),
                 on: Some("SWM-2".to_owned()),
                 since_ms: 1,

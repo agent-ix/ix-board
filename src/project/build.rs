@@ -204,7 +204,7 @@ fn pull_requests_of(change: &Change, all: &[ChangePullRequest]) -> Vec<PullReque
 /// What a held item waits on, as tickets that are not done; `None` when it waits on something
 /// the plan does not hold.
 fn held_on(plan: &Plan, wait: &Wait) -> Option<Vec<String>> {
-    open_work(plan, wait.on.as_deref()?)
+    open_work(plan, wait.target()?)
 }
 
 fn open_work(plan: &Plan, on: &str) -> Option<Vec<String>> {
@@ -230,6 +230,9 @@ fn open_work(plan: &Plan, on: &str) -> Option<Vec<String>> {
 }
 
 fn hold_text(wait: &Wait) -> String {
+    if wait.kind.is_some() {
+        return wait.description();
+    }
     wait.on.as_ref().map_or_else(
         || format!("held: {}", wait.reason),
         |on| format!("held on {on}: {}", wait.reason),
@@ -488,6 +491,10 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
             }
         }
         for hold in reasons {
+            let wait_kind = match &hold {
+                Hold::ManualHold { wait } => wait.kind,
+                _ => None,
+            };
             let (kind, on, reason, targets) = match hold {
                 Hold::DependencyOpen { ticket, .. } => {
                     let targets = layout
@@ -540,6 +547,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
                         }
                         if kind == "hold" && on.as_deref() == Some(id.as_str()) {
                             entries.push(WaitsFor {
+                                wait_kind: None,
                                 kind: "dependency".to_owned(),
                                 on: Some(id.clone()),
                                 reason: format!("held until {id} is done"),
@@ -551,6 +559,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
                 None => left = Err(reason.clone()),
             }
             entries.push(WaitsFor {
+                wait_kind,
                 kind: kind.to_owned(),
                 on,
                 reason,
@@ -565,6 +574,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         let merges_after = place.merges_after.filter(|id| open(id));
         if let Some(previous) = merges_after {
             entries.push(WaitsFor {
+                wait_kind: None,
                 kind: "merge_order".to_owned(),
                 on: Some(previous.to_owned()),
                 reason: format!("merges after {previous}"),
@@ -625,6 +635,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
                 .any(|entry| entry.kind == "file_conflict" && entry.on.as_ref() == Some(owner))
         {
             waits_for.push(WaitsFor {
+                wait_kind: None,
                 kind: "file_conflict".to_owned(),
                 on: Some(owner.clone()),
                 reason: format!("{owner} is changing shared files"),
@@ -636,6 +647,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         }) = slot
         {
             waits_for.push(WaitsFor {
+                wait_kind: None,
                 kind: "lane".to_owned(),
                 on: Some(holder.clone()),
                 reason: format!("no lane is free until {holder} is done"),
@@ -699,20 +711,21 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
             .collect::<Vec<_>>();
         let mut waits_for = Vec::new();
         for hold in eligibility(input.plan, &batch.name, &[], evidence) {
-            if let Hold::WaitsOnBatch { batch } = hold {
+            if let Hold::WaitsOnBatch { ref batch } = hold {
                 waits_for.push(WaitsFor {
+                    wait_kind: None,
                     kind: "dependency".to_owned(),
                     on: Some(batch.clone()),
                     reason: format!("waits for batch {batch}"),
                 });
+            } else if let Hold::ManualHold { wait } = hold {
+                waits_for.push(WaitsFor {
+                    wait_kind: wait.kind,
+                    kind: "hold".to_owned(),
+                    on: wait.on.clone(),
+                    reason: wait.reason,
+                });
             }
-        }
-        if let Some(wait) = &batch.status.wait {
-            waits_for.push(WaitsFor {
-                kind: "hold".to_owned(),
-                on: wait.on.clone(),
-                reason: wait.reason.clone(),
-            });
         }
         if let (Some(group), Some(position)) = (group, position)
             && *position > 1
@@ -722,6 +735,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
                 .and_then(|group| group.members.get(position - 2))
         {
             waits_for.push(WaitsFor {
+                wait_kind: None,
                 kind: "merge_order".to_owned(),
                 on: Some(before.batch.clone()),
                 reason: format!("lands after {} in {group}", before.batch),

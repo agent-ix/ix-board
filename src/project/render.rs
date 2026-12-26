@@ -64,9 +64,12 @@ fn stage(estimate: &StageEstimate) -> String {
 fn waits(entries: &[WaitsFor]) -> String {
     entries
         .iter()
-        .map(|wait| match &wait.on {
-            Some(on) => format!("{} on {on} ({})", wait.kind, wait.reason),
-            None => format!("{} ({})", wait.kind, wait.reason),
+        .map(|wait| match (&wait.on, wait.wait_kind) {
+            (Some(on), Some(kind)) => {
+                format!("{}: {} (cleared by {on})", kind.as_str(), wait.reason)
+            }
+            (Some(on), None) => format!("{} on {on} ({})", wait.kind, wait.reason),
+            (None, _) => format!("{} ({})", wait.kind, wait.reason),
         })
         .collect::<Vec<_>>()
         .join("; ")

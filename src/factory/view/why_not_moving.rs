@@ -72,10 +72,11 @@ impl Evidence {
     pub(crate) fn partial_batch(&self, plan: &Plan, id: &str) -> bool {
         plan.batch(id).is_some_and(|b| {
             b.members.iter().any(|t| {
-                self.holds.get(t).is_some_and(|list| {
-                    list.iter()
-                        .any(|h| matches!(h, Hold::DependencyOpen { .. }))
-                })
+                plan.status(t).is_some_and(|s| !s.ended && s.wait.is_some())
+                    || self.holds.get(t).is_some_and(|list| {
+                        list.iter()
+                            .any(|h| matches!(h, Hold::DependencyOpen { .. }))
+                    })
             }) || b.members.iter().any(|t| {
                 plan.change(t)
                     .and_then(|c| c.radius.as_ref())
@@ -87,6 +88,38 @@ impl Evidence {
             })
         })
     }
+}
+
+/// Waits entered by a lane, in order of specificity. A partial batch gives
+/// its independent members a separate offer; a batch's own wait still gates each.
+pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &str) -> Vec<&'a Wait> {
+    let Some(status) = plan.status(id).filter(|s| !s.ended) else {
+        return Vec::new();
+    };
+    let mut waits: Vec<_> = status.wait.iter().collect();
+    if let Some(batch) = plan.batch(id) {
+        // A held ticket may be left out of a partial offer, never worked inside it.
+        for member in &batch.members {
+            if let Some(wait) = plan
+                .status(member)
+                .filter(|s| !s.ended)
+                .and_then(|s| s.wait.as_ref())
+            {
+                waits.push(wait);
+            }
+        }
+    } else if plan.change(id).is_some() {
+        for batch in &plan.batches {
+            if !batch.status.ended
+                && batch.members.iter().any(|member| member == id)
+                && let Some(wait) = &batch.status.wait
+                && wait.target() != Some(id)
+            {
+                waits.push(wait);
+            }
+        }
+    }
+    waits
 }
 
 /// Return every reason this item cannot move, in the same order in both consumers.
@@ -129,11 +162,6 @@ pub(crate) fn eligibility(
             .filter(|batch| !batch.status.ended && batch.members.iter().any(|member| member == id))
         {
             batch_start_holds(plan, &mut holds, batch);
-            if let Some(wait) = &batch.status.wait
-                && wait.on.as_deref() != Some(id)
-            {
-                holds.push(Hold::ManualHold { wait: wait.clone() });
-            }
         }
     }
     if status.lane.is_none() {
@@ -185,9 +213,12 @@ pub(crate) fn eligibility(
             base: group.base.clone(),
         });
     }
-    if let Some(wait) = &status.wait {
-        holds.push(Hold::ManualHold { wait: wait.clone() });
-    }
+    holds.extend(
+        recorded_waits(plan, id)
+            .into_iter()
+            .cloned()
+            .map(|wait| Hold::ManualHold { wait }),
+    );
     holds.sort_by_key(|hold| match hold {
         Hold::DependencyOpen { .. } => 0,
         Hold::WaitsOnBatch { .. } => 1,

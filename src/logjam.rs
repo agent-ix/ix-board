@@ -38,6 +38,9 @@ pub enum Cause {
     ApiLimit,
     /// No structured fact explains the wait.
     NotRecorded,
+    /// A gate explicitly recorded on the plan.
+    #[serde(untagged)]
+    RecordedWait(crate::plan::document::WaitKind),
 }
 
 /// One stuck ticket.
@@ -252,7 +255,8 @@ pub(crate) fn explain(
             .unwrap_or_else(|| NOT_RECORDED.to_owned())
     };
     let key = issue.identifier.to_ascii_uppercase();
-    let (cause, evidence, action, owner) = dependency(issue, by_id, &assignee)
+    let (cause, evidence, action, owner) = recorded_wait(&key, facts)
+        .or_else(|| dependency(issue, by_id, &assignee))
         .or_else(|| review(issue, &assignee))
         .or_else(|| waiting_on_owner(&key, facts))
         .or_else(|| build_queue(&key, facts, &assignee))
@@ -335,6 +339,16 @@ fn review(issue: &Issue, assignee: &dyn Fn() -> String) -> Option<Explained> {
     Some((Cause::Review, vec![pr.url.clone()], action, assignee()))
 }
 
+fn recorded_wait(key: &str, facts: &WaitFacts) -> Option<Explained> {
+    let wait = facts.recorded_gates.get(key)?;
+    Some((
+        Cause::RecordedWait(wait.kind?),
+        vec![wait.reason.clone()],
+        format!("resolve the recorded wait and run ix-board plan release {key}"),
+        wait.on.clone()?,
+    ))
+}
+
 fn waiting_on_owner(key: &str, facts: &WaitFacts) -> Option<Explained> {
     let reason = facts.owner_holds.get(key)?;
     Some((
@@ -377,6 +391,7 @@ impl Cause {
             Self::FailingMain => "failing main",
             Self::ApiLimit => "api limit",
             Self::NotRecorded => NOT_RECORDED,
+            Self::RecordedWait(kind) => kind.as_str(),
         }
     }
 }
@@ -716,6 +731,7 @@ mod tests {
 
     fn facts() -> WaitFacts {
         WaitFacts {
+            recorded_gates: BTreeMap::new(),
             owner_holds: BTreeMap::from([("SWM-1".to_owned(), "needs a decision".to_owned())]),
             build_queue: Ok(BTreeMap::from([(
                 "SWM-2".to_owned(),
@@ -781,6 +797,35 @@ mod tests {
         assert_eq!(flag.evidence, ["needs a decision"]);
         assert_eq!(flag.owner, "owner");
         assert_eq!(flag.cause.text(), "waiting on the owner");
+    }
+
+    #[test]
+    #[trace("FR-085-AC-9", "FR-090-AC-5")]
+    fn recorded_wait_kinds_explain_a_ticket_from_the_clearer_and_the_reason() {
+        use crate::plan::document::{Wait, WaitKind};
+        let mut input = facts();
+        input.recorded_gates.insert(
+            "SWM-1".to_owned(),
+            Wait {
+                kind: Some(WaitKind::PermissionOrSafetyRefusal),
+                on: Some("safety lead".into()),
+                reason: "approval refused to an agent".into(),
+                since_ms: NOW,
+                by: "coordinator".into(),
+                resumes_to: "Coding".into(),
+            },
+        );
+        let report = with_facts(vec![issue("SWM-1", 3600)], &input);
+        let flag = &report.flags[0];
+        assert_eq!(flag.owner, "safety lead");
+        assert_eq!(flag.evidence, ["approval refused to an agent"]);
+        assert_eq!(
+            flag.cause,
+            Cause::RecordedWait(WaitKind::PermissionOrSafetyRefusal)
+        );
+        let wire = serde_json::to_value(flag).unwrap();
+        assert_eq!(wire["cause"], "permission_or_safety_refusal");
+        assert_eq!(serde_json::from_value::<Flag>(wire).unwrap(), *flag);
     }
 
     #[test]

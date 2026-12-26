@@ -242,6 +242,7 @@ fn plan_events(
         }
         match entry.command.as_str() {
             "hold" => payloads.push(Payload::PlanHoldSet(HoldSet {
+                kind: entry.wait_kind,
                 revision,
                 item: item.clone(),
                 reason: entry.reason.clone().unwrap_or_default(),
