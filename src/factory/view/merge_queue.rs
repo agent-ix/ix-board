@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::Context;
-use crate::factory::event::BuildOutcome;
+use crate::factory::event::{BuildOutcome, Payload};
 use crate::factory::model::{BuildRef, Subject};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -46,8 +46,8 @@ pub struct MergeQueue {
 
 #[implements("FR-090-AC-10")]
 pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
-    // Request totals retain every group ever served. Use the subjects from the latest
-    // observation of each request to decide which test belongs in the current slot.
+    // The last build.ended supplies the outcome, even if a queue or start observation
+    // sorts after it. Keep its subjects apart from those of a pending request.
     let subjects: BTreeMap<_, _> = cx
         .events
         .iter()
@@ -55,7 +55,8 @@ pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
             let Subject::Build(request) = &event.subject else {
                 return None;
             };
-            Some((request, event.payload.build_subjects()?))
+            let ended = matches!(event.payload, Payload::BuildEnded(_));
+            Some(((request, ended), event.payload.build_subjects()?))
         })
         .collect();
     let mut groups = Vec::new();
@@ -66,7 +67,7 @@ pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
             .iter()
             .filter(|b| {
                 subjects
-                    .get(&b.request)
+                    .get(&(&b.request, b.outcome.is_some()))
                     .is_some_and(|named| named.iter().any(|subject| subject.tests_group(group)))
                     && group
                         .submitted

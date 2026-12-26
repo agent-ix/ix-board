@@ -154,6 +154,43 @@ fn missing_landing_bases_do_not_prove_a_group_test() {
     }
 }
 
+#[trace("FR-090-AC-9", "FR-090-AC-10")]
+#[test]
+fn a_queue_observation_cannot_reassign_a_finished_outcome_to_another_base() {
+    let mut world = world();
+    for queued_at in [30, 31] {
+        // At equal times the event id puts build:end before build:q.
+        let events = [
+            build_ended(
+                "build:end",
+                30,
+                "r1",
+                subjects("base1"),
+                BuildOutcome::Succeeded,
+                true,
+            ),
+            build_queued("build:q", queued_at, "r1", subjects("base2")),
+        ];
+        for base in ["base1", "base2"] {
+            world.plan.landing_groups[0].base = Some(base.into());
+            let report = view(
+                &world,
+                &events,
+                Cut::default(),
+                &[Section::MergeQueue, Section::Builds],
+            );
+            let builds = data(&report.builds);
+            assert_eq!(builds.total, 1);
+            let request = &builds.requests[0];
+            assert_eq!(request.outcome, Some(BuildOutcome::Succeeded));
+            let slot = &data(&report.merge_queue).groups[0];
+            let expected = (base == "base1").then_some(&request.request);
+            assert_eq!(slot.build.as_ref(), expected, "{base} at {queued_at}");
+            assert_eq!(slot.outcome, expected.and(request.outcome));
+        }
+    }
+}
+
 #[trace("FR-088-AC-15", "FR-088-AC-17", "FR-090-AC-9", "FR-090-AC-10")]
 #[test]
 fn a_new_request_can_pass_one_group_while_another_keeps_its_own_base() {
