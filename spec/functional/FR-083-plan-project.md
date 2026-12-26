@@ -7,7 +7,7 @@ relationships:
     type: satisfies
   - target: "ix://agent-ix/ix-board/FR-075"
     type: depends_on
-  - target: "ix://agent-ix/ix-board/FR-078"
+  - target: "ix://agent-ix/ix-board/FR-088"
     type: depends_on
 provenance:
   source: SWM-1078
@@ -16,7 +16,7 @@ provenance:
 
 ## Description
 
-`ix-board plan project --program <P> [--change-pack <DIR>] [--log <FILE>]… [--lanes <N>] [--no-pull-requests] [--merged-within <T>] [--no-record]` SHALL print, for the program's stored plan (FR-075), its landing groups, batches and tickets with the pull requests of each ticket, each one's merge order, its current stage, what it waits for, and when it is projected to start and finish, as a median and a range. It writes no plan, program or log. It appends each finish range it issues (the plan's and each batch's), with the plan revision, the observation cutoff and the inputs it was made under, to a forecast history (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger), and scores a saved range unchanged once its subject has a recorded finish; a range with the same program, subject, revision and cutoff is saved once and scored once. `--no-record` leaves the history untouched. A history that cannot be read or written is a failed run.
+`ix-board plan project --program <P> [--change-pack <DIR>] [--lanes <N>] [--no-pull-requests] [--merged-within <T>] [--no-record]` SHALL print, for the program's stored plan (FR-075), its landing groups, batches and tickets with the pull requests of each ticket, each one's merge order, its current stage, what it waits for, and when it is projected to start and finish, as a median and a range. It writes no plan or program. It appends each finish range it issues (the plan's and each batch's), with the plan revision, the observation cutoff and the inputs it was made under, to a forecast history (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger), and scores a saved range unchanged once its subject has a recorded finish; a range with the same program, subject, revision and cutoff is saved once and scored once. It also appends one `forecast_issued` event to the factory log ([FR-088](./FR-088-factory-event-log.md)) naming the forecast by id. `--no-record` appends neither the history nor the event. A history that cannot be read or written is a failed run.
 
 `--change-pack` may be given as `IX_BOARD_PLAN_CHANGE_PACK`. `--no-pull-requests` skips the GitHub read, and `--merged-within` bounds the merged pull requests read. The projection reports where its lanes came from as `lanes_source`: `flag`, `roster`, or `assumed` when the program names no lanes.
 
@@ -26,11 +26,11 @@ The same projection is printed as JSON with `--json`: one type, `plan-projection
 
 ### Where the estimates come from
 
-A stage's duration for a ticket is the time the ticket spent in the state, revisits added, taken from the tickets that have left it. The tickets are those of the plan's history and of each observation log given (FR-071, `flow watch`, `flow history`). A state needs three tickets for an estimate: its median and the first and third quartile. Fewer give `no estimate` with the number found. The state a ticket is in is not part of any estimate, as it is not over.
+A stage's duration for a ticket is the time the ticket spent in the state, revisits added, taken from the tickets that have left it. The tickets are those whose stays the factory log of the program holds ([FR-088](./FR-088-factory-event-log.md)); `plan project` takes no other history. A state needs three tickets for an estimate: its median and the first and third quartile. Fewer give `no estimate` with the number found. The state a ticket is in is not part of any estimate, as it is not over.
 
 ### What is left of a ticket
 
-The stages left are the shortest run of declared moves from its state to the state most finished changes ended in. Time off that run, such as a fix after review or a block, is added as `rework`: the median and quartiles of what finished changes spent off the run. Stages at the start of the run that no stay was ever recorded in are the wait for a lane, which the schedule models, and count as zero. The time already spent in the current stage is taken off that stage alone, so a stage that has overrun its estimate leaves the later stages whole. A stage with one or two stays is thin history, reported as `no estimate`; only a stage with no stay at all counts as zero. A ticket now in a stage off the run has that stage's remaining time on its run and also the rework allowance, which is conservative. A final state is taken as the end whatever it is called; a cancelled state is not told apart until packs declare one.
+The stages left are the shortest run of declared moves from its state to the state most finished changes ended in. Time off that run, such as a fix after review or a block, is added as `rework`: the median and quartiles of what finished changes spent off the run. Stages at the start of the run that no stay was ever recorded in are the wait for a lane, which the schedule models, and count as zero. The time already spent in the current stage is taken off that stage alone, so a stage that has overrun its estimate leaves the later stages whole. A stage with one or two stays is thin history, reported as `no estimate`; only a stage with no stay at all counts as zero. A ticket now in a stage off the run has that stage's remaining time on its run and also the rework allowance, which is conservative. A final state is taken as the end whatever it is called; an operation the pack marks `cancels: true` is the cancellation, and a cancelled state is not told apart otherwise.
 
 ### Schedule
 
@@ -44,7 +44,7 @@ The critical path is the chain of tickets, each waiting on the one before it for
 
 ### Backtest
 
-Each finished journey that reached the usual end is predicted from the first state it was seen in, with the estimates made from every other journey. The output gives their number, the median absolute error, the median signed error (positive is too slow) and how many fell inside the predicted range.
+There is none in this requirement. A forecast is scored only when it has been issued and its items have finished, against its unchanged range ([FR-091](./FR-091-forecasts-and-resource-scheduling.md)); a prediction made from other journeys that may include later evidence is not a score.
 
 ### Pull requests
 
@@ -56,7 +56,7 @@ A pull request belongs to a ticket of the plan when its title, branch or descrip
 |------|---------|
 | 0 | the projection was printed |
 | 3 | the program is unknown, or the change pack is missing or malformed |
-| 4 | the program store or an observation log could not be read |
+| 4 | the program store or the factory log could not be read |
 
 ## Acceptance Criteria
 
@@ -67,10 +67,10 @@ A pull request belongs to a ticket of the plan when its title, branch or descrip
 | FR-083-AC-3 | Finish times follow the number of lanes: with one lane a queued ticket starts when the running one finishes, with two it starts now. The range is the same schedule on the quicker and slower quarter. | Test |
 | FR-083-AC-4 | A hold on a ticket of the plan delays the held ticket until that ticket is done; a hold on a person has no estimate and gives the hold's reason; no estimate passes to what waits on it. | Test |
 | FR-083-AC-5 | The critical path is the chain of waits, with the kind of each, that ends at the last ticket to finish. | Test |
-| FR-083-AC-6 | The backtest predicts each finished journey from the others and reports the sample size and the typical error; with too little history it says why instead. | Test |
+| FR-083-AC-6 | The projection reports no backtest; accuracy is the scoreboard of issued forecasts (FR-091). | Inspection |
 | FR-083-AC-7 | The JSON output is the `plan-projection/1` type and reads back as the same value. | Test |
 | FR-083-AC-8 | The command changes neither the plan nor the program. | Inspection |
 
 ## Dependencies
 
-FR-075 stores the plan. FR-071 and FR-078 write the observation logs the stages are read from.
+FR-075 stores the plan. FR-088 holds the events the stages are read from. [FR-091](./FR-091-forecasts-and-resource-scheduling.md) extends this schedule with resource limits and replaces the backtest.

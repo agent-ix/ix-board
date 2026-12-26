@@ -103,11 +103,11 @@ Review records are found by the pull request their marker names, on any ticket. 
 
 Every open pull request of the program's repositories, and every one merged within `--merged-within` (default `24h`).
 
-### Observation log
+### Readings
 
-With `--log <file>` a check also appends one JSON line per change, so state over time can be read back. A line has format `flow-observation/1`: `at`, the pack's `lifecycle`, the `item`, its `state`, its observed `facts` as a case file holds them, and in `findings` each rule that did not hold with `result` `violation` or `refusal` and, for a refusal, the `missing` fact. `state` is the one the pack names, or null when it is unknown or the pack has no `states`. A line with a null state says why in `state_reason`: the unread facts that decide it, with the reason each is missing, or that the pack names no state for the facts.
+A check writes no log. A reading of a change, as `factory view --section readings` gives it, is one JSON object of format `flow-observation/1`: `at`, the pack's `lifecycle`, the `item`, its `state`, its observed `facts` as a case file holds them, and in `findings` each rule that did not hold with `result` `violation` or `refusal` and, for a refusal, the `missing` fact. `state` is the one the pack names, or null when it is unknown or the pack has no `states`. A reading whose state is null says why in `state_reason`: the unread facts that decide it, with the reason each is missing, or that the pack names no state for the facts.
 
-[FR-078](./FR-078-flow-history.md) writes such lines for the past, and [FR-074](./FR-074-flow-watch.md) appends one when a change moves.
+[FR-088](./FR-088-factory-event-log.md) keeps the events these readings are derived from; the readings of the past and of a change that moves are a replay of it (`factory view --section readings`), and no second log of readings is written.
 
 ### Exit status
 
@@ -116,7 +116,7 @@ With `--log <file>` a check also appends one JSON line per change, so state over
 | 0 | every result matched | every rule holds on every change and every source was read |
 | 1 | a result did not match | a rule is broken or cannot be told, or a source was not read |
 | 3 | the pack, a case, the program or the `fsl` binary is missing or invalid | the same |
-| 4 | an `fsl` run failed | an `fsl` run failed, no repository could be read, or the log could not be written |
+| 4 | an `fsl` run failed | an `fsl` run failed, no repository could be read |
 
 ## Acceptance Criteria
 
@@ -132,8 +132,7 @@ With `--log <file>` a check also appends one JSON line per change, so state over
 | FR-071-AC-8 | `flow check` lists each broken rule with the change, the rule's title, its limit, the witness and the facts used, and lists separately each rule it could not tell and why. Results are ordered by change and then pack order, so the same facts give the same output. | Test |
 | FR-071-AC-9 | An unreadable repository or source is listed as unavailable while the others are still checked. Tickets from an expired cache after a failed or refused read count as unreadable. When no repository can be read the command fails with exit 4. | Test |
 | FR-071-AC-10 | The same evaluation runs for any pack and for facts from a source other than pull requests, given by name. | Test |
-| FR-071-AC-11 | `--log` creates the file or appends to it, one line per change in one write each, and leaves earlier lines unchanged. A file that cannot be written is an error with exit 4, after the report is printed. | Test |
-| FR-071-AC-12 | The state of each subject is the first entry of the pack's `states` whose facts all match, and is null when an unread fact decides an earlier entry, when no entry matches and when the pack has no `states`. A log line with a null state gives the reason in `state_reason`. | Test |
+| FR-071-AC-12 | The state of each subject is the first entry of the pack's `states` whose facts all match, and is null when an unread fact decides an earlier entry, when no entry matches and when the pack has no `states`. A reading with a null state gives the reason in `state_reason`. | Test |
 | FR-071-AC-13 | The fact `entered_as` names is the latest time in `entered_from` of the entry that names the state, whatever the source supplies under that name. It is null for an entry without `entered_from`, and missing with the reason when the state or one of those times is unknown. | Test |
 | FR-071-AC-14 | With `required_reviews` in the pack, `review_recorded` is true only when every required method has a record for the current head; otherwise it is false, its `detail` names each method without one, and the text report prints that detail with the finding. Without the section the facts are those of FR-071-AC-6. | Test |
 

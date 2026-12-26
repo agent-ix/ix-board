@@ -18,11 +18,11 @@ provenance:
 
 ## Description
 
-`ix-board plan` SHALL keep a program's plan in its program document and change it only by commands. The plan holds changes, batches and landing groups, each with its lifecycle, its current state, its place in the order and its lane, and a history of every command.
+`ix-board plan` SHALL keep a program's plan in its program document and change it only by commands. The plan holds changes, batches and landing groups, each with its lifecycle, its current state, its place in the order and its lane; every command appends its plan events to the factory log ([FR-088](./FR-088-factory-event-log.md)), and the plan holds no history.
 
 States, the operations that move an item between them and every limit SHALL come from the lifecycle and rule pack of the item's kind. ix-board defines no state, transition, guard or limit. An operation the lifecycle does not declare from the item's state is refused.
 
-`plan` reads no tracker and no code host. It writes only the program document.
+`plan` reads no tracker and no code host. It writes the program document and its plan events to the factory log in one atomic step ([FR-088](./FR-088-factory-event-log.md)).
 
 ## The plan document
 
@@ -33,13 +33,13 @@ The plan is the field `plan` of the program document ([FR-019](./FR-019-program-
 | `changes` | The ticket, which is the id, one repository, and its blast radius once one is recorded ([FR-081](./FR-081-blast-radius-and-risk.md)) |
 | `batches` | A name, the repository of its first member and the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), its member tickets in order, the batches it waits on and the builds it needs |
 | `landing_groups` | A name, one repository and its member batches in merge order, each with the time it joined |
-| `history` | One event per item a command changed: when, who, the command, the item, the operation, `from` and `to` (the state before and after; for a `radius set`, the earlier and the new blast radius as JSON text, [FR-081](./FR-081-blast-radius-and-risk.md)), the other items, the reason, a guard that was not checked, and whether the state was reached before the plan recorded it (`reached_before_recording`) |
+| (none) | The plan holds no history. Each command appends to the factory log one `plan` event per item it changed: when, who, the command, the item, the operation, `from` and `to` (the state before and after; for a `radius set`, the earlier and the new blast radius as JSON text, [FR-081](./FR-081-blast-radius-and-risk.md)), the other items, the reason, a guard that was not checked, and whether the state was reached before the plan recorded it (`reached_before_recording`) |
 
 Every item also has a `status`: the id of its lifecycle, its state, when it entered it, its lane, and while it waits the reason, what it waits on, since when, who recorded it and the state it returns to.
 
-The order of each list is the plan order. A name is unique in the plan and its history, and is never a ticket identifier. The order of the landing groups is the landing order across repositories.
+The order of each list is the plan order. A name is unique in the plan and its events, and is never a ticket identifier. The order of the landing groups is the landing order across repositories.
 
-The relay bounds a program document. A plan write that would leave less than 32 KiB of that bound for the rest of the program is refused, so a long history cannot stop the other program commands.
+The relay bounds a program document. A plan write that would leave less than 32 KiB of that bound for the rest of the program is refused, so a long plan cannot stop the other program commands.
 
 ## Lifecycles
 
@@ -89,7 +89,7 @@ When the members of a container change, the operation must be declared from the 
 
 | Command | Effect |
 |---------|--------|
-| `show [item]` | The plan, or one item with its history. Needs no pack. |
+| `show [item]` | The plan, or one item with its plan events from the log. Needs no pack. |
 | `next --lane <lane>` | What the lane takes next |
 | `add <ticket>… --repository <owner/name>` | Puts tickets in the plan as changes in the start state |
 | `batch create <name> <ticket>… [--lane]` | A batch of changes, of one repository or several, in the order given |
@@ -131,7 +131,7 @@ A state the plan sees only after it happened is recorded by `reconcile`, which m
 
 The queue of an item is its container's members when it is in one that is not final. Otherwise it is the items of its kind in the same state that are in no such container. For a landing group it is all landing groups.
 
-`next` looks at every item that is not final and in no container that is not final. It leaves out an item that waits, listing it with the reason, an item another lane holds, and an item without a lane that could not be assigned from its state. It leaves out a change when the batch of the last command in the history that put it into a batch or took it out still holds it and has ended, because no command moves its members when the batch ends, and lists it apart with the batch and its final state. A change that went on to a later batch, or was taken out of one (remove, eject, split, merge), is not left out for an earlier batch, and an ended landing group leaves out nothing: its batches may still land. It gives the lane's own items before those without a lane; then landing groups, batches and changes in that order; then the state furthest along in the lifecycle's list; then the plan order. The first is the next one, with the operations declared from its state.
+`next` looks at every item that is not final and in no container that is not final. It leaves out an item that waits, listing it with the reason, an item another lane holds, and an item without a lane that could not be assigned from its state. It leaves out a change when the batch of the last plan `moved` event of the log that put it into a batch or took it out still holds it and has ended, because no command moves its members when the batch ends, and lists it apart with the batch and its final state. A change that went on to a later batch, or was taken out of one (remove, eject, split, merge), is not left out for an earlier batch, and an ended landing group leaves out nothing: its batches may still land. It gives the lane's own items before those without a lane; then landing groups, batches and changes in that order; then the state furthest along in the lifecycle's list; then the plan order. The first is the next one, with the operations declared from its state.
 
 ### Limits
 
@@ -157,7 +157,7 @@ A ticket that is not in the plan, or a plan of another lifecycle, leaves the fac
 
 ### Writes
 
-A write names who made it: the caller's verified lane address, else the local user. Without `--revision` a command that meets a concurrent write reads the program again and repeats its checks. With `--revision <n>` it is refused unless the program is at that revision. A refused command writes nothing.
+A write names who made it: the caller's verified lane address, else the local user. Without `--revision` a command that meets a concurrent write reads the program again and repeats its checks. With `--revision <n>` it is refused unless the program is at that revision. The program document and the command's events are written in one atomic step in the relay ([FR-088](./FR-088-factory-event-log.md)): a refused command writes and appends nothing, and the plan keeps no record of applied commands.
 
 | Exit | Meaning |
 |------|---------|
@@ -165,7 +165,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | 2 | refused: the move, the limit, the revision or the plan does not allow it |
 | 1 | `landing test`: the group's test ran and failed; the failure is recorded |
 | 3 | an unknown item or program, a missing or malformed pack, or no evaluator |
-| 4 | the program store or a rule run failed |
+| 4 | the program store or a rule run failed, the relay could not be reached, so the program document and the log could not be written together ([FR-088](./FR-088-factory-event-log.md)) |
 
 ## Acceptance Criteria
 

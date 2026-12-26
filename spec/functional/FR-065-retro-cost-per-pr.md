@@ -267,6 +267,7 @@ files for a stated window, without Prometheus or collector state.
 | FR-065-AC-14 | A configuration with neither scopes nor `session_cost`, cost-only mode without `programs`, a repeated or unregistered program, a program without `linear_team`, a key other than `version`, `listen`, `activity_interval_seconds`, `session_cost` and `programs` in cost-only mode, `programs` with scopes, or scopes without `state_path` is refused. | Test |
 | FR-065-AC-15 | An exporter started in cost-only mode serves only `ix_session_*` series on `/metrics` and constructs no team collector or tracker worker, so it opens no team journal and makes no tracker or GitHub request. | Test |
 | FR-065-AC-16 | A series dropped after the retention is appended to the durable record file before it leaves the state, readable with its labels, tokens, calls and dates, a series life written twice reads once as the later record, a torn line is skipped and the next append starts on its own line, and a record that cannot be written keeps the series and fails the pass. | Test |
+| FR-065-AC-17 | Each durable record is a `token-record/2` line that names its `host` and the tickets it served, refuses an unknown field when read, and is read by the factory ingest ([FR-088](./FR-088-factory-event-log.md)) as one `usage_recorded` event whose id is the series, its `born` and its end, so a series read live and later from the records is one event. | Test |
 
 ## Dependencies
 

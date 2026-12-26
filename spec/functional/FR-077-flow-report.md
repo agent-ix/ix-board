@@ -1,22 +1,22 @@
 ---
 id: FR-077
-title: Report measures, bottlenecks and owners from the observation log
+title: Report measures, bottlenecks and owners from the factory log
 type: FR
 relationships:
   - target: "ix://agent-ix/ix-board/US-009"
     type: satisfies
   - target: "ix://agent-ix/ix-board/FR-071"
     type: depends_on
-  - target: "ix://agent-ix/ix-board/FR-078"
+  - target: "ix://agent-ix/ix-board/FR-088"
     type: depends_on
 provenance:
   source: SWM-1030
 ---
-# FR-077: Report measures, bottlenecks and owners from the observation log
+# FR-077: Report measures, bottlenecks and owners from the factory log
 
 ## Description
 
-`ix-board flow report --log <FILE> --pack <DIR>` SHALL read the observation log (FR-071, FR-078, FR-074) and print the pack's measures against their targets, the states where changes spent the most time, and the standing of each owner. It holds no measure, owner, source or target of its own: all come from the pack. Its output is printed and never stored by the command.
+`ix-board flow report --program <P> --pack <DIR>` SHALL read the readings that a replay of the factory log gives (FR-071, FR-088) and print the pack's measures against their targets, the states where changes spent the most time, and the standing of each owner. It holds no measure, owner, source or target of its own: all come from the pack. Its output is printed and never stored by the command.
 
 ## Behavior
 
@@ -62,7 +62,7 @@ A log holds a line only when something changed, so a change that rests in a stat
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-077-AC-1 | The report reads the readings of the pack's lifecycle by time and leaves out an unfinished last line. A log with no reading in the window is an error. | Test |
+| FR-077-AC-1 | The report reads the readings of the pack's lifecycle by time and leaves out an unfinished last line. A program whose log has no reading in the window is an error. | Test |
 | FR-077-AC-2 | Each measure shows its reading, target, owner and source, and is in range, out of range or incomplete. | Test |
 | FR-077-AC-3 | The states are ordered by total time, states no move leaves are left out, a stay no reading ended lasts to the last reading of the log, and a stay that began before the start of the window keeps its real start. | Test |
 | FR-077-AC-4 | A missing owner, source, target or reading is named for that measure, makes it incomplete unless it is out of range, and does not stop the others. Owners are counted by the status of their measures. | Test |
@@ -73,4 +73,4 @@ A log holds a line only when something changed, so a change that rests in a stat
 ## Dependencies
 
 - [FR-071](./FR-071-flow-check.md), the log format and the pack.
-- [FR-078](./FR-078-flow-history.md), the past readings.
+- [FR-088](./FR-088-factory-event-log.md), the log the readings are replayed from.

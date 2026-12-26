@@ -7,7 +7,7 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-065"
     type: depends_on
-  - target: "ix://agent-ix/ix-board/FR-078"
+  - target: "ix://agent-ix/ix-board/FR-088"
     type: depends_on
 provenance:
   source: SWM-1078
@@ -20,7 +20,7 @@ provenance:
 
 ## Behavior
 
-- Stage time reads an observation log (FR-078) named by `--log` and `--lifecycle`. The log is by change, so `--change TICKET=repository#number` names the changes of a ticket. Time in a state is the time between a reading that enters it and the reading that leaves it; repeated readings of the same state do not split it. The state a change is in now is listed with its start and its time so far is not counted.
+- Stage time is read from the factory log (FR-088). `--change TICKET=repository#number` names the changes of a ticket. Time in a state is the time between the event that enters it and the event that leaves it, both with `exact` time; repeated readings of the same state do not split it. The state a change is in now is listed with its start and its time so far is not counted.
 - When the tracker is read (`--reviews`), a ticket with no `--change` takes the GitHub pull requests attached to it in the tracker as its changes, written `owner/name#number`; a `--change` for the ticket wins. A ticket with no attached pull request has no change.
 - Builds read the ix-build `builds.jsonl` files named by `--builds`, one per host: finished requests, queue wait, run time, failures by code, wait causes and hosts. A request written twice, in one file or two, counts once; a line that does not parse is left out. A file that cannot be read is named in the unavailable sources and the others are still used; a figure is missing only when no file could be read.
 - A build whose ticket is a batch or a landing group of the plan (`flow batch-report`, `flow round`) is shown against each asked member ticket of the group and counts once in the report's matched total. A request of no asked ticket or group is unmatched. The report gives the matched and unmatched request counts, the latest record time of each host and the latest record time and modification time of each file.
@@ -54,4 +54,4 @@ provenance:
 
 - [FR-082](./FR-082-review-stats.md), the review figures.
 - [FR-065](./FR-065-retro-cost-per-pr.md), the durable token records and the live series.
-- [FR-078](./FR-078-flow-history.md), the observation log.
+- [FR-088](./FR-088-factory-event-log.md), the factory log.
