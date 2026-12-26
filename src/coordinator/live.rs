@@ -1064,15 +1064,19 @@ mod tests {
         let (mut inventory, _) = inventory_with_sources(
             &scope,
             Some(&assignments),
-            Duration::from_millis(40),
+            Duration::from_millis(250),
             &workspace_read,
             &github_read,
         )
         .expect("a bounded source failure remains an inventory observation");
         assert!(!inventory.evidence_complete);
-        assert!(inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing") && reason.contains("timed out")
-        }));
+        assert!(
+            inventory.unavailable.iter().any(|reason| {
+                reason.contains("GitHub pull request listing") && reason.contains("timed out")
+            }),
+            "unexpected bounded GitHub inventory result: {}",
+            inventory.unavailable.join("; ")
+        );
 
         let directory = tempfile::tempdir().expect("scratch coordinator state");
         let config = Config {
