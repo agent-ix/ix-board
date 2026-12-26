@@ -393,12 +393,6 @@ Changes merged within `--merged-within` (default `24h`) are checked too. A rule
 that gives a merged change longer than this window can never be shown broken:
 use a window longer than the rule's limit.
 
-`--log <file>` appends one `flow-observation/1` JSON line per change to the
-file, creating it when missing. Each line holds the time, the pack's lifecycle,
-the change, its observed facts, the state the pack names from them and the rules
-that did not hold. `state` is null when a fact that decides it was not read, and
-`state_reason` then names the fact and why it is missing.
-
 A pack can name the fact that says when a change entered its state
 (`states.entered_as`) and, per state, the times it is read from
 (`entered_from`). The latest of those times is the start.
@@ -480,87 +474,6 @@ ix-board schedule record wake --program FPC --declared "Coordinator obligations.
 ```
 
 It refuses an id the note does not declare. `--program` names the program whose actions file is used: `obligations/<program>.jsonl` in the user state directory beside the fleet ledger, created with its directory on the first record (`--actions FILE` names another). `--declared` may come from `IX_BOARD_OBLIGATIONS`. `schedule obligations --program` reads the same file. `--at` defaults to now.
-
-## ix-board flow history
-
-Write a new observation log of the states a program's changes had in the past,
-so a replay has something to show from the first day.
-
-```bash
-ix-board flow history --program PROG --pack path/to/pack --since 7d --log history.jsonl
-```
-
-It reads the records `flow check` reads, sets them back to each moment at which
-one of them began, and derives the facts and the state as a check does. A line is
-written when the facts of a change differ from those of its line before. A change
-that was open when the window starts also gets a line at the start.
-
-- The changes are the open pull requests and those merged within `--since`. A
-  pull request closed without a merge is not read.
-- `state` is null, with `state_reason`, where no record says what a deciding fact
-  was: for example the time between the filing and the merge when an escalation
-  was resolved, because the relay does not record when.
-- Past conflicts and lane scopes are never known. Tickets are matched by the
-  present title and branch, and a deleted record leaves no trace.
-- `findings` lists only the rules the facts of the moment break. A rule they
-  cannot decide is not listed.
-
-`--log` must name a file that does not exist. Later readings can then be appended
-to it with `flow watch` or `flow check --log`. `--pack` and `--fsl` are as for
-`flow check`.
-
-The report counts the lines per state, the null states per reason and the broken
-rules, and lists the sources that were not read. The JSON report has format
-`flow-history/1`.
-
-Exit status is 0 when the log was written and every source was read, 1 when it
-was written and a source was not read, 3 when the pack, the program or the `fsl`
-binary is missing or invalid, and 4 when an `fsl` run failed, no repository could
-be read, or the log exists or could not be written.
-[FR-078](../spec/functional/FR-078-flow-history.md) gives the rule for each
-record.
-
-## ix-board flow watch
-
-Append a reading to the observation log when a change of a program moves.
-
-```bash
-ix-board flow watch --program PROG --pack path/to/pack --log flow.jsonl
-ix-board flow watch --program PROG --log flow.jsonl --once
-```
-
-Each pass lists the open and recently merged pull requests and reads in full only
-the changes that moved since their last reading: a push, a merge, a draft change
-or another update on GitHub, or a lane whose turn ended on the pull request's
-branch. A line is appended only when the state or the findings differ from those
-of the change's last line. A change without a line gets one, so the first pass
-over a new log reads every change.
-
-| Flag | Default | Meaning |
-|------|---------|---------|
-| `--interval` | `60s` | wait between two passes |
-| `--once` | off | make one pass and exit, for a timer |
-| `--merged-within` | `24h` | also watch changes merged within this time |
-
-A pull request that is no longer listed, is not merged and was not in a final state
-of the pack's lifecycle file gets one line with a null `state`, so its last working state
-does not stand for ever.
-
-A change whose source could not be read gets a line with a null `state` and the
-reason, and is read again in the next pass. A ticket or review that changes
-without a trace on GitHub or in a lane, and a limit that runs out while nothing
-else happens, are found by the next `flow check --log`: keep it running on a
-longer timer.
-
-SIGTERM and SIGINT end the command after the pass in progress, with exit 0. With
-`--json` each pass prints one `flow-watch/1` object on one line.
-
-With `--once` the exit status is 0 when every source was read and 1 when one was
-not. It is 3 when the pack, the program or the `fsl` binary is missing or
-invalid, and 4 when the log could not be read or written; with `--once` also when
-an `fsl` run failed or no repository could be read. Without `--once` such a
-failure is printed and the next pass is tried.
-[FR-074](../spec/functional/FR-074-flow-watch.md) states when a change is read.
 
 ## ix-board flow report
 
@@ -673,7 +586,7 @@ in a final state or its stays reach one, so a change merged outside the plan cou
 ## ix-board plan
 
 Show and change the stored plan of a program: its changes, batches and landing
-groups, their order, lanes and waits, and the history of every command.
+groups, their order, lanes and waits.
 
 ```bash
 ix-board plan add TEAM-1 TEAM-2 TEAM-3 --repository example-org/example-repo
@@ -693,12 +606,12 @@ suggests `program delete`. Following that advice deletes the program and its
 plan, and the plan cannot be recovered. Do not delete a program on that advice;
 upgrade the `ix-board` instead.
 
-`plan` reads neither Linear nor GitHub, except `project`, which reads GitHub pull requests. It does not check that a ticket exists,
+`plan` reads neither Linear nor GitHub. It does not check that a ticket exists,
 and a move states what the caller did or saw.
 
 | Command | Does |
 |---------|------|
-| `show [item]` | Prints the plan, or one item with its history |
+| `show [item]` | Prints the plan, or one item |
 | `next [--lane <lane>]` | Prints what the lane takes next, then the rest of its queue and what waits |
 | `add <ticket>… --repository <owner/name>` | Puts tickets in the plan |
 | `batch create <name> <ticket>… [--lane <lane>] [--risk <level> --reason <text>]` | Groups changes into a batch; they may be of several repositories. `--risk` records that level on each member that has none, which a round reads |
@@ -722,7 +635,7 @@ and a move states what the caller did or saw.
 | `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files] [--actual-file <path>]…` | Records parts of a change's blast radius, and with `--actual-file` the files it changed, once its ticket closes; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
 | `radius show <ticket>` | Prints a change's blast radius and the earlier ones |
 
-`plan show` also prints the waves (batches that may run together, and what each wave waits for; a batch in a cycle is listed as `CYCLE`, a dependency on a ticket the plan does not hold as `UNRESOLVED WAIT`) and, for each open batch and change `plan next` leaves out, why it does, and a `DISAGREE` line for a batch that waits on an unfinished batch while `plan next` offers it (`plan next` does not read `waits_on`). The packs declare the moves: `on_assign` makes an operation when an item is given to a lane, `observes` marks an operation that records what happened outside the plan, and `when` makes an operation due on observed facts. A move no pack declares is shown and never made.
+`plan show` also prints the waves (batches that may run together, and what each wave waits for; a batch in a cycle is listed as `CYCLE`, a dependency on a ticket the plan does not hold as `UNRESOLVED WAIT`). The packs declare the moves: `on_assign` makes an operation when an item is given to a lane, `observes` marks an operation that records what happened outside the plan, and `when` makes an operation due on observed facts. A move no pack declares is shown and never made.
 
 ### Blast radius and risk
 
@@ -735,7 +648,7 @@ ix-board plan radius set TEAM-1 --depends-on TEAM-0 --repo example-org/example-r
 
 `--risk` must name a level of the change pack's risk record (`risk_file` in its
 `pack.json`); `ix-board` knows no level by name. Each `radius set` adds an event
-to the history with the radius before in `from` and after in `to`, so the
+to the factory log with the radius before in `from` and after in `to`, so the
 planned radius can be compared with what the change turned out to touch.
 `--actual-file <path>` (repeatable, replacing the list) records the files the change
 changed when its ticket closes; `flow batch-report` sets them beside the planned files.
@@ -762,26 +675,6 @@ A batch may hold changes of several repositories. Its `repository` is that of
 its first member, and it lists the others under `other_repositories`; both
 follow every change of its members. A landing group lands in one repository and takes no such
 batch.
-
-### Project
-
-```bash
-ix-board plan project --program FPC --change-pack path/to/code-factory-change --log flow.jsonl
-ix-board plan project --program FPC --change-pack path/to/code-factory-change --log flow.jsonl --lanes 4 --json
-```
-
-Prints when each landing group, batch and ticket of the plan is projected to start
-and finish (the median, and a range from the quicker and slower quarter of each
-stage), with each ticket's pull requests, merge order, stage and waits, the
-critical path, and a backtest of the same method on finished journeys. Where the
-history is too thin it says `no estimate` and why. It writes nothing. `--json`
-is the `plan-projection/1` type the timeline draws.
-
-Stage times come from the plan's own history and each `--log` (a `flow watch` or
-`flow history` observation log); `--lanes` defaults to the program's lanes and
-slots; `--no-pull-requests` skips GitHub; `--merged-within` bounds the merged
-pull requests read. The change pack names the lifecycle. Dependencies are the
-plan's holds and merge order, not tracker blocked-by relations. See FR-083.
 
 ### Where states and limits come from
 

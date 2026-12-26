@@ -559,6 +559,7 @@ fn plan_move(id: &str, at: i64, item: &str, operation: &str, from: &str, to: &st
             guard_not_checked: None,
             r#final: false,
             origin: Origin::Command,
+            source: None,
         }),
     )
 }
@@ -2442,9 +2443,9 @@ mod view_tests {
     #[trace("FR-091-AC-9", "FR-091-AC-10", "FR-091-AC-11")]
     fn forecast_scores_only_an_exact_post_cutoff_final_stay() {
         use crate::factory::event::ForecastIssued;
+        use crate::factory::forecast::archive::Span;
         use crate::factory::forecast::{Finish, forecast};
         use crate::factory::view::derive_with_history;
-        use crate::project::model::Span;
 
         let world = world();
         let input = Replay {

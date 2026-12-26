@@ -20,7 +20,7 @@ use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next_with_evidence};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
-use super::waves::{Explained, Waves, explain_with_evidence, queue, waves};
+use super::waves::{Waves, queue, waves};
 use super::{PlanCode, PlanError, render};
 use crate::factory::log::FactoryLog;
 use crate::factory::model::ProgramId;
@@ -80,17 +80,9 @@ pub(super) enum Action {
         /// The request id the ask printed.
         request: String,
     },
-    /// Project when each batch of the plan starts and finishes, from the stays that finished.
-    /// Read-only. Needs the change pack; `--json` is the `plan-projection/1` the timeline draws.
-    Project(crate::project::ProjectArgs),
     /// Print the merge queue: landing groups in landing order with their batches in merge order,
     /// the batches that wait to be put in a group, and the builds with their state from ix-build.
     Queue,
-    /// Print why each open item is not moving, by the facts dispatch uses. Read-only.
-    Why {
-        /// A batch or ticket; by default every open one.
-        item: Option<String>,
-    },
     /// Print what a lane takes next.
     Next {
         /// Lane address server:workspace:tab; by default the caller's.
@@ -589,16 +581,13 @@ pub struct ShowReport {
     pub program: String,
     /// Its revision.
     pub revision: u64,
-    /// The plan; for one item, only that item and the events that name it.
+    /// The plan, or one item of it.
     pub plan: Plan,
     /// The changes shown that are not finished and have no blast radius.
     pub radius_not_recorded: Vec<Unrecorded>,
     /// The waves of the batches that are not over, derived from what each waits on; empty when
     /// one item is shown.
     pub waves: Waves,
-    /// Why `plan next` leaves each open batch and change out, and the waits it does not read;
-    /// empty when one item is shown.
-    pub explain: Vec<Explained>,
 }
 
 /// One recorded blast radius of a change, as `radius set` left it.
@@ -606,8 +595,9 @@ pub struct ShowReport {
 pub struct RadiusChange {
     /// Unix milliseconds.
     pub at_ms: i64,
-    /// Who recorded it.
-    pub by: String,
+    /// Who recorded it, when the legacy plan record supplied a name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     /// The radius before; none for the first.
     pub from: Option<Radius>,
     /// The radius after.
@@ -679,11 +669,9 @@ impl Action {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Show { .. } => "show",
-            Self::Project(_) => "project",
             Self::BuildState { .. } => "build-state",
             Self::Queue => "queue",
             Self::Next { .. } => "next",
-            Self::Why { .. } => "why",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
                 BatchAction::Create { .. } => "batch create",
@@ -720,12 +708,7 @@ impl Action {
     /// Makes the command's change. `show` and `next` change nothing.
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
-            Self::Show { .. }
-            | Self::Queue
-            | Self::Next { .. }
-            | Self::Why { .. }
-            | Self::BuildState { .. }
-            | Self::Project(_) => Ok(()),
+            Self::Show { .. } | Self::Queue | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
                     let (ticket, edit) = set.edit()?;
@@ -1042,7 +1025,6 @@ pub(super) fn show(
         plan.changes.retain(|change| change.ticket == item);
         plan.batches.retain(|batch| batch.name == item);
         plan.landing_groups.retain(|group| group.name == item);
-        plan.history.retain(|event| event.names(&item));
         if plan.is_empty() {
             return Err(PlanError::new(
                 PlanCode::UnknownItem,
@@ -1068,7 +1050,6 @@ pub(super) fn show(
         } else {
             waves(&plan)
         },
-        explain: Vec::new(),
         plan,
         radius_not_recorded,
     })
@@ -1076,7 +1057,16 @@ pub(super) fn show(
 
 /// The blast radius of the change `ticket` and the ones recorded before it.
 #[implements("FR-081-AC-2", "FR-081-AC-3")]
+#[cfg(test)]
 pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<RadiusReport, PlanError> {
+    radius_with_events(program, ticket, &[])
+}
+
+fn radius_with_events(
+    program: &ProgramDefinition,
+    ticket: &str,
+    events: &[crate::factory::event::Event],
+) -> Result<RadiusReport, PlanError> {
     let ticket = id(ticket);
     let plan = &program.scope().plan;
     let change = plan.change(&ticket).ok_or_else(|| {
@@ -1089,17 +1079,37 @@ pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<Radius
         text.as_deref()
             .and_then(|text| serde_json::from_str::<Radius>(text).ok())
     };
-    let history = plan
-        .history
-        .iter()
-        .filter(|event| event.item == ticket && event.command == RADIUS_SET)
-        .map(|event| RadiusChange {
-            at_ms: event.at_ms,
-            by: event.by.clone(),
-            from: read(&event.from),
-            to: read(&event.to),
-        })
-        .collect();
+    let mut prior = None;
+    let mut history = Vec::new();
+    for event in events {
+        if let crate::factory::event::Payload::PlanRadiusSet(radius) = &event.payload
+            && radius.ticket.as_str() == ticket
+        {
+            let next = Some(radius.radius.clone());
+            history.push(RadiusChange {
+                at_ms: event
+                    .event_time
+                    .map_or_else(|| event.observed_time.millis(), |at| at.millis()),
+                by: None,
+                from: prior,
+                to: next.clone(),
+            });
+            prior = next;
+        }
+    }
+    if history.is_empty() {
+        history = plan
+            .history
+            .iter()
+            .filter(|event| event.item == ticket && event.command == RADIUS_SET)
+            .map(|event| RadiusChange {
+                at_ms: event.at_ms,
+                by: Some(event.by.clone()),
+                from: read(&event.from),
+                to: read(&event.to),
+            })
+            .collect();
+    }
     Ok(RadiusReport {
         format: "plan-radius/1",
         program: program.name().to_owned(),
@@ -1189,18 +1199,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         None => program_registry::select_configured(None)?,
     };
     if let Action::Show { item } = &command.action {
-        let mut report = show(&program, item.as_deref())?;
-        if item.is_none() {
-            let rows = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))
-                .and_then(|rules| {
-                    let evidence = dispatch_evidence(&mut store, &program)?;
-                    explain_with_evidence(&program.scope().plan, &rules, &evidence)
-                });
-            match rows {
-                Ok(rows) => report.explain = rows,
-                Err(error) => eprintln!("plan show: why items wait is not shown: {error}"),
-            }
-        }
+        let report = show(&program, item.as_deref())?;
         print(&report, &render::show(&report), json);
         return Ok(());
     }
@@ -1225,27 +1224,20 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         action: RadiusAction::Show { ticket },
     } = &command.action
     {
-        let report = radius(&program, ticket)?;
+        let id = ProgramId::new(program.name())
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+        let events = FactoryLog::new(&mut store, &id)
+            .read()
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+        let report = radius_with_events(&program, ticket, &events)?;
         print(&report, &render::radius(&report), json);
         return Ok(());
     }
-    let dispatch = if matches!(
-        command.action,
-        Action::Next { .. } | Action::Why { .. } | Action::Project(_)
-    ) {
+    let dispatch = if matches!(command.action, Action::Next { .. }) {
         dispatch_evidence(&mut store, &program)?
     } else {
         crate::factory::view::Evidence::default()
     };
-    if let Action::Project(args) = &command.action {
-        let projection = crate::project::project_with_evidence(
-            &program,
-            command.packs.change_pack.as_deref(),
-            args,
-            &dispatch,
-        )?;
-        return crate::project::print_projection(&projection, args, json);
-    }
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
     let merged_within = match &command.action {
         Action::Controller { merged_within } => *merged_within,
@@ -1278,37 +1270,6 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             lane,
         };
         print(&report, &render::next(&report), json);
-        return Ok(());
-    }
-    if let Action::Why { item } = &command.action {
-        let observed = super::why::Observed {
-            now_ms: now_ms(),
-            builds: super::observe::run_command(&["ix-build".to_owned(), "status".to_owned()])
-                .and_then(|status| crate::logjam_facts::queued_builds(&status)),
-            projection: crate::project::project_with_evidence(
-                &program,
-                command.packs.change_pack.as_deref(),
-                &crate::project::ProjectArgs {
-                    log: Vec::new(),
-                    lanes: None,
-                    merged_within: DEFAULT_MERGED_WITHIN_SECONDS,
-                    no_pull_requests: true,
-                    no_record: true,
-                },
-                &dispatch,
-            )
-            .map_err(|error| error.to_string()),
-        };
-        let report = super::why::explain_with_evidence(
-            &program.scope().plan,
-            &rules,
-            program.name(),
-            program.revision(),
-            item.as_deref(),
-            &observed,
-            &dispatch,
-        )?;
-        print(&report, &super::why::text(&report), json);
         return Ok(());
     }
     let by = program_registry::caller_address()

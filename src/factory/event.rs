@@ -380,6 +380,8 @@ payloads! {
         guard_not_checked: Option<String>,
         r#final: bool,
         origin: Origin,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     }
     /// `plan.assigned`.
     Assigned { revision: u64, item: ItemId, lane: Option<LaneName> }

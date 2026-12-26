@@ -177,15 +177,6 @@ fn missing<'a>(
 ) -> Result<Vec<&'a MoveRecord>, Failure> {
     let mut recorded = BTreeMap::<&str, VecDeque<_>>::new();
     let mut sources = BTreeMap::new();
-    let mut evidence = BTreeMap::<&str, VecDeque<_>>::new();
-    for entry in &input.plan.history {
-        if entry.command == "factory advance" {
-            evidence
-                .entry(entry.item.as_str())
-                .or_default()
-                .push_back(entry.source.as_deref());
-        }
-    }
     for event in events {
         sources.insert(&event.id, &event.payload);
         if let Payload::PlanMoved(moved) = &event.payload {
@@ -234,8 +225,7 @@ fn missing<'a>(
                 Origin::Command => *event == step.event,
                 Origin::Advance => {
                     !matches!(source, Payload::PlanMoved(_))
-                        && evidence.get_mut(id).and_then(VecDeque::pop_front).flatten()
-                            == Some(step.event.as_str())
+                        && moved.source.as_deref() == Some(step.event.as_str())
                 }
             };
             if !same_source
@@ -258,11 +248,6 @@ fn missing<'a>(
         *cursor = &step.to;
     }
     for (id, (_, _, state)) in states {
-        if evidence.get(id).is_some_and(|entries| !entries.is_empty()) {
-            return Err(Failure::refused(format!(
-                "{id} has unverified advance evidence"
-            )));
-        }
         if recorded.get(id).is_some_and(|entries| !entries.is_empty())
             || input
                 .plan

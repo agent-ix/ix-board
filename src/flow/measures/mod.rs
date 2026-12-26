@@ -11,9 +11,9 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::ticket_report::{Builds, Figure, TicketReport, Tokens};
+use crate::flow::samples::Journey;
 use crate::plan::document::Change;
 use crate::plan::lifecycle::Lifecycle;
-use crate::project::samples::Journey;
 
 /// Whether a stage is time at work or time waiting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -18,8 +18,8 @@ use super::ticket_report::{
     log_journeys, render_build_sources, render_token_files, ticket_of,
 };
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
+use crate::flow::samples;
 use crate::plan::document::Plan;
-use crate::project::samples;
 
 pub(super) const EXIT_HELP: &str = "\
 Exit status:

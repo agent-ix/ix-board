@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Every change of the draft state of a pull request, which `flow history` sets back to a past
-//! moment.
+//! Every recorded change of a pull request's draft state.
 
 use std::collections::BTreeMap;
 

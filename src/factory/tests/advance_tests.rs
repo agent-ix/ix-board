@@ -249,7 +249,7 @@ fn advance_refuses_a_late_event_that_replaces_the_trigger_of_a_recorded_move() {
     assert!(failure.error.message.contains(before[3].id.as_str()));
     let stored = program_registry::fetch(&mut store, "p").unwrap();
     assert_eq!(stored.revision(), first.revision);
-    assert_eq!(stored.scope().plan.history, first.events);
+    assert!(stored.scope().plan.history.is_empty());
     assert_eq!(log(&mut store), before);
 }
 

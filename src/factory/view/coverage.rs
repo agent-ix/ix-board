@@ -56,7 +56,7 @@ pub struct CoverageReport {
 #[implements("FR-090-AC-13")]
 pub(super) fn coverage(events: &[&Event], late: &[LateRecord], at: Timestamp) -> CoverageReport {
     let mut sources = BTreeMap::new();
-    let fresh_for_seconds = crate::plan::why::QUIET_AFTER_SECONDS;
+    let fresh_for_seconds = crate::logjam::DEFAULT_STUCK_AFTER_SECONDS;
     for source in Source::ALL {
         let mut row = SourceHealth {
             latest: None,

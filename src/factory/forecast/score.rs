@@ -7,10 +7,10 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use super::archive::Span;
 use super::{Finish, Issued};
 use crate::factory::error::{FactoryError, FactoryErrorCode};
 use crate::factory::model::{ItemId, Timestamp};
-use crate::project::model::Span;
 
 const FORMAT: &str = "forecast-score/1";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

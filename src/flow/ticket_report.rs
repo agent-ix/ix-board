@@ -16,8 +16,8 @@ use super::log::Observation;
 use super::measures::{self, Segment, WorkWait};
 use super::pack::time_text;
 use super::{FlowCode, FlowError, Unavailable, log, print};
+use crate::flow::samples;
 use crate::plan::lifecycle::Lifecycle;
-use crate::project::samples;
 use crate::review::stats::{self, TicketStats};
 use crate::session_cost::{
     Counts, LocalRoots, SeriesKey, TokenRecord, TrackerKeys, read_local, read_token_records,
@@ -50,7 +50,7 @@ pub struct SourceArgs {
     /// requests attached to it in the tracker, when `--reviews` reads the tracker.
     #[arg(long = "change", value_name = "TICKET=CHANGE")]
     pub changes: Vec<String>,
-    /// An observation log written by `flow history` or `flow watch`.
+    /// An observation log of the selected lifecycle.
     #[arg(long, value_name = "FILE")]
     pub log: Option<PathBuf>,
     /// The pack's lifecycle, the name its log lines carry; the change pack's by default.

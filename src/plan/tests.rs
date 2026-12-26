@@ -1048,9 +1048,19 @@ fn the_plan_is_stored_in_the_program_document_and_kept_by_other_edits() {
     assert_eq!((changed.revision, changed.events.len()), (2, 4));
     let (revision, plan) = stored(&mut store);
     assert_eq!(revision, 2);
-    assert_eq!(plan.history, changed.events);
+    assert!(plan.history.is_empty(), "legacy history was not stored");
     assert_eq!(plan.batch("B1").unwrap().members, tickets([1, 2]));
-    assert_eq!(plan.history[0].by, "tester");
+    assert!(
+        store
+            .get(PROGRAM)
+            .unwrap()
+            .unwrap()
+            .body
+            .get("plan")
+            .and_then(|plan| plan.get("history"))
+            .is_none(),
+        "the plan document kept a history field"
+    );
 
     program_registry::edit(&mut store, PROGRAM, "other", |scope| {
         scope.linear_team = Some("EX".to_owned());
@@ -3913,116 +3923,6 @@ fn waves_are_derived_from_waits_and_dependencies_and_a_cycle_is_flagged() {
 }
 
 #[test]
-#[trace("FR-075-AC-25", "FR-090-AC-5")]
-fn show_explains_a_tracker_only_blocker_on_the_assigned_lane() {
-    use crate::factory::event::{Blocker, NewEvent, Payload};
-    use crate::factory::log::FactoryLog;
-    use crate::factory::model::{ProgramId, Source, Subject, Ticket, Timestamp};
-    use crate::factory::view::Hold;
-
-    let mut desk = Desk::with_jobs(2);
-    desk.moves("EX-1", &["clear"]);
-    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
-    let mut store = store();
-    let program_id = ProgramId::new(PROGRAM).unwrap();
-    let event = NewEvent::exact(
-        "tracker-blocker",
-        Timestamp::EPOCH,
-        Subject::Change(Ticket::new("EX-1").unwrap()),
-        Payload::TrackerBlockerAdded(Blocker {
-            blocker: Ticket::new("EX-2").unwrap(),
-        }),
-    )
-    .unwrap();
-    FactoryLog::new(&mut store, &program_id)
-        .append(vec![event], Timestamp::EPOCH)
-        .unwrap();
-    let mut scope = ProgramScope::new(PROGRAM);
-    scope.plan = desk.plan.clone();
-    let program = program_registry::ProgramDefinition::new(1, scope);
-    let evidence = super::cli::dispatch_evidence(&mut store, &program).unwrap();
-    let rows = super::waves::explain_with_evidence(&desk.plan, &desk.rules, &evidence).unwrap();
-    let row = rows.iter().find(|row| row.item == "EX-1").unwrap();
-    assert!(row.dispatch.iter().any(|why| matches!(
-        why,
-        queue::Withhold::Evidence {
-            hold: Hold::DependencyOpen { ticket, source: Source::Tracker, .. }
-        } if ticket == "EX-2"
-    )));
-    let next = queue::next_with_evidence(&desk.plan, &desk.rules, LANE, &evidence).unwrap();
-    assert_eq!(
-        row.dispatch,
-        next.withheld
-            .into_iter()
-            .filter(|w| w.item == "EX-1")
-            .map(|w| w.why)
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-#[trace("FR-075-AC-25")]
-fn why_an_item_waits_is_what_plan_next_says_including_recorded_batch_waits() {
-    use super::waves::explain;
-    let mut desk = Desk::with_jobs(4);
-    for (name, ticket) in [("B1", 1), ("B2", 2), ("B3", 3)] {
-        desk.done("batch create", |e| {
-            e.batch_create(name, &tickets(ticket..=ticket), None)
-        });
-    }
-    desk.done("waits", |e| e.batch_waits_on("B2", &["B1".to_owned()]));
-    for (ticket, depends_on) in [("EX-1", vec!["EX-4".to_owned()]), ("EX-3", Vec::new())] {
-        desk.done("radius", |e| {
-            e.radius_set(
-                ticket,
-                RadiusEdit {
-                    depends_on: Some(depends_on),
-                    repositories: Some(vec![REPO.to_owned()]),
-                    files: Some(vec!["src/a.rs".to_owned()]),
-                    ..RadiusEdit::default()
-                },
-            )
-        });
-    }
-    desk.done("assign", |e| e.assign("B1", Some(LANE)));
-    let rows = explain(&desk.plan, &desk.rules).unwrap();
-    let row = |item: &str| rows.iter().find(|row| row.item == item);
-    // B1 already holds a lane and `plan next` still withholds it for its open dependency.
-    let held = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
-    assert_eq!(held.withheld.iter().filter(|w| w.item == "B1").count(), 1);
-    assert_eq!(
-        row("B1").unwrap().dispatch,
-        [queue::Withhold::OpenDependency {
-            ticket: "EX-4".to_owned(),
-            state: desk.state("EX-4").to_owned(),
-        }]
-    );
-    // B3 is unheld: it is withheld for the files B1 holds, as `plan next` for any lane says.
-    let unheld = queue::next(&desk.plan, &desk.rules, OTHER_LANE).unwrap();
-    let from_next = unheld.withheld.iter().find(|w| w.item == "B3").unwrap();
-    assert_eq!(
-        &row("B3").unwrap().dispatch,
-        std::slice::from_ref(&from_next.why)
-    );
-    // B2 waits on the unfinished B1. Both readers give the same reason.
-    let b2 = row("B2").unwrap();
-    let held = unheld.withheld.iter().find(|w| w.item == "B2").unwrap();
-    assert_eq!(
-        held.why,
-        queue::Withhold::Evidence {
-            hold: crate::factory::view::Hold::WaitsOnBatch {
-                batch: "B1".to_owned()
-            },
-        }
-    );
-    assert_eq!(b2.dispatch, [held.why.clone()]);
-    assert!(b2.disagreements.is_empty());
-    assert!(!unheld.queue.iter().any(|t| t.item == "B2"));
-    // Nothing else is made up: no row for an item `plan next` offers and nothing waits on.
-    assert!(row("B3").unwrap().disagreements.is_empty());
-}
-
-#[test]
 #[trace("FR-075-AC-20", "FR-075-AC-26")]
 fn builds_and_the_merge_queue_are_listed_with_their_state() {
     use super::waves::queue;
@@ -4539,7 +4439,6 @@ fn merging_batches_whose_waits_would_close_a_cycle_is_refused() {
     desk.done("merge", |e| e.batch_merge("B2", "B3"));
     assert_eq!(desk.plan.batch("B1").unwrap().waits_on, ["B2"]);
 }
-mod why_tests;
 
 fn fixture_packs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

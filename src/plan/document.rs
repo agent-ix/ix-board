@@ -403,8 +403,9 @@ pub struct Plan {
     /// The landing groups, in landing order.
     #[serde(default)]
     pub landing_groups: Vec<LandingGroup>,
-    /// What every command did, oldest first.
-    #[serde(default)]
+    /// Legacy events accepted while reading old plan documents. New writes keep them in the
+    /// factory event log only.
+    #[serde(default, skip_serializing)]
     pub history: Vec<Event>,
 }
 

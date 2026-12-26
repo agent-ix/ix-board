@@ -208,10 +208,13 @@ pub(super) fn radius(report: &RadiusReport) -> String {
             .map_or_else(|| NOT_RECORDED.to_owned(), radius_text)
     )];
     for change in &report.history {
+        let by = change
+            .by
+            .as_ref()
+            .map_or_else(String::new, |by| format!(" {by}"));
         lines.push(format!(
-            "  {} {}: {} -> {}",
+            "  {}{by}: {} -> {}",
             rfc3339(change.at_ms),
-            change.by,
             change
                 .from
                 .as_ref()
@@ -273,39 +276,6 @@ pub(super) fn show(report: &ShowReport) -> String {
         lines.push(format!(
             "UNRESOLVED WAIT: {external}, which the plan does not hold"
         ));
-    }
-    for row in &report.explain {
-        for why in &row.dispatch {
-            lines.push(match why {
-                Withhold::Evidence { hold } => format!("why {}: {hold:?}", row.item),
-                Withhold::OpenDependency { ticket, state } => format!(
-                    "why {}: plan next withholds it, it depends on {ticket}, which is {state}",
-                    row.item
-                ),
-                Withhold::SharedFiles { with, files } => format!(
-                    "why {}: plan next withholds it, {with} also changes {}",
-                    row.item,
-                    files.join(", ")
-                ),
-            });
-        }
-        if let Some(wait) = &row.wait {
-            lines.push(format!(
-                "why {}: plan next lists it as waiting: {}",
-                row.item, wait.reason
-            ));
-        }
-        for line in &row.disagreements {
-            lines.push(format!("DISAGREE: {line}"));
-        }
-    }
-    if !plan.history.is_empty() {
-        lines.push("History:".to_owned());
-        lines.extend(
-            plan.history
-                .iter()
-                .map(|event| format!("  {}", event_text(event))),
-        );
     }
     lines.join("\n")
 }

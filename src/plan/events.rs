@@ -199,6 +199,7 @@ fn plan_events(
                 } else {
                     Origin::Command
                 },
+                source: entry.source.clone(),
             }));
         }
         for (_, mark) in marks.iter().filter(|(marked, _)| *marked == at) {

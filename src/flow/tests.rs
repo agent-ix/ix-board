@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-mod history;
 mod report;
-mod watch;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

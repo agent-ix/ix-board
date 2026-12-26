@@ -4,15 +4,20 @@
 //! What the estimates are read from: the states changes were in and for how long, from the
 //! plan's own history and from observation logs.
 
-use std::collections::BTreeMap;
-use std::path::Path;
-
-use crate::flow::log;
 use crate::flow::report;
 use crate::plan::document::Plan;
+use std::collections::BTreeMap;
 
-use super::ProjectError;
-use super::estimate::Stay;
+/// A completed stay in a lifecycle state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Stay {
+    /// The item.
+    pub item: String,
+    /// The state.
+    pub stage: String,
+    /// Seconds spent in the state.
+    pub seconds: i64,
+}
 
 /// One stay of an item in a state; `end` is absent while it lasts.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -117,17 +122,6 @@ pub fn from_plan(plan: &Plan) -> Vec<Journey> {
             })
         })
         .collect()
-}
-
-/// The journeys of the items of `lifecycle` in the observation log at `path`, read as of `end`.
-///
-/// # Errors
-///
-/// The log cannot be read.
-pub fn from_log(path: &Path, lifecycle: &str, end: i64) -> Result<Vec<Journey>, ProjectError> {
-    let readings =
-        log::readings(path, lifecycle).map_err(|error| ProjectError::Log(error.message))?;
-    Ok(from_readings(&readings, end))
 }
 
 /// The journeys of the items of `readings`, read as of `end`.

@@ -138,41 +138,8 @@ fn failed(path: &Path, reason: impl std::fmt::Display) -> FlowError {
     )
 }
 
-/// Refuses a path that already holds something.
-///
-/// # Errors
-///
-/// [`FlowCode::Log`] when the path exists.
-#[implements("FR-078-AC-7")]
-pub(super) fn absent(path: &Path) -> Result<(), FlowError> {
-    if path.symlink_metadata().is_ok() {
-        return Err(failed(path, "it exists, and history starts a new log"));
-    }
-    Ok(())
-}
-
-/// Writes a new log with one line per observation.
-///
-/// # Errors
-///
-/// [`FlowCode::Log`] when the file exists or cannot be written.
-#[implements("FR-078-AC-6", "FR-078-AC-7")]
-pub(super) fn create(path: &Path, observations: &[Observation]) -> Result<(), FlowError> {
-    let mut lines = Vec::new();
-    for observation in observations {
-        serde_json::to_writer(&mut lines, observation).map_err(|error| failed(path, error))?;
-        lines.push(b'\n');
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(&lines))
-        .map_err(|error| failed(path, error))
-}
-
 /// Every reading of `lifecycle` in the log at `path`, oldest first and in line order for equal
-/// times. Unlike [`last_readings`] a missing file is an error.
+/// times. A missing file is an error.
 ///
 /// # Errors
 ///
@@ -209,65 +176,6 @@ pub(crate) fn readings(path: &Path, lifecycle: &str) -> Result<Vec<(i64, Observa
     }
     all.sort_by_key(|(at, _)| *at);
     Ok(all)
-}
-
-/// The last reading of each item of `lifecycle` in the log at `path`, by item: the one with the
-/// latest time, and of two with the same time the later line. A missing file has none.
-///
-/// # Errors
-///
-/// [`FlowCode::Log`] when the file cannot be read or a line is not an observation. A last line
-/// without a line end is still being written by another run and is left out.
-#[implements("FR-074-AC-6")]
-pub(super) fn last_readings(
-    path: &Path,
-    lifecycle: &str,
-) -> Result<BTreeMap<String, Reading>, FlowError> {
-    let mut last = BTreeMap::<String, Reading>::new();
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(last),
-        Err(error) => return Err(failed(path, error)),
-    };
-    let mut lines = BufReader::new(file);
-    let mut line = Vec::new();
-    for number in 1_usize.. {
-        line.clear();
-        lines
-            .read_until(b'\n', &mut line)
-            .map_err(|error| failed(path, error))?;
-        if line.last() != Some(&b'\n') {
-            break;
-        }
-        let malformed = |reason: String| failed(path, format!("line {number}: {reason}"));
-        let observation: Observation =
-            serde_json::from_slice(&line).map_err(|error| malformed(error.to_string()))?;
-        if observation.format != FORMAT {
-            return Err(malformed(format!(
-                "format {} is not {FORMAT}",
-                observation.format
-            )));
-        }
-        let at = time_seconds(&observation.at)
-            .ok_or_else(|| malformed(format!("{} is not a time", observation.at)))?;
-        if observation.lifecycle == lifecycle
-            && last
-                .get(&observation.item)
-                .is_none_or(|earlier| at >= earlier.at)
-        {
-            last.insert(observation.item.clone(), Reading { at, observation });
-        }
-    }
-    Ok(last)
-}
-
-/// One line of a log with its time.
-#[derive(Clone, Debug)]
-pub(super) struct Reading {
-    /// Unix seconds of the reading.
-    pub at: i64,
-    /// The line.
-    pub observation: Observation,
 }
 
 /// Appends each observation to the file at `path` as one line in one write, creating the file

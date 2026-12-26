@@ -9,11 +9,11 @@ use std::path::Path;
 use ix_trace_rs::implements;
 
 use super::Issued;
+use super::archive_store::{self, Entry};
 use crate::factory::error::{FactoryError, FactoryErrorCode};
 use crate::factory::event::{EventId, ForecastIssued, NewEvent, Payload};
 use crate::factory::log::{FactoryLog, candidate};
 use crate::factory::model::{Subject, Timestamp};
-use crate::project::forecast::{self, Entry};
 
 #[implements("FR-091-AC-8", "FR-091-AC-13")]
 pub(in crate::factory) fn issue(
@@ -60,7 +60,7 @@ fn save(path: &Path, record: &Issued) -> Result<(), FactoryError> {
         .map_err(|e| FactoryError::store(e.to_string()))?;
     file.lock()
         .map_err(|e| FactoryError::store(e.to_string()))?;
-    let entries = forecast::read(path).map_err(|e| FactoryError::store(e.to_string()))?;
+    let entries = archive_store::read(path).map_err(|e| FactoryError::store(e.to_string()))?;
     for entry in entries {
         if let Entry::Issued { forecast } = entry
             && record.id == forecast.id
@@ -74,7 +74,7 @@ fn save(path: &Path, record: &Issued) -> Result<(), FactoryError> {
             return Ok(());
         }
     }
-    forecast::append(
+    archive_store::append(
         path,
         &[Entry::Issued {
             forecast: Box::new(record.clone()),

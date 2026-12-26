@@ -92,7 +92,7 @@ struct IngestArgs {
     #[arg(long = "source", value_name = "NAME")]
     sources: Vec<String>,
     /// Also read each source's history this far back, such as 24h or 7d.
-    #[arg(long, value_name = "DURATION", value_parser = crate::flow::history::parse_duration)]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
     since: Option<u64>,
     /// ix-build's `build-events.jsonl`; default `~/.ix/ix-build/state/build-events.jsonl`.
     #[arg(long, value_name = "FILE")]
@@ -112,6 +112,21 @@ struct IngestArgs {
     /// Shared controller observation records. Defaults to IX_BOARD_FACTORY_CONTROLLER_RECORDS.
     #[arg(long, value_name = "FILE")]
     controller_records: Option<PathBuf>,
+}
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// Parses an ingest duration, including day values such as `7d`.
+pub(crate) fn parse_duration(text: &str) -> Result<u64, String> {
+    match text.trim().strip_suffix('d') {
+        Some(days) => days
+            .parse::<u64>()
+            .ok()
+            .filter(|days| *days > 0)
+            .and_then(|days| days.checked_mul(SECONDS_PER_DAY))
+            .ok_or_else(|| format!("duration {text:?} must be a positive number of days")),
+        None => crate::agents::parse_duration(text).map_err(|error| format!("{error}, or d")),
+    }
 }
 
 #[derive(Args, Debug)]
@@ -917,7 +932,7 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
             &order,
         )?;
         if args.issue {
-            let path = crate::project::forecast::default_path()
+            let path = crate::factory::forecast::archive_store::default_path()
                 .map_err(|err| FactoryError::store(err.to_string()))?;
             issue(&mut log, &path, &record, now)?;
         }
@@ -996,14 +1011,15 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
                             | super::view::Section::ForecastScores
                     )
                 })) {
-            crate::project::forecast::default_path()
-                .and_then(|path| crate::project::forecast::read(&path))
+            crate::factory::forecast::archive_store::default_path()
+                .and_then(|path| crate::factory::forecast::archive_store::read(&path))
                 .map(|entries| {
                     entries
                         .into_iter()
-                        .filter_map(|entry| match entry {
-                            crate::project::forecast::Entry::Issued { forecast } => Some(*forecast),
-                            _ => None,
+                        .map(|entry| match entry {
+                            crate::factory::forecast::archive_store::Entry::Issued { forecast } => {
+                                *forecast
+                            }
                         })
                         .collect::<Vec<_>>()
                 })
