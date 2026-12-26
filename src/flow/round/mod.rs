@@ -1245,7 +1245,7 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
             &args.program,
             &round,
             history.last(),
-            Some(&mut *event_store),
+            Some(&mut event_store),
         )?;
     } else {
         save_and_append_intervention_events(
