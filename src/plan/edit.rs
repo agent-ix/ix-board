@@ -1889,6 +1889,7 @@ impl<'a> Editor<'a> {
     /// Record one move already checked by the fold. Reuse the plan's move commit, including
     /// wait and final-state handling. Only this subject was proved to move, so never cascade
     /// a group operation to members or run the live observation and dispatch paths.
+    #[implements("FR-088-AC-12", "FR-088-AC-18", "FR-089-AC-7")]
     pub(crate) fn advance(
         &mut self,
         step: &crate::factory::fold::MoveRecord,

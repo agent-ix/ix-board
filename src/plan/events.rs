@@ -125,6 +125,7 @@ pub(super) fn open_forecasts(
 
 /// The events of a command's history entries, in order. An entry the plan no longer holds an
 /// item for is not an event of the log.
+#[implements("FR-088-AC-18", "FR-088-AC-21")]
 fn plan_events(
     program: &str,
     revision: u64,

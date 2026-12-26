@@ -668,6 +668,7 @@ impl<'a> Fold<'a> {
     }
 
     /// Handles one event: the facts it states, the subjects it reaches, the moves it makes.
+    #[implements("FR-088-AC-18", "FR-091-AC-10")]
     fn step(&mut self, event: &Event) {
         if plan_revision(&event.payload).is_some_and(|named| named > self.input.plan_revision) {
             self.report.unapplied.push(event.id.clone());
@@ -696,6 +697,7 @@ impl<'a> Fold<'a> {
     /// A cancellation precedes any maturity triggered by the same fact. While write-back
     /// is off there may never be a plan event for it. Run the forecast pack with the same
     /// typed payload the command would append, keeping the actual cause and time as evidence.
+    #[implements("FR-091-AC-10")]
     fn void_cancelled(&mut self, event: &Event, target: &ItemKey) {
         if !matches!(
             target.kind,

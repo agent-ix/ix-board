@@ -846,6 +846,7 @@ pub(super) fn write_plan(
 
 /// A replay-based command must commit against the same stream it read, as well as the
 /// same program revision. The relay checks this length again when committing the batch.
+#[implements("FR-088-AC-12", "FR-088-AC-20")]
 pub(crate) fn write_plan_checked(
     store: &mut dyn ProgramStore,
     rules: &Rules,

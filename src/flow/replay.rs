@@ -70,6 +70,7 @@ pub fn replay(pack: &Pack, evaluator: &Evaluator) -> Result<ReplayReport, FlowEr
 }
 
 /// Run the same recorded jobs for flow replay and the factory write-back gate.
+#[implements("FR-071-AC-4", "FR-088-AC-12")]
 pub(crate) fn run_cases(
     pack: &Pack,
     run: impl FnOnce(&[Job<'_>]) -> Result<Vec<Evaluation>, FlowError>,

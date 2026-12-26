@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use ix_trace_rs::implements;
+
 use super::cli::{AdvanceArgs, Failure, lookup_failure, rules_of};
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{Event, Origin, Payload};
@@ -56,6 +58,7 @@ pub(super) fn run(
     run_with(store, args, &Fsl(args.packs.fsl.clone()))
 }
 
+#[implements("FR-088-AC-12", "FR-088-AC-18")]
 pub(super) fn run_with(
     store: &mut dyn ProgramStore,
     args: &AdvanceArgs,
@@ -113,6 +116,7 @@ const KINDS: [(FoldKind, Kind); 3] = [
     (FoldKind::LandingGroup, Kind::LandingGroup),
 ];
 
+#[implements("FR-088-AC-12", "FR-089-AC-7")]
 fn checked_rules(
     fold: &FoldRules,
     plan: &Plan,
@@ -165,6 +169,7 @@ fn checked_rules(
 
 /// The relay appends moves in plan write order. Each command must correspond to its own
 /// triggering event, and every advance to a prior fold move. State equality alone loses cycles.
+#[implements("FR-088-AC-12", "FR-088-AC-18")]
 fn missing<'a>(
     input: &Replay<'_>,
     events: &[Event],
