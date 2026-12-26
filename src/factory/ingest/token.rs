@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Adapter for durable and live `token-record/2` series (FR-065-AC-17).
+//! Adapter for finalized `token-record/2` series (FR-065-AC-17).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::session_cost::{SeriesKey, TokenRecord, read_token_state};
+use crate::session_cost::{SeriesKey, TokenRecord};
 use ix_trace_rs::implements;
 
 use super::super::error::{FactoryError, FactoryErrorCode};
@@ -15,13 +15,13 @@ use super::super::log::Refused;
 use super::super::model::{HostName, Source, Subject, Ticket, TimeQuality, Timestamp, TokenSeries};
 use super::{Adapter, Facts, Unreadable};
 
-/// Reads this host's durable records and live collector state.
+/// Reads this host's finalized collector records.
 pub struct TokenRecords {
     state_path: PathBuf,
 }
 
 impl TokenRecords {
-    /// Reads token state and its adjacent `<state stem>.records.jsonl` file.
+    /// Reads the adjacent `<state stem>.records.jsonl` file; `state_path` identifies the collector.
     #[must_use]
     pub fn new(state_path: PathBuf) -> Self {
         Self { state_path }
@@ -66,18 +66,6 @@ impl Adapter for TokenRecords {
                 }),
             }
         }
-        for record in
-            read_token_state(&self.state_path).map_err(|error| Unreadable(error.to_string()))?
-        {
-            match token_event(record.clone()) {
-                Ok(_) => insert_latest(&mut records, record),
-                Err(error) => facts.refused.push(Refused {
-                    line: facts.refused.len() + 1,
-                    error: error.code,
-                    message: error.message,
-                }),
-            }
-        }
         for record in records.into_values() {
             match token_event(record) {
                 Ok(event) if since.is_none_or(|since| event.event_time >= Some(since)) => {
@@ -95,8 +83,11 @@ impl Adapter for TokenRecords {
     }
 }
 
-fn insert_latest(records: &mut BTreeMap<(SeriesKey, i64), TokenRecord>, record: TokenRecord) {
-    let key = (record.series.clone(), record.born);
+fn insert_latest(
+    records: &mut BTreeMap<(String, SeriesKey, i64), TokenRecord>,
+    record: TokenRecord,
+) {
+    let key = (record.host.clone(), record.series.clone(), record.born);
     if records
         .get(&key)
         .is_none_or(|existing| existing.last_grew < record.last_grew)
@@ -116,7 +107,7 @@ fn read_records(path: &std::path::Path) -> Result<(Vec<TokenRecord>, Vec<Refused
             return Err(Unreadable(format!("{}: {error}", records_path.display())));
         }
     };
-    let mut records: BTreeMap<(SeriesKey, i64), TokenRecord> = BTreeMap::new();
+    let mut records: BTreeMap<(String, SeriesKey, i64), TokenRecord> = BTreeMap::new();
     let mut refused = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     let terminated = text.ends_with('\n');
@@ -134,7 +125,7 @@ fn read_records(path: &std::path::Path) -> Result<(Vec<TokenRecord>, Vec<Refused
                     });
                     continue;
                 }
-                let key = (record.series.clone(), record.born);
+                let key = (record.host.clone(), record.series.clone(), record.born);
                 if records
                     .get(&key)
                     .is_none_or(|existing| existing.last_grew < record.last_grew)
@@ -205,7 +196,7 @@ fn unknown_token_fields(line: &str) -> bool {
 
 #[implements("FR-065-AC-17")]
 fn token_event(record: TokenRecord) -> Result<NewEvent, FactoryError> {
-    if !matches!(record.format.as_str(), "token-record/1" | "token-record/2") {
+    if record.format != "token-record/2" {
         return Err(FactoryError::new(
             FactoryErrorCode::Format,
             format!("format {:?} is not token-record/2", record.format),
@@ -299,7 +290,10 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(event.id.as_str(), "token:swm:coder:model-x:codex:100:130");
+        assert_eq!(
+            event.id.as_str(),
+            "token:swm:SWM-1:coder:model-x:codex:host-a:100:130"
+        );
         assert_eq!(event.host.as_ref().map(HostName::as_str), Some("host-a"));
         assert_eq!(
             event.event_time,
@@ -309,6 +303,24 @@ mod tests {
             event.related,
             [Subject::Change(Ticket::new("SWM-1").unwrap())]
         );
+
+        let other = token_event(TokenRecord {
+            format: "token-record/2".to_owned(),
+            host: "host-b".to_owned(),
+            tickets: vec!["SWM-2".to_owned()],
+            series: SeriesKey {
+                key: "swm".to_owned(),
+                ticket: "SWM-2".to_owned(),
+                role: Role::Coder,
+                model: "model-x".to_owned(),
+                harness: Harness::Codex,
+            },
+            counts: Counts::default(),
+            born: 100,
+            last_grew: 130,
+        })
+        .unwrap();
+        assert_ne!(event.id, other.id);
     }
 
     #[test]

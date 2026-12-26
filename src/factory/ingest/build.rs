@@ -3,6 +3,7 @@
 
 //! Adapters for ix-build's durable build records and per-host capacity samples (FR-023, FR-024).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
@@ -71,14 +72,15 @@ pub(super) enum FailureClass {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProcessIdentityLine {
-    pid: i32,
-    started_seconds: f64,
+    pid: u32,
+    started_seconds: u64,
 }
 
 impl BuildRecordLine {
     #[implements("FR-088-AC-14", "FR-088-AC-17")]
     fn into_event(self) -> Result<NewEvent, FactoryError> {
         let at_ms = self.ended_at_ms.unwrap_or(self.queued_at_ms);
+        let ran = self.command.is_some();
         let at = Timestamp::from_millis(i64::try_from(at_ms).map_err(|_| {
             FactoryError::new(
                 FactoryErrorCode::Payload,
@@ -103,7 +105,7 @@ impl BuildRecordLine {
             Payload::BuildEnded(Ended {
                 subjects: subjects.clone(),
                 outcome: self.outcome,
-                ran: self.started_at_ms.is_some(),
+                ran,
                 failure_code: self.failure_code,
             }),
         )?;
@@ -114,6 +116,7 @@ impl BuildRecordLine {
             self.class,
             self.queue_wait_seconds,
             self.run_seconds,
+            self.started_at_ms,
             self.wait_cause,
             self.reason,
             self.supervision_detail,
@@ -134,13 +137,33 @@ impl BuildRecordLine {
 /// Reads ix-build's durable request completion records.
 pub struct BuildRecords {
     path: PathBuf,
+    canonical_ended: BTreeSet<String>,
+    required: bool,
 }
 
 impl BuildRecords {
     /// Reads `path` as newline separated ix-build `builds.jsonl` records.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            canonical_ended: BTreeSet::new(),
+            required: false,
+        }
+    }
+
+    /// Excludes requests with an exact ended event from the canonical event feed.
+    #[must_use]
+    pub fn excluding_ended(mut self, event_ids: BTreeSet<String>) -> Self {
+        self.canonical_ended = event_ids;
+        self
+    }
+
+    /// Marks the path as an explicit input that must be readable.
+    #[must_use]
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// Default location in the ix-build state directory.
@@ -156,15 +179,19 @@ impl BuildRecords {
             }
         })
     }
-
-    pub(crate) fn exists(&self) -> bool {
-        self.path.exists()
-    }
 }
 
 impl Adapter for BuildRecords {
     fn source(&self) -> Source {
         Source::Build
+    }
+
+    fn required(&self) -> bool {
+        self.required
+    }
+
+    fn fallback(&self) -> bool {
+        true
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
@@ -182,6 +209,7 @@ impl Adapter for BuildRecords {
                 })
                 .and_then(BuildRecordLine::into_event)
             {
+                Ok(event) if self.canonical_ended.contains(event.id.as_str()) => {}
                 Ok(event) if since.is_none_or(|since| event.event_time >= Some(since)) => {
                     facts.facts.push(event)
                 }
@@ -249,13 +277,24 @@ struct CapacityLine {
 /// Reads the capacity samples for this host.
 pub struct HostCapacity {
     path: PathBuf,
+    required: bool,
 }
 
 impl HostCapacity {
     /// Reads `path` as newline separated `host-capacity/1` samples.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            required: false,
+        }
+    }
+
+    /// Marks the path as an explicit input that must be readable.
+    #[must_use]
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// Default location in the ix-build state directory.
@@ -273,6 +312,10 @@ impl HostCapacity {
 impl Adapter for HostCapacity {
     fn source(&self) -> Source {
         Source::Build
+    }
+
+    fn required(&self) -> bool {
+        self.required
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {

@@ -557,7 +557,7 @@ struct TokenRead {
 
 /// The durable token records of every state file that could be read, with the same per-file
 /// rule as [`read_build_files`]. A series life (its labels and `born`) found in two files counts
-/// once, with the record that grew later.
+/// once per host, with the record that grew later.
 fn read_token_files(
     paths: &[PathBuf],
     note: &mut impl FnMut(&str, &str),
@@ -566,11 +566,11 @@ fn read_token_files(
         return Err("no --tokens named".to_owned());
     }
     let mut read = TokenRead::default();
-    let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
+    let mut at: HashMap<(String, SeriesKey, i64), usize> = HashMap::new();
     let mut failures = Vec::new();
     for path in paths {
         // The state file's live series and the records of the series that expired: a series
-        // that expired since is the same life (labels and `born`) and counts once.
+        // that expired since is the same host and life (labels and `born`) and counts once.
         let both = read_token_records(path).and_then(|mut found| {
             found.extend(read_token_state(path)?);
             Ok(found)
@@ -589,7 +589,7 @@ fn read_token_files(
                     latest_last_grew: found.iter().map(|record| record.last_grew).max(),
                 });
                 for record in found {
-                    let key = (record.series.clone(), record.born);
+                    let key = (record.host.clone(), record.series.clone(), record.born);
                     match at.get(&key) {
                         Some(&index) if read.records[index].last_grew < record.last_grew => {
                             read.records[index] = record;

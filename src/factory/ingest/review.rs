@@ -41,16 +41,21 @@ impl ReviewRecords {
                 }
             }
             for disposition in &records.dispositions {
-                let matching = records.reviews.iter().find(|review| {
-                    review.repo == disposition.repo
-                        && review.sr == disposition.sr
-                        && disposition
-                            .pr
-                            .as_ref()
-                            .is_none_or(|pull_request| pull_request == &review.pr)
-                });
-                let Some(review) = matching else { continue };
-                match disposition_event(ticket, review, disposition) {
+                let candidates = record::candidates(&records, disposition);
+                let [review] = candidates.as_slice() else {
+                    if candidates.len() > 1 {
+                        facts.refused.push(super::super::log::Refused {
+                            line: facts.refused.len() + 1,
+                            error: FactoryErrorCode::Payload,
+                            message: format!(
+                                "review disposition {} binds to multiple reviews",
+                                disposition.stamp.comment_id
+                            ),
+                        });
+                    }
+                    continue;
+                };
+                match disposition_event(ticket, &records, review, disposition) {
                     Ok(event) => facts.facts.push(event),
                     Err(error) => facts.refused.push(super::super::log::Refused {
                         line: facts.refused.len() + 1,
@@ -120,7 +125,7 @@ fn review_event(ticket: &str, review: &record::ReviewRecord) -> Result<NewEvent,
         record_id: RecordId::new(format!("SR-{:03}", review.sr))?,
     };
     let mut event = NewEvent::exact(
-        &format!("{ticket}:SR-{:03}", review.sr),
+        &review.stamp.comment_id,
         Timestamp::from_millis(review.stamp.at_ms)?,
         Subject::Review(review_ref),
         Payload::ReviewRecorded(ReviewRecorded {
@@ -142,25 +147,30 @@ fn review_event(ticket: &str, review: &record::ReviewRecord) -> Result<NewEvent,
 #[implements("FR-088-AC-14")]
 fn disposition_event(
     ticket: &str,
+    records: &record::Records,
     review: &record::ReviewRecord,
     disposition: &record::DispositionRecord,
 ) -> Result<NewEvent, FactoryError> {
     let (repository, number) = pull_request(&review.repo, &review.pr)?;
     let head = CommitId::new(disposition.head.clone())?;
     let method = ReviewMethod::new(review.method.clone())?;
-    let resolved = !disposition.data.dispositions.is_empty()
-        && disposition.data.new_findings.is_empty()
-        && disposition.data.dispositions.iter().all(|item| {
-            matches!(
-                item.outcome,
-                record::Outcome::Fixed | record::Outcome::Rejected
-            )
-        });
+    let bound: Vec<_> = record::bound(records, review)
+        .into_iter()
+        .filter(|prior| {
+            prior.round < disposition.round
+                || (prior.round == disposition.round
+                    && prior.stamp.at_ms <= disposition.stamp.at_ms)
+        })
+        .collect();
+    let outcomes = record::latest_outcomes(review, &bound, None);
+    let resolved = outcomes.values().all(|outcome| {
+        matches!(
+            outcome,
+            Some(record::Outcome::Fixed | record::Outcome::Rejected)
+        )
+    });
     let mut event = NewEvent::exact(
-        &format!(
-            "{ticket}:SR-{:03}:round:{}",
-            disposition.sr, disposition.round
-        ),
+        &disposition.stamp.comment_id,
         Timestamp::from_millis(disposition.stamp.at_ms)?,
         Subject::Review(ReviewRef {
             repository: repository.clone(),

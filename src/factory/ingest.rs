@@ -50,6 +50,16 @@ pub trait Adapter {
     /// The source it reads.
     fn source(&self) -> Source;
 
+    /// Whether this adapter was explicitly named and must be readable for a source to resume.
+    fn required(&self) -> bool {
+        false
+    }
+
+    /// Whether facts are a fallback projection suppressed when their canonical id is held.
+    fn fallback(&self) -> bool {
+        false
+    }
+
     /// The facts the source dates at `since` or later; all of them without it.
     ///
     /// # Errors
@@ -196,13 +206,24 @@ fn related(subject: &BuildSubject) -> Result<Subject, FactoryError> {
 /// ix-build's `build-events.jsonl`, read with the contract of ix-build FR-023.
 pub struct BuildEvents {
     path: PathBuf,
+    required: bool,
 }
 
 impl BuildEvents {
     /// The record at `path`.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            required: false,
+        }
+    }
+
+    /// Marks the path as an explicit input that must be readable.
+    #[must_use]
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// Where ix-build keeps the record by default: `~/.ix/ix-build/state/build-events.jsonl`.
@@ -220,6 +241,10 @@ impl BuildEvents {
 impl Adapter for BuildEvents {
     fn source(&self) -> Source {
         Source::Build
+    }
+
+    fn required(&self) -> bool {
+        self.required
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
@@ -303,12 +328,21 @@ pub fn ingest(
     let mut facts = Vec::new();
     let mut readable = Vec::new();
     let mut unread = Vec::new();
+    let mut required_unread = Vec::new();
+    let held_build_ends = log
+        .read()?
+        .into_iter()
+        .filter(|event| event.source() == Source::Build && event.kind().as_str() == "ended")
+        .map(|event| event.id.as_str().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
     for adapter in adapters {
         let source = adapter.source();
         match adapter.read(since) {
             Ok(read) => {
                 report.refused.extend(read.refused);
-                facts.extend(read.facts);
+                facts.extend(read.facts.into_iter().filter(|fact| {
+                    !adapter.fallback() || !held_build_ends.contains(fact.id.as_str())
+                }));
                 if !readable.contains(&source) {
                     readable.push(source);
                 }
@@ -316,12 +350,16 @@ pub fn ingest(
             Err(Unreadable(reason)) => {
                 eprintln!("factory ingest: {source} was not read: {reason}");
                 unread.push(source);
+                if adapter.required() && !required_unread.contains(&source) {
+                    required_unread.push(source);
+                }
             }
         }
     }
+    readable.retain(|source| !required_unread.contains(source));
     report.unread = unread
         .into_iter()
-        .filter(|source| !readable.contains(source))
+        .filter(|source| required_unread.contains(source) || !readable.contains(source))
         .fold(Vec::new(), |mut unique, source| {
             if !unique.contains(&source) {
                 unique.push(source);

@@ -3,8 +3,8 @@
 
 //! `ix-board factory ingest|log|replay` (FR-088).
 
-use std::path::PathBuf;
 use std::process::ExitCode;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use clap::{Args, Subcommand};
 
@@ -68,7 +68,7 @@ struct IngestArgs {
     /// ix-build's `host-capacity/1` samples.
     #[arg(long, value_name = "FILE")]
     host_capacity: Option<PathBuf>,
-    /// Session-cost state file; its adjacent records file is read too.
+    /// Session-cost state file; its adjacent finalized records file is read.
     #[arg(long, value_name = "FILE")]
     token_state: Option<PathBuf>,
 }
@@ -195,17 +195,55 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         .build_events
         .clone()
         .or_else(BuildEvents::default_path)
-        .map(BuildEvents::new);
+        .map(|path| {
+            let events = BuildEvents::new(path);
+            if args.build_events.is_some() {
+                events.required()
+            } else {
+                events
+            }
+        });
+    let needs_build = args.sources.is_empty()
+        || args
+            .sources
+            .iter()
+            .any(|name| Source::parse(name) == Some(Source::Build));
+    let canonical_ended = if needs_build {
+        build_events
+            .as_ref()
+            .and_then(|adapter| adapter.read(None).ok())
+            .into_iter()
+            .flat_map(|facts| facts.facts)
+            .filter(|event| matches!(&event.payload, super::event::Payload::BuildEnded(_)))
+            .map(|event| event.id.as_str().to_owned())
+            .collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
     let build_records = args
         .build_records
         .clone()
         .or_else(BuildRecords::default_path)
-        .map(BuildRecords::new);
+        .map(|path| {
+            let records = BuildRecords::new(path).excluding_ended(canonical_ended);
+            if args.build_records.is_some() {
+                records.required()
+            } else {
+                records
+            }
+        });
     let host_capacity = args
         .host_capacity
         .clone()
         .or_else(HostCapacity::default_path)
-        .map(HostCapacity::new);
+        .map(|path| {
+            let capacity = HostCapacity::new(path);
+            if args.host_capacity.is_some() {
+                capacity.required()
+            } else {
+                capacity
+            }
+        });
     let explicit_build_sources =
         args.build_events.is_some() || args.build_records.is_some() || args.host_capacity.is_some();
     let token_records = args

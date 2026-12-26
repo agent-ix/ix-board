@@ -697,13 +697,10 @@ impl Collector {
 #[serde(deny_unknown_fields)]
 pub struct TokenRecord {
     /// Contract version.
-    #[serde(default = "legacy_token_record_format")]
     pub format: String,
     /// Host whose local sessions were collected.
-    #[serde(default = "legacy_token_record_host")]
     pub host: String,
     /// Tickets served by this series; empty for unattributed usage.
-    #[serde(default)]
     pub tickets: Vec<String>,
     /// The series labels.
     pub series: SeriesKey,
@@ -715,12 +712,29 @@ pub struct TokenRecord {
     pub last_grew: i64,
 }
 
-fn legacy_token_record_format() -> String {
-    "token-record/1".to_owned()
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyTokenRecord {
+    series: SeriesKey,
+    counts: Counts,
+    born: i64,
+    last_grew: i64,
 }
 
-fn legacy_token_record_host() -> String {
-    "unknown".to_owned()
+impl From<LegacyTokenRecord> for TokenRecord {
+    fn from(record: LegacyTokenRecord) -> Self {
+        Self {
+            format: "token-record/2".to_owned(),
+            host: "unknown".to_owned(),
+            tickets: (!record.series.ticket.is_empty())
+                .then(|| vec![record.series.ticket.clone()])
+                .unwrap_or_default(),
+            series: record.series,
+            counts: record.counts,
+            born: record.born,
+            last_grew: record.last_grew,
+        }
+    }
 }
 
 impl TokenRecord {
@@ -772,20 +786,16 @@ pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, Session
         Err(source) => return Err(SessionCostError::Io { path, source }),
     };
     let mut records: Vec<TokenRecord> = Vec::new();
-    let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
+    let mut at: HashMap<(String, SeriesKey, i64), usize> = HashMap::new();
     let terminated = text.ends_with('\n');
     let lines: Vec<&str> = text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
         if line.is_empty() {
             continue;
         }
-        let record = match serde_json::from_str::<TokenRecord>(line) {
-            Ok(record) => record,
-            Err(_)
-                if !terminated
-                    && index + 1 == lines.len()
-                    && serde_json::from_str::<serde_json::Value>(line).is_err() =>
-            {
+        let value = match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(value) => value,
+            Err(_) if !terminated && index + 1 == lines.len() => {
                 continue;
             }
             Err(source) => {
@@ -795,25 +805,29 @@ pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, Session
                 });
             }
         };
-        let mut record = record;
-        if record.format == "token-record/1" {
-            record.format = "token-record/2".to_owned();
-            if !record.series.ticket.is_empty() {
-                record.tickets = vec![record.series.ticket.clone()];
-            }
-        }
+        let has_format = value.get("format").is_some();
+        let parsed = if has_format {
+            serde_json::from_value::<TokenRecord>(value)
+        } else {
+            serde_json::from_value::<LegacyTokenRecord>(value).map(TokenRecord::from)
+        };
+        let record = parsed.map_err(|source| SessionCostError::Json {
+            path: path.clone(),
+            source,
+        })?;
         if record.format != "token-record/2" {
             return Err(SessionCostError::RecordFormat {
                 path: path.clone(),
                 found: record.format,
             });
         }
-        match at.get(&(record.series.clone(), record.born)) {
+        let key = (record.host.clone(), record.series.clone(), record.born);
+        match at.get(&key) {
             // The same series life written again after it grew: the later record holds more.
             Some(&index) if records[index].last_grew < record.last_grew => records[index] = record,
             Some(_) => {}
             None => {
-                at.insert((record.series.clone(), record.born), records.len());
+                at.insert(key, records.len());
                 records.push(record);
             }
         }
