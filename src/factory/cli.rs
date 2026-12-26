@@ -51,6 +51,31 @@ enum Action {
     Replay(ReplayArgs),
     /// Read the plan, waves and event evidence without changing the program.
     View(ViewArgs),
+    /// Schedule the open work and optionally save the forecast as issued.
+    Forecast(ForecastArgs),
+}
+
+#[derive(Args, Debug)]
+struct ForecastArgs {
+    /// The program.
+    #[arg(long)]
+    program: String,
+    /// Save the immutable forecast and append its id to the log.
+    #[arg(long, conflicts_with = "order")]
+    issue: bool,
+    /// Replay a priority order (a JSON list of item ids). Repeat for alternatives.
+    #[arg(long, value_name = "FILE")]
+    order: Vec<PathBuf>,
+    /// Seed of the bootstrap.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Number of replays.
+    #[arg(long,default_value_t=super::forecast::RUNS,value_parser=clap::value_parser!(u32).range(1000..))]
+    runs: u32,
+    #[command(flatten)]
+    packs: PackDirs,
+    #[command(flatten)]
+    more: FactoryPacks,
 }
 
 #[derive(Args, Debug)]
@@ -179,6 +204,7 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::Log(args) => log_command(args),
         Action::Replay(args) => replay_command(args),
         Action::View(args) => view_command(args, json),
+        Action::Forecast(args) => forecast_command(args),
     }
 }
 
@@ -520,6 +546,71 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks, required: bool) -> Result<Fol
     }
 }
 
+#[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
+fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
+    use super::forecast::{forecast, issue};
+    use super::model::ItemId;
+    let rules = rules_of(&args.packs, &args.more)?;
+    let program_id = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
+    let runner = Fsl(args.packs.fsl.clone());
+    let input = Replay {
+        rules: &rules,
+        plan: &program.scope().plan,
+        program: program.name(),
+        plan_revision: program.revision(),
+        runner: &runner,
+    };
+    let mut log = FactoryLog::new(&mut store, &program_id);
+    let events = log.read()?;
+    let as_of = events
+        .iter()
+        .filter(|event| event.source() != Source::Factory)
+        .map(|event| event.observed_time)
+        .max()
+        .unwrap_or(Timestamp::EPOCH);
+    let now = Timestamp::from_millis(now_ms())?;
+    let mut orders = Vec::new();
+    for path in &args.order {
+        let bytes = std::fs::read(path)
+            .map_err(|err| FactoryError::store(format!("{}: {err}", path.display())))?;
+        let order = serde_json::from_slice::<Vec<ItemId>>(&bytes)
+            .map_err(|err| Failure::unknown(format!("{}: {err}", path.display())))?;
+        orders.push(order);
+    }
+    if orders.is_empty() {
+        orders.push(Vec::new());
+    }
+    let mut records = Vec::new();
+    for order in orders {
+        let record = forecast(
+            &input,
+            &program.scope().lanes,
+            &events,
+            as_of,
+            args.seed,
+            args.runs,
+            &order,
+        )?;
+        if args.issue {
+            let path = crate::project::forecast::default_path()
+                .map_err(|err| FactoryError::store(err.to_string()))?;
+            issue(&mut log, &path, &record, now)?;
+        }
+        records.push(record);
+    }
+    let output = match records.as_slice() {
+        [one] => serde_json::to_string_pretty(one),
+        _ => serde_json::to_string_pretty(&records),
+    };
+    println!(
+        "{}",
+        output.map_err(|err| FactoryError::store(err.to_string()))?
+    );
+    Ok(0)
+}
+
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
@@ -550,7 +641,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
 
 #[implements("FR-090-AC-14")]
 fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
-    use super::view::{FactoryView, derive};
+    use super::view::{FactoryView, derive_with_history};
     let opts = &args.replay;
     let cut = Cut {
         at: time_arg(opts.at.as_ref())?,
@@ -570,7 +661,38 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             plan_revision: program.revision(),
             runner: &runner,
         };
-        Ok(derive(&input, &events, cut, &args.sections))
+        let history = if events
+            .iter()
+            .any(|e| matches!(e.payload, super::event::Payload::FactoryForecastIssued(_)))
+            && (args.sections.is_empty()
+                || args.sections.iter().any(|s| {
+                    matches!(
+                        s,
+                        super::view::Section::Timeline | super::view::Section::Scoreboard
+                    )
+                })) {
+            crate::project::forecast::default_path()
+                .and_then(|path| crate::project::forecast::read(&path))
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .filter_map(|entry| match entry {
+                            crate::project::forecast::Entry::Issued { forecast } => Some(*forecast),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(Vec::new())
+        };
+        Ok(derive_with_history(
+            &input,
+            &events,
+            cut,
+            &args.sections,
+            history.as_deref().map_err(String::as_str),
+        ))
     };
     let (view, exit) = match read() {
         Ok(view) => (view, 0),

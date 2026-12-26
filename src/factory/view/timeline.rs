@@ -259,7 +259,38 @@ impl Context<'_> {
                 Payload::FactoryForecastIssued(f)
                     if f.items.iter().any(|item| item.as_str() == id) =>
                 {
-                    return "no estimate: issued forecast range and revision not recorded".into();
+                    if let Some(reason) = self.forecast_gap {
+                        return format!("no estimate: forecast read failed ({reason})");
+                    }
+                    let Some(issued) = self
+                        .issued
+                        .iter()
+                        .rev()
+                        .find(|record| event.subject == Subject::Forecast(record.id.clone()))
+                    else {
+                        return "no estimate: issued forecast range and revision not recorded"
+                            .into();
+                    };
+                    if issued.plan_revision != self.fold.revision {
+                        return format!(
+                            "no estimate: forecast revision {}, plan revision {}",
+                            issued.plan_revision, self.fold.revision
+                        );
+                    }
+                    if let Some((_, finish)) =
+                        issued.items.iter().find(|(item, _)| item.as_str() == id)
+                    {
+                        return match finish {
+                            crate::factory::forecast::Finish::Range { range, .. } => format!(
+                                "{} to {} ms (median {} ms)",
+                                range.low_ms, range.high_ms, range.median_ms
+                            ),
+                            crate::factory::forecast::Finish::NoEstimate { reason, .. } => {
+                                format!("no estimate: {reason}")
+                            }
+                        };
+                    }
+                    return "no estimate: item absent from issued record".into();
                 }
                 _ => {}
             }

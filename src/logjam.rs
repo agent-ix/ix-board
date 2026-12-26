@@ -223,6 +223,28 @@ fn flag(
     api: bool,
     input: &LogjamInput<'_>,
 ) -> Flag {
+    let explanation = explain(issue, by_id, input.facts, api);
+    let last_activity = input
+        .now
+        .saturating_sub(i64::try_from(idle_seconds).unwrap_or(i64::MAX));
+    let threshold = i64::try_from(input.stuck_after_seconds).unwrap_or(i64::MAX);
+    Flag {
+        idle_seconds,
+        stuck_since_ms: last_activity.saturating_add(threshold).saturating_mul(1000),
+        ..explanation
+    }
+}
+
+/// Applies logjam's first-match cause rules to `issue`, regardless of its tracker state.
+///
+/// This is shared with the factory view, whose eligibility comes from the fold rather than from
+/// the tracker's started-ticket filter.
+pub(crate) fn explain(
+    issue: &Issue,
+    by_id: &BTreeMap<IssueId, &Issue>,
+    facts: &WaitFacts,
+    api_limited: bool,
+) -> Flag {
     let assignee = || {
         issue
             .assignee_name
@@ -232,11 +254,11 @@ fn flag(
     let key = issue.identifier.to_ascii_uppercase();
     let (cause, evidence, action, owner) = dependency(issue, by_id, &assignee)
         .or_else(|| review(issue, &assignee))
-        .or_else(|| waiting_on_owner(&key, input.facts))
-        .or_else(|| build_queue(&key, input.facts, &assignee))
-        .or_else(|| failing_main(&key, input.facts, &assignee))
+        .or_else(|| waiting_on_owner(&key, facts))
+        .or_else(|| build_queue(&key, facts, &assignee))
+        .or_else(|| failing_main(&key, facts, &assignee))
         .or_else(|| {
-            api.then(|| {
+            api_limited.then(|| {
                 (
                     Cause::ApiLimit,
                     Vec::new(),
@@ -253,15 +275,11 @@ fn flag(
                 assignee(),
             )
         });
-    let last_activity = input
-        .now
-        .saturating_sub(i64::try_from(idle_seconds).unwrap_or(i64::MAX));
-    let threshold = i64::try_from(input.stuck_after_seconds).unwrap_or(i64::MAX);
     Flag {
         ticket: issue.identifier.clone(),
         title: issue.title.clone(),
-        idle_seconds,
-        stuck_since_ms: last_activity.saturating_add(threshold).saturating_mul(1000),
+        idle_seconds: 0,
+        stuck_since_ms: 0,
         cause,
         evidence,
         action,
@@ -499,6 +517,25 @@ mod tests {
         assert_eq!(flag.evidence, ["SWM-9"]);
         assert_eq!(flag.action, "finish or unblock SWM-9");
         assert_eq!(flag.owner, "Grace");
+    }
+
+    #[test]
+    #[trace("FR-085-AC-2")]
+    fn cause_explanation_is_available_for_a_backlog_ticket() {
+        let blocker = issue("SWM-9", 10);
+        let mut backlog = issue("SWM-1", 3600);
+        backlog.state_type = WorkflowStateType::Backlog;
+        backlog.blocked_by = vec![blocker.id.clone()];
+        let issues = [backlog.clone(), blocker];
+        let by_id = issues
+            .iter()
+            .map(|issue| (issue.id.clone(), issue))
+            .collect();
+
+        let explanation = explain(&backlog, &by_id, &WaitFacts::default(), false);
+
+        assert_eq!(explanation.cause, Cause::Dependency);
+        assert_eq!(explanation.evidence, ["SWM-9"]);
     }
 
     #[test]

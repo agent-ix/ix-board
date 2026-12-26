@@ -11,6 +11,7 @@ pub mod cli;
 pub mod error;
 pub mod event;
 pub mod fold;
+pub mod forecast;
 pub mod ingest;
 pub mod log;
 pub mod model;

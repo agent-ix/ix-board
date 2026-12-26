@@ -8,6 +8,7 @@ mod intent;
 pub mod merge_queue;
 mod readings;
 pub mod reports;
+pub mod stalls;
 pub mod timeline;
 pub mod waves;
 pub mod why_not_moving;
@@ -142,10 +143,10 @@ pub struct FactoryView {
     pub readings: Option<SectionResult<Vec<Observation>>>,
     /// Forecast scoring, supplied by FR-091.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scoreboard: Option<SectionResult<Vec<super::fold::ItemReport>>>,
+    pub scoreboard: Option<SectionResult<Vec<super::forecast::Issued>>>,
     /// Stall evidence, supplied by FR-092.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stalls: Option<SectionResult<Vec<String>>>,
+    pub stalls: Option<SectionResult<Vec<stalls::Stall>>>,
     /// Latest round outcomes, supplied by FR-092.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interventions: Option<SectionResult<Vec<super::event::InterventionOutcome>>>,
@@ -206,6 +207,8 @@ struct Context<'a> {
     evidence: &'a Evidence,
     holds: &'a Holds,
     rules: &'a super::fold::FoldRules,
+    issued: &'a [super::forecast::Issued],
+    forecast_gap: Option<&'a str>,
     fold: &'a ReplayReport,
     late: &'a [LateRecord],
 }
@@ -284,8 +287,37 @@ pub(crate) fn dispatch_evidence(plan: &Plan, events: &[Event], revision: u64) ->
     "FR-089-AC-8"
 )]
 pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section]) -> FactoryView {
+    derive_with_history(input, log, cut, sections, Ok(&[]))
+}
+
+/// Join only the immutable records named by this cut's issuance events.
+#[must_use]
+#[implements("FR-090-AC-4")]
+pub fn derive_with_history(
+    input: &Replay<'_>,
+    log: &[Event],
+    cut: Cut,
+    sections: &[Section],
+    history: Result<&[super::forecast::Issued], &str>,
+) -> FactoryView {
     let selected = |s| sections.is_empty() || sections.contains(&s);
     let (events, late) = ordered(log, cut, input.plan_revision);
+    let issued = events
+        .iter()
+        .filter_map(|e| match (&e.subject, &e.payload) {
+            (Subject::Forecast(id), Payload::FactoryForecastIssued(f)) => history
+                .ok()?
+                .iter()
+                .find(|r| {
+                    r.program.as_str() == input.program
+                        && r.id == *id
+                        && r.as_of == time(e)
+                        && f.items.iter().eq(r.items.keys())
+                })
+                .cloned(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
     let plan = intent.as_ref();
     let projection = Replay { plan, ..*input };
@@ -311,6 +343,8 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
         evidence: &evidence,
         holds: &holds,
         rules: input.rules,
+        issued: &issued,
+        forecast_gap: history.err(),
         late: &late,
     };
     use Source::{Build, Controller, Factory, Lane, Plan as Intent, Repo, Review, Token, Tracker};
@@ -358,15 +392,14 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
                 &[Intent, Tracker, Repo, Review, Build, Controller],
             )
         }),
-        scoreboard: selected(Section::Scoreboard).then(|| {
-            SectionResult::missing(FactoryErrorCode::NoEstimate, "forecast scores unavailable")
+        scoreboard: selected(Section::Scoreboard).then(|| match history {
+            Err(reason) => SectionResult::missing(FactoryErrorCode::SourceUnreadable, reason),
+            Ok(_) if issued.is_empty() => {
+                SectionResult::missing(FactoryErrorCode::NoEstimate, "no recorded forecast range")
+            }
+            Ok(_) => section(issued.clone(), &coverage, &[Factory, Intent]),
         }),
-        stalls: selected(Section::Stalls).then(|| {
-            SectionResult::missing(
-                FactoryErrorCode::SourceUnreadable,
-                "stall readings unavailable",
-            )
-        }),
+        stalls: selected(Section::Stalls).then(|| live_stalls(&projection, &cx, &coverage)),
         interventions: selected(Section::Interventions).then(|| {
             let last = events.iter().rev().find_map(|e| match &e.payload {
                 Payload::FactoryRoundRecorded(r) => Some(r.round),
@@ -384,4 +417,52 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
             section(verdicts, &coverage, &[Factory])
         }),
     }
+}
+
+fn live_stalls(
+    input: &Replay<'_>,
+    cx: &Context<'_>,
+    coverage: &CoverageReport,
+) -> SectionResult<Vec<stalls::Stall>> {
+    use super::fold::FoldKind;
+    use crate::logjam::{DEFAULT_STUCK_AFTER_SECONDS, LogjamInput};
+    let mut timers = Vec::new();
+    for kind in [FoldKind::Change, FoldKind::Batch, FoldKind::LandingGroup] {
+        let Some(pack) = input.rules.of(kind) else {
+            continue;
+        };
+        match stalls::StateTimer::from_pack(kind, &pack.pack) {
+            Ok(items) => timers.extend(items),
+            Err(error) => return SectionResult::missing(error.code, &error.message),
+        }
+    }
+    if timers.is_empty() {
+        return SectionResult::missing(
+            FactoryErrorCode::SourceUnreadable,
+            "no lifecycle timers recorded",
+        );
+    }
+    let now = cx.at.millis().div_euclid(1000);
+    let snapshot = crate::model::WorkspaceSnapshot {
+        issues: Vec::new(),
+        projects: Vec::new(),
+        fetched_at: now,
+    };
+    let members = cx.plan.changes.iter().map(|c| c.ticket.clone()).collect();
+    let facts = crate::logjam_facts::WaitFacts::default();
+    let input = LogjamInput {
+        program: input.program,
+        snapshot: &snapshot,
+        members: &members,
+        now,
+        stuck_after_seconds: DEFAULT_STUCK_AFTER_SECONDS,
+        api_limit_until: None,
+        facts: &facts,
+    };
+    let events = cx.events.iter().map(|e| (*e).clone()).collect::<Vec<_>>();
+    section(
+        stalls::derive(cx.plan, cx.fold, &events, &timers, &input, cx.at.millis()),
+        coverage,
+        &Source::ALL,
+    )
 }
