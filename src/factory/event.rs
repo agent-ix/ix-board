@@ -439,7 +439,14 @@ payloads! {
         failure_code: Option<String>,
     }
     /// `build.capacity_sampled`.
-    CapacitySampled { units_total: u32, units_used: u32, memory_total: u64, memory_used: u64 }
+    CapacitySampled {
+        units_total: u32,
+        units_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_total: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_used: Option<u64>,
+    }
     /// `token.usage_recorded`.
     UsageRecorded {
         series: TokenSeries,

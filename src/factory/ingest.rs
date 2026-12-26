@@ -20,6 +20,15 @@ use super::model::{
     Timestamp,
 };
 
+pub mod build;
+pub mod review;
+pub mod token;
+
+pub use build::BuildRecords;
+pub use build::HostCapacity;
+pub use review::ReviewRecords;
+pub use token::TokenRecords;
+
 /// The format of one line of ix-build's `build-events.jsonl`.
 const BUILD_EVENT_FORMAT: &str = "build-event/1";
 
@@ -93,6 +102,8 @@ struct BuildLine {
     ran: Option<bool>,
     #[serde(default)]
     failure_code: Option<String>,
+    #[serde(default)]
+    failure_class: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -106,6 +117,7 @@ enum Phase {
 
 impl BuildLine {
     fn into_event(self) -> Result<NewEvent, FactoryError> {
+        let _failure_class = self.failure_class;
         if self.format != BUILD_EVENT_FORMAT {
             return Err(FactoryError::new(
                 FactoryErrorCode::Format,
@@ -220,14 +232,7 @@ impl Adapter for BuildEvents {
                 .map_err(|error| {
                     // A field the contract does not name is told from the rest by trying the
                     // line as a generic object against the names the type declares.
-                    let unknown = serde_json::from_str::<serde_json::Value>(line)
-                        .ok()
-                        .and_then(|value| value.as_object().cloned())
-                        .is_some_and(|object| {
-                            object
-                                .keys()
-                                .any(|key| !BUILD_LINE_FIELDS.contains(&key.as_str()))
-                        });
+                    let unknown = build::line_has_unknown_fields(line, &BUILD_LINE_FIELDS);
                     let code = if unknown {
                         FactoryErrorCode::UnknownField
                     } else {
@@ -252,7 +257,7 @@ impl Adapter for BuildEvents {
     }
 }
 
-const BUILD_LINE_FIELDS: [&str; 16] = [
+const BUILD_LINE_FIELDS: [&str; 17] = [
     "format",
     "event_id",
     "store_id",
@@ -269,6 +274,7 @@ const BUILD_LINE_FIELDS: [&str; 16] = [
     "outcome",
     "ran",
     "failure_code",
+    "failure_class",
 ];
 
 /// Reads each adapter and appends what it gave, to the log. A source that cannot be

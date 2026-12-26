@@ -10,7 +10,10 @@ use clap::{Args, Subcommand};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
-use super::ingest::{Adapter, BuildEvents, IngestReport, ingest};
+use super::ingest::{
+    Adapter, BuildEvents, BuildRecords, HostCapacity, IngestReport, ReviewRecords, TokenRecords,
+    ingest,
+};
 use super::log::FactoryLog;
 use super::model::{ProgramId, Source, Timestamp};
 use crate::flow::pack::Pack;
@@ -59,6 +62,18 @@ struct IngestArgs {
     /// ix-build's `build-events.jsonl`; default `~/.ix/ix-build/state/build-events.jsonl`.
     #[arg(long, value_name = "FILE")]
     build_events: Option<PathBuf>,
+    /// ix-build's durable `build-record/1` records.
+    #[arg(long, value_name = "FILE")]
+    build_records: Option<PathBuf>,
+    /// ix-build's `host-capacity/1` samples.
+    #[arg(long, value_name = "FILE")]
+    host_capacity: Option<PathBuf>,
+    /// Session-cost state file; its adjacent records file is read too.
+    #[arg(long, value_name = "FILE")]
+    token_state: Option<PathBuf>,
+    /// Durable `review-record/1` lines.
+    #[arg(long, value_name = "FILE")]
+    review_records: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -184,18 +199,38 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         .clone()
         .or_else(BuildEvents::default_path)
         .map(BuildEvents::new);
+    let build_records = args
+        .build_records
+        .clone()
+        .or_else(BuildRecords::default_path)
+        .map(BuildRecords::new);
+    let host_capacity = args
+        .host_capacity
+        .clone()
+        .or_else(HostCapacity::default_path)
+        .map(HostCapacity::new);
+    let token_records = args
+        .token_state
+        .clone()
+        .or_else(TokenRecords::default_state_path)
+        .map(TokenRecords::new);
+    let review_records = args
+        .review_records
+        .clone()
+        .or_else(ReviewRecords::default_path)
+        .map(ReviewRecords::new);
     let mut wanted = Vec::new();
     for name in &args.sources {
         let source = source_named(name)?;
-        if source != Source::Build {
+        if !matches!(source, Source::Build | Source::Token | Source::Review) {
             return Err(Failure::unknown(format!(
-                "source {source} has no adapter yet; only build is read"
+                "source {source} has no adapter yet; build, review and token are read"
             )));
         }
         wanted.push(source);
     }
     if wanted.is_empty() {
-        wanted.push(Source::Build);
+        wanted.extend([Source::Build, Source::Review, Source::Token]);
     }
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
@@ -203,6 +238,22 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
             let adapter = build_events
                 .as_ref()
                 .ok_or_else(|| Failure::unknown("HOME is not set; name --build-events"))?;
+            adapters.push(adapter);
+            if let Some(adapter) = build_records.as_ref() {
+                adapters.push(adapter);
+            }
+            if let Some(adapter) = host_capacity.as_ref() {
+                adapters.push(adapter);
+            }
+        } else if *source == Source::Review {
+            let adapter = review_records
+                .as_ref()
+                .ok_or_else(|| Failure::unknown("HOME is not set; name --review-records"))?;
+            adapters.push(adapter);
+        } else if *source == Source::Token {
+            let adapter = token_records
+                .as_ref()
+                .ok_or_else(|| Failure::unknown("HOME is not set; name --token-state"))?;
             adapters.push(adapter);
         }
     }
