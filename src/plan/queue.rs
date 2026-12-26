@@ -246,34 +246,6 @@ impl Footprint {
     }
 }
 
-/// Every ticket an item's changes depend on that the plan holds and that is not in a final
-/// state, with its state, in the order the radii name them. A ticket the plan does not hold is
-/// not judged.
-#[implements("FR-081-AC-4")]
-pub(super) fn open_dependencies(
-    plan: &Plan,
-    rules: &Rules,
-    footprint: &Footprint,
-) -> Result<Vec<(String, String)>, PlanError> {
-    let depends_on = footprint
-        .tickets
-        .iter()
-        .filter_map(|ticket| plan.change(ticket)?.radius.as_ref())
-        .flat_map(|radius| &radius.depends_on)
-        .filter(|ticket| !footprint.tickets.contains(*ticket));
-    let mut open = Vec::new();
-    for ticket in depends_on {
-        let Some(change) = plan.change(ticket) else {
-            continue;
-        };
-        let lifecycle = rules.lifecycle(Kind::Change, ticket, &change.status)?;
-        if !lifecycle.is_final(&change.status.state) {
-            open.push((ticket.clone(), change.status.state.clone()));
-        }
-    }
-    Ok(open)
-}
-
 /// The changes and batches in progress, with what they reach: not in a final state, and held
 /// by a lane or by a landing group that is not.
 pub(super) fn in_progress(

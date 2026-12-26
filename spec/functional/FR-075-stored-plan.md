@@ -127,7 +127,7 @@ A batch records the batches it waits on (`waits_on`) and the builds it needs (`b
 
 A state the plan sees only after it happened is recorded by `reconcile`. It uses the move the lifecycle declares for the operation from the item's state. Only when there is no such move may it use the pack's `late_discovery` for that operation and state ([FR-088](./FR-088-factory-event-log.md)). The target must belong to the lifecycle and the plan's sources must establish every `when` condition. Evidence and source text supply no facts. The move applies the declared `sets` where the plan stores facts, marks the event `reached_before_recording`, names the evidence and the source id (seeing the same id again for the item records nothing), and makes no intermediate move.
 
-`show` also explains each open batch and change that `plan next` leaves out, from the answers `plan next` itself gives (an item is read in the run of the lane that holds it, held items included), and shows where the plan records a wait that `plan next` does not read: a batch that waits on an unfinished batch and is still offered. It shows that and moves nothing.
+`show` explains why `plan next` withholds each open batch and change, including a wait on an unfinished batch. It uses the same factory log evidence as `plan next` and reads each assigned item in the run for its lane. It moves nothing.
 
 ### Queues
 
@@ -198,7 +198,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-23 | Operations a pack marks `on_assign` are made on the ticket and the batch when they are given to a lane, in the order the lifecycle allows from the state they are in, each only when declared from that state; a move whose guard refuses refuses the assignment. Assignment never approves: an item that is in a state from which no such move is declared is recorded and stays there, with a note naming the moves open from it. | Test |
 | FR-075-AC-24 | After a send the batch records the lane, the relay's commit time, the plan revision and its ordered tickets: the first dispatch is the baseline, a retry of the same send changes nothing and another lane cannot replace it. | Test |
 | FR-075-AC-26 | `batch build --target` and `batch verify` record a build's targets and a batch's test targets, review methods, review scope and review rounds; `show` prints them. A `verify` that names nothing is refused. | Test |
-| FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, taken from `plan next` and not modelled again, and names a batch that waits on an unfinished batch while `plan next` offers it; it makes no move and reads no projection. | Test |
+| FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, including an explicit wait on an unfinished batch. It takes its explanation from `plan next`, makes no move and reads no projection. | Test |
 
 ## Dependencies
 

@@ -36,7 +36,7 @@ The stages left are the shortest run of declared moves from its state to the sta
 
 Tickets are scheduled in landing order on `--lanes` lanes, else the program's lanes with their slots. A ticket a lane already holds keeps its lane until its own work is done; a ticket delayed by merge order frees its lane then, not at its merge-ordered finish. Only a ticket's own lane counts: a batch's lane is not given to its members. Another starts when a lane is free and every ticket it waits on is done. A hold on a ticket or batch of the plan is a wait on it. A batch's own hold is in the batch's states, so its members wait on what it names and are routed from their own states; a hold on anything else, or none named, gives `no estimate` with the hold's reason. A ticket does not finish before the ticket merged before it, within its batch and its landing group. A ticket that waits on a ticket without an estimate has none and says so. The schedule is run for the median stages and for the quicker and the slower quarter, which give the range.
 
-Dependencies are the plan's holds and merge order. Tracker blocked-by relations are not read.
+Starting prerequisites use the same eligibility check as dispatch. The projection reads recorded waits, open ticket dependencies (including tracker dependencies observed in the factory log), explicit waits on unfinished batches and conflicts with occupied lanes or files. Landing order constrains finish. A recorded start remains visible when its prerequisites are still open.
 
 ### Critical path
 
@@ -65,7 +65,7 @@ A pull request belongs to a ticket of the plan when its title, branch or descrip
 | FR-083-AC-1 | Tickets are listed under their batch in merge order, numbered across the batches of a landing group, each with the batch's place in the group and what it merges after. | Test |
 | FR-083-AC-2 | A stage with fewer than three tickets has no estimate and says how many were found; otherwise it has the median and quartiles of time per ticket. | Test |
 | FR-083-AC-3 | Finish times follow the number of lanes: with one lane a queued ticket starts when the running one finishes, with two it starts now. The range is the same schedule on the quicker and slower quarter. | Test |
-| FR-083-AC-4 | A hold on a ticket of the plan delays the held ticket until that ticket is done; a hold on a person has no estimate and gives the hold's reason; no estimate passes to what waits on it. | Test |
+| FR-083-AC-4 | A hold on a ticket of the plan delays the held ticket until that ticket is done. An explicit batch wait delays its tickets until the prerequisite batch's work can finish. A hold on a person has no estimate and gives the hold's reason. No estimate passes to what waits on it. | Test |
 | FR-083-AC-5 | The critical path is the chain of waits, with the kind of each, that ends at the last ticket to finish. | Test |
 | FR-083-AC-6 | The projection reports no backtest; accuracy is the scoreboard of issued forecasts (FR-091). | Inspection |
 | FR-083-AC-7 | The JSON output is the `plan-projection/1` type and reads back as the same value. | Test |
