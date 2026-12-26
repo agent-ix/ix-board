@@ -158,6 +158,15 @@ pub fn read_relay(timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     read_selected(timeout, None)
 }
 
+/// Reads the relay snapshot needed by one selected lane roster without the global stale-pane scan.
+#[implements("FR-054-AC-8")]
+pub(crate) fn read_relay_selected(
+    timeout: Duration,
+    selected: &[String],
+) -> Result<RelaySnapshot, SourceError> {
+    read_selected(timeout, Some(selected))
+}
+
 #[implements("FR-058-AC-4", "FR-034-AC-17")]
 pub(super) fn read_selected(
     timeout: Duration,

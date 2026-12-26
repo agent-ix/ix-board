@@ -135,7 +135,11 @@ pub(super) fn collect(
         .activity
         .linear_users
         .retain(|lane, _| lane_names.contains(&lane.to_lowercase()));
-    let relay_snapshot = live::read_relay(config.host_timeout);
+    let lane_list: Vec<String> = lane_names.iter().cloned().collect();
+    let relay_snapshot = live::read_relay_selected(
+        source_timeout(started, timeout, config.host_timeout)?,
+        &lane_list,
+    );
     timing("relay", started.elapsed());
     let relay_now = relay_snapshot
         .as_ref()
@@ -147,11 +151,16 @@ pub(super) fn collect(
             "relay/local clock skew exceeds two minutes".into(),
         ));
     }
-    let mut relay = connect(config.host_timeout)?;
+    let mut relay = connect(source_timeout(started, timeout, config.host_timeout)?)?;
+    relay
+        .set_timeout(source_timeout(started, timeout, config.host_timeout)?)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
     let agents = relay
         .agents()
         .map_err(|error| GuardError::Source(format!("coordinator binding: {error}")))?;
-    let lane_list: Vec<String> = lane_names.iter().cloned().collect();
+    relay
+        .set_timeout(source_timeout(started, timeout, config.host_timeout)?)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
     let lane_events = crate::fleet::assign::AssignBus::lane_events_for(&mut relay, &lane_list);
     let series: Option<Arc<dyn crate::fleet::SeriesSource>> =
         config.prometheus_url.as_ref().map(|url| {
@@ -229,6 +238,7 @@ pub(super) fn collect(
     let scopes = scopes.unwrap_or_default();
     timing("binding_and_assignments", started.elapsed());
     let independent = Instant::now();
+    config.host_timeout = source_timeout(started, timeout, config.host_timeout)?;
     // The one fleet engine collects and classifies the scoped lanes while the inventory reads.
     let (mut report, inventory_result) = std::thread::scope(|workers| {
         let inventory_read = workers.spawn(|| {
@@ -236,7 +246,7 @@ pub(super) fn collect(
             let result = inventory(
                 scope,
                 assignments.as_ref(),
-                timeout.saturating_sub(started.elapsed()),
+                source_timeout(started, timeout, config.host_timeout)?,
             );
             timing("inventory", stage.elapsed());
             result
@@ -249,8 +259,9 @@ pub(super) fn collect(
         Ok::<_, GuardError>((report, inventory))
     })?;
     let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
-    // The check refreshes the PR head records its decisions read, before deciding.
-    if let Some(snapshot) = snapshot {
+    // Source timeouts remain reportable UNKNOWN evidence while the worker uses its reserved time
+    // to finish the report and commit it to the coordinator store.
+    if let (Some(snapshot), Ok(_)) = (snapshot, remaining_timeout(started, timeout)) {
         crate::lead::prefetch_program(
             scope,
             snapshot,
@@ -258,13 +269,19 @@ pub(super) fn collect(
             started + timeout,
         );
     }
-    crate::fleet::signals::annotate(
-        &mut report,
-        scope,
-        snapshot,
-        timeout.saturating_sub(started.elapsed()),
-        crate::lead::Freshness::Decision,
-    );
+    let annotation_skipped = match remaining_timeout(started, timeout) {
+        Ok(remaining) => {
+            crate::fleet::signals::annotate(
+                &mut report,
+                scope,
+                snapshot,
+                remaining,
+                crate::lead::Freshness::Decision,
+            );
+            false
+        }
+        Err(_) => true,
+    };
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
     let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
@@ -284,7 +301,7 @@ pub(super) fn collect(
         (&pauses, &scopes),
         &mut faults,
     );
-    let inventory = match inventory_result {
+    let mut inventory = match inventory_result {
         Ok((inventory, snapshot)) => {
             mark_out_of_scope(&mut lanes, &snapshot, local_now);
             inventory
@@ -300,6 +317,12 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
+    if annotation_skipped {
+        let reason = "coordinator source check deadline exceeded before annotations completed";
+        inventory.evidence_complete = false;
+        inventory.unavailable.push(reason.into());
+        faults.insert("check_deadline_or_source".into(), reason.into());
+    }
     timing("total", started.elapsed());
     Ok(Observation {
         observed_ms: super::now_ms(),
@@ -310,6 +333,22 @@ pub(super) fn collect(
         faults,
         assignment: scope.assignment,
     })
+}
+
+/// Remaining budget for a stage of one coordinator source check.
+fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, GuardError> {
+    timeout
+        .checked_sub(started.elapsed())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
+}
+
+fn source_timeout(
+    started: Instant,
+    timeout: Duration,
+    host_timeout: Duration,
+) -> Result<Duration, GuardError> {
+    Ok(host_timeout.min(remaining_timeout(started, timeout)?))
 }
 
 /// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
@@ -461,17 +500,31 @@ fn inventory(
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
 ) -> Result<(Inventory, crate::WorkspaceSnapshot), GuardError> {
+    inventory_with_sources(scope, assignments, timeout, &read_workspace, &|timeout| {
+        crate::reconcile::collect_open_github_evidence_within(
+            scope.repos.iter().map(|repo| repo.name.clone()),
+            timeout,
+        )
+        .map_err(|error| error.to_string())
+    })
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
+fn inventory_with_sources(
+    scope: &ProgramScope,
+    assignments: Option<&BTreeMap<String, Vec<String>>>,
+    timeout: Duration,
+    workspace_read: &(impl Fn(Duration) -> Result<crate::WorkspaceSnapshot, GuardError> + Sync),
+    github_read: &(impl Fn(Duration) -> Result<crate::reconcile::ReconcileEvidence, String> + Sync),
+) -> Result<(Inventory, crate::WorkspaceSnapshot), GuardError> {
     let started = Instant::now();
     let (snapshot, github) = std::thread::scope(|workers| {
         let github_read = workers.spawn(|| {
-            let result = crate::reconcile::collect_open_github_evidence(
-                scope.repos.iter().map(|repo| repo.name.clone()),
-            )
-            .map_err(|error| error.to_string());
+            let result = github_read(timeout);
             timing("github", started.elapsed());
             result
         });
-        let workspace = read_workspace(timeout);
+        let workspace = workspace_read(timeout);
         timing("workspace", started.elapsed());
         let github = github_read
             .join()
@@ -709,10 +762,31 @@ fn bounded(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coordinator::{Config, ResultKind};
     use crate::program_review::RepositoryRef;
     use crate::reconcile::ReconcileEvidence;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-8")]
+    fn source_check_budget_expires_before_another_stage_can_start() {
+        let started = Instant::now() - Duration::from_secs(2);
+        assert!(matches!(
+            remaining_timeout(started, Duration::from_secs(1)),
+            Err(GuardError::Source(reason)) if reason == "check deadline exceeded; sources incomplete"
+        ));
+        let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
+            .expect("fresh source check has remaining time");
+        assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
+        let host_cap = source_timeout(
+            Instant::now(),
+            Duration::from_secs(30),
+            Duration::from_secs(2),
+        )
+        .expect("configured host cap applies");
+        assert!(host_cap > Duration::ZERO && host_cap <= Duration::from_secs(2));
+    }
 
     struct EventBus(Vec<crate::fleet::observed::ObservedEvent>);
 
@@ -940,6 +1014,122 @@ mod tests {
         .expect("complete inventory");
         assert!(inventory.evidence_complete);
         assert_eq!(inventory.ready, ["SWM-101"]);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-8")]
+    fn timed_out_github_evidence_keeps_the_source_reason_in_unknown_inventory() {
+        let (scope, snapshot, assignments) = fixture();
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Err("GitHub pull request listing failed for agent-ix/reconcile-demo: gh timed out"),
+            1_000_000,
+        )
+        .expect("a source timeout remains reportable inventory");
+        assert!(!inventory.evidence_complete);
+        assert!(inventory.unavailable.iter().any(|reason| {
+            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-8")]
+    fn bounded_github_timeout_flows_through_inventory_into_the_cached_report() {
+        let (scope, snapshot, assignments) = fixture();
+        let fetched_at = crate::coordinator::now_ms().div_euclid(1000);
+        let workspace_read = |_: Duration| {
+            let mut snapshot = snapshot.clone();
+            snapshot.fetched_at = fetched_at;
+            Ok(snapshot)
+        };
+        let complete_github_read = |_: Duration| Ok(ReconcileEvidence::default());
+        let (complete_inventory, _) = inventory_with_sources(
+            &scope,
+            Some(&assignments),
+            Duration::from_secs(1),
+            &workspace_read,
+            &complete_github_read,
+        )
+        .expect("complete source evidence");
+        let github_read = |timeout: Duration| {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("30");
+            crate::agents::run_with_output_limit(&mut command, None, timeout, 8 * 1024 * 1024)
+                .map(|_| ReconcileEvidence::default())
+                .map_err(|error| format!("GitHub pull request listing failed: {error}"))
+        };
+        let (mut inventory, _) = inventory_with_sources(
+            &scope,
+            Some(&assignments),
+            Duration::from_millis(250),
+            &workspace_read,
+            &github_read,
+        )
+        .expect("a bounded source failure remains an inventory observation");
+        assert!(!inventory.evidence_complete);
+        assert!(
+            inventory.unavailable.iter().any(|reason| {
+                reason.contains("GitHub pull request listing") && reason.contains("timed out")
+            }),
+            "unexpected bounded GitHub inventory result: {}",
+            inventory.unavailable.join("; ")
+        );
+
+        let directory = tempfile::tempdir().expect("scratch coordinator state");
+        let config = Config {
+            state_path: directory.path().join("guard.sqlite3"),
+        };
+        let entry = Program {
+            coordinator: "draco:refresh-test:plan".into(),
+            scope: Box::new(scope.clone()),
+            enforce: false,
+        };
+        let observed_ms = crate::coordinator::now_ms();
+        inventory.observed_ms = observed_ms;
+        let lane_names = BTreeSet::from(["draco:qsl:code".into()]);
+        let lane_assignments = BTreeMap::from([("draco:qsl:code".into(), Vec::new())]);
+        let mut lane_faults = BTreeMap::new();
+        let lanes = lane_observations(
+            &lane_report(ClassKind::Working, observed_ms),
+            &lane_names,
+            Some(&lane_assignments),
+            &BTreeMap::new(),
+            (&BTreeMap::new(), &BTreeMap::new()),
+            &mut lane_faults,
+        );
+        assert!(lane_faults.is_empty());
+        let mut complete_observation = guard_observation(observed_ms, lanes.clone());
+        complete_observation.scope_revision = scope.report_revision();
+        complete_observation.inventory = complete_inventory;
+        complete_observation.assignment = scope.assignment.clone();
+        let mut store = super::super::store::Store::open(&config.state_path)
+            .expect("scratch coordinator cache");
+        let complete_report = store
+            .observe("qsl", &entry, complete_observation)
+            .expect("persist complete source evidence");
+        assert_eq!(complete_report.result, ResultKind::Waiting);
+
+        let mut observation = guard_observation(observed_ms, lanes);
+        observation.scope_revision = scope.report_revision();
+        observation.inventory = inventory;
+        observation.assignment = scope.assignment.clone();
+        let report = store
+            .observe("qsl", &entry, observation)
+            .expect("persist UNKNOWN source evidence");
+        assert_eq!(report.result, ResultKind::Unknown);
+        assert!(!report.evidence_complete);
+        assert!(report.inventory.unavailable.iter().any(|reason| {
+            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+        }));
+        let cached = store
+            .read(&entry.coordinator, "qsl")
+            .expect("read cached report")
+            .expect("cached UNKNOWN report");
+        assert_eq!(cached.result, ResultKind::Unknown);
+        assert!(!cached.evidence_complete);
     }
 
     #[test]
