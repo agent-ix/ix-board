@@ -57,7 +57,7 @@ impl Adapter for RepoEvents {
         let mut facts = Facts::default();
         for repository in &self.repositories {
             let output = Command::new("gh")
-                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,updated_at,mergeable,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref,repo:(if .head.repo == null then null else {full_name:.head.repo.full_name} end)}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
+                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref,repo:(if .head.repo == null then null else {full_name:.head.repo.full_name} end)}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
                 .stdin(Stdio::null())
                 .output()
                 .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
@@ -95,6 +95,7 @@ impl Adapter for RepoEvents {
                 let head = CommitId::new(pull.head.sha.clone())
                     .map_err(|error| Unreadable(error.to_string()))?;
                 let checks = read_checks(repository, pull.number, &head)?;
+                let mergeable = read_mergeability(repository, pull.number)?;
                 let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
                     .map_err(|error| Unreadable(error.to_string()))?;
                 facts.facts.extend(
@@ -104,6 +105,7 @@ impl Adapter for RepoEvents {
                         pushes,
                         events,
                         checks,
+                        mergeable,
                         since,
                         observed_at,
                     )
@@ -123,7 +125,6 @@ struct GitHubPull {
     draft: bool,
     created_at: String,
     updated_at: String,
-    mergeable: Option<bool>,
     closed_at: Option<String>,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
@@ -163,6 +164,41 @@ struct GitHubStatusItem {
 struct GitHubPullEvent {
     event: String,
     created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitHubMergeability {
+    mergeable: Option<bool>,
+}
+
+fn read_mergeability(repository: &Repository, number: u64) -> Result<Option<bool>, Unreadable> {
+    let output = Command::new("gh")
+        .args([
+            "api",
+            "--jq",
+            "{mergeable}",
+            &format!("repos/{}/pulls/{number}", repository.as_str()),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            Unreadable(format!(
+                "gh mergeability for {repository} pull {number}: {error}"
+            ))
+        })?;
+    if !output.status.success() {
+        return Err(Unreadable(format!(
+            "gh mergeability for {repository} pull {number}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let result = serde_json::from_slice::<GitHubMergeability>(&output.stdout).map_err(|error| {
+        Unreadable(format!(
+            "gh mergeability for {repository} pull {number}: {error}"
+        ))
+    })?;
+    Ok(result.mergeable)
 }
 
 fn read_pull_events(
@@ -254,6 +290,7 @@ impl GitHubPull {
         pushes: Vec<Push>,
         mut source_events: Vec<GitHubPullEvent>,
         checks: Option<(ChecksState, Timestamp, &'static str)>,
+        mergeable: Option<bool>,
         since: Option<Timestamp>,
         observed_at: Timestamp,
     ) -> Result<Vec<super::super::event::NewEvent>, FactoryError> {
@@ -358,7 +395,7 @@ impl GitHubPull {
                 _ => {}
             }
         }
-        if let Some(conflicting) = self.mergeable.map(|mergeable| !mergeable)
+        if let Some(conflicting) = mergeable.map(|mergeable| !mergeable)
             && since.is_none_or(|cut| observed_at >= cut)
         {
             let mut event = super::super::event::NewEvent::exact(
@@ -453,7 +490,6 @@ mod tests {
             draft: false,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-03T00:00:00Z".to_owned(),
-            mergeable: Some(false),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -493,6 +529,7 @@ mod tests {
                 pushes.clone(),
                 source_events.clone(),
                 None,
+                Some(false),
                 None,
                 Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
             )
@@ -552,7 +589,6 @@ mod tests {
             draft: false,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-03T00:00:00Z".to_owned(),
-            mergeable: Some(false),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -569,6 +605,7 @@ mod tests {
             pushes,
             source_events,
             None,
+            Some(false),
             None,
             Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
         )
