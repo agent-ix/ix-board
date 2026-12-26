@@ -697,10 +697,13 @@ impl Collector {
 #[serde(deny_unknown_fields)]
 pub struct TokenRecord {
     /// Contract version.
+    #[serde(default = "legacy_token_record_format")]
     pub format: String,
     /// Host whose local sessions were collected.
+    #[serde(default = "legacy_token_record_host")]
     pub host: String,
     /// Tickets served by this series; empty for unattributed usage.
+    #[serde(default)]
     pub tickets: Vec<String>,
     /// The series labels.
     pub series: SeriesKey,
@@ -710,6 +713,14 @@ pub struct TokenRecord {
     pub born: i64,
     /// Unix second of the last pass in which the series grew.
     pub last_grew: i64,
+}
+
+fn legacy_token_record_format() -> String {
+    "token-record/1".to_owned()
+}
+
+fn legacy_token_record_host() -> String {
+    "unknown".to_owned()
 }
 
 impl TokenRecord {
@@ -784,6 +795,13 @@ pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, Session
                 });
             }
         };
+        let mut record = record;
+        if record.format == "token-record/1" {
+            record.format = "token-record/2".to_owned();
+            if !record.series.ticket.is_empty() {
+                record.tickets = vec![record.series.ticket.clone()];
+            }
+        }
         if record.format != "token-record/2" {
             return Err(SessionCostError::RecordFormat {
                 path: path.clone(),

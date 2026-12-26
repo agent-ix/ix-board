@@ -37,7 +37,7 @@ const BUILD_EVENT_FORMAT: &str = "build-event/1";
 pub struct Unreadable(pub String);
 
 /// What an adapter read.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Facts {
     /// The facts, each with the time the source gave it.
     pub facts: Vec<NewEvent>,
@@ -103,7 +103,7 @@ struct BuildLine {
     #[serde(default)]
     failure_code: Option<String>,
     #[serde(default)]
-    failure_class: Option<String>,
+    failure_class: Option<build::FailureClass>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -211,6 +211,10 @@ impl BuildEvents {
         std::env::var_os("HOME")
             .map(|home| Path::new(&home).join(".ix/ix-build/state/build-events.jsonl"))
     }
+
+    pub(crate) fn exists(&self) -> bool {
+        self.path.exists()
+    }
 }
 
 impl Adapter for BuildEvents {
@@ -298,20 +302,32 @@ pub fn ingest(
     let mut report = IngestReport::default();
     let mut facts = Vec::new();
     let mut readable = Vec::new();
+    let mut unread = Vec::new();
     for adapter in adapters {
         let source = adapter.source();
         match adapter.read(since) {
             Ok(read) => {
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);
-                readable.push(source);
+                if !readable.contains(&source) {
+                    readable.push(source);
+                }
             }
             Err(Unreadable(reason)) => {
                 eprintln!("factory ingest: {source} was not read: {reason}");
-                report.unread.push(source);
+                unread.push(source);
             }
         }
     }
+    report.unread = unread
+        .into_iter()
+        .filter(|source| !readable.contains(source))
+        .fold(Vec::new(), |mut unique, source| {
+            if !unique.contains(&source) {
+                unique.push(source);
+            }
+            unique
+        });
     let written = log.append_derived(&facts, now, |held| {
         source_changes(held, program, now, &report.unread, &readable)
     })?;

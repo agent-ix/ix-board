@@ -30,8 +30,9 @@ impl TokenRecords {
     /// Default state file for the team exporter session-cost collector.
     #[must_use]
     pub fn default_state_path() -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .map(|home| std::path::Path::new(&home).join(".ix/ix-board/session-cost/state.json"))
+        std::env::var_os("HOME").map(|home| {
+            std::path::Path::new(&home).join(".local/state/ix-team-exporter/session-cost.json")
+        })
     }
 }
 
@@ -41,26 +42,42 @@ impl Adapter for TokenRecords {
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
-        let (durable, refused) = read_records(&self.state_path)?;
-        let mut records: BTreeMap<(SeriesKey, i64), TokenRecord> = durable
-            .into_iter()
-            .map(|record| ((record.series.clone(), record.born), record))
-            .collect();
-        for record in
-            read_token_state(&self.state_path).map_err(|error| Unreadable(error.to_string()))?
-        {
-            let key = (record.series.clone(), record.born);
-            match records.get(&key) {
-                Some(existing) if existing.last_grew >= record.last_grew => {}
-                _ => {
-                    records.insert(key, record);
-                }
-            }
+        let records_path = self.state_path.with_extension("records.jsonl");
+        if !self.state_path.exists() && !records_path.exists() {
+            return Err(Unreadable(format!(
+                "neither token state {} nor records {} exists",
+                self.state_path.display(),
+                records_path.display()
+            )));
         }
+        let (durable, refused) = read_records(&self.state_path)?;
+        let mut records = BTreeMap::new();
         let mut facts = Facts {
             facts: Vec::new(),
             refused,
         };
+        for record in durable {
+            match token_event(record.clone()) {
+                Ok(_) => insert_latest(&mut records, record),
+                Err(error) => facts.refused.push(Refused {
+                    line: facts.refused.len() + 1,
+                    error: error.code,
+                    message: error.message,
+                }),
+            }
+        }
+        for record in
+            read_token_state(&self.state_path).map_err(|error| Unreadable(error.to_string()))?
+        {
+            match token_event(record.clone()) {
+                Ok(_) => insert_latest(&mut records, record),
+                Err(error) => facts.refused.push(Refused {
+                    line: facts.refused.len() + 1,
+                    error: error.code,
+                    message: error.message,
+                }),
+            }
+        }
         for record in records.into_values() {
             match token_event(record) {
                 Ok(event) if since.is_none_or(|since| event.event_time >= Some(since)) => {
@@ -78,6 +95,16 @@ impl Adapter for TokenRecords {
     }
 }
 
+fn insert_latest(records: &mut BTreeMap<(SeriesKey, i64), TokenRecord>, record: TokenRecord) {
+    let key = (record.series.clone(), record.born);
+    if records
+        .get(&key)
+        .is_none_or(|existing| existing.last_grew < record.last_grew)
+    {
+        records.insert(key, record);
+    }
+}
+
 fn read_records(path: &std::path::Path) -> Result<(Vec<TokenRecord>, Vec<Refused>), Unreadable> {
     let records_path = path.with_extension("records.jsonl");
     let text = match std::fs::read_to_string(&records_path) {
@@ -89,24 +116,39 @@ fn read_records(path: &std::path::Path) -> Result<(Vec<TokenRecord>, Vec<Refused
             return Err(Unreadable(format!("{}: {error}", records_path.display())));
         }
     };
-    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
     let mut records: BTreeMap<(SeriesKey, i64), TokenRecord> = BTreeMap::new();
     let mut refused = Vec::new();
-    for (index, line) in complete.lines().enumerate() {
+    let lines: Vec<&str> = text.lines().collect();
+    let terminated = text.ends_with('\n');
+    for (index, line) in lines.iter().enumerate() {
         if line.is_empty() {
             continue;
         }
         match serde_json::from_str::<TokenRecord>(line) {
             Ok(record) => {
+                if let Err(error) = token_event(record.clone()) {
+                    refused.push(Refused {
+                        line: index + 1,
+                        error: error.code,
+                        message: error.message,
+                    });
+                    continue;
+                }
                 let key = (record.series.clone(), record.born);
-                match records.get(&key) {
-                    Some(existing) if existing.last_grew >= record.last_grew => {}
-                    _ => {
-                        records.insert(key, record);
-                    }
+                if records
+                    .get(&key)
+                    .is_none_or(|existing| existing.last_grew < record.last_grew)
+                {
+                    records.insert(key, record);
                 }
             }
             Err(error) => {
+                if !terminated
+                    && index + 1 == lines.len()
+                    && serde_json::from_str::<serde_json::Value>(line).is_err()
+                {
+                    continue;
+                }
                 let unknown = unknown_token_fields(line);
                 refused.push(Refused {
                     line: index + 1,
@@ -163,18 +205,19 @@ fn unknown_token_fields(line: &str) -> bool {
 
 #[implements("FR-065-AC-17")]
 fn token_event(record: TokenRecord) -> Result<NewEvent, FactoryError> {
-    if record.format != "token-record/2" {
+    if !matches!(record.format.as_str(), "token-record/1" | "token-record/2") {
         return Err(FactoryError::new(
             FactoryErrorCode::Format,
             format!("format {:?} is not token-record/2", record.format),
         )
         .from_source(Source::Token));
     }
-    if record
-        .tickets
-        .iter()
-        .any(|ticket| ticket != &record.series.ticket)
-    {
+    let tickets = if record.tickets.is_empty() && !record.series.ticket.is_empty() {
+        vec![record.series.ticket.clone()]
+    } else {
+        record.tickets.clone()
+    };
+    if tickets.iter().any(|ticket| ticket != &record.series.ticket) {
         return Err(FactoryError::new(
             FactoryErrorCode::Payload,
             "token record tickets must name the series ticket",
@@ -190,14 +233,15 @@ fn token_event(record: TokenRecord) -> Result<NewEvent, FactoryError> {
     })?;
     let at = Timestamp::from_millis(at_ms)?;
     let series = TokenSeries::new(format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}",
         record.series.key,
+        record.series.ticket,
         record.series.role.as_str(),
         record.series.model,
-        record.series.harness.as_str()
+        record.series.harness.as_str(),
+        record.host
     ))?;
-    let tickets = record
-        .tickets
+    let tickets = tickets
         .iter()
         .map(|ticket| Ticket::new(ticket.clone()))
         .collect::<Result<Vec<_>, _>>()?;

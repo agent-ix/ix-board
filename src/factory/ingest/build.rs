@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Adapters for ix-build's build records and per-host capacity samples (FR-023, FR-024).
+//! Adapters for ix-build's durable build records and per-host capacity samples (FR-023, FR-024).
 
 use std::path::{Path, PathBuf};
 
@@ -17,60 +17,116 @@ use super::super::model::{
 };
 use super::{Adapter, Facts, Unreadable};
 
-/// One `build-record/1` request completion.
+/// One completed request from ix-build's `builds.jsonl` projection.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BuildRecordLine {
-    format: String,
-    event_id: String,
     store_id: String,
     request_id: String,
-    at_ms: u64,
+    ticket: String,
+    owner: String,
     host: HostName,
-    subjects: Vec<BuildSubject>,
+    class: String,
+    queued_at_ms: u64,
+    queue_wait_seconds: f64,
+    run_seconds: f64,
     outcome: BuildOutcome,
-    ran: bool,
+    #[serde(default)]
+    started_at_ms: Option<u64>,
+    #[serde(default)]
+    ended_at_ms: Option<u64>,
     #[serde(default)]
     failure_code: Option<String>,
+    #[serde(default)]
+    wait_cause: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    supervision_detail: Option<String>,
+    #[serde(default)]
+    failure_class: Option<FailureClass>,
+    #[serde(default)]
+    exit_code: Option<i32>,
+    #[serde(default)]
+    signal: Option<i32>,
+    #[serde(default)]
+    worker: Option<ProcessIdentityLine>,
+    #[serde(default)]
+    watchdog: Option<ProcessIdentityLine>,
+    #[serde(default)]
+    command: Option<ProcessIdentityLine>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FailureClass {
+    Test,
+    Compile,
+    Lint,
+    Setup,
+    Tooling,
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessIdentityLine {
+    pid: i32,
+    started_seconds: f64,
 }
 
 impl BuildRecordLine {
     #[implements("FR-088-AC-14", "FR-088-AC-17")]
     fn into_event(self) -> Result<NewEvent, FactoryError> {
-        if self.format != "build-record/1" {
-            return Err(FactoryError::new(
-                FactoryErrorCode::Format,
-                format!("format {:?} is not build-record/1", self.format),
-            )
-            .from_source(Source::Build));
-        }
-        let at = Timestamp::from_millis(i64::try_from(self.at_ms).map_err(|_| {
+        let at_ms = self.ended_at_ms.unwrap_or(self.queued_at_ms);
+        let at = Timestamp::from_millis(i64::try_from(at_ms).map_err(|_| {
             FactoryError::new(
                 FactoryErrorCode::Payload,
                 "build record time is out of range",
             )
             .from_source(Source::Build)
         })?)?;
+        let subject = BuildSubject {
+            kind: BuildSubjectKind::Ticket,
+            id: ItemId::new(self.ticket)?,
+            head: None,
+            base: None,
+        };
+        let subjects = vec![subject];
         let mut event = NewEvent::exact(
-            &self.event_id,
+            &format!("{}:{}:ended", self.store_id, self.request_id),
             at,
             Subject::Build(BuildRef {
                 store_id: StoreId::new(self.store_id)?,
                 request_id: RequestId::new(self.request_id)?,
             }),
             Payload::BuildEnded(Ended {
-                subjects: self.subjects.clone(),
+                subjects: subjects.clone(),
                 outcome: self.outcome,
-                ran: self.ran,
+                ran: self.started_at_ms.is_some(),
                 failure_code: self.failure_code,
             }),
         )?;
         event.host = Some(self.host);
-        event.related = self
-            .subjects
-            .iter()
-            .map(related)
-            .collect::<Result<_, _>>()?;
+        event.related = subjects.iter().map(related).collect::<Result<_, _>>()?;
+        let _ = (
+            self.owner,
+            self.class,
+            self.queue_wait_seconds,
+            self.run_seconds,
+            self.wait_cause,
+            self.reason,
+            self.supervision_detail,
+            self.failure_class,
+            self.exit_code,
+            self.signal,
+            self.worker
+                .map(|worker| (worker.pid, worker.started_seconds)),
+            self.watchdog
+                .map(|watchdog| (watchdog.pid, watchdog.started_seconds)),
+            self.command
+                .map(|command| (command.pid, command.started_seconds)),
+        );
         Ok(event)
     }
 }
@@ -81,7 +137,7 @@ pub struct BuildRecords {
 }
 
 impl BuildRecords {
-    /// Reads `path` as newline separated `build-record/1` records.
+    /// Reads `path` as newline separated ix-build `builds.jsonl` records.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
         Self { path }
@@ -90,8 +146,19 @@ impl BuildRecords {
     /// Default location in the ix-build state directory.
     #[must_use]
     pub fn default_path() -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .map(|home| Path::new(&home).join(".ix/ix-build/state/build-records.jsonl"))
+        std::env::var_os("HOME").map(|home| {
+            let home = Path::new(&home);
+            let current = home.join(".ix/ix-build/state/builds.jsonl");
+            if current.exists() {
+                current
+            } else {
+                home.join(".ix/locked-build/state/builds.jsonl")
+            }
+        })
+    }
+
+    pub(crate) fn exists(&self) -> bool {
+        self.path.exists()
     }
 }
 
@@ -130,17 +197,29 @@ impl Adapter for BuildRecords {
     }
 }
 
-const BUILD_RECORD_FIELDS: [&str; 10] = [
-    "format",
-    "event_id",
+const BUILD_RECORD_FIELDS: [&str; 22] = [
     "store_id",
     "request_id",
-    "at_ms",
+    "ticket",
+    "owner",
     "host",
-    "subjects",
+    "class",
+    "queued_at_ms",
+    "queue_wait_seconds",
+    "run_seconds",
     "outcome",
-    "ran",
+    "started_at_ms",
+    "ended_at_ms",
     "failure_code",
+    "wait_cause",
+    "reason",
+    "supervision_detail",
+    "failure_class",
+    "exit_code",
+    "signal",
+    "worker",
+    "watchdog",
+    "command",
 ];
 
 /// One `host-capacity/1` sample.
@@ -184,6 +263,10 @@ impl HostCapacity {
     pub fn default_path() -> Option<PathBuf> {
         std::env::var_os("HOME")
             .map(|home| Path::new(&home).join(".ix/ix-build/state/host-capacity.jsonl"))
+    }
+
+    pub(crate) fn exists(&self) -> bool {
+        self.path.exists()
     }
 }
 
@@ -336,6 +419,15 @@ pub(super) fn line_has_unknown_fields(line: &str, fields: &[&str]) -> bool {
                     })
                 })
             })
+        || ["worker", "watchdog", "command"].iter().any(|field| {
+            object.get(*field).is_some_and(|identity| {
+                identity.as_object().is_some_and(|identity| {
+                    identity
+                        .keys()
+                        .any(|key| !["pid", "started_seconds"].contains(&key.as_str()))
+                })
+            })
+        })
 }
 
 const BUILD_SUBJECT_FIELDS: [&str; 4] = ["kind", "id", "head", "base"];
@@ -362,17 +454,20 @@ mod tests {
 
     #[test]
     #[trace("FR-088-AC-14", "FR-088-AC-17")]
-    fn a_build_record_becomes_an_ended_event_with_head_subjects() {
+    fn a_build_record_becomes_an_ended_event_for_its_ticket() {
         let record: BuildRecordLine = serde_json::from_value(serde_json::json!({
-            "format": "build-record/1",
-            "event_id": "store:request:ended",
             "store_id": "store",
             "request_id": "request",
-            "at_ms": 25,
+            "ticket": "SWM-1",
+            "owner": "owner-a",
             "host": "host-a",
-            "subjects": [{"kind":"ticket","id":"SWM-1","head":"head-a","base":"base-a"}],
+            "class": "point",
+            "queued_at_ms": 20,
+            "queue_wait_seconds": 0.5,
+            "run_seconds": 1.5,
             "outcome": "succeeded",
-            "ran": true
+            "started_at_ms": 22,
+            "ended_at_ms": 25,
         }))
         .unwrap();
         let event = record.into_event().unwrap();
@@ -450,8 +545,8 @@ mod tests {
 
     #[test]
     #[trace("FR-089-AC-1")]
-    fn nested_build_subject_fields_are_reported_as_unknown() {
-        let line = r#"{"format":"build-record/1","event_id":"s:r:ended","store_id":"s","request_id":"r","at_ms":1,"host":"h","subjects":[{"kind":"ticket","id":"T-1","surprise":true}],"outcome":"succeeded","ran":true}"#;
+    fn nested_build_process_fields_are_reported_as_unknown() {
+        let line = r#"{"store_id":"s","request_id":"r","ticket":"T-1","owner":"o","host":"h","class":"point","queued_at_ms":1,"queue_wait_seconds":0.0,"run_seconds":0.0,"outcome":"succeeded","worker":{"pid":3,"started_seconds":1.0,"surprise":true}}"#;
         assert!(line_has_unknown_fields(line, &BUILD_RECORD_FIELDS));
     }
 
