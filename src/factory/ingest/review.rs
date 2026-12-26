@@ -24,7 +24,7 @@ pub struct ReviewRecords {
 
 impl ReviewRecords {
     /// Reads and parses each planned ticket's tracker comments.
-    #[implements("FR-088-AC-6", "FR-088-AC-14")]
+    #[implements("FR-088-AC-6")]
     pub fn from_tickets(tickets: &[String], tracker: &dyn Tracker) -> Result<Self, Unreadable> {
         let mut facts = Facts::default();
         let mut gap = None;

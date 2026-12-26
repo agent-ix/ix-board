@@ -938,7 +938,7 @@ fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
     assert_eq!(state(&without, FoldKind::Change, "T-1"), "Planned");
 }
 
-#[trace("FR-088-AC-6", "FR-088-AC-14")]
+#[trace("FR-088-AC-6")]
 #[test]
 fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
     use super::ingest::ReviewRecords;
