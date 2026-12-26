@@ -3,6 +3,8 @@
 
 //! Forecast the open plan from a single replay and its resource observations (FR-091).
 
+pub(crate) mod archive;
+pub(crate) mod archive_store;
 mod durations;
 mod issue;
 mod resources;
@@ -21,12 +23,12 @@ use std::collections::BTreeMap;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
+use self::archive::Span;
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::Event;
 use super::fold::{Cut, FoldKind, Replay, project};
 use super::model::{Coverage, ForecastId, ItemId, ProgramId, Resource, Timestamp};
 use crate::program_review::LaneRef;
-use crate::project::model::Span;
 
 pub(super) use issue::issue;
 

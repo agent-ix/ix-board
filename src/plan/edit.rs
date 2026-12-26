@@ -184,6 +184,7 @@ pub struct Editor<'a> {
     base: Event,
     /// The program whose plan this is; fills `{program}` of a pack's `asks`.
     pub(super) program: String,
+    pub(super) factory_events: Vec<crate::factory::event::Event>,
 }
 
 /// What a move settles besides the state.
@@ -302,7 +303,15 @@ impl<'a> Editor<'a> {
                 ..Event::default()
             },
             program: String::new(),
+            factory_events: Vec::new(),
         }
+    }
+
+    /// Supplies the persisted event prefix for decisions that must survive a document reload.
+    #[must_use]
+    pub(super) fn with_factory_events(mut self, events: &[crate::factory::event::Event]) -> Self {
+        self.factory_events = events.to_vec();
+        self
     }
 
     /// Names the program whose plan this is.
@@ -314,6 +323,16 @@ impl<'a> Editor<'a> {
 
     pub(super) fn rules(&self) -> &'a Rules {
         self.rules
+    }
+
+    fn activity_history(&self) -> Vec<Event> {
+        let mut history = self.plan.history.clone();
+        for activity in crate::plan::events::activities(&self.factory_events) {
+            if !history.contains(&activity) {
+                history.push(activity);
+            }
+        }
+        history
     }
 
     /// The events this command recorded.
@@ -578,7 +597,8 @@ impl<'a> Editor<'a> {
         operation: &str,
     ) -> Result<BTreeMap<String, FactValue>, PlanError> {
         let pack = &self.rules.of(Kind::Change)?.pack;
-        let mut facts = super::facts::ticket_facts(&self.plan, pack, ticket);
+        let mut facts =
+            super::facts::ticket_facts_with_events(&self.plan, &self.factory_events, pack, ticket);
         let sets = pack
             .operations
             .get(operation)
@@ -997,7 +1017,15 @@ impl<'a> Editor<'a> {
                  first, and not the form of a ticket identifier"
             )));
         }
-        if self.plan.kind(name).is_some() || self.plan.history.iter().any(|e| e.names(name)) {
+        let activities = self.activity_history();
+        if self.plan.kind(name).is_some()
+            || self
+                .plan
+                .history
+                .iter()
+                .chain(activities.iter())
+                .any(|event| event.names(name))
+        {
             return Err(PlanError::refused(format!(
                 "the name {name} is or was used in this plan"
             )));
@@ -1288,7 +1316,8 @@ impl<'a> Editor<'a> {
             ));
         }
         self.batch_mut(name)?;
-        let mut activities = self.plan.release_activities(name);
+        let durable = self.activity_history();
+        let mut activities = self.plan.release_activities_from(name, &durable);
         if let Some(prior) = activities
             .iter_mut()
             .find(|prior| prior.kind == activity.kind && prior.reference == activity.reference)
@@ -1406,11 +1435,19 @@ impl<'a> Editor<'a> {
         evidence: &str,
     ) -> Result<(), PlanError> {
         if let Some(source) = source
-            && self
+            && (self
                 .plan
                 .history
                 .iter()
                 .any(|event| event.item == id && event.source.as_deref() == Some(source))
+                || self.factory_events.iter().any(|event| {
+                    matches!(
+                        &event.payload,
+                        crate::factory::event::Payload::PlanReconciled(reconciled)
+                            if reconciled.item.as_str() == id
+                                && reconciled.source.as_deref() == Some(source)
+                    )
+                }))
         {
             return Ok(());
         }
@@ -1828,9 +1865,10 @@ impl<'a> Editor<'a> {
             .batch(from)
             .map(|batch| batch.waits_on.clone())
             .unwrap_or_default();
-        let activities = self.plan.release_activities(from);
+        let durable = self.activity_history();
+        let activities = self.plan.release_activities_from(from, &durable);
         if !activities.is_empty() {
-            let mut combined = self.plan.release_activities(into);
+            let mut combined = self.plan.release_activities_from(into, &durable);
             for activity in activities {
                 if let Some(existing) = combined.iter_mut().find(|existing| {
                     existing.kind == activity.kind && existing.reference == activity.reference

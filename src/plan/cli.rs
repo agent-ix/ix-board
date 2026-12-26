@@ -18,9 +18,9 @@ use super::edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit};
 use super::events::{open_forecasts, plan_candidates};
 use super::landing_test;
 use super::observe::Live;
-use super::queue::{Queue, next_with_evidence};
+use super::queue::{Queue, next_with_factory_events};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
-use super::waves::{Explained, Waves, explain_with_evidence, queue, waves};
+use super::waves::{Waves, queue, waves};
 use super::{PlanCode, PlanError, render};
 use crate::factory::log::FactoryLog;
 use crate::factory::model::ProgramId;
@@ -80,17 +80,9 @@ pub(super) enum Action {
         /// The request id the ask printed.
         request: String,
     },
-    /// Project when each batch of the plan starts and finishes, from the stays that finished.
-    /// Read-only. Needs the change pack; `--json` is the `plan-projection/1` the timeline draws.
-    Project(crate::project::ProjectArgs),
     /// Print the merge queue: landing groups in landing order with their batches in merge order,
     /// the batches that wait to be put in a group, and the builds with their state from ix-build.
     Queue,
-    /// Print why each open item is not moving, by the facts dispatch uses. Read-only.
-    Why {
-        /// A batch or ticket; by default every open one.
-        item: Option<String>,
-    },
     /// Print what a lane takes next.
     Next {
         /// Lane address server:workspace:tab; by default the caller's.
@@ -608,8 +600,10 @@ pub struct ShowReport {
     pub program: String,
     /// Its revision.
     pub revision: u64,
-    /// The plan; for one item, only that item and the events that name it.
+    /// The plan, or one item of it.
     pub plan: Plan,
+    /// The plan's events, read from the factory log and filtered with `plan`.
+    pub events: Vec<super::document::Event>,
     /// Batch planning evidence, with a separate group for open tickets outside batches.
     pub planning: super::analysis::PlanningReport,
     /// The changes shown that are not finished and have no blast radius.
@@ -617,9 +611,6 @@ pub struct ShowReport {
     /// The waves of the batches that are not over, derived from what each waits on; empty when
     /// one item is shown.
     pub waves: Waves,
-    /// Why `plan next` leaves each open batch and change out, and the waits it does not read;
-    /// empty when one item is shown.
-    pub explain: Vec<Explained>,
 }
 
 /// One recorded blast radius of a change, as `radius set` left it.
@@ -627,8 +618,9 @@ pub struct ShowReport {
 pub struct RadiusChange {
     /// Unix milliseconds.
     pub at_ms: i64,
-    /// Who recorded it.
-    pub by: String,
+    /// Who recorded it, when the legacy plan record supplied a name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     /// The radius before; none for the first.
     pub from: Option<Radius>,
     /// The radius after.
@@ -700,11 +692,9 @@ impl Action {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Show { .. } => "show",
-            Self::Project(_) => "project",
             Self::BuildState { .. } => "build-state",
             Self::Queue => "queue",
             Self::Next { .. } => "next",
-            Self::Why { .. } => "why",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
                 BatchAction::Analysis(_) => "batch analysis",
@@ -743,12 +733,7 @@ impl Action {
     /// Makes the command's change. `show` and `next` change nothing.
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
-            Self::Show { .. }
-            | Self::Queue
-            | Self::Next { .. }
-            | Self::Why { .. }
-            | Self::BuildState { .. }
-            | Self::Project(_) => Ok(()),
+            Self::Show { .. } | Self::Queue | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
                     let (ticket, edit) = set.edit()?;
@@ -926,16 +911,21 @@ pub(crate) fn write_plan_checked(
                     revision: u64|
      -> Result<EventBatch, String> {
         let mut made = EventBatch::default();
-        outcome = applied(scope, rules, write, &change).and_then(|applied| {
+        let log = if write.events {
+            let program = ProgramId::new(write.program).map_err(|error| error.to_string())?;
+            FactoryLog::new(store, &program)
+                .read()
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        if write.events && expected_len.is_some_and(|len| len != log.len()) {
+            let error = PlanError::refused("the factory log changed during replay");
+            outcome = Err(error.clone());
+            return Err(error.to_string());
+        }
+        outcome = applied(scope, rules, write, &log, &change).and_then(|applied| {
             if write.events {
-                let program = ProgramId::new(write.program)
-                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-                let log = FactoryLog::new(store, &program)
-                    .read()
-                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-                if expected_len.is_some_and(|len| len != log.len()) {
-                    return Err(PlanError::refused("the factory log changed during replay"));
-                }
                 made.read_len = Some(log.len());
                 made.events = plan_candidates(
                     write.program,
@@ -944,6 +934,8 @@ pub(crate) fn write_plan_checked(
                     rules,
                     (&applied.events, &applied.marks),
                     &open_forecasts(&log),
+                    &applied.legacy_history,
+                    &super::events::activities(&log),
                 )?;
             }
             Ok(applied)
@@ -990,6 +982,7 @@ fn registry_failure(error: RegistryError) -> PlanError {
 /// What a change did to a plan, before it is written.
 struct Applied {
     events: Vec<Event>,
+    legacy_history: Vec<Event>,
     marks: Vec<(usize, Mark)>,
     cannot_tell: Vec<Untold>,
     skipped: Vec<Skipped>,
@@ -1001,10 +994,13 @@ fn applied(
     scope: &mut ProgramScope,
     rules: &Rules,
     write: &Write<'_>,
+    factory_events: &[crate::factory::event::Event],
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Applied, PlanError> {
+    let legacy_history = scope.plan.history.clone();
     let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms())
-        .for_program(write.program);
+        .for_program(write.program)
+        .with_factory_events(factory_events);
     change(&mut editor)?;
     let events = editor.events().to_vec();
     let marks = editor.marks();
@@ -1022,6 +1018,7 @@ fn applied(
     *scope = edited;
     Ok(Applied {
         events,
+        legacy_history,
         marks,
         cannot_tell: editor.untold,
         skipped: editor.skipped,
@@ -1068,13 +1065,36 @@ pub(super) fn show(
     program: &ProgramDefinition,
     item: Option<&str>,
 ) -> Result<ShowReport, PlanError> {
+    show_with_history(program, item, &program.scope().plan.history)
+}
+
+pub(super) fn show_with_events(
+    program: &ProgramDefinition,
+    item: Option<&str>,
+    factory_events: &[crate::factory::event::Event],
+) -> Result<ShowReport, PlanError> {
+    let activities = super::events::activities(factory_events);
+    let history = if activities.is_empty() {
+        &program.scope().plan.history
+    } else {
+        &activities
+    };
+    show_with_history(program, item, history)
+}
+
+fn show_with_history(
+    program: &ProgramDefinition,
+    item: Option<&str>,
+    history: &[super::document::Event],
+) -> Result<ShowReport, PlanError> {
     let mut plan = program.scope().plan.clone();
+    let mut events = history.to_vec();
     if let Some(item) = item {
         let item = id(item);
         plan.changes.retain(|change| change.ticket == item);
         plan.batches.retain(|batch| batch.name == item);
         plan.landing_groups.retain(|group| group.name == item);
-        plan.history.retain(|event| event.names(&item));
+        events.retain(|event| event.names(&item));
         if plan.is_empty() {
             return Err(PlanError::new(
                 PlanCode::UnknownItem,
@@ -1095,12 +1115,12 @@ pub(super) fn show(
         format: "plan-show/1",
         program: program.name().to_owned(),
         revision: program.revision(),
+        events,
         waves: if item.is_some() {
             Waves::default()
         } else {
             waves(&plan)
         },
-        explain: Vec::new(),
         planning: super::analysis::report(
             &program.scope().plan,
             item,
@@ -1115,7 +1135,16 @@ pub(super) fn show(
 
 /// The blast radius of the change `ticket` and the ones recorded before it.
 #[implements("FR-081-AC-2", "FR-081-AC-3")]
+#[cfg(test)]
 pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<RadiusReport, PlanError> {
+    radius_with_events(program, ticket, &[])
+}
+
+pub(super) fn radius_with_events(
+    program: &ProgramDefinition,
+    ticket: &str,
+    events: &[crate::factory::event::Event],
+) -> Result<RadiusReport, PlanError> {
     let ticket = id(ticket);
     let plan = &program.scope().plan;
     let change = plan.change(&ticket).ok_or_else(|| {
@@ -1128,17 +1157,37 @@ pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<Radius
         text.as_deref()
             .and_then(|text| serde_json::from_str::<Radius>(text).ok())
     };
-    let history = plan
-        .history
-        .iter()
-        .filter(|event| event.item == ticket && event.command == RADIUS_SET)
-        .map(|event| RadiusChange {
-            at_ms: event.at_ms,
-            by: event.by.clone(),
-            from: read(&event.from),
-            to: read(&event.to),
-        })
-        .collect();
+    let mut prior = None;
+    let mut history = Vec::new();
+    for event in events {
+        if let crate::factory::event::Payload::PlanRadiusSet(radius) = &event.payload
+            && radius.ticket.as_str() == ticket
+        {
+            let next = Some(radius.radius.clone());
+            history.push(RadiusChange {
+                at_ms: event
+                    .event_time
+                    .map_or_else(|| event.observed_time.millis(), |at| at.millis()),
+                by: None,
+                from: prior,
+                to: next.clone(),
+            });
+            prior = next;
+        }
+    }
+    if history.is_empty() {
+        history = plan
+            .history
+            .iter()
+            .filter(|event| event.item == ticket && event.command == RADIUS_SET)
+            .map(|event| RadiusChange {
+                at_ms: event.at_ms,
+                by: Some(event.by.clone()),
+                from: read(&event.from),
+                to: read(&event.to),
+            })
+            .collect();
+    }
     Ok(RadiusReport {
         format: "plan-radius/1",
         program: program.name().to_owned(),
@@ -1174,6 +1223,7 @@ pub(super) fn idle_controller(
     program: &ProgramDefinition,
     rules: &Rules,
     write: &Write<'_>,
+    factory_events: &[crate::factory::event::Event],
 ) -> Result<Option<Changed>, PlanError> {
     let mut dry = Editor::new(
         program.scope().plan.clone(),
@@ -1182,7 +1232,8 @@ pub(super) fn idle_controller(
         write.by,
         now_ms(),
     )
-    .for_program(write.program);
+    .for_program(write.program)
+    .with_factory_events(factory_events);
     dry.controller()?;
     if !dry.events().is_empty() {
         return Ok(None);
@@ -1200,17 +1251,12 @@ pub(super) fn idle_controller(
 
 #[implements("FR-075-AC-25", "FR-090-AC-5")]
 pub(super) fn dispatch_evidence(
-    store: &mut dyn ProgramStore,
     program: &ProgramDefinition,
+    events: &[crate::factory::event::Event],
 ) -> Result<crate::factory::view::Evidence, PlanError> {
-    let id = ProgramId::new(program.name())
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    let events = FactoryLog::new(store, &id)
-        .read()
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     Ok(crate::factory::view::dispatch_evidence(
         &program.scope().plan,
-        &events,
+        events,
         program.revision(),
     ))
 }
@@ -1227,33 +1273,19 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         Some(name) => program_registry::fetch(&mut store, name)?,
         None => program_registry::select_configured(None)?,
     };
+    let program_id = ProgramId::new(program.name())
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let events = FactoryLog::new(&mut store, &program_id)
+        .read()
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     if let Action::Show { item } = &command.action {
-        let mut report = show(&program, item.as_deref())?;
-        let log = ProgramId::new(program.name())
-            .and_then(|id| FactoryLog::new(&mut store, &id).read())
-            .map_err(|error| error.to_string());
+        let mut report = show_with_events(&program, item.as_deref(), &events)?;
         report.planning = super::analysis::live(
             &program,
             item.as_deref(),
-            log.as_deref().map_err(String::as_str),
+            Ok(&events),
             item.is_none().then(|| super::unplanned::read(&program)),
         );
-        if item.is_none() {
-            let rows = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))
-                .and_then(|rules| {
-                    let events = log.as_deref().map_err(PlanError::refused)?;
-                    let evidence = crate::factory::view::dispatch_evidence(
-                        &program.scope().plan,
-                        events,
-                        program.revision(),
-                    );
-                    explain_with_evidence(&program.scope().plan, &rules, &evidence)
-                });
-            match rows {
-                Ok(rows) => report.explain = rows,
-                Err(error) => eprintln!("plan show: why items wait is not shown: {error}"),
-            }
-        }
         print(&report, &render::show(&report), json);
         return Ok(());
     }
@@ -1278,27 +1310,15 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         action: RadiusAction::Show { ticket },
     } = &command.action
     {
-        let report = radius(&program, ticket)?;
+        let report = radius_with_events(&program, ticket, &events)?;
         print(&report, &render::radius(&report), json);
         return Ok(());
     }
-    let dispatch = if matches!(
-        command.action,
-        Action::Next { .. } | Action::Why { .. } | Action::Project(_)
-    ) {
-        dispatch_evidence(&mut store, &program)?
+    let dispatch = if matches!(command.action, Action::Next { .. }) {
+        dispatch_evidence(&program, &events)?
     } else {
         crate::factory::view::Evidence::default()
     };
-    if let Action::Project(args) = &command.action {
-        let projection = crate::project::project_with_evidence(
-            &program,
-            command.packs.change_pack.as_deref(),
-            args,
-            &dispatch,
-        )?;
-        return crate::project::print_projection(&projection, args, json);
-    }
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
     let merged_within = match &command.action {
         Action::Controller { merged_within } => *merged_within,
@@ -1310,7 +1330,8 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         rules.of(Kind::Change).ok().map(|kind| kind.pack.clone()),
         program.scope().plan.clone(),
         i64::try_from(merged_within).unwrap_or(i64::MAX),
-    );
+    )
+    .with_factory_events(events.clone());
     let live = if matches!(command.action, Action::Controller { .. }) {
         live.for_controller()
     } else {
@@ -1327,41 +1348,16 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             format: "plan-next/1",
             program: program.name().to_owned(),
             revision: program.revision(),
-            next: next_with_evidence(&program.scope().plan, &rules, &lane, &dispatch)?,
+            next: next_with_factory_events(
+                &program.scope().plan,
+                &rules,
+                &lane,
+                &dispatch,
+                &events,
+            )?,
             lane,
         };
         print(&report, &render::next(&report), json);
-        return Ok(());
-    }
-    if let Action::Why { item } = &command.action {
-        let observed = super::why::Observed {
-            now_ms: now_ms(),
-            builds: super::observe::run_command(&["ix-build".to_owned(), "status".to_owned()])
-                .and_then(|status| crate::logjam_facts::queued_builds(&status)),
-            projection: crate::project::project_with_evidence(
-                &program,
-                command.packs.change_pack.as_deref(),
-                &crate::project::ProjectArgs {
-                    log: Vec::new(),
-                    lanes: None,
-                    merged_within: DEFAULT_MERGED_WITHIN_SECONDS,
-                    no_pull_requests: true,
-                    no_record: true,
-                },
-                &dispatch,
-            )
-            .map_err(|error| error.to_string()),
-        };
-        let report = super::why::explain_with_evidence(
-            &program.scope().plan,
-            &rules,
-            program.name(),
-            program.revision(),
-            item.as_deref(),
-            &observed,
-            &dispatch,
-        )?;
-        print(&report, &super::why::text(&report), json);
         return Ok(());
     }
     let by = program_registry::caller_address()
@@ -1406,7 +1402,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         return landing_test::exit(outcome.passed, group, operation);
     }
     if matches!(command.action, Action::Controller { .. })
-        && let Some(report) = idle_controller(&program, &rules, &write)?
+        && let Some(report) = idle_controller(&program, &rules, &write, &events)?
     {
         print(&report, &render::changed(&report), json);
         return Ok(());

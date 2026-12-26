@@ -7,9 +7,9 @@ use ix_trace_rs::trace;
 
 use super::*;
 use crate::flow::pack::Pack;
+use crate::flow::samples::Visit;
 use crate::flow::ticket_report::{Figure, TicketReport, Tokens};
 use crate::plan::document::{Actuals, Estimate, Radius, Risk, Status};
-use crate::project::samples::Visit;
 
 fn lifecycle() -> Lifecycle {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change");

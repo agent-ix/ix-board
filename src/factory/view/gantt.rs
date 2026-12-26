@@ -142,9 +142,11 @@ fn matches_request(build: &Build, request: &str, batch: &Batch) -> bool {
 
 pub(crate) fn details(
     plan: &Plan,
+    factory_events: &[super::super::event::Event],
     builds: Option<&Builds>,
     snapshot: Result<&WorkspaceSnapshot, &str>,
 ) -> Details {
+    let activity_history = crate::plan::events::activities(factory_events);
     let issues = snapshot
         .into_iter()
         .flat_map(|snapshot| &snapshot.issues)
@@ -174,7 +176,7 @@ pub(crate) fn details(
             .map(|slug| slug.to_string());
             let activities = build_activity(batch, builds)
                 .chain(
-                    plan.release_activities(&batch.name)
+                    plan.release_activities_from(&batch.name, &activity_history)
                         .into_iter()
                         .map(|activity| Activity {
                             kind: match activity.kind {
@@ -245,7 +247,7 @@ mod tests {
             ], "by_ticket":{}, "total":3, "hosts":{}
         }))
         .expect("build evidence");
-        let result = details(&plan, Some(&build), Err("tracker missing"));
+        let result = details(&plan, &[], Some(&build), Err("tracker missing"));
         let batch = result.batches.get("batch-a").expect("batch metadata");
         assert!(batch.milestone.is_none() && batch.block.is_none());
         let [target, suite, tag, release] = batch.activities.as_slice() else {

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use clap::{CommandFactory, Parser};
 use ix_trace_rs::trace;
 
-use super::cli::{Changed, Command, Write, show, write_plan};
+use super::cli::{Changed, Command, Write, show, show_with_events, write_plan};
 use super::controller::Request;
 use super::document::{Event, Kind, Plan, Radius, Risk};
 use super::edit::{Editor, Hold, Place, RadiusEdit};
@@ -24,6 +24,8 @@ use crate::program_registry;
 use crate::program_review::ProgramScope;
 use crate::program_store::{MemoryStore, ProgramStore, StoreError};
 use crate::tracker::Completion;
+
+mod recorded_waits;
 
 const PROGRAM: &str = "DEMO";
 const REPO: &str = "example-org/parcels";
@@ -860,6 +862,9 @@ fn order_moves_an_item_within_its_queue_only() {
 #[test]
 #[trace("FR-075-AC-11")]
 fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
+    use crate::factory::fold::FoldRules;
+    use crate::factory::view::{Evidence, why_not_moving};
+
     let mut desk = Desk::with_jobs(8);
     // Listed jobs cannot be assigned yet, so no lane is offered one.
     assert!(desk.queue(LANE).is_empty());
@@ -875,6 +880,9 @@ fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
     // Own work first, the furthest along before the rest; the other lane's is not shown.
     desk.moves("EX-5", &["begin", "present"]);
     assert_eq!(desk.queue(LANE), tickets([5, 4, 3, 1, 2]));
+    let holds = why_not_moving::explain(&desk.plan, &Evidence::default(), &FoldRules::new());
+    assert!(!holds.contains_key("EX-4"));
+    assert!(!holds.contains_key("EX-5"));
 
     desk.done("hold", |e| {
         e.hold("EX-5", Some("pause"), waits("parts missing"))
@@ -956,6 +964,54 @@ fn next_leaves_out_the_changes_of_an_ended_batch_and_lists_them_apart() {
         ended,
         [("EX-1", "B1", "Emptied"), ("EX-2", "B1", "Emptied")]
     );
+}
+
+#[test]
+#[trace("FR-075-AC-11", "FR-088-AC-20")]
+fn next_uses_persisted_batch_membership_after_the_plan_document_is_reloaded() {
+    let mut store = store();
+    let rules = rules();
+    write_plan(&mut store, &rules, &with_events("add", None), |editor| {
+        editor.add(&tickets([1, 2]), REPO)
+    })
+    .unwrap();
+    for ticket in tickets([1, 2]) {
+        write_plan(&mut store, &rules, &with_events("move", None), |editor| {
+            editor.move_item(&ticket, "clear", None)
+        })
+        .unwrap();
+    }
+    write_plan(
+        &mut store,
+        &rules,
+        &with_events("batch create", None),
+        |editor| editor.batch_create("B1", &tickets([1]), None),
+    )
+    .unwrap();
+    write_plan(&mut store, &rules, &with_events("move", None), |editor| {
+        editor.move_item("B1", "empty", None)
+    })
+    .unwrap();
+
+    let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
+    assert!(program.scope().plan.history.is_empty());
+    let events = plan_log(&mut store);
+    let next = queue::next_with_factory_events(
+        &program.scope().plan,
+        &rules,
+        LANE,
+        &crate::factory::view::Evidence::default(),
+        &events,
+    )
+    .unwrap();
+    assert_eq!(
+        next.ended
+            .iter()
+            .map(|ended| (ended.item.as_str(), ended.batch.as_str()))
+            .collect::<Vec<_>>(),
+        [("EX-1", "B1")]
+    );
+    assert!(!next.queue.iter().any(|takeable| takeable.item == "EX-1"));
 }
 
 #[test]
@@ -1243,9 +1299,19 @@ fn the_plan_is_stored_in_the_program_document_and_kept_by_other_edits() {
     assert_eq!((changed.revision, changed.events.len()), (2, 4));
     let (revision, plan) = stored(&mut store);
     assert_eq!(revision, 2);
-    assert_eq!(plan.history, changed.events);
+    assert!(plan.history.is_empty(), "legacy history was not stored");
     assert_eq!(plan.batch("B1").unwrap().members, tickets([1, 2]));
-    assert_eq!(plan.history[0].by, "tester");
+    assert!(
+        store
+            .get(PROGRAM)
+            .unwrap()
+            .unwrap()
+            .body
+            .get("plan")
+            .and_then(|plan| plan.get("history"))
+            .is_none(),
+        "the plan document kept a history field"
+    );
 
     program_registry::edit(&mut store, PROGRAM, "other", |scope| {
         scope.linear_team = Some("EX".to_owned());
@@ -1289,8 +1355,14 @@ fn a_plan_command_appends_its_plan_events_naming_the_revision_it_writes() {
     assert!(
         matches!(&events[0].payload, Payload::PlanItemAdded(added) if added.revision == changed.revision)
     );
-    let Payload::PlanMoved(made) = &events[1].payload else {
-        panic!("the second event is the move: {events:?}");
+    let Some(event) = events
+        .iter()
+        .find(|event| matches!(event.payload, Payload::PlanMoved(_)))
+    else {
+        panic!("the log has no plan move: {events:?}");
+    };
+    let Payload::PlanMoved(made) = &event.payload else {
+        unreachable!();
     };
     assert_eq!(
         (
@@ -1302,9 +1374,10 @@ fn a_plan_command_appends_its_plan_events_naming_the_revision_it_writes() {
         (moved.revision, "clear", "Cleared", Origin::Command)
     );
     assert_eq!(
-        events[1].id.as_str(),
+        event.id.as_str(),
         format!("plan:{PROGRAM}:{}:0", moved.revision)
     );
+    assert_eq!(super::events::activities(&events).len(), 2);
 
     // A refused command leaves the plan and the log as they were.
     let before = (stored(&mut store), events.len());
@@ -1416,25 +1489,39 @@ fn a_stale_revision_is_refused_and_an_unnamed_one_is_applied_again() {
     assert!(error.message.contains("at revision 3"), "{error}");
 
     let mut store = self::store();
-    write_plan(&mut store, &rules, &write("add", None), add(1)).unwrap();
+    write_plan(&mut store, &rules, &with_events("add", None), add(1)).unwrap();
     let mut contended = Contended(store);
-    let changed = write_plan(&mut contended, &rules, &write("add", None), add(2)).unwrap();
+    let changed = write_plan(&mut contended, &rules, &with_events("add", None), add(2)).unwrap();
     assert_eq!((changed.revision, changed.events.len()), (4, 1));
-    assert_eq!(stored(&mut contended.0).1.history.len(), 2);
+    assert!(stored(&mut contended.0).1.history.is_empty());
+    let program = crate::factory::model::ProgramId::new(PROGRAM).unwrap();
+    let events = crate::factory::log::FactoryLog::new(&mut contended.0, &program)
+        .read()
+        .unwrap();
+    assert_eq!(super::events::activities(&events).len(), 2);
 }
 
 #[test]
 #[trace("FR-075-AC-16")]
 fn show_gives_the_plan_or_one_item_with_its_events() {
     let mut store = store();
-    write_plan(&mut store, &rules(), &write("batch create", None), |e| {
-        e.add(&tickets([1, 2]), REPO)?;
-        e.batch_create("B1", &tickets([1]), Some(LANE))?;
-        e.move_item("EX-2", "clear", None)
-    })
+    write_plan(
+        &mut store,
+        &rules(),
+        &with_events("batch create", None),
+        |e| {
+            e.add(&tickets([1, 2]), REPO)?;
+            e.batch_create("B1", &tickets([1]), Some(LANE))?;
+            e.move_item("EX-2", "clear", None)
+        },
+    )
     .unwrap();
     let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
-    let all = show(&program, None).unwrap();
+    let program_id = crate::factory::model::ProgramId::new(PROGRAM).unwrap();
+    let events = crate::factory::log::FactoryLog::new(&mut store, &program_id)
+        .read()
+        .unwrap();
+    let all = show_with_events(&program, None, &events).unwrap();
     assert_eq!(all.plan, program.scope().plan);
     let text = render::show(&all);
     for line in [
@@ -1449,17 +1536,17 @@ fn show_gives_the_plan_or_one_item_with_its_events() {
     assert_eq!(json["format"], "plan-show/1");
     assert_eq!(json["plan"]["changes"][1]["status"]["state"], "Cleared");
 
-    let one = show(&program, Some("ex-1")).unwrap();
+    let one = show_with_events(&program, Some("ex-1"), &events).unwrap();
     assert_eq!(one.plan.ids(Kind::Change), ["EX-1"]);
     assert!(one.plan.batches.is_empty());
     let named = one
-        .plan
-        .history
+        .events
         .iter()
         .map(|event| event.item.as_str())
         .collect::<Vec<_>>();
     assert_eq!(named, ["EX-1", "B1"]);
-    let error = show(&program, Some("B9")).unwrap_err();
+    assert!(serde_json::to_value(&one).unwrap()["events"].is_array());
+    let error = show_with_events(&program, Some("B9"), &events).unwrap_err();
     assert_eq!(error.code, PlanCode::UnknownItem);
 }
 
@@ -1483,7 +1570,7 @@ fn a_plan_leaves_room_for_the_rest_of_the_program() {
         &mut store,
         &rules,
         &write("hold", None),
-        hold(&long.repeat(2)),
+        hold(&long.repeat(3)),
     )
     .unwrap_err();
     assert_eq!(error.code, PlanCode::Refused);
@@ -2074,7 +2161,7 @@ fn a_controller_run_that_makes_no_move_is_reported_without_a_write() {
     let rules = rules_over(&sources);
     let write = write("controller", None);
     let program = crate::program_registry::ProgramDefinition::new(7, ProgramScope::new(PROGRAM));
-    let report = super::cli::idle_controller(&program, &rules, &write)
+    let report = super::cli::idle_controller(&program, &rules, &write, &[])
         .unwrap()
         .expect("nothing is due, so nothing is written");
     assert!(report.events.is_empty());
@@ -3360,7 +3447,12 @@ fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
         r#""history":[{"at_ms":1,"by":"tester","command":"add","item":"EX-1","to":"Listed"}]}"#
     );
     let plan: Plan = serde_json::from_str(text).unwrap();
-    assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+    let written = serde_json::to_value(&plan).unwrap();
+    assert!(written.get("history").is_none());
+    assert_eq!(
+        written["changes"],
+        serde_json::from_str::<serde_json::Value>(text).unwrap()["changes"]
+    );
 
     // A plan the commands build without a radius writes neither field either.
     let mut desk = batched();
@@ -3378,7 +3470,7 @@ fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
 #[trace("FR-081-AC-3")]
 fn show_prints_the_radius_and_flags_a_change_without_one() {
     let mut store = store();
-    write_plan(&mut store, &rules(), &write("add", None), |e| {
+    write_plan(&mut store, &rules(), &with_events("add", None), |e| {
         e.add(&tickets([1, 2]), REPO)?;
         e.radius_set(
             "EX-1",
@@ -3392,7 +3484,7 @@ fn show_prints_the_radius_and_flags_a_change_without_one() {
     })
     .unwrap();
     let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
-    let all = show(&program, None).unwrap();
+    let all = show_with_events(&program, None, &plan_log(&mut store)).unwrap();
     let text = render::show(&all);
     for line in [
         "radius: depends on EX-2; repositories none; files src/a.rs; risk wide (a stored \
@@ -3416,7 +3508,7 @@ fn show_prints_the_radius_and_flags_a_change_without_one() {
     );
     assert_eq!(json["plan"]["changes"][0]["radius"]["expected_builds"], 6);
 
-    let report = super::cli::radius(&program, "ex-1").unwrap();
+    let report = super::cli::radius_with_events(&program, "ex-1", &plan_log(&mut store)).unwrap();
     assert_eq!(report.history.len(), 1);
     assert_eq!(report.history[0].from, None);
     assert_eq!(report.history[0].to.as_ref(), report.radius.as_ref());
@@ -4109,116 +4201,6 @@ fn waves_are_derived_from_waits_and_dependencies_and_a_cycle_is_flagged() {
 }
 
 #[test]
-#[trace("FR-075-AC-25", "FR-090-AC-5")]
-fn show_explains_a_tracker_only_blocker_on_the_assigned_lane() {
-    use crate::factory::event::{Blocker, NewEvent, Payload};
-    use crate::factory::log::FactoryLog;
-    use crate::factory::model::{ProgramId, Source, Subject, Ticket, Timestamp};
-    use crate::factory::view::Hold;
-
-    let mut desk = Desk::with_jobs(2);
-    desk.moves("EX-1", &["clear"]);
-    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
-    let mut store = store();
-    let program_id = ProgramId::new(PROGRAM).unwrap();
-    let event = NewEvent::exact(
-        "tracker-blocker",
-        Timestamp::EPOCH,
-        Subject::Change(Ticket::new("EX-1").unwrap()),
-        Payload::TrackerBlockerAdded(Blocker {
-            blocker: Ticket::new("EX-2").unwrap(),
-        }),
-    )
-    .unwrap();
-    FactoryLog::new(&mut store, &program_id)
-        .append(vec![event], Timestamp::EPOCH)
-        .unwrap();
-    let mut scope = ProgramScope::new(PROGRAM);
-    scope.plan = desk.plan.clone();
-    let program = program_registry::ProgramDefinition::new(1, scope);
-    let evidence = super::cli::dispatch_evidence(&mut store, &program).unwrap();
-    let rows = super::waves::explain_with_evidence(&desk.plan, &desk.rules, &evidence).unwrap();
-    let row = rows.iter().find(|row| row.item == "EX-1").unwrap();
-    assert!(row.dispatch.iter().any(|why| matches!(
-        why,
-        queue::Withhold::Evidence {
-            hold: Hold::DependencyOpen { ticket, source: Source::Tracker, .. }
-        } if ticket == "EX-2"
-    )));
-    let next = queue::next_with_evidence(&desk.plan, &desk.rules, LANE, &evidence).unwrap();
-    assert_eq!(
-        row.dispatch,
-        next.withheld
-            .into_iter()
-            .filter(|w| w.item == "EX-1")
-            .map(|w| w.why)
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-#[trace("FR-075-AC-25")]
-fn why_an_item_waits_is_what_plan_next_says_including_recorded_batch_waits() {
-    use super::waves::explain;
-    let mut desk = Desk::with_jobs(4);
-    for (name, ticket) in [("B1", 1), ("B2", 2), ("B3", 3)] {
-        desk.done("batch create", |e| {
-            e.batch_create(name, &tickets(ticket..=ticket), None)
-        });
-    }
-    desk.done("waits", |e| e.batch_waits_on("B2", &["B1".to_owned()]));
-    for (ticket, depends_on) in [("EX-1", vec!["EX-4".to_owned()]), ("EX-3", Vec::new())] {
-        desk.done("radius", |e| {
-            e.radius_set(
-                ticket,
-                RadiusEdit {
-                    depends_on: Some(depends_on),
-                    repositories: Some(vec![REPO.to_owned()]),
-                    files: Some(vec!["src/a.rs".to_owned()]),
-                    ..RadiusEdit::default()
-                },
-            )
-        });
-    }
-    desk.done("assign", |e| e.assign("B1", Some(LANE)));
-    let rows = explain(&desk.plan, &desk.rules).unwrap();
-    let row = |item: &str| rows.iter().find(|row| row.item == item);
-    // B1 already holds a lane and `plan next` still withholds it for its open dependency.
-    let held = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
-    assert_eq!(held.withheld.iter().filter(|w| w.item == "B1").count(), 1);
-    assert_eq!(
-        row("B1").unwrap().dispatch,
-        [queue::Withhold::OpenDependency {
-            ticket: "EX-4".to_owned(),
-            state: desk.state("EX-4").to_owned(),
-        }]
-    );
-    // B3 is unheld: it is withheld for the files B1 holds, as `plan next` for any lane says.
-    let unheld = queue::next(&desk.plan, &desk.rules, OTHER_LANE).unwrap();
-    let from_next = unheld.withheld.iter().find(|w| w.item == "B3").unwrap();
-    assert_eq!(
-        &row("B3").unwrap().dispatch,
-        std::slice::from_ref(&from_next.why)
-    );
-    // B2 waits on the unfinished B1. Both readers give the same reason.
-    let b2 = row("B2").unwrap();
-    let held = unheld.withheld.iter().find(|w| w.item == "B2").unwrap();
-    assert_eq!(
-        held.why,
-        queue::Withhold::Evidence {
-            hold: crate::factory::view::Hold::WaitsOnBatch {
-                batch: "B1".to_owned()
-            },
-        }
-    );
-    assert_eq!(b2.dispatch, [held.why.clone()]);
-    assert!(b2.disagreements.is_empty());
-    assert!(!unheld.queue.iter().any(|t| t.item == "B2"));
-    // Nothing else is made up: no row for an item `plan next` offers and nothing waits on.
-    assert!(row("B3").unwrap().disagreements.is_empty());
-}
-
-#[test]
 #[trace("FR-075-AC-20", "FR-075-AC-26")]
 fn builds_and_the_merge_queue_are_listed_with_their_state() {
     use super::waves::queue;
@@ -4735,7 +4717,6 @@ fn merging_batches_whose_waits_would_close_a_cycle_is_refused() {
     desk.done("merge", |e| e.batch_merge("B2", "B3"));
     assert_eq!(desk.plan.batch("B1").unwrap().waits_on, ["B2"]);
 }
-mod why_tests;
 
 fn fixture_packs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -5037,7 +5018,12 @@ fn a_write_that_meets_another_writer_is_applied_again_and_keeps_only_the_events_
     // reached.
     assert_eq!(
         plan_ids(&mut contended.0),
-        [format!("plan:{PROGRAM}:2:0"), format!("plan:{PROGRAM}:4:0")]
+        [
+            format!("plan:{PROGRAM}:2:0"),
+            format!("plan:{PROGRAM}:2:1"),
+            format!("plan:{PROGRAM}:4:0"),
+            format!("plan:{PROGRAM}:4:1")
+        ]
     );
 }
 
@@ -5116,14 +5102,17 @@ fn a_step_that_was_committed_but_not_acknowledged_keeps_its_document_and_its_eve
     assert_eq!(revision, 2);
     assert_eq!(plan.ids(Kind::Change), ["EX-1"]);
     // No event is above the document, and none is missing: the next command is not wedged.
-    assert_eq!(plan_ids(&mut lost.0), [format!("plan:{PROGRAM}:2:0")]);
+    assert_eq!(
+        plan_ids(&mut lost.0),
+        [format!("plan:{PROGRAM}:2:0"), format!("plan:{PROGRAM}:2:1")]
+    );
     let mut store = lost.0;
     let next = write_plan(&mut store, &rules, &with_events("add", None), |e| {
         e.add(&tickets([2]), REPO)
     })
     .unwrap();
     assert_eq!(next.revision, 3);
-    assert_eq!(plan_ids(&mut store).len(), 2);
+    assert_eq!(plan_ids(&mut store).len(), 4);
 }
 
 #[test]
@@ -5229,7 +5218,7 @@ fn an_ingest_on_one_host_and_a_plan_command_on_another_land_in_one_log() {
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "each event is once");
-    assert_eq!(ids.len(), 60, "the events of both hosts are in one log");
+    assert_eq!(ids.len(), 80, "the events of both hosts are in one log");
 }
 
 #[test]

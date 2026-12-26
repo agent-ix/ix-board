@@ -368,6 +368,8 @@ impl BuildSubject {
 payloads! {
     /// A payload with no field.
     Empty {}
+    /// `plan.activity_recorded`: the document history entry, retained in the append-only log.
+    ActivityRecorded { revision: u64, activity: crate::plan::document::Event }
     /// `plan.item_added`.
     ItemAdded { revision: u64, item: ItemId, item_kind: ItemKind, repository: Option<Repository> }
     /// `plan.moved`.
@@ -380,6 +382,8 @@ payloads! {
         guard_not_checked: Option<String>,
         r#final: bool,
         origin: Origin,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     }
     /// `plan.assigned`.
     Assigned { revision: u64, item: ItemId, lane: Option<LaneName> }
@@ -506,6 +510,8 @@ payloads! {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Payload {
+    /// `plan.activity_recorded`.
+    PlanActivityRecorded(ActivityRecorded),
     /// `plan.item_added`.
     PlanItemAdded(ItemAdded),
     /// `plan.moved`.
@@ -635,6 +641,7 @@ impl Payload {
     #[must_use]
     pub fn kind(&self) -> EventKind {
         match self {
+            Self::PlanActivityRecorded(_) => EventKind::PlanActivityRecorded,
             Self::PlanItemAdded(_) => EventKind::PlanItemAdded,
             Self::PlanMoved(_) => EventKind::PlanMoved,
             Self::PlanAssigned(_) => EventKind::PlanAssigned,
@@ -698,6 +705,7 @@ impl Payload {
     #[allow(clippy::too_many_lines)]
     pub fn parse(kind: EventKind, value: Value) -> Result<Self, FactoryError> {
         Ok(match kind {
+            EventKind::PlanActivityRecorded => Self::PlanActivityRecorded(typed(value)?),
             EventKind::PlanItemAdded => Self::PlanItemAdded(typed(value)?),
             EventKind::PlanMoved => Self::PlanMoved(typed(value)?),
             EventKind::PlanAssigned => Self::PlanAssigned(typed(value)?),

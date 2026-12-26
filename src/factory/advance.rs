@@ -177,10 +177,16 @@ fn missing<'a>(
 ) -> Result<Vec<&'a MoveRecord>, Failure> {
     let mut recorded = BTreeMap::<&str, VecDeque<_>>::new();
     let mut sources = BTreeMap::new();
-    let mut evidence = BTreeMap::<&str, VecDeque<_>>::new();
-    for entry in &input.plan.history {
+    let mut legacy_sources = BTreeMap::<&str, VecDeque<Option<&str>>>::new();
+    let mut legacy_history = input.plan.history.clone();
+    for activity in crate::plan::events::activities(events) {
+        if !legacy_history.contains(&activity) {
+            legacy_history.push(activity);
+        }
+    }
+    for entry in &legacy_history {
         if entry.command == "factory advance" {
-            evidence
+            legacy_sources
                 .entry(entry.item.as_str())
                 .or_default()
                 .push_back(entry.source.as_deref());
@@ -230,12 +236,19 @@ fn missing<'a>(
             return Err(Failure::refused(format!("inconsistent replay of {id}")));
         }
         if let Some((event, moved)) = recorded.get_mut(id).and_then(VecDeque::pop_front) {
+            let legacy_source = if moved.origin == Origin::Advance && moved.source.is_none() {
+                legacy_sources
+                    .get_mut(id)
+                    .and_then(VecDeque::pop_front)
+                    .flatten()
+            } else {
+                None
+            };
             let same_source = match moved.origin {
                 Origin::Command => *event == step.event,
                 Origin::Advance => {
                     !matches!(source, Payload::PlanMoved(_))
-                        && evidence.get_mut(id).and_then(VecDeque::pop_front).flatten()
-                            == Some(step.event.as_str())
+                        && moved.source.as_deref().or(legacy_source) == Some(step.event.as_str())
                 }
             };
             if !same_source
@@ -258,11 +271,6 @@ fn missing<'a>(
         *cursor = &step.to;
     }
     for (id, (_, _, state)) in states {
-        if evidence.get(id).is_some_and(|entries| !entries.is_empty()) {
-            return Err(Failure::refused(format!(
-                "{id} has unverified advance evidence"
-            )));
-        }
         if recorded.get(id).is_some_and(|entries| !entries.is_empty())
             || input
                 .plan

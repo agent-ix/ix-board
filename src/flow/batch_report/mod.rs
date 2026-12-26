@@ -18,8 +18,8 @@ use super::ticket_report::{
     log_journeys, render_build_sources, render_token_files, ticket_of,
 };
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
+use crate::flow::samples;
 use crate::plan::document::Plan;
-use crate::project::samples;
 
 pub(super) const EXIT_HELP: &str = "\
 Exit status:
@@ -261,12 +261,19 @@ pub(super) fn journeys_of(
 /// The program is unknown, a batch named is not in its plan, or a `--change` is malformed.
 pub(super) fn run(args: &BatchReportArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
+    let mut store = crate::program_registry::connect()
+        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
+    let program_id = crate::factory::model::ProgramId::new(&args.program)
+        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
+    let events = crate::factory::log::FactoryLog::new(&mut store, &program_id)
+        .read()
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     let filled = BatchReportArgs {
         program: args.program.clone(),
         batches: args.batches.clone(),
         sources: super::round::report_sources(args.sources.clone(), Some(&args.program))?,
     };
-    let report = report_of(&filled, &program.scope().plan)?;
+    let report = report_of_with_events(&filled, &program.scope().plan, &events)?;
     print(&report, report.render_text(), json);
     Ok(report.unavailable.is_empty())
 }
@@ -278,6 +285,14 @@ pub(super) fn run(args: &BatchReportArgs, json: bool) -> Result<bool, FlowError>
 /// A batch named is not in the plan, or a `--change` is malformed.
 #[implements("FR-086-AC-3", "FR-086-AC-4", "FR-086-AC-6")]
 pub(super) fn report_of(args: &BatchReportArgs, plan: &Plan) -> Result<Report, FlowError> {
+    report_of_with_events(args, plan, &[])
+}
+
+fn report_of_with_events(
+    args: &BatchReportArgs,
+    plan: &Plan,
+    factory_events: &[crate::factory::event::Event],
+) -> Result<Report, FlowError> {
     let mut batches = Vec::new();
     if args.batches.is_empty() {
         batches.extend(plan.batches.iter());
@@ -299,7 +314,7 @@ pub(super) fn report_of(args: &BatchReportArgs, plan: &Plan) -> Result<Report, F
         .cloned()
         .collect();
     let mut gathered = gather(&args.sources, &tickets, &group_members(plan))?;
-    let plan_journeys = samples::from_plan(plan);
+    let plan_journeys = samples::from_factory_events(plan, factory_events);
     let mut lines = Vec::new();
     for batch in batches {
         let mut tickets = Vec::new();

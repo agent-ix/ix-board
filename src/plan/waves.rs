@@ -9,11 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use super::PlanError;
-use super::document::{Batch, Plan, Wait};
-use super::queue::{Withhold, next_with_evidence};
-use super::rules::Rules;
-use crate::factory::view::Evidence;
+use super::document::{Batch, Plan};
 
 /// Batches that can run at the same time, and what the wave waits for.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -143,94 +139,6 @@ pub fn waves(plan: &Plan) -> Waves {
         cyclic,
         external,
     }
-}
-
-/// Why one open item is not offered by `plan next`, as `plan next` itself decides it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Explained {
-    /// A batch or a ticket.
-    pub item: String,
-    /// What `plan next` withholds it for.
-    pub dispatch: Vec<Withhold>,
-    /// The hold it is listed as waiting for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wait: Option<Wait>,
-    /// Kept for readers of the original explanation format.
-    pub disagreements: Vec<String>,
-}
-
-/// The lane name the unassigned items are read for: no lane holds an item under it.
-const NO_LANE: &str = "";
-
-/// Explains every open item `plan next` leaves out, from the answers `plan next` gives: each
-/// item is read in the run of the lane that holds it, and an unheld one in a run for no lane.
-///
-///
-/// # Errors
-///
-/// A pack of a kind the plan holds is not named or is for another lifecycle.
-#[implements("FR-075-AC-25")]
-pub fn explain(plan: &Plan, rules: &Rules) -> Result<Vec<Explained>, PlanError> {
-    explain_with_evidence(plan, rules, &Evidence::default())
-}
-
-#[implements("FR-075-AC-25", "FR-090-AC-5")]
-pub(super) fn explain_with_evidence(
-    plan: &Plan,
-    rules: &Rules,
-    evidence: &Evidence,
-) -> Result<Vec<Explained>, PlanError> {
-    let lanes: BTreeSet<&str> = plan
-        .batches
-        .iter()
-        .filter_map(|batch| batch.status.lane.as_deref())
-        .chain(
-            plan.changes
-                .iter()
-                .filter_map(|change| change.status.lane.as_deref()),
-        )
-        .chain([NO_LANE])
-        .collect();
-    let mut runs = BTreeMap::new();
-    for lane in lanes {
-        runs.insert(
-            lane.to_ascii_lowercase(),
-            next_with_evidence(plan, rules, lane, evidence)?,
-        );
-    }
-    let run_of = |lane: Option<&str>| runs.get(&lane.unwrap_or(NO_LANE).to_ascii_lowercase());
-    let mut found = Vec::new();
-    let holders = plan
-        .batches
-        .iter()
-        .map(|batch| (batch.name.as_str(), batch.status.lane.as_deref()))
-        .chain(
-            plan.changes
-                .iter()
-                .map(|change| (change.ticket.as_str(), change.status.lane.as_deref())),
-        );
-    for (item, lane) in holders {
-        let Some(run) = run_of(lane) else { continue };
-        let mut explained = Explained {
-            item: item.to_owned(),
-            dispatch: Vec::new(),
-            wait: None,
-            disagreements: Vec::new(),
-        };
-        for withheld in run.withheld.iter().filter(|w| w.item == item) {
-            explained.dispatch.push(withheld.why.clone());
-        }
-        if let Some(waiting) = run.waiting.iter().find(|w| w.item == item) {
-            explained.wait.clone_from(&waiting.wait);
-        }
-        if !explained.dispatch.is_empty()
-            || explained.wait.is_some()
-            || !explained.disagreements.is_empty()
-        {
-            found.push(explained);
-        }
-    }
-    Ok(found)
 }
 
 /// A build as the queue shows it.

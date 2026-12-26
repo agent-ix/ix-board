@@ -249,7 +249,7 @@ fn a_ticket_with_no_review_record_is_not_recorded_rather_than_zero() {
 #[trace("FR-084-AC-4", "FR-086-AC-6")]
 fn the_ticket_report_reads_back_as_the_same_value() {
     use crate::flow::measures;
-    use crate::project::samples::{Journey, Visit};
+    use crate::flow::samples::{Journey, Visit};
     let journeys = [Journey {
         item: "r#1".to_owned(),
         visits: vec![Visit {

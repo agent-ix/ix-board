@@ -36,7 +36,6 @@ pub mod problem_report;
 pub mod program_registry;
 pub mod program_review;
 pub mod program_store;
-pub mod project;
 pub mod quota;
 mod quota_decision;
 mod read_bound;

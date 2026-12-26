@@ -241,6 +241,37 @@ pub(crate) fn eligibility(
     holds
 }
 
+/// The holds of work already assigned to `lane`, excluding same-lane contention while lane
+/// evidence is available. The plan queue and factory view use the same rule.
+#[must_use]
+pub(crate) fn eligibility_for_lane(
+    plan: &Plan,
+    id: &str,
+    lane: &str,
+    busy: &[(String, Footprint)],
+    evidence: &Evidence,
+) -> Vec<Hold> {
+    let mut holds = eligibility(plan, id, busy, evidence);
+    let assigned_here = plan
+        .status(id)
+        .and_then(|status| status.lane.as_deref())
+        .is_some_and(|owner| owner.eq_ignore_ascii_case(lane));
+    let lane_source_missing = evidence.holds.values().flatten().any(|hold| {
+        matches!(
+            hold,
+            Hold::SourceMissing {
+                source: Source::Lane
+            }
+        )
+    });
+    if assigned_here && !lane_source_missing {
+        holds.retain(|hold| {
+            !matches!(hold, Hold::LaneBusy { lane: held_lane, .. } if held_lane.eq_ignore_ascii_case(lane))
+        });
+    }
+    holds
+}
+
 /// Before the first observation there is no gap marker. Only a concrete reference
 /// to work needing this adapter makes its silence relevant to dispatch.
 #[implements("FR-090-AC-7")]
@@ -479,7 +510,10 @@ pub(crate) fn explain(
             l.return_operation(&status.state).is_none()
                 && crate::plan::queue::can_assign(l, &status.state)
         });
-        let holds = eligibility(plan, id, &busy, evidence);
+        let holds = status.lane.as_deref().map_or_else(
+            || eligibility(plan, id, &busy, evidence),
+            |lane| eligibility_for_lane(plan, id, lane, &busy, evidence),
+        );
         if !holds.is_empty() {
             result.insert(id.to_owned(), holds);
         } else if !contained && assignable && status.lane.is_none() {

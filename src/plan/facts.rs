@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use super::document::{Change, Plan};
+use crate::factory::event::{Event, Payload};
 use crate::flow::evaluate::Subject;
 use crate::flow::pack::{FactValue, Pack};
 
@@ -19,6 +20,17 @@ const SOURCE: &str = "program plan";
 /// Unix time the plan was read.
 #[implements("FR-075-AC-15")]
 pub fn supply(plan: &Plan, pack: &Pack, subjects: &mut [Subject], read_at: i64) {
+    supply_with_events(plan, &[], pack, subjects, read_at);
+}
+
+/// Gives each change the facts the plan and its factory log hold and its source did not give.
+pub fn supply_with_events(
+    plan: &Plan,
+    events: &[Event],
+    pack: &Pack,
+    subjects: &mut [Subject],
+    read_at: i64,
+) {
     let ready_states = pack
         .states
         .iter()
@@ -31,7 +43,7 @@ pub fn supply(plan: &Plan, pack: &Pack, subjects: &mut [Subject], read_at: i64) 
         } else {
             // Every ticket must have been ready, so one that was not settles it.
             settle(plan, pack, &subject.tickets, false, |change| {
-                was_in(plan, change, &ready_states)
+                was_in(plan, change, &ready_states, events)
             })
         };
         // One lane is enough, so one ticket that has a lane settles it.
@@ -61,6 +73,17 @@ pub fn supply(plan: &Plan, pack: &Pack, subjects: &mut [Subject], read_at: i64) 
 /// The facts the plan alone gives of `ticket`, for a change no source reads yet.
 #[must_use]
 pub fn ticket_facts(plan: &Plan, pack: &Pack, ticket: &str) -> BTreeMap<String, FactValue> {
+    ticket_facts_with_events(plan, &[], pack, ticket)
+}
+
+/// The facts the plan and its factory event log give of `ticket`.
+#[must_use]
+pub fn ticket_facts_with_events(
+    plan: &Plan,
+    events: &[Event],
+    pack: &Pack,
+    ticket: &str,
+) -> BTreeMap<String, FactValue> {
     let mut subject = Subject {
         subject: ticket.to_owned(),
         url: None,
@@ -70,7 +93,7 @@ pub fn ticket_facts(plan: &Plan, pack: &Pack, ticket: &str) -> BTreeMap<String, 
         facts: BTreeMap::new(),
         missing: BTreeMap::new(),
     };
-    supply(plan, pack, std::slice::from_mut(&mut subject), 0);
+    supply_with_events(plan, events, pack, std::slice::from_mut(&mut subject), 0);
     subject
         .facts
         .into_iter()
@@ -106,10 +129,15 @@ fn settle(
     unknown.map_or(Ok(!settling), Err)
 }
 
-fn was_in(plan: &Plan, change: &Change, states: &BTreeSet<&str>) -> bool {
+fn was_in(plan: &Plan, change: &Change, states: &BTreeSet<&str>, events: &[Event]) -> bool {
     states.contains(change.status.state.as_str())
         || plan.history.iter().any(|event| {
             event.item == change.ticket && event.to.as_deref().is_some_and(|to| states.contains(to))
+        })
+        || events.iter().any(|event| {
+            matches!(&event.payload, Payload::PlanMoved(moved)
+                if moved.item.as_str() == change.ticket
+                    && states.contains(moved.to.as_str()))
         })
 }
 

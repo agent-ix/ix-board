@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
+use super::archive::Span;
 use super::durations::{History, missing};
 use super::resources::{Choices, Demand, Resources};
 use super::{Binding, Constraint, Finish, invalid};
@@ -16,7 +17,6 @@ use crate::factory::model::ItemId;
 use crate::factory::view::{Evidence, Hold, eligibility};
 use crate::plan::document::{Batch, Plan};
 use crate::plan::queue::Footprint;
-use crate::project::model::Span;
 
 #[derive(Clone)]
 pub(super) struct Step {

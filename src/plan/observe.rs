@@ -102,6 +102,7 @@ pub struct Live {
     repositories: Vec<String>,
     pack: Option<Pack>,
     plan: Plan,
+    factory_events: Vec<crate::factory::event::Event>,
     merged_within: i64,
     github: PullRequestReads,
     observed: OnceCell<Result<ObservedChanges, String>>,
@@ -130,6 +131,7 @@ impl Live {
             repositories,
             pack,
             plan,
+            factory_events: Vec::new(),
             merged_within,
             github: PullRequestReads::live(GITHUB_TIMEOUT),
             observed: OnceCell::new(),
@@ -137,6 +139,13 @@ impl Live {
             closed: RefCell::new(BTreeMap::new()),
             submitted: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Supplies the factory event prefix for plan-derived facts.
+    #[must_use]
+    pub(super) fn with_factory_events(mut self, events: Vec<crate::factory::event::Event>) -> Self {
+        self.factory_events = events;
+        self
     }
 
     /// Capture only facts this live controller reads, never plan previews or other commands.
@@ -159,8 +168,14 @@ impl Live {
                 .pack
                 .as_ref()
                 .ok_or_else(|| "no rule pack of changes was named".to_owned())?;
-            crate::flow::observe_changes(pack, &self.plan, &self.repositories, self.merged_within)
-                .map_err(|error| error.message)
+            crate::flow::observe_changes_with_events(
+                pack,
+                &self.plan,
+                &self.factory_events,
+                &self.repositories,
+                self.merged_within,
+            )
+            .map_err(|error| error.message)
         })
     }
 }

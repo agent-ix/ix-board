@@ -13,7 +13,7 @@ use super::document::{Kind, Plan, Status, Wait};
 use super::edit::ASSIGN;
 use super::rules::Rules;
 use super::{PlanCode, PlanError};
-use crate::factory::view::{Evidence, Hold, eligibility};
+use crate::factory::view::{Evidence, Hold};
 
 /// The kind and status of `id`.
 ///
@@ -67,12 +67,18 @@ pub(super) fn ended_batch(
     plan: &Plan,
     rules: &Rules,
     id: &str,
+    factory_events: &[crate::factory::event::Event],
 ) -> Result<Option<(String, String)>, PlanError> {
     if plan.kind(id) != Some(Kind::Change) {
         return Ok(None);
     }
-    let last = plan
-        .history
+    let activities = crate::plan::events::activities(factory_events);
+    let history = if activities.is_empty() {
+        plan.history.as_slice()
+    } else {
+        activities.as_slice()
+    };
+    let last = history
         .iter()
         .rev()
         .find(|&event| event.members.iter().any(|member| member == id))
@@ -274,6 +280,7 @@ pub(super) fn in_progress(
 #[implements("FR-081-AC-4")]
 fn withhold(
     plan: &Plan,
+    lane: &str,
     evidence: &Evidence,
     rules: &Rules,
     found: Vec<Takeable>,
@@ -287,7 +294,13 @@ fn withhold(
             continue;
         }
         let footprint = Footprint::of(plan, &takeable.item);
-        let holds = eligibility(plan, &takeable.item, &busy, evidence);
+        let holds = crate::factory::view::why_not_moving::eligibility_for_lane(
+            plan,
+            &takeable.item,
+            lane,
+            &busy,
+            evidence,
+        );
         if holds.is_empty() {
             busy.push((takeable.item.clone(), footprint));
             offered.push(takeable);
@@ -343,6 +356,17 @@ pub(crate) fn next_with_evidence(
     lane: &str,
     evidence: &Evidence,
 ) -> Result<Queue, PlanError> {
+    next_with_factory_events(plan, rules, lane, evidence, &[])
+}
+
+/// Dispatch with telemetry and durable plan activities.
+pub(crate) fn next_with_factory_events(
+    plan: &Plan,
+    rules: &Rules,
+    lane: &str,
+    evidence: &Evidence,
+    factory_events: &[crate::factory::event::Event],
+) -> Result<Queue, PlanError> {
     let mut found = Vec::new();
     let mut waiting = Vec::new();
     let mut ended = Vec::new();
@@ -364,7 +388,7 @@ pub(crate) fn next_with_evidence(
             {
                 continue;
             }
-            if let Some((batch, final_state)) = ended_batch(plan, rules, id)? {
+            if let Some((batch, final_state)) = ended_batch(plan, rules, id, factory_events)? {
                 ended.push(Ended {
                     item: id.to_owned(),
                     batch,
@@ -405,6 +429,7 @@ pub(crate) fn next_with_evidence(
     found.sort_by_key(|(key, _)| *key);
     let (queue, withheld) = withhold(
         plan,
+        lane,
         evidence,
         rules,
         found.into_iter().map(|(_, takeable)| takeable).collect(),

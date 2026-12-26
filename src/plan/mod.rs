@@ -15,7 +15,7 @@ pub mod cli;
 pub mod controller;
 pub mod document;
 pub mod edit;
-mod events;
+pub(crate) mod events;
 pub mod facts;
 mod landing_test;
 pub mod lifecycle;
@@ -27,7 +27,6 @@ pub mod rules;
 mod tests;
 pub mod unplanned;
 pub mod waves;
-pub mod why;
 
 pub use cli::{Command, run};
 use serde::Serialize;

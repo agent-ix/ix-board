@@ -18,7 +18,10 @@ fn status_text(status: &Status) -> String {
         let _ = write!(text, ", lane {lane}");
     }
     if let Some(wait) = &status.wait {
-        let _ = write!(text, ", waits: {}", wait.description());
+        let _ = write!(text, ", waits: {}", wait.reason);
+        if let Some(on) = &wait.on {
+            let _ = write!(text, " (on {on})");
+        }
         let _ = write!(text, ", returns to {}", wait.resumes_to);
     }
     text
@@ -205,10 +208,13 @@ pub(super) fn radius(report: &RadiusReport) -> String {
             .map_or_else(|| NOT_RECORDED.to_owned(), radius_text)
     )];
     for change in &report.history {
+        let by = change
+            .by
+            .as_ref()
+            .map_or_else(String::new, |by| format!(" {by}"));
         lines.push(format!(
-            "  {} {}: {} -> {}",
+            "  {}{by}: {} -> {}",
             rfc3339(change.at_ms),
-            change.by,
             change
                 .from
                 .as_ref()
@@ -231,6 +237,7 @@ pub(super) fn show(report: &ShowReport) -> String {
     if plan.is_empty() {
         lines.push("nothing is planned".to_owned());
     }
+    lines.extend(report.events.iter().map(event_text));
     for (kind, title) in [
         (Kind::LandingGroup, "Landing groups, in landing order:"),
         (Kind::Batch, "Batches:"),
@@ -326,40 +333,6 @@ pub(super) fn show(report: &ShowReport) -> String {
         lines.push(format!(
             "UNRESOLVED WAIT: {external}, which the plan does not hold"
         ));
-    }
-    for row in &report.explain {
-        for why in &row.dispatch {
-            lines.push(match why {
-                Withhold::Evidence { hold } => format!("why {}: {hold:?}", row.item),
-                Withhold::OpenDependency { ticket, state } => format!(
-                    "why {}: plan next withholds it, it depends on {ticket}, which is {state}",
-                    row.item
-                ),
-                Withhold::SharedFiles { with, files } => format!(
-                    "why {}: plan next withholds it, {with} also changes {}",
-                    row.item,
-                    files.join(", ")
-                ),
-            });
-        }
-        if let Some(wait) = &row.wait {
-            lines.push(format!(
-                "why {}: plan next lists it as waiting: {}",
-                row.item,
-                wait.description()
-            ));
-        }
-        for line in &row.disagreements {
-            lines.push(format!("DISAGREE: {line}"));
-        }
-    }
-    if !plan.history.is_empty() {
-        lines.push("History:".to_owned());
-        lines.extend(
-            plan.history
-                .iter()
-                .map(|event| format!("  {}", event_text(event))),
-        );
     }
     lines.join("\n")
 }
@@ -518,11 +491,15 @@ pub(super) fn next(report: &NextReport) -> String {
     for waiting in &report.next.waiting {
         lines.push(match &waiting.wait {
             Some(wait) => format!(
-                "waits {} in {} since {}: {}",
+                "waits {} in {} since {}: {}{}",
                 waiting.item,
                 waiting.state,
                 rfc3339(wait.since_ms),
-                wait.description()
+                wait.reason,
+                wait.on
+                    .as_ref()
+                    .map(|on| format!(" (on {on})"))
+                    .unwrap_or_default()
             ),
             None => format!("waits {} in {}", waiting.item, waiting.state),
         });

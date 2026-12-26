@@ -13,9 +13,9 @@ use super::rules::Rules;
 use super::{PlanCode, PlanError};
 use crate::factory::error::FactoryError;
 use crate::factory::event::{
-    Assigned, DispatchRecorded, EventId, ForecastVoided, HoldReleased, HoldSet, ItemAdded, Moved,
-    NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled, Stage, TakenBack, VerifySet,
-    WaitsSet,
+    ActivityRecorded, Assigned, DispatchRecorded, EventId, ForecastVoided, HoldReleased, HoldSet,
+    ItemAdded, Moved, NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled, Stage, TakenBack,
+    VerifySet, WaitsSet,
 };
 use crate::factory::log::candidate;
 use crate::factory::model::{
@@ -23,6 +23,18 @@ use crate::factory::model::{
     Timestamp,
 };
 use crate::factory::stream::Candidate;
+
+/// The plan's former document history, read from its durable factory events.
+#[must_use]
+pub(crate) fn activities(events: &[crate::factory::event::Event]) -> Vec<Event> {
+    events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            Payload::PlanActivityRecorded(activity) => Some(activity.activity.clone()),
+            _ => None,
+        })
+        .collect()
+}
 
 /// The events of one command, each naming `revision`, the revision its program document write
 /// will reach, ready for the atomic step.
@@ -39,9 +51,39 @@ pub(super) fn plan_candidates(
     rules: &Rules,
     (history, marks): (&[Event], &[(usize, Mark)]),
     open: &[(ForecastId, Vec<ItemId>)],
+    legacy_history: &[Event],
+    recorded_activities: &[Event],
 ) -> Result<Vec<Candidate>, PlanError> {
-    let facts = plan_events(program, revision, plan, rules, history, marks, open)
+    let mut facts = Vec::new();
+    let program_id = ProgramId::new(program)
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    for (index, activity) in legacy_history.iter().enumerate() {
+        if recorded_activities.contains(activity) {
+            continue;
+        }
+        let subject = subject_of(plan, &activity.item)
+            .unwrap_or_else(|_| Subject::Program(program_id.clone()));
+        facts.push(NewEvent {
+            id: EventId::new(Source::Plan, &format!("{program}:legacy:{index}"))
+                .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?,
+            host: None,
+            subject,
+            related: vec![Subject::Program(program_id.clone())],
+            event_time: Some(
+                Timestamp::from_millis(activity.at_ms)
+                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?,
+            ),
+            time_quality: crate::factory::model::TimeQuality::Exact,
+            payload: Payload::PlanActivityRecorded(ActivityRecorded {
+                revision,
+                activity: activity.clone(),
+            }),
+        });
+    }
+    facts.extend(
+        plan_events(program, revision, plan, rules, history, marks, open)
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?,
+    );
     candidates_of(&facts)
 }
 
@@ -199,6 +241,7 @@ fn plan_events(
                 } else {
                     Origin::Command
                 },
+                source: entry.source.clone(),
             }));
         }
         for (_, mark) in marks.iter().filter(|(marked, _)| *marked == at) {
@@ -309,6 +352,19 @@ fn plan_events(
                 payload,
             });
         }
+        let sequence = out.len();
+        out.push(NewEvent {
+            id: EventId::new(Source::Plan, &format!("{program}:{revision}:{sequence}"))?,
+            host: None,
+            subject,
+            related: vec![Subject::Program(program.clone())],
+            event_time: Some(Timestamp::from_millis(entry.at_ms)?),
+            time_quality: crate::factory::model::TimeQuality::Exact,
+            payload: Payload::PlanActivityRecorded(ActivityRecorded {
+                revision,
+                activity: entry.clone(),
+            }),
+        });
     }
     out.extend(voided);
     Ok(out)
