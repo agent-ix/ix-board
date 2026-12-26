@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use crate::factory::view::{Evidence, Hold, eligibility};
+use crate::factory::view::{Evidence, Hold, eligibility, recorded_busy};
 use crate::fleet::github::ChangePullRequest;
 use crate::plan::document::{Batch, Change, Plan, Wait};
 use crate::plan::lifecycle::Lifecycle;
@@ -203,7 +203,10 @@ fn pull_requests_of(change: &Change, all: &[ChangePullRequest]) -> Vec<PullReque
 /// What a held item waits on, as tickets that are not done; `None` when it waits on something
 /// the plan does not hold.
 fn held_on(plan: &Plan, wait: &Wait) -> Option<Vec<String>> {
-    let on = wait.on.as_deref()?;
+    open_work(plan, wait.on.as_deref()?)
+}
+
+fn open_work(plan: &Plan, on: &str) -> Option<Vec<String>> {
     let open = |ticket: &str| {
         plan.change(ticket)
             .is_some_and(|change| !change.status.ended)
@@ -374,6 +377,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         .as_deref()
         .and_then(|end| estimate::rework(input.lifecycle, &all, end, None));
     let layout = layout(input.plan);
+    let busy = recorded_busy(input.plan);
     let order = layout
         .batches
         .iter()
@@ -407,7 +411,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         stages_of.insert(ticket, stages);
         let mut after = BTreeSet::new();
         let mut entries = Vec::new();
-        for hold in eligibility(input.plan, ticket, &[], evidence) {
+        for hold in eligibility(input.plan, ticket, &busy, evidence) {
             let (kind, on, reason, targets) = match hold {
                 Hold::DependencyOpen { ticket, .. } => {
                     let targets = layout
@@ -421,30 +425,24 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
                         targets,
                     )
                 }
-                Hold::WaitsOnBatch { batch } => {
-                    let targets = input
-                        .plan
-                        .batch(&batch)
-                        .map(|b| {
-                            b.members
-                                .iter()
-                                .filter(|id| {
-                                    layout
-                                        .places
-                                        .get(id.as_str())
-                                        .is_some_and(|p| !p.change.status.ended)
-                                })
-                                .cloned()
-                                .collect::<Vec<_>>()
-                        })
-                        .filter(|ids| !ids.is_empty());
-                    (
-                        "dependency",
-                        Some(batch.clone()),
-                        format!("waits for batch {batch}"),
-                        targets,
-                    )
-                }
+                Hold::WaitsOnBatch { batch } => (
+                    "dependency",
+                    Some(batch.clone()),
+                    format!("waits for batch {batch}"),
+                    open_work(input.plan, &batch).filter(|ids| !ids.is_empty()),
+                ),
+                Hold::FileConflict { with, files } => (
+                    "file_conflict",
+                    Some(with.clone()),
+                    format!("{with} is changing {}", files.join(", ")),
+                    open_work(input.plan, &with),
+                ),
+                Hold::LaneBusy { lane, with } => (
+                    "lane",
+                    Some(with.clone()),
+                    format!("{with} occupies {lane}"),
+                    open_work(input.plan, &with),
+                ),
                 Hold::ManualHold { wait } => (
                     "hold",
                     wait.on.clone(),
@@ -489,13 +487,17 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
             });
         }
         let entries_have_no_manual_hold = entries.iter().all(|wait| wait.kind != "hold");
+        let holds_start = entries.iter().any(|wait| wait.kind != "merge_order");
         waits.insert(ticket, entries);
         let ended = change.status.ended;
         tasks.push(Task {
             id: (*ticket).to_owned(),
             done_ms: ended.then_some(change.status.since_ms),
-            running_since_ms: (lane.is_some() && entries_have_no_manual_hold && !ended)
-                .then_some(change.status.since_ms),
+            running_since_ms: (lane.is_some()
+                && entries_have_no_manual_hold
+                && !ended
+                && (!holds_start || input.lifecycle.states.first() != Some(&change.status.state)))
+            .then_some(change.status.since_ms),
             remaining: left,
             after: after.into_iter().collect(),
             merges_after: place

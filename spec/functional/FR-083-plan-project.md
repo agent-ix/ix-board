@@ -36,7 +36,7 @@ The stages left are the shortest run of declared moves from its state to the sta
 
 Tickets are scheduled in landing order on `--lanes` lanes, else the program's lanes with their slots. A ticket a lane already holds keeps its lane until its own work is done; a ticket delayed by merge order frees its lane then, not at its merge-ordered finish. Only a ticket's own lane counts: a batch's lane is not given to its members. Another starts when a lane is free and every ticket it waits on is done. A hold on a ticket or batch of the plan is a wait on it. A batch's own hold is in the batch's states, so its members wait on what it names and are routed from their own states; a hold on anything else, or none named, gives `no estimate` with the hold's reason. A ticket does not finish before the ticket merged before it, within its batch and its landing group. A ticket that waits on a ticket without an estimate has none and says so. The schedule is run for the median stages and for the quicker and the slower quarter, which give the range.
 
-Starting prerequisites use the same eligibility check as dispatch. The projection reads recorded waits, open ticket dependencies (including tracker dependencies observed in the factory log), and explicit waits on unfinished batches. Landing order constrains finish. A recorded start remains visible when its prerequisites are still open.
+Starting prerequisites use the same eligibility check as dispatch. The projection reads recorded waits, open ticket dependencies (including tracker dependencies observed in the factory log), explicit waits on unfinished batches and conflicts with occupied lanes or files. Landing order constrains finish. A recorded start remains visible when its prerequisites are still open.
 
 ### Critical path
 

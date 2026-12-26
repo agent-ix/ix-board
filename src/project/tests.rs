@@ -375,6 +375,28 @@ fn an_explicit_batch_wait_delays_start_even_when_a_lane_is_free() {
 }
 
 #[test]
+#[trace("FR-090-AC-5")]
+fn dispatch_file_conflict_delays_the_forecast_despite_free_lanes() {
+    let mut plan = plan_of_two();
+    for change in &mut plan.changes {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 4);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[0].tickets[1];
+    assert_eq!(second.start.span(), first.finish.span());
+    assert!(
+        second
+            .waits_for
+            .iter()
+            .any(|wait| wait.kind == "file_conflict")
+    );
+}
+
+#[test]
 #[implements("FR-083-AC-3")]
 fn a_batch_lane_does_not_make_every_member_run() {
     let mut plan = Plan {

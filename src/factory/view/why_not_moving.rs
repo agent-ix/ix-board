@@ -383,16 +383,7 @@ pub(crate) fn explain(
         .chain(plan.ids(Kind::Change))
         .filter(|id| plan.status(id).is_some_and(|s| !s.ended))
         .collect::<Vec<_>>();
-    let mut busy =
-        ids.iter()
-            .filter(|id| {
-                plan.status(id).is_some_and(|s| s.lane.is_some())
-                    || plan.landing_groups.iter().any(|g| {
-                        !g.status.ended && g.members.iter().any(|m| m.batch.as_str() == **id)
-                    })
-            })
-            .map(|id| (id.to_string(), Footprint::of(plan, id)))
-            .collect::<Vec<_>>();
+    let mut busy = recorded_busy(plan);
     let mut result = Holds::new();
     let mut candidates = ids;
     candidates.sort_by_key(|id| {
@@ -432,4 +423,23 @@ pub(crate) fn explain(
         }
     }
     result
+}
+
+/// Items that already occupy lanes or hold files while they wait to land.
+pub(crate) fn recorded_busy(plan: &Plan) -> Vec<(String, Footprint)> {
+    plan.ids(Kind::Batch)
+        .into_iter()
+        .chain(plan.ids(Kind::Change))
+        .filter(|id| {
+            plan.status(id).is_some_and(|s| {
+                !s.ended
+                    && (s.lane.is_some()
+                        || plan.landing_groups.iter().any(|group| {
+                            !group.status.ended
+                                && group.members.iter().any(|member| member.batch == *id)
+                        }))
+            })
+        })
+        .map(|id| (id.to_owned(), Footprint::of(plan, id)))
+        .collect()
 }
