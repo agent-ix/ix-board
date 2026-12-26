@@ -881,9 +881,13 @@ fn recorded_interventions_append_application_and_judgement_events() {
     use crate::factory::event::{InterventionVerdict, Payload};
     use crate::factory::log::FactoryLog;
     use crate::factory::model::ProgramId;
+    use crate::program_store::ProgramStore;
 
     let first = with_intervention(200.0);
     let mut store = crate::program_store::MemoryStore::default();
+    store
+        .put("p", None, &serde_json::json!({}), "test")
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rounds.jsonl");
     let preview_path = dir.path().join("preview.jsonl");
@@ -927,7 +931,22 @@ fn recorded_interventions_append_application_and_judgement_events() {
             .is_empty()
     );
 
-    save_and_append_intervention_events(&path, true, "p", &first, None, Some(&mut store)).unwrap();
+    // The local round is committed, then the publish loses its connection. Recovery consumes
+    // that saved round and retries the same idempotent events.
+    store.fail_next_append_events();
+    assert!(
+        save_and_append_intervention_events(&path, true, "p", &first, None, Some(&mut store),)
+            .is_err()
+    );
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first.clone()]);
+    assert!(
+        FactoryLog::new(&mut store, &ProgramId::new("p").unwrap())
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+    let saved = store::read(&path, "p").unwrap();
+    append_intervention_events_to(&mut store, "p", saved.last().unwrap(), None).unwrap();
     let program = ProgramId::new("p").unwrap();
     let recorded_events = FactoryLog::new(&mut store, &program).read().unwrap();
     assert_eq!(recorded_events.len(), 2);
@@ -957,6 +976,33 @@ fn recorded_interventions_append_application_and_judgement_events() {
             baseline_recorded: true
         })
     ));
+
+    // The next round has no interventions, but still advances the round marker.
+    let empty = round(&Plan::default(), std::slice::from_ref(&first), 2_000);
+    assert_eq!(empty.number, 2);
+    assert!(empty.interventions.is_empty());
+    let mut progression_store = store.clone();
+    let progression_path = dir.path().join("progression.jsonl");
+    store::append(&progression_path, &first).unwrap();
+    save_and_append_intervention_events(
+        &progression_path,
+        true,
+        "p",
+        &empty,
+        Some(&first),
+        Some(&mut progression_store),
+    )
+    .unwrap();
+    let events = FactoryLog::new(&mut progression_store, &program)
+        .read()
+        .unwrap();
+    assert!(events.iter().any(|event| {
+        event.id.as_str() == "factory:p:r2:round_recorded"
+            && matches!(
+                event.payload,
+                Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: 2 })
+            )
+    }));
 
     let later = round(
         &times(600, &[300, 300, 300]),
@@ -1114,6 +1160,9 @@ fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
     let round = round(&slow(), &[], 1_000);
     let store = SharedMemoryStore::default();
     let mut writer = store.clone();
+    writer
+        .put("p", None, &serde_json::json!({}), "test")
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rounds.jsonl");
     save_and_append_intervention_events(&path, true, "p", &round, None, Some(&mut writer)).unwrap();
@@ -1170,11 +1219,32 @@ fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
         events[0].payload,
         Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: 1 })
     ));
-    reader
-        .put("p", None, &serde_json::json!({}), "test")
-        .unwrap();
     assert!(reader.delete("p", 1).unwrap());
     assert!(reader.get_flow_round("p", 1, &round.at).unwrap().is_none());
+}
+
+#[test]
+#[trace("FR-055-AC-21")]
+fn round_write_after_program_deletion_is_refused() {
+    use crate::program_store::{MemoryStore, ProgramStore, StoreError};
+
+    let mut store = MemoryStore::default();
+    let program = store
+        .put("p", None, &serde_json::json!({}), "test")
+        .unwrap();
+    assert!(store.get("p").unwrap().is_some()); // writer had already read the program
+    assert!(store.delete("p", program.revision).unwrap());
+
+    assert_eq!(
+        store.put_flow_round("p", 1, "1970-01-01T00:16:40Z", "saved round"),
+        Err(StoreError::NotFound)
+    );
+    assert!(
+        store
+            .get_flow_round("p", 1, "1970-01-01T00:16:40Z")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

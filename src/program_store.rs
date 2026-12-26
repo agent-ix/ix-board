@@ -428,6 +428,8 @@ pub struct MemoryStore {
     stream: crate::factory::stream::MemoryStream,
     /// Writes that fail with a revision mismatch before reaching the store, to test retries.
     pub conflicts: u32,
+    #[cfg(test)]
+    fail_next_append_events: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -435,6 +437,11 @@ impl MemoryStore {
     /// Stores a record that does not decode, as a corrupted relay record.
     pub fn insert_broken(&mut self, name: &str, error: &str) {
         self.broken.insert(name.to_owned(), error.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_append_events(&mut self) {
+        self.fail_next_append_events = true;
     }
 }
 
@@ -538,6 +545,9 @@ impl ProgramStore for MemoryStore {
         at: &str,
         body: &str,
     ) -> Result<(), StoreError> {
+        if !self.records.contains_key(program) {
+            return Err(StoreError::NotFound);
+        }
         let canonical_at = canonical_flow_round_time(at)?;
         let key = (program.to_owned(), number);
         match self.flow_rounds.get(&key) {
@@ -576,6 +586,12 @@ impl ProgramStore for MemoryStore {
         events: &[Candidate],
         read_len: Option<usize>,
     ) -> Result<Vec<Answer>, StoreError> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_append_events) {
+            return Err(StoreError::Relay(
+                "simulated disconnected publish".to_owned(),
+            ));
+        }
         if read_len.is_some_and(|len| self.stream.len_of(program) != len) {
             return Err(StoreError::StreamChanged);
         }
