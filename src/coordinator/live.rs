@@ -762,6 +762,7 @@ fn bounded(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coordinator::{Config, ResultKind};
     use crate::program_review::RepositoryRef;
     use crate::reconcile::ReconcileEvidence;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
