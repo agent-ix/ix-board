@@ -63,7 +63,7 @@ pub enum FoldKind {
 /// The pack and lifecycle of each kind of subject.
 #[derive(Debug, Default)]
 pub struct FoldRules {
-    kinds: BTreeMap<FoldKind, KindRules>,
+    pub(super) kinds: BTreeMap<FoldKind, KindRules>,
 }
 
 impl FoldRules {
@@ -668,15 +668,21 @@ impl<'a> Fold<'a> {
     }
 
     /// Handles one event: the facts it states, the subjects it reaches, the moves it makes.
+    #[implements("FR-088-AC-18", "FR-091-AC-10")]
     fn step(&mut self, event: &Event) {
         if plan_revision(&event.payload).is_some_and(|named| named > self.input.plan_revision) {
             self.report.unapplied.push(event.id.clone());
             return;
         }
+        if matches!(&event.payload,Payload::PlanMoved(moved) if moved.origin == Origin::Advance) {
+            return;
+        }
         self.update_facts(event);
         let reached = self.route(event);
         for target in &reached {
-            self.attempt(event, target);
+            if self.attempt(event, target) {
+                self.void_cancelled(event, target);
+            }
         }
         if reached.is_empty() && reaches_lifecycles(event) {
             self.no_move(
@@ -685,6 +691,39 @@ impl<'a> Fold<'a> {
                 FactoryErrorCode::NoMove,
                 "no subject".to_owned(),
             );
+        }
+    }
+
+    /// A cancellation precedes any maturity triggered by the same fact. While write-back
+    /// is off there may never be a plan event for it. Run the forecast pack with the same
+    /// typed payload the command would append, keeping the actual cause and time as evidence.
+    #[implements("FR-091-AC-10")]
+    fn void_cancelled(&mut self, event: &Event, target: &ItemKey) {
+        if !matches!(
+            target.kind,
+            FoldKind::Change | FoldKind::Batch | FoldKind::LandingGroup
+        ) {
+            return;
+        }
+        let Some(step) = self.report.moves.last() else {
+            return;
+        };
+        if !self
+            .input
+            .rules
+            .of(target.kind)
+            .and_then(|rules| rules.pack.operations.get(&step.operation))
+            .is_some_and(|operation| operation.cancels)
+        {
+            return;
+        }
+        let Ok(item) = super::model::ItemId::new(target.id.clone()) else {
+            return;
+        };
+        let mut cause = event.clone();
+        cause.fact.payload = Payload::FactoryForecastVoided(super::event::ForecastVoided { item });
+        for forecast in self.open_naming(std::slice::from_ref(&target.id)) {
+            self.attempt(&cause, &forecast);
         }
     }
 
@@ -998,6 +1037,10 @@ impl<'a> Fold<'a> {
             },
             _ => return Vec::new(),
         };
+        self.open_naming(&named)
+    }
+
+    fn open_naming(&self, named: &[String]) -> Vec<ItemKey> {
         let Some(rules) = self.input.rules.of(FoldKind::Forecast) else {
             return Vec::new();
         };
@@ -1043,9 +1086,6 @@ impl<'a> Fold<'a> {
             _ => None,
         };
         if let Some(moved) = own_plan_move {
-            if moved.origin == Origin::Advance {
-                return false;
-            }
             if moved.item.as_str() != target.id {
                 return false;
             }

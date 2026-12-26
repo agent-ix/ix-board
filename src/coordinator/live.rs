@@ -906,6 +906,7 @@ mod tests {
         };
         let scope = ProgramScope {
             automation: Default::default(),
+            factory: Default::default(),
             plan: Default::default(),
             assignment: Default::default(),
             version: crate::program_review::PROGRAM_SCHEMA_VERSION,

@@ -125,11 +125,19 @@ impl Rules {
                 kinds.insert(kind, KindRules { pack, lifecycle });
             }
         }
-        Ok(Self {
+        Ok(Self::from_kinds(kinds, runner))
+    }
+
+    /// Use the very lifecycles whose cases and triggers were checked before a replay.
+    pub(crate) fn from_kinds(
+        kinds: BTreeMap<Kind, KindRules>,
+        runner: Box<dyn RuleRunner>,
+    ) -> Self {
+        Self {
             kinds,
             runner,
             observations: None,
-        })
+        }
     }
 
     /// Names where facts outside the plan are read. Without it a fact that needs one is missing.

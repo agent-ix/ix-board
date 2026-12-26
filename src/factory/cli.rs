@@ -30,6 +30,7 @@ const EXIT_HELP: &str = "\
 Exit status:
   0  done
   1  done, and a source was not read
+  2  advance is disabled or replay refused the write
   3  an unknown program, source, pack or lifecycle
   4  the log or a source file cannot be read or written, or an event was refused";
 
@@ -49,6 +50,8 @@ enum Action {
     Log(LogArgs),
     /// Fold the log into the state of every subject, as of a time.
     Replay(ReplayArgs),
+    /// Record missing replay moves in the plan (off by default, requires [factory] advance).
+    Advance(AdvanceArgs),
     /// Read the plan, waves and event evidence without changing the program.
     View(ViewArgs),
     /// Schedule the open work and optionally save the forecast as issued.
@@ -123,6 +126,17 @@ struct ViewArgs {
 }
 
 #[derive(Args, Debug)]
+pub(super) struct AdvanceArgs {
+    /// The program.
+    #[arg(long)]
+    pub(super) program: String,
+    #[command(flatten)]
+    pub(super) packs: PackDirs,
+    #[command(flatten)]
+    pub(super) more: FactoryPacks,
+}
+
+#[derive(Args, Debug)]
 struct ReplayArgs {
     /// The program.
     #[arg(long)]
@@ -140,8 +154,8 @@ struct ReplayArgs {
 }
 
 /// The packs of the subjects the plan does not hold.
-#[derive(Args, Debug)]
-struct FactoryPacks {
+#[derive(Args, Debug, Default)]
+pub(super) struct FactoryPacks {
     /// Rule pack directory of builds.
     #[arg(long, value_name = "DIR", env = "IX_BOARD_FACTORY_BUILD_PACK")]
     build_pack: Option<PathBuf>,
@@ -158,13 +172,13 @@ struct FactoryPacks {
 
 /// A failure with its exit status.
 #[derive(Debug)]
-struct Failure {
-    exit: u8,
-    error: FactoryError,
+pub(super) struct Failure {
+    pub(super) exit: u8,
+    pub(super) error: FactoryError,
 }
 
 impl Failure {
-    fn unknown(message: impl Into<String>) -> Self {
+    pub(super) fn unknown(message: impl Into<String>) -> Self {
         Self {
             exit: 3,
             error: FactoryError::new(FactoryErrorCode::Store, message),
@@ -203,6 +217,29 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::Ingest(args) => ingest_command(args, json),
         Action::Log(args) => log_command(args),
         Action::Replay(args) => replay_command(args),
+        Action::Advance(args) => {
+            let changed = super::advance::run(&mut relay()?, args)?;
+            if let Some(report) = changed {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report)
+                            .map_err(|error| FactoryError::store(error.to_string()))?
+                    );
+                } else {
+                    println!(
+                        "{} moves, revision {}",
+                        report.events.len(),
+                        report.revision
+                    );
+                }
+            } else if json {
+                println!("null");
+            } else {
+                println!("no missing moves");
+            }
+            Ok(0)
+        }
         Action::View(args) => view_command(args, json),
         Action::Forecast(args) => forecast_command(args),
     }
@@ -213,7 +250,7 @@ fn relay() -> Result<RelayStore, Failure> {
     program_registry::connect().map_err(|error| FactoryError::store(error.to_string()).into())
 }
 
-fn lookup_failure(error: program_registry::RegistryError) -> Failure {
+pub(super) fn lookup_failure(error: program_registry::RegistryError) -> Failure {
     match error {
         program_registry::RegistryError::Store(_) => FactoryError::store(error.to_string()).into(),
         _ => Failure::unknown(error.to_string()),
@@ -520,7 +557,11 @@ fn pack_of(dir: &Option<PathBuf>) -> Result<Option<KindRules>, Failure> {
 }
 
 /// The lifecycles and packs the directories name.
-fn rules_of(packs: &PackDirs, more: &FactoryPacks, required: bool) -> Result<FoldRules, Failure> {
+pub(super) fn rules_of(
+    packs: &PackDirs,
+    more: &FactoryPacks,
+    required: bool,
+) -> Result<FoldRules, Failure> {
     let mut rules = FoldRules::new();
     let mut any = false;
     for (kind, dir) in [

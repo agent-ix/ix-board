@@ -50,6 +50,21 @@ impl AssignmentMode {
     }
 }
 
+/// Factory write-back is an explicit choice in each program document.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryPolicy {
+    /// Permit the plan to follow moves proved by replay.
+    #[serde(default)]
+    pub advance: bool,
+}
+
+impl FactoryPolicy {
+    fn disabled(&self) -> bool {
+        !self.advance
+    }
+}
+
 /// One program's definition: scope, lanes, Linear team and roles (FR-019, FR-055).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -92,6 +107,9 @@ pub struct ProgramScope {
     /// Planner-approved fixed queues and one-shot project starts.
     #[serde(default, skip_serializing_if = "crate::automation::Policy::is_empty")]
     pub automation: crate::automation::Policy,
+    /// Optional factory write-back policy.
+    #[serde(default, skip_serializing_if = "FactoryPolicy::disabled")]
+    pub factory: FactoryPolicy,
     /// The stored plan (FR-075), changed by `plan` commands only.
     #[serde(default, skip_serializing_if = "crate::plan::document::Plan::is_empty")]
     pub plan: crate::plan::document::Plan,
@@ -371,6 +389,7 @@ impl ProgramScope {
     pub fn new(program: &str) -> Self {
         Self {
             automation: Default::default(),
+            factory: Default::default(),
             plan: Default::default(),
             version: PROGRAM_SCHEMA_VERSION,
             program: program.to_owned(),

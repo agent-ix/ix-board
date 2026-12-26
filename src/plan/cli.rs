@@ -822,7 +822,7 @@ impl Action {
 
 /// Who a write is recorded for, and the revision it insists on.
 #[derive(Clone, Debug)]
-pub(super) struct Write<'a> {
+pub(crate) struct Write<'a> {
     pub program: &'a str,
     pub command: &'a str,
     pub by: &'a str,
@@ -841,6 +841,19 @@ pub(super) fn write_plan(
     write: &Write<'_>,
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Changed, PlanError> {
+    write_plan_checked(store, rules, write, None, change)
+}
+
+/// A replay-based command must commit against the same stream it read, as well as the
+/// same program revision. The relay checks this length again when committing the batch.
+#[implements("FR-088-AC-12", "FR-088-AC-20")]
+pub(crate) fn write_plan_checked(
+    store: &mut dyn ProgramStore,
+    rules: &Rules,
+    write: &Write<'_>,
+    expected_len: Option<usize>,
+    change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
+) -> Result<Changed, PlanError> {
     let mut outcome = Err(PlanError::new(PlanCode::Store, "nothing was applied"));
     let mut edit = |store: &mut dyn ProgramStore,
                     scope: &mut ProgramScope,
@@ -854,6 +867,9 @@ pub(super) fn write_plan(
                 let log = FactoryLog::new(store, &program)
                     .read()
                     .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+                if expected_len.is_some_and(|len| len != log.len()) {
+                    return Err(PlanError::refused("the factory log changed during replay"));
+                }
                 made.read_len = Some(log.len());
                 made.events = plan_candidates(
                     write.program,

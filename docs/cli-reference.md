@@ -931,10 +931,13 @@ Plan commands and `fleet assign` commit the document revision and its events tog
 ```bash
 ix-board factory ingest --program P [--source build|review|token] [--since 24h] [--build-events FILE] [--build-records FILE] [--host-capacity FILE] [--token-state FILE]
 ix-board factory log --program P [--source NAME]
+ix-board factory advance --program P [--change-pack DIR] [--batch-pack DIR] [--landing-pack DIR]
 ix-board factory replay --program P [--at TIME] [--known-at TIME] --change-pack DIR --batch-pack DIR --landing-pack DIR [--build-pack DIR] [--review-pack DIR] [--forecast-pack DIR] [--intervention-pack DIR]
 ```
 
 `ingest` reads each host's ix-build build records and token records, plus review and disposition comments on tickets in the program plan. `--source` selects one source family; build reads the durable `builds.jsonl` records, plus available build events and host capacity. Explicit build file flags select only those named files. A fact whose id is in the log with the same payload is dropped; the same id with another payload gives a `source_conflict` event and leaves the first. A source that cannot be read gives one `source_gap` event, and one `source_resumed` when it is read again. `replay` reads the packs of a build, review, forecast and intervention from the flags above or `IX_BOARD_FACTORY_BUILD_PACK`, `IX_BOARD_FACTORY_REVIEW_PACK`, `IX_BOARD_FACTORY_FORECAST_PACK` and `IX_BOARD_FACTORY_INTERVENTION_PACK`. `replay` prints `factory-replay/1` JSON: the state of every change, batch, landing group, build, review, forecast and intervention, the moves made, the events that made none with their codes, late events, unapplied plan events and findings. The states, moves, triggers and guards come from the rule packs; the same log gives the same bytes.
+
+`advance` is off by default. It requires the program document’s `[factory]` setting `advance = true` and a pack for every kind in the plan. It accepts the same pack flags as `replay`. It checks the packs’ cases before recording missing moves in one revision. A second run with the same evidence writes nothing. Exit 2 indicates a disabled program, a failed case or a refused move.
 
 Exit status is 0 when done, 1 when a source was not read, 3 for an unknown program, source, pack or lifecycle, and 4 when the log or a source file cannot be read or written or a line was refused. FR-088 and FR-089 state every rule.
 

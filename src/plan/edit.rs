@@ -137,6 +137,8 @@ impl From<Radius> for RadiusEdit {
 /// that no state change names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Mark {
+    /// The move records a transition the fold already made.
+    Advanced,
     /// A lane was given to the item or taken from it.
     Assigned,
     /// A batch dispatch was linked to the batch.
@@ -1881,6 +1883,81 @@ impl<'a> Editor<'a> {
         if let Some(status) = self.plan.status_mut(id) {
             status.lane = lane;
         }
+        Ok(())
+    }
+
+    /// Record one move already checked by the fold. Reuse the plan's move commit, including
+    /// wait and final-state handling. Only this subject was proved to move, so never cascade
+    /// a group operation to members or run the live observation and dispatch paths.
+    #[implements("FR-088-AC-12", "FR-088-AC-18", "FR-089-AC-7")]
+    pub(crate) fn advance(
+        &mut self,
+        step: &crate::factory::fold::MoveRecord,
+    ) -> Result<(), PlanError> {
+        let id = &step.item.id;
+        let (kind, status) = item(&self.plan, id)?;
+        let lifecycle = self.rules.lifecycle(kind, id, status)?;
+        if status.state != step.from {
+            return Err(PlanError::refused(format!(
+                "{id} is at {}, expected {}",
+                status.state, step.from
+            )));
+        }
+        self.refuse_structural(id, &step.operation)?;
+        let pack = &self.rules.of(kind)?.pack;
+        let mut settled = Settled::default();
+        if !lifecycle.states.contains(&step.to) {
+            return Err(PlanError::new(
+                PlanCode::Rules,
+                format!("{} is outside lifecycle {}", step.to, lifecycle.id),
+            ));
+        }
+        let sets = if step.observed_after {
+            &pack
+                .late_discovery
+                .iter()
+                .find(|entry| {
+                    entry.operation == step.operation
+                        && entry.from.contains(&step.from)
+                        && entry.to == step.to
+                })
+                .ok_or_else(|| PlanError::refused(format!("undeclared late discovery for {id}")))?
+                .sets
+        } else {
+            declared(lifecycle, id, status, &step.operation, Some(&step.to))?;
+            let operation = pack
+                .operations
+                .get(&step.operation)
+                .ok_or_else(|| undeclared(lifecycle, id, &step.from, &step.operation))?;
+            if operation.records_head || operation.records_base {
+                return Err(PlanError::refused(format!(
+                    "{} needs a live observation",
+                    step.operation
+                )));
+            }
+            &operation.sets
+        };
+        if kind != Kind::Change {
+            let mut facts = self
+                .plan
+                .batch(id)
+                .map(|batch| batch.facts.clone())
+                .or_else(|| self.plan.landing_group(id).map(|group| group.facts.clone()))
+                .unwrap_or_default();
+            facts.extend(sets.clone());
+            settled.facts = Some(facts);
+        }
+        let event = Event {
+            source: Some(step.event.as_str().to_owned()),
+            reached_before_recording: true,
+            ..self.event(id)
+        };
+        let hold = lifecycle.return_operation(&step.to).map(|_| Hold {
+            reason: step.event.as_str().to_owned(),
+            on: None,
+        });
+        self.apply_move(event, &step.operation, step.to.clone(), hold, settled)?;
+        self.mark_last(Mark::Advanced);
         Ok(())
     }
 

@@ -125,6 +125,7 @@ pub(super) fn open_forecasts(
 
 /// The events of a command's history entries, in order. An entry the plan no longer holds an
 /// item for is not an event of the log.
+#[implements("FR-088-AC-18", "FR-088-AC-21")]
 fn plan_events(
     program: &str,
     revision: u64,
@@ -193,11 +194,16 @@ fn plan_events(
                 to: to.clone(),
                 guard_not_checked: entry.guard_not_checked.clone(),
                 r#final: ended,
-                origin: Origin::Command,
+                origin: if marks.contains(&(at, Mark::Advanced)) {
+                    Origin::Advance
+                } else {
+                    Origin::Command
+                },
             }));
         }
         for (_, mark) in marks.iter().filter(|(marked, _)| *marked == at) {
             match mark {
+                Mark::Advanced => {}
                 Mark::Assigned => payloads.push(Payload::PlanAssigned(Assigned {
                     revision,
                     item: item.clone(),
