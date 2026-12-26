@@ -1776,3 +1776,270 @@ fn simultaneous_ingests_recompute_the_gap_and_resume_after_another_host_writes()
     assert!(matches!(events[0].payload, Payload::LogSourceGap(_)));
     assert!(matches!(events[1].payload, Payload::LogSourceResumed(_)));
 }
+
+mod view_tests {
+    use super::*;
+    use crate::factory::event::{SourceGap, VerifySet};
+    use crate::factory::model::BatchName;
+    use crate::factory::view::{FactoryView, Hold, Section, SectionResult, derive};
+    use crate::plan::document::{Dispatch, Radius, Verification};
+
+    #[trace("FR-090-AC-5", "FR-090-AC-6")]
+    #[test]
+    fn independent_member_of_blocked_batch_has_no_dependency_hold() {
+        let mut world = world();
+        world.plan.changes[0].radius = Some(Radius {
+            depends_on: vec!["T-3".into()],
+            ..Radius::default()
+        });
+        let report = view(&world, &[], Cut::default(), &[]);
+        let rows = data(&report.why_not_moving);
+        assert!(
+            rows["T-1"]
+                .iter()
+                .any(|h| matches!(h,Hold::DependencyOpen{ticket,..} if ticket=="T-3"))
+        );
+        assert!(!rows.contains_key("T-2"));
+        assert!(crate::factory::view::Evidence::default().partial_batch(&world.plan, "B-1"));
+    }
+
+    fn view(world: &World, events: &[Event], cut: Cut, sections: &[Section]) -> FactoryView {
+        derive(
+            &Replay {
+                rules: &world.rules,
+                plan: &world.plan,
+                program: "p",
+                plan_revision: 10,
+                runner: &Guards,
+            },
+            events,
+            cut,
+            sections,
+        )
+    }
+
+    fn data<T>(section: &Option<SectionResult<T>>) -> &T {
+        match section.as_ref().expect("selected section") {
+            SectionResult::Available { data, .. } => data,
+            SectionResult::Unavailable { reason, .. } => panic!("{reason}"),
+        }
+    }
+
+    #[test]
+    #[trace(
+        "FR-090-AC-1",
+        "FR-090-AC-2",
+        "FR-090-AC-3",
+        "FR-090-AC-12",
+        "FR-090-AC-14",
+        "FR-089-AC-8"
+    )]
+    fn view_is_a_stable_read_only_cut_with_the_merge_evidence() {
+        let world = world();
+        let before = world.plan.clone();
+        let mut merge = merged("later", 20, 3);
+        merge.observed_time = secs(45);
+        let events = [
+            opened("open", 10, 3, "T-1", "h"),
+            pushed("newer", 30, 3, "h"),
+            merge,
+        ];
+        let report = view(&world, &events, Cut::default(), &[]);
+        let bytes = serde_json::to_string(&report).unwrap();
+        assert_eq!(FactoryView::parse(&bytes).unwrap(), report);
+        assert_eq!(
+            serde_json::to_string(&view(&world, &events, Cut::default(), &[])).unwrap(),
+            bytes
+        );
+        assert!(FactoryView::parse(&bytes.replace("factory-view/1", "factory-view/2")).is_err());
+        assert!(FactoryView::parse(&bytes.replacen('{', "{\"unexpected\":true,", 1)).is_err());
+        let batch = &data(&report.timeline).batches[0];
+        assert_eq!(batch.item, "B-1");
+        assert_eq!(batch.tickets[0].item, "T-1");
+        assert_eq!(batch.tickets[1].item, "T-2");
+        assert_eq!(batch.tickets[0].pull_requests, [pr(3)]);
+        assert_eq!(
+            batch.tickets[0].disagreements[0].message,
+            "merge observed, plan still Planned"
+        );
+        assert_eq!(
+            batch.tickets[0].disagreements[0]
+                .evidence
+                .as_ref()
+                .unwrap()
+                .at,
+            Some(secs(20))
+        );
+        assert_eq!(batch.tickets[0].late_events.len(), 1);
+        assert!(batch.forecast.contains("no estimate"));
+        assert_eq!(world.plan, before);
+        for cut in [
+            Cut {
+                at: Some(secs(19)),
+                known_at: None,
+            },
+            Cut {
+                at: None,
+                known_at: Some(secs(44)),
+            },
+        ] {
+            let partial = view(&world, &events, cut, &[Section::Timeline]);
+            assert!(partial.waves.is_none());
+            assert!(
+                !data(&partial.timeline).batches[0].tickets[0]
+                    .disagreements
+                    .iter()
+                    .any(|d| d.message.contains("merge observed"))
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-090-AC-4", "FR-090-AC-7", "FR-090-AC-13", "FR-089-AC-5")]
+    fn empty_program_failure_and_a_source_gap_are_distinct() {
+        let mut world = world();
+        let gap = event(
+            "log:gap",
+            10,
+            Subject::Program(ProgramId::new("p").unwrap()),
+            Payload::LogSourceGap(SourceGap {
+                source: Source::Build,
+                since: secs(2),
+                code: FactoryErrorCode::SourceUnreadable,
+            }),
+        );
+        let report = view(&world, &[gap], Cut::default(), &[]);
+        assert_eq!(data(&report.coverage).sources[&Source::Build].gaps.len(), 1);
+        assert!(
+            data(&report.why_not_moving)["T-1"]
+                .iter()
+                .any(|hold| matches!(
+                    hold,
+                    Hold::SourceMissing {
+                        source: Source::Build
+                    }
+                ))
+        );
+        assert_eq!(data(&report.timeline).batches.len(), 1);
+        assert!(data(&report.builds).hosts.is_empty());
+        assert!(matches!(
+            report.scoreboard,
+            Some(SectionResult::Unavailable { .. })
+        ));
+        world.plan = Plan::default();
+        assert_eq!(
+            view(&world, &[], Cut::default(), &[]).status,
+            "no plan recorded"
+        );
+        let failed = FactoryView::failed(
+            "p",
+            &[],
+            &crate::factory::error::FactoryError::store("offline"),
+        );
+        assert_eq!(failed.status, "unavailable");
+        assert!(matches!(
+            failed.timeline,
+            Some(SectionResult::Unavailable {
+                code: FactoryErrorCode::Store,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    #[trace("FR-090-AC-8", "FR-090-AC-10")]
+    fn waves_show_independent_chains_and_keep_merge_slots_separate() {
+        let mut world = world();
+        let mut more = world.plan.batches[0].clone();
+        more.members.clear();
+        for (id, needs) in [
+            ("B-2", "B-1"),
+            ("B-3", ""),
+            ("B-4", "B-3"),
+            ("B-5", "B-5"),
+            ("B-6", "B-7"),
+            ("B-7", "B-6"),
+        ] {
+            more.name = id.into();
+            more.waits_on = (!needs.is_empty())
+                .then(|| needs.to_owned())
+                .into_iter()
+                .collect();
+            world.plan.batches.push(more.clone());
+        }
+        world.plan.changes[0].radius = Some(Radius {
+            depends_on: vec!["T-99".into()],
+            ..Radius::default()
+        });
+        let view = view(&world, &[], Cut::default(), &[]);
+        let schedule = data(&view.waves);
+        assert_eq!(schedule.plan.waves[0].batches[..2], ["B-1", "B-3"]);
+        assert!(schedule.plan.cyclic.contains(&"B-6".into()));
+        assert!(!schedule.plan.external.is_empty());
+        assert!(
+            schedule
+                .overlap
+                .iter()
+                .any(|pair| pair.could_overlap && !pair.unknown.is_empty())
+        );
+        assert_eq!(
+            schedule.prerequisites["B-4"],
+            std::collections::BTreeSet::from(["B-3".to_owned()])
+        );
+        let queue = data(&view.merge_queue);
+        assert_eq!(queue.groups[0].position, 1);
+        assert_eq!(queue.groups[0].batches, ["B-1"]);
+        assert!(queue.eligible.contains(&"B-3".into()));
+        assert!(!queue.eligible.contains(&"B-1".into()));
+    }
+
+    #[test]
+    #[trace("FR-090-AC-9", "FR-090-AC-11")]
+    fn shared_test_is_one_request_and_dispatch_freezes_verification() {
+        let mut world = world();
+        world.plan.batches[0].dispatch = Some(Dispatch {
+            lane: "code".into(),
+            assignment_ms: 3000,
+            plan_revision: 2,
+            members: vec!["T-1".into(), "T-2".into()],
+        });
+        let verify = |revision, target: &str| {
+            event(
+                target,
+                revision,
+                Subject::Batch(BatchName::new("B-1").unwrap()),
+                Payload::PlanVerifySet(VerifySet {
+                    revision: u64::try_from(revision).unwrap(),
+                    item: ItemId::new("B-1").unwrap(),
+                    verification: Verification {
+                        targets: vec![target.into()],
+                        ..Verification::default()
+                    },
+                }),
+            )
+        };
+        let queue = build_queued(
+            "q",
+            5,
+            "req",
+            vec![subject_of(BuildSubjectKind::LandingGroup, "G-1", None)],
+        );
+        let report = view(
+            &world,
+            &[verify(1, "frozen"), verify(4, "changed"), queue],
+            Cut::default(),
+            &[],
+        );
+        let builds = data(&report.builds);
+        assert_eq!(builds.total, 1);
+        assert_eq!(builds.by_ticket["T-1"], builds.by_ticket["T-2"]);
+        assert_eq!(builds.by_ticket["T-1"].len(), 1);
+        let row = &data(&report.reports)[0];
+        assert!(
+            matches!(&row.verification,crate::factory::view::reports::Figure::Recorded{value} if value.targets==["frozen"])
+        );
+        assert!(
+            matches!(&row.tokens,crate::factory::view::reports::Figure::NotRecorded{reason} if !reason.is_empty())
+        );
+    }
+}

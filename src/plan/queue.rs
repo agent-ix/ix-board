@@ -13,6 +13,7 @@ use super::document::{Kind, Plan, Status, Wait};
 use super::edit::ASSIGN;
 use super::rules::Rules;
 use super::{PlanCode, PlanError};
+use crate::factory::view::{Evidence, Hold, eligibility};
 
 /// The kind and status of `id`.
 ///
@@ -159,6 +160,11 @@ pub struct Ended {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Withhold {
+    /// A hold from the plan or the event log.
+    Evidence {
+        /// The cause with its evidence.
+        hold: Hold,
+    },
     /// A ticket its blast radius depends on is in the plan and not in a final state.
     OpenDependency {
         /// The ticket.
@@ -201,15 +207,15 @@ pub struct Queue {
 
 /// The tickets, repositories and files an item reaches, by the blast radius of its changes.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Footprint {
-    pub(super) tickets: BTreeSet<String>,
-    pub(super) repositories: BTreeSet<String>,
-    pub(super) files: BTreeSet<String>,
+pub(crate) struct Footprint {
+    pub(crate) tickets: BTreeSet<String>,
+    pub(crate) repositories: BTreeSet<String>,
+    pub(crate) files: BTreeSet<String>,
 }
 
 impl Footprint {
     /// What the changes of `id` reach: the change itself, or the members of a batch.
-    pub(super) fn of(plan: &Plan, id: &str) -> Self {
+    pub(crate) fn of(plan: &Plan, id: &str) -> Self {
         let tickets = if plan.change(id).is_some() {
             vec![id.to_owned()]
         } else {
@@ -230,7 +236,7 @@ impl Footprint {
 
     /// The files both change in a repository both change; none for items that share a change,
     /// which are one piece of work.
-    pub(super) fn shared(&self, other: &Self) -> Vec<String> {
+    pub(crate) fn shared(&self, other: &Self) -> Vec<String> {
         if !self.tickets.is_disjoint(&other.tickets)
             || self.repositories.is_disjoint(&other.repositories)
         {
@@ -268,17 +274,6 @@ pub(super) fn open_dependencies(
     Ok(open)
 }
 
-/// The first of [`open_dependencies`].
-fn open_dependency(
-    plan: &Plan,
-    rules: &Rules,
-    footprint: &Footprint,
-) -> Result<Option<(String, String)>, PlanError> {
-    Ok(open_dependencies(plan, rules, footprint)?
-        .into_iter()
-        .next())
-}
-
 /// The changes and batches in progress, with what they reach: not in a final state, and held
 /// by a lane or by a landing group that is not.
 pub(super) fn in_progress(
@@ -307,6 +302,7 @@ pub(super) fn in_progress(
 #[implements("FR-081-AC-4")]
 fn withhold(
     plan: &Plan,
+    evidence: &Evidence,
     rules: &Rules,
     found: Vec<Takeable>,
 ) -> Result<(Vec<Takeable>, Vec<Withheld>), PlanError> {
@@ -319,25 +315,25 @@ fn withhold(
             continue;
         }
         let footprint = Footprint::of(plan, &takeable.item);
-        if let Some((ticket, state)) = open_dependency(plan, rules, &footprint)? {
-            withheld.push(Withheld {
-                item: takeable.item,
-                why: Withhold::OpenDependency { ticket, state },
-            });
-            continue;
-        }
-        let clash = busy.iter().find_map(|(with, other)| {
-            let files = footprint.shared(other);
-            (!files.is_empty()).then(|| (with.clone(), files))
-        });
-        match clash {
-            Some((with, files)) if !takeable.assigned => withheld.push(Withheld {
-                item: takeable.item,
-                why: Withhold::SharedFiles { with, files },
-            }),
-            _ => {
-                busy.push((takeable.item.clone(), footprint));
-                offered.push(takeable);
+        let holds = eligibility(plan, &takeable.item, &busy, evidence);
+        if holds.is_empty() {
+            busy.push((takeable.item.clone(), footprint));
+            offered.push(takeable);
+        } else {
+            for hold in holds {
+                let why = match hold {
+                    Hold::DependencyOpen {
+                        ticket,
+                        state,
+                        source: crate::factory::model::Source::Plan,
+                    } => Withhold::OpenDependency { ticket, state },
+                    Hold::FileConflict { with, files } => Withhold::SharedFiles { with, files },
+                    hold => Withhold::Evidence { hold },
+                };
+                withheld.push(Withheld {
+                    item: takeable.item.clone(),
+                    why,
+                });
             }
         }
     }
@@ -351,6 +347,16 @@ fn withhold(
 /// A pack of a kind the plan holds is not named or is for another lifecycle.
 #[implements("FR-075-AC-11", "FR-081-AC-4")]
 pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> {
+    next_with_evidence(plan, rules, lane, &Evidence::default())
+}
+
+/// Dispatch with the same telemetry the factory view reads.
+pub(crate) fn next_with_evidence(
+    plan: &Plan,
+    rules: &Rules,
+    lane: &str,
+    evidence: &Evidence,
+) -> Result<Queue, PlanError> {
     let mut found = Vec::new();
     let mut waiting = Vec::new();
     let mut ended = Vec::new();
@@ -364,7 +370,12 @@ pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> 
                 Some(_) => continue,
                 None => false,
             };
-            if lifecycle.is_final(state) || container(plan, rules, id)?.is_some() {
+            if lifecycle.is_final(state) {
+                continue;
+            }
+            if let Some((_, parent)) = container(plan, rules, id)?
+                && !(kind == Kind::Change && evidence.partial_batch(plan, &parent))
+            {
                 continue;
             }
             if let Some((batch, final_state)) = ended_batch(plan, rules, id)? {
@@ -409,6 +420,7 @@ pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> 
     found.sort_by_key(|(key, _)| *key);
     let (queue, withheld) = withhold(
         plan,
+        evidence,
         rules,
         found.into_iter().map(|(_, takeable)| takeable).collect(),
     )?;

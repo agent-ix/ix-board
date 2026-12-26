@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Read-only factory projections and the shared factory-view/1 contract (FR-089, FR-090).
+pub mod builds;
+pub mod coverage;
+mod intent;
+pub mod merge_queue;
+mod readings;
+pub mod reports;
+pub mod timeline;
+pub mod waves;
+pub mod why_not_moving;
+
+use super::error::{FactoryError, FactoryErrorCode};
+use super::event::{Event, Payload};
+use super::fold::{self, Cut, LateRecord, Replay, ReplayReport};
+use super::model::{PullRequestRef, Source, Subject, Timestamp};
+use crate::flow::log::Observation;
+use crate::plan::document::Plan;
+use builds::Builds;
+use coverage::{CoverageReport, Freshness};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+pub(crate) use why_not_moving::{Evidence, eligibility};
+pub use why_not_moving::{Hold, Holds};
+
+/// The name on the wire.
+pub const FORMAT: &str = "factory-view/1";
+
+/// Repeatable CLI section selector.
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum Section {
+    /// Adapter evidence.
+    Coverage,
+    /// Plan batches, tickets and pulls.
+    #[value(alias = "batches")]
+    Timeline,
+    /// Derived plan waves.
+    #[value(alias = "batches_waves")]
+    Waves,
+    /// Dispatch holds.
+    #[value(alias = "why-not-moving", alias = "why_not_moving")]
+    WhyNotMoving,
+    /// Merge order.
+    #[value(alias = "merge-queue", alias = "merge_queue")]
+    MergeQueue,
+    /// Build queue and outcomes.
+    Builds,
+    /// Baseline comparisons.
+    Reports,
+    /// Process observations.
+    Readings,
+    /// Forecast scoring.
+    Scoreboard,
+    /// Live stall evidence.
+    Stalls,
+    /// Latest interventions.
+    Interventions,
+}
+
+/// A section, with source warnings kept alongside partial data.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SectionResult<T> {
+    /// Evidence available at this cut.
+    Available {
+        data: T,
+        sources: BTreeMap<Source, Freshness>,
+    },
+    /// No derivation possible.
+    Unavailable {
+        code: FactoryErrorCode,
+        reason: String,
+    },
+}
+
+impl<T> SectionResult<T> {
+    fn missing(code: FactoryErrorCode, reason: &str) -> Self {
+        Self::Unavailable {
+            code,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// The exact discriminator accepted by the reader.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub enum Format {
+    /// First version.
+    #[serde(rename = "factory-view/1")]
+    One,
+}
+
+/// The process viewer's read contract. Unselected sections are omitted.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryView {
+    /// Versioned discriminator.
+    pub format: Format,
+    /// Program name.
+    pub program: String,
+    /// Revision of the intent.
+    pub revision: Option<u64>,
+    /// Reference time for all ages.
+    pub at: Option<Timestamp>,
+    /// Knowledge limit, when specified.
+    pub known_at: Option<Timestamp>,
+    /// Plan visibility.
+    pub status: String,
+    /// Failure reading the document or log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<FactoryErrorCode>,
+    /// Latest events and missing sources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<SectionResult<CoverageReport>>,
+    /// Recorded and derived state in plan order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<SectionResult<timeline::Timeline>>,
+    /// Potential and observed concurrency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waves: Option<SectionResult<waves::Schedule>>,
+    /// Shared eligibility answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why_not_moving: Option<SectionResult<Holds>>,
+    /// Landing sequence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_queue: Option<SectionResult<merge_queue::MergeQueue>>,
+    /// Build evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builds: Option<SectionResult<Builds>>,
+    /// Comparisons at dispatch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports: Option<SectionResult<Vec<reports::Comparison>>>,
+    /// Viewer observations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readings: Option<SectionResult<Vec<Observation>>>,
+    /// Forecast scoring, supplied by FR-091.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoreboard: Option<SectionResult<Vec<super::fold::ItemReport>>>,
+    /// Stall evidence, supplied by FR-092.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stalls: Option<SectionResult<Vec<String>>>,
+    /// Latest round outcomes, supplied by FR-092.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interventions: Option<SectionResult<Vec<super::event::InterventionOutcome>>>,
+}
+
+impl FactoryView {
+    /// Read the strict, shared contract.
+    ///
+    /// # Errors
+    /// Returns the factory code for an invalid or unknown contract.
+    #[implements("FR-090-AC-1")]
+    pub fn parse(text: &str) -> Result<Self, FactoryError> {
+        serde_json::from_str(text)
+            .map_err(|error| FactoryError::new(FactoryErrorCode::Payload, error.to_string()))
+    }
+
+    pub(super) fn failed(program: &str, sections: &[Section], error: &FactoryError) -> Self {
+        let selected = |s| sections.is_empty() || sections.contains(&s);
+        Self {
+            format: Format::One,
+            program: program.into(),
+            revision: None,
+            at: None,
+            known_at: None,
+            status: "unavailable".into(),
+            error: Some(error.code),
+            coverage: selected(Section::Coverage)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            timeline: selected(Section::Timeline)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            waves: selected(Section::Waves)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            why_not_moving: selected(Section::WhyNotMoving)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            merge_queue: selected(Section::MergeQueue)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            builds: selected(Section::Builds)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            reports: selected(Section::Reports)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            readings: selected(Section::Readings)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            scoreboard: selected(Section::Scoreboard)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            stalls: selected(Section::Stalls)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            interventions: selected(Section::Interventions)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+        }
+    }
+}
+
+struct Context<'a> {
+    plan: &'a Plan,
+    events: &'a [&'a Event],
+    at: Timestamp,
+    builds: &'a Builds,
+    evidence: &'a Evidence,
+    holds: &'a Holds,
+    fold: &'a ReplayReport,
+    late: &'a [LateRecord],
+}
+
+fn time(event: &Event) -> Timestamp {
+    event.event_time.unwrap_or(event.observed_time)
+}
+
+fn pull(event: &Event) -> Option<PullRequestRef> {
+    match &event.subject {
+        Subject::PullRequest(pr) => Some(pr.clone()),
+        Subject::Review(review) => Some(review.pull_request()),
+        _ => match &event.payload {
+            Payload::ReviewRequested(r) => Some(r.pull_request.clone()),
+            Payload::ReviewRecorded(r) => Some(r.pull_request.clone()),
+            Payload::ReviewDispositionRecorded(r) => Some(r.pull_request.clone()),
+            Payload::ControllerMergeObserved(r) => Some(r.pull_request.clone()),
+            _ => None,
+        },
+    }
+}
+
+fn section<T>(data: T, coverage: &CoverageReport, uses: &[Source]) -> SectionResult<T> {
+    let sources = coverage
+        .sources
+        .iter()
+        .filter(|(s, row)| uses.contains(s) && row.freshness != Freshness::Fresh)
+        .map(|(s, row)| (*s, row.freshness))
+        .collect();
+    SectionResult::Available { data, sources }
+}
+
+fn ordered(events: &[Event], cut: Cut, revision: u64) -> (Vec<&Event>, Vec<LateRecord>) {
+    let mut events = events
+        .iter()
+        .filter(|e| {
+            cut.known_at.is_none_or(|t| e.observed_time <= t)
+                && cut.at.is_none_or(|t| time(e) <= t)
+                && fold::plan_revision(&e.payload).is_none_or(|r| r <= revision)
+        })
+        .collect::<Vec<_>>();
+    let late = fold::lateness(&events)
+        .into_iter()
+        .map(|(event, delay_seconds)| LateRecord {
+            event,
+            delay_seconds,
+        })
+        .collect();
+    events.sort_by(|a, b| fold::sort_key(a).cmp(&fold::sort_key(b)));
+    (events, late)
+}
+
+/// Event evidence for a live plan queue, read without contacting the adapters.
+pub(crate) fn dispatch_evidence(plan: &Plan, events: &[Event], revision: u64) -> Evidence {
+    let (events, late) = ordered(events, Cut::default(), revision);
+    let at = events
+        .iter()
+        .map(|e| e.observed_time)
+        .max()
+        .unwrap_or(Timestamp::EPOCH);
+    let coverage = coverage::coverage(&events, &late, at);
+    why_not_moving::evidence(plan, &events, &builds::builds(plan, &events), &coverage)
+}
+
+/// Derive a deterministic view. There is no write port or ambient clock.
+#[must_use]
+#[implements(
+    "FR-090-AC-1",
+    "FR-090-AC-4",
+    "FR-090-AC-12",
+    "FR-090-AC-14",
+    "FR-089-AC-8"
+)]
+pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section]) -> FactoryView {
+    let selected = |s| sections.is_empty() || sections.contains(&s);
+    let (events, late) = ordered(log, cut, input.plan_revision);
+    let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
+    let plan = intent.as_ref();
+    let projection = Replay { plan, ..*input };
+    let fold = fold::replay(&projection, log, cut);
+    let at = cut
+        .at
+        .or(cut.known_at)
+        .or_else(|| events.iter().map(|e| time(e).max(e.observed_time)).max())
+        .unwrap_or(Timestamp::EPOCH);
+    let coverage = coverage::coverage(&events, &late, at);
+    let builds = builds::builds(plan, &events);
+    let evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
+    let holds = why_not_moving::explain(plan, &evidence);
+    let cx = Context {
+        plan,
+        events: &events,
+        fold: &fold,
+        at,
+        builds: &builds,
+        evidence: &evidence,
+        holds: &holds,
+        late: &late,
+    };
+    use Source::{Build, Controller, Factory, Lane, Plan as Intent, Repo, Review, Token, Tracker};
+    let dispatch = &[Intent, Build, Repo, Tracker, Review, Lane];
+    let status = if plan.changes.is_empty() && plan.batches.is_empty() {
+        "no plan recorded"
+    } else {
+        "available"
+    };
+    FactoryView {
+        format: Format::One,
+        program: input.program.to_owned(),
+        revision: Some(input.plan_revision),
+        at: Some(at),
+        known_at: cut.known_at,
+        status: status.into(),
+        error: None,
+        coverage: selected(Section::Coverage).then(|| section(coverage.clone(), &coverage, &[])),
+        timeline: selected(Section::Timeline)
+            .then(|| section(timeline::timeline(&cx), &coverage, &Source::ALL)),
+        waves: selected(Section::Waves).then(|| {
+            section(
+                waves::schedule(plan, &events, &builds, &holds),
+                &coverage,
+                dispatch,
+            )
+        }),
+        why_not_moving: selected(Section::WhyNotMoving)
+            .then(|| section(holds.clone(), &coverage, dispatch)),
+        merge_queue: selected(Section::MergeQueue)
+            .then(|| section(merge_queue::merge_queue(&cx), &coverage, dispatch)),
+        builds: selected(Section::Builds)
+            .then(|| section(builds.clone(), &coverage, &[Intent, Build])),
+        reports: selected(Section::Reports).then(|| {
+            section(
+                reports::reports(&cx),
+                &coverage,
+                &[Intent, Repo, Review, Token, Build, Lane, Tracker],
+            )
+        }),
+        readings: selected(Section::Readings).then(|| {
+            section(
+                readings::readings(&cx),
+                &coverage,
+                &[Intent, Tracker, Repo, Review, Build, Controller],
+            )
+        }),
+        scoreboard: selected(Section::Scoreboard).then(|| {
+            SectionResult::missing(FactoryErrorCode::NoEstimate, "forecast scores unavailable")
+        }),
+        stalls: selected(Section::Stalls).then(|| {
+            SectionResult::missing(
+                FactoryErrorCode::SourceUnreadable,
+                "stall readings unavailable",
+            )
+        }),
+        interventions: selected(Section::Interventions).then(|| {
+            let last = events.iter().rev().find_map(|e| match &e.payload {
+                Payload::FactoryRoundRecorded(r) => Some(r.round),
+                _ => None,
+            });
+            let verdicts = events
+                .iter()
+                .filter_map(|e| match &e.payload {
+                    Payload::FactoryInterventionOutcome(o) if Some(o.round) == last => {
+                        Some(o.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            section(verdicts, &coverage, &[Factory])
+        }),
+    }
+}

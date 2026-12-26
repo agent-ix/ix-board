@@ -435,7 +435,7 @@ impl Plan {
     }
 
     /// The status of the item with this id, to change it.
-    pub(super) fn status_mut(&mut self, id: &str) -> Option<&mut Status> {
+    pub(crate) fn status_mut(&mut self, id: &str) -> Option<&mut Status> {
         if let Some(change) = self.changes.iter_mut().find(|change| change.ticket == id) {
             return Some(&mut change.status);
         }

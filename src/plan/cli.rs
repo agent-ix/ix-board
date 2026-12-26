@@ -16,7 +16,7 @@ use super::edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit};
 use super::events::{open_forecasts, plan_candidates};
 use super::landing_test;
 use super::observe::Live;
-use super::queue::{Queue, next};
+use super::queue::{Queue, next_with_evidence};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
 use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
@@ -1181,11 +1181,21 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             None => program_registry::caller_address()
                 .map_err(|reason| PlanError::refused(format!("pass --lane: {reason}")))?,
         };
+        let id = ProgramId::new(program.name())
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+        let events = FactoryLog::new(&mut store, &id)
+            .read()
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+        let evidence = crate::factory::view::dispatch_evidence(
+            &program.scope().plan,
+            &events,
+            program.revision(),
+        );
         let report = NextReport {
             format: "plan-next/1",
             program: program.name().to_owned(),
             revision: program.revision(),
-            next: next(&program.scope().plan, &rules, &lane)?,
+            next: next_with_evidence(&program.scope().plan, &rules, &lane, &evidence)?,
             lane,
         };
         print(&report, &render::next(&report), json);

@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The common dispatch decision and its supporting observations (FR-090).
+use super::builds::{Builds, Capacity, Phase};
+use super::coverage::{CoverageReport, Freshness};
+use crate::factory::event::{Event, Payload, ReviewVerdict};
+use crate::factory::model::{BuildRef, CommitId, PullRequestRef, Source, Subject};
+use crate::plan::document::{Kind, Plan, Wait};
+use crate::plan::queue::Footprint;
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A dispatch hold, in decision order.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "hold", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Hold {
+    /// A prerequisite and the source declaring it.
+    DependencyOpen {
+        ticket: String,
+        state: String,
+        source: Source,
+    },
+    /// The explicit batch order.
+    WaitsOnBatch { batch: String },
+    /// The specific conflicting paths.
+    FileConflict { with: String, files: Vec<String> },
+    /// Another item occupies the assigned lane.
+    LaneBusy { lane: String, with: String },
+    /// A build is waiting for admission.
+    HostCapacity {
+        request: BuildRef,
+        cause: Option<String>,
+        units: Option<u32>,
+        memory_bytes: Option<u64>,
+        hosts: BTreeMap<String, Capacity>,
+    },
+    /// The current head has an outstanding request.
+    ReviewPending {
+        pull_request: PullRequestRef,
+        head: CommitId,
+    },
+    /// Review findings await disposition.
+    FindingsOpen {
+        pull_request: PullRequestRef,
+        head: CommitId,
+    },
+    /// A reserved merge slot.
+    MergePosition {
+        group: String,
+        ahead: Vec<String>,
+        base: Option<String>,
+    },
+    /// A recorded wait.
+    ManualHold { wait: Wait },
+    /// A missing adapter leaves a decision unknown.
+    SourceMissing { source: Source },
+}
+
+/// The open items and the ordered evidence for withholding each.
+pub type Holds = BTreeMap<String, Vec<Hold>>;
+
+/// Input shared by dispatch and the read model.
+#[derive(Default)]
+pub(crate) struct Evidence {
+    pub(super) holds: Holds,
+    pub(super) pulls: BTreeMap<String, BTreeSet<PullRequestRef>>,
+}
+
+impl Evidence {
+    pub(crate) fn partial_batch(&self, plan: &Plan, id: &str) -> bool {
+        plan.batch(id).is_some_and(|b| {
+            b.members.iter().any(|t| {
+                self.holds.get(t).is_some_and(|list| {
+                    list.iter()
+                        .any(|h| matches!(h, Hold::DependencyOpen { .. }))
+                })
+            }) || b.members.iter().any(|t| {
+                plan.change(t)
+                    .and_then(|c| c.radius.as_ref())
+                    .is_some_and(|r| {
+                        r.depends_on
+                            .iter()
+                            .any(|d| plan.status(d).is_some_and(|s| !s.ended))
+                    })
+            })
+        })
+    }
+}
+
+/// Return every reason this item cannot move, in the same order in both consumers.
+#[implements("FR-090-AC-5", "FR-090-AC-6", "FR-090-AC-7")]
+pub(crate) fn eligibility(
+    plan: &Plan,
+    id: &str,
+    busy: &[(String, Footprint)],
+    evidence: &Evidence,
+) -> Vec<Hold> {
+    let Some(status) = plan.status(id) else {
+        return Vec::new();
+    };
+    let footprint = Footprint::of(plan, id);
+    let mut holds = Vec::new();
+    for ticket in &footprint.tickets {
+        if let Some(radius) = plan.change(ticket).and_then(|c| c.radius.as_ref()) {
+            for dep in &radius.depends_on {
+                if !footprint.tickets.contains(dep)
+                    && let Some(s) = plan.status(dep).filter(|s| !s.ended)
+                {
+                    holds.push(Hold::DependencyOpen {
+                        ticket: dep.clone(),
+                        state: s.state.clone(),
+                        source: Source::Plan,
+                    });
+                }
+            }
+        }
+        if let Some(extra) = evidence.holds.get(ticket) {
+            holds.extend(extra.iter().cloned());
+        }
+    }
+    if let Some(batch) = plan.batch(id) {
+        for other in &batch.waits_on {
+            if plan.batch(other).is_none_or(|b| !b.status.ended) {
+                holds.push(Hold::WaitsOnBatch {
+                    batch: other.clone(),
+                });
+            }
+        }
+    }
+    if status.lane.is_none() {
+        for (with, other) in busy {
+            let files = footprint.shared(other);
+            if !files.is_empty() {
+                holds.push(Hold::FileConflict {
+                    with: with.clone(),
+                    files,
+                });
+            }
+        }
+    }
+    if let Some(lane) = &status.lane
+        && let Some((with, _)) = busy.iter().find(|(with, other)| {
+            with != id
+                && other.tickets.is_disjoint(&footprint.tickets)
+                && plan
+                    .status(with)
+                    .and_then(|s| s.lane.as_ref())
+                    .is_some_and(|owner| owner.eq_ignore_ascii_case(lane))
+        })
+    {
+        holds.push(Hold::LaneBusy {
+            lane: lane.clone(),
+            with: with.clone(),
+        });
+    }
+    if let Some(extra) = evidence
+        .holds
+        .get(id)
+        .filter(|_| !footprint.tickets.contains(id))
+    {
+        holds.extend(extra.iter().cloned());
+    }
+    if let Some(group) = plan
+        .landing_groups
+        .iter()
+        .find(|g| !g.status.ended && g.members.iter().any(|m| m.batch == id))
+    {
+        holds.push(Hold::MergePosition {
+            group: group.name.clone(),
+            ahead: group
+                .members
+                .iter()
+                .take_while(|m| m.batch != id)
+                .map(|m| m.batch.clone())
+                .collect(),
+            base: group.base.clone(),
+        });
+    }
+    if let Some(wait) = &status.wait {
+        holds.push(Hold::ManualHold { wait: wait.clone() });
+    }
+    holds.sort_by_key(|hold| match hold {
+        Hold::DependencyOpen { .. } => 0,
+        Hold::WaitsOnBatch { .. } => 1,
+        Hold::FileConflict { .. } => 2,
+        Hold::LaneBusy { .. } => 3,
+        Hold::HostCapacity { .. } => 4,
+        Hold::ReviewPending { .. } => 5,
+        Hold::FindingsOpen { .. } => 6,
+        Hold::MergePosition { .. } => 7,
+        Hold::ManualHold { .. } => 8,
+        Hold::SourceMissing { .. } => 9,
+    });
+    holds.dedup();
+    holds
+}
+
+#[implements("FR-090-AC-5", "FR-090-AC-7")]
+pub(super) fn evidence(
+    plan: &Plan,
+    events: &[&Event],
+    builds: &Builds,
+    coverage: &CoverageReport,
+) -> Evidence {
+    let mut result = Evidence::default();
+    let mut blockers = BTreeSet::new();
+    let mut reviews = BTreeMap::new();
+    let mut heads = BTreeMap::new();
+    for event in events {
+        for subject in std::iter::once(&event.subject).chain(&event.related) {
+            if let Subject::Change(ticket) = subject
+                && let Some(pr) = super::pull(event)
+            {
+                result
+                    .pulls
+                    .entry(ticket.to_string())
+                    .or_default()
+                    .insert(pr);
+            }
+        }
+        match (&event.subject, &event.payload) {
+            (Subject::Change(t), Payload::TrackerBlockerAdded(b)) => {
+                blockers.insert((t.to_string(), b.blocker.to_string()));
+            }
+            (Subject::Change(t), Payload::TrackerBlockerRemoved(b)) => {
+                blockers.remove(&(t.to_string(), b.blocker.to_string()));
+            }
+            (Subject::Change(t), Payload::TrackerTicketClosed(_)) => {
+                blockers.retain(|(_, b)| b != t.as_str())
+            }
+            (Subject::PullRequest(pr), Payload::RepoPullOpened(o)) => {
+                heads.insert(pr.clone(), o.head.clone());
+                if let Some(t) = &o.ticket {
+                    result
+                        .pulls
+                        .entry(t.to_string())
+                        .or_default()
+                        .insert(pr.clone());
+                }
+            }
+            (Subject::PullRequest(pr), Payload::RepoPushed(p)) => {
+                heads.insert(pr.clone(), p.head.clone());
+            }
+            (_, Payload::ReviewRequested(r)) => {
+                reviews.insert(
+                    (r.pull_request.clone(), r.head.clone(), r.method.clone()),
+                    Hold::ReviewPending {
+                        pull_request: r.pull_request.clone(),
+                        head: r.head.clone(),
+                    },
+                );
+            }
+            (_, Payload::ReviewRecorded(r)) => {
+                let key = (r.pull_request.clone(), r.head.clone(), r.method.clone());
+                if r.verdict == ReviewVerdict::Findings || r.findings > 0 {
+                    reviews.insert(
+                        key,
+                        Hold::FindingsOpen {
+                            pull_request: r.pull_request.clone(),
+                            head: r.head.clone(),
+                        },
+                    );
+                } else {
+                    reviews.remove(&key);
+                }
+            }
+            (_, Payload::ReviewDispositionRecorded(d)) if d.resolved => {
+                reviews.remove(&(d.pull_request.clone(), d.head.clone(), d.method.clone()));
+            }
+            _ => {}
+        }
+    }
+    for (ticket, blocker) in blockers {
+        if !plan.status(&blocker).is_some_and(|s| s.ended) {
+            result
+                .holds
+                .entry(ticket)
+                .or_default()
+                .push(Hold::DependencyOpen {
+                    ticket: blocker,
+                    state: "open".into(),
+                    source: Source::Tracker,
+                });
+        }
+    }
+    for ((pr, head, _), hold) in reviews {
+        if heads.get(&pr).is_some_and(|current| *current != head) {
+            continue;
+        }
+        for (ticket, pulls) in &result.pulls {
+            if pulls.contains(&pr) {
+                result
+                    .holds
+                    .entry(ticket.clone())
+                    .or_default()
+                    .push(hold.clone());
+            }
+        }
+    }
+    for build in &builds.requests {
+        if build.phase == Phase::Queued
+            || (build.phase == Phase::Admitted && build.wait_cause.is_some())
+        {
+            for item in build.batches.iter().chain(&build.tickets) {
+                result
+                    .holds
+                    .entry(item.clone())
+                    .or_default()
+                    .push(Hold::HostCapacity {
+                        request: build.request.clone(),
+                        cause: build.wait_cause.clone(),
+                        units: build.units,
+                        memory_bytes: build.memory_bytes,
+                        hosts: builds.hosts.clone(),
+                    });
+            }
+        }
+    }
+    for (source, health) in &coverage.sources {
+        if health.gaps.is_empty() || health.freshness == Freshness::Fresh {
+            continue;
+        }
+        for kind in [Kind::Batch, Kind::Change] {
+            for id in plan.ids(kind) {
+                if matches!(
+                    source,
+                    Source::Tracker
+                        | Source::Build
+                        | Source::Repo
+                        | Source::Review
+                        | Source::Plan
+                        | Source::Lane
+                ) {
+                    result
+                        .holds
+                        .entry(id.to_owned())
+                        .or_default()
+                        .push(Hold::SourceMissing { source: *source });
+                }
+            }
+        }
+    }
+    result
+}
+
+pub(super) fn explain(plan: &Plan, evidence: &Evidence) -> Holds {
+    let ids = plan
+        .ids(Kind::Batch)
+        .into_iter()
+        .chain(plan.ids(Kind::Change))
+        .filter(|id| plan.status(id).is_some_and(|s| !s.ended))
+        .collect::<Vec<_>>();
+    let mut busy =
+        ids.iter()
+            .filter(|id| {
+                plan.status(id).is_some_and(|s| s.lane.is_some())
+                    || plan.landing_groups.iter().any(|g| {
+                        !g.status.ended && g.members.iter().any(|m| m.batch.as_str() == **id)
+                    })
+            })
+            .map(|id| (id.to_string(), Footprint::of(plan, id)))
+            .collect::<Vec<_>>();
+    let mut result = Holds::new();
+    for id in ids {
+        let holds = eligibility(plan, id, &busy, evidence);
+        if !holds.is_empty() {
+            result.insert(id.to_owned(), holds);
+        } else if !plan
+            .batches
+            .iter()
+            .any(|b| !b.status.ended && b.members.iter().any(|m| m == id))
+        {
+            busy.push((id.to_owned(), Footprint::of(plan, id)));
+        }
+    }
+    result
+}

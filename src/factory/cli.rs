@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::{collections::BTreeSet, path::PathBuf};
 
 use clap::{Args, Subcommand};
+use ix_trace_rs::implements;
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
@@ -48,6 +49,8 @@ enum Action {
     Log(LogArgs),
     /// Fold the log into the state of every subject, as of a time.
     Replay(ReplayArgs),
+    /// Read the plan, waves and event evidence without changing the program.
+    View(ViewArgs),
 }
 
 #[derive(Args, Debug)]
@@ -83,6 +86,15 @@ struct LogArgs {
     /// Only the events of this source.
     #[arg(long, value_name = "NAME")]
     source: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct ViewArgs {
+    #[command(flatten)]
+    replay: ReplayArgs,
+    /// Limit the view to named sections. Repeat to combine.
+    #[arg(long = "section", value_name = "NAME")]
+    sections: Vec<super::view::Section>,
 }
 
 #[derive(Args, Debug)]
@@ -166,6 +178,7 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::Ingest(args) => ingest_command(args, json),
         Action::Log(args) => log_command(args),
         Action::Replay(args) => replay_command(args),
+        Action::View(args) => view_command(args, json),
     }
 }
 
@@ -481,7 +494,7 @@ fn pack_of(dir: &Option<PathBuf>) -> Result<Option<KindRules>, Failure> {
 }
 
 /// The lifecycles and packs the directories name.
-fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure> {
+fn rules_of(packs: &PackDirs, more: &FactoryPacks, required: bool) -> Result<FoldRules, Failure> {
     let mut rules = FoldRules::new();
     let mut any = false;
     for (kind, dir) in [
@@ -498,7 +511,7 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
             any = true;
         }
     }
-    if any {
+    if any || !required {
         Ok(rules)
     } else {
         Err(Failure::unknown(
@@ -510,7 +523,7 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
-    let rules = rules_of(&args.packs, &args.more)?;
+    let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
@@ -533,4 +546,47 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
             .map_err(|error| FactoryError::store(error.to_string()))?
     );
     Ok(0)
+}
+
+#[implements("FR-090-AC-14")]
+fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
+    use super::view::{FactoryView, derive};
+    let opts = &args.replay;
+    let cut = Cut {
+        at: time_arg(opts.at.as_ref())?,
+        known_at: time_arg(opts.known_at.as_ref())?,
+    };
+    let id = ProgramId::new(opts.program.as_str())?;
+    let read = || -> Result<FactoryView, Failure> {
+        let mut store = relay()?;
+        let program = program_registry::fetch(&mut store, &opts.program).map_err(lookup_failure)?;
+        let events = FactoryLog::new(&mut store, &id).read()?;
+        let rules = rules_of(&opts.packs, &opts.more, false)?;
+        let runner = Fsl(opts.packs.fsl.clone());
+        let input = Replay {
+            rules: &rules,
+            plan: &program.scope().plan,
+            program: program.name(),
+            plan_revision: program.revision(),
+            runner: &runner,
+        };
+        Ok(derive(&input, &events, cut, &args.sections))
+    };
+    let (view, exit) = match read() {
+        Ok(view) => (view, 0),
+        Err(failure) => (
+            FactoryView::failed(&opts.program, &args.sections, &failure.error),
+            failure.exit,
+        ),
+    };
+    let output = if json {
+        serde_json::to_string(&view)
+    } else {
+        serde_json::to_string_pretty(&view)
+    };
+    println!(
+        "{}",
+        output.map_err(|error| FactoryError::store(error.to_string()))?
+    );
+    Ok(exit)
 }

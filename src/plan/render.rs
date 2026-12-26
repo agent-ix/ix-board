@@ -277,6 +277,7 @@ pub(super) fn show(report: &ShowReport) -> String {
     for row in &report.explain {
         for why in &row.dispatch {
             lines.push(match why {
+                Withhold::Evidence { hold } => format!("why {}: {hold:?}", row.item),
                 Withhold::OpenDependency { ticket, state } => format!(
                     "why {}: plan next withholds it, it depends on {ticket}, which is {state}",
                     row.item
@@ -448,6 +449,7 @@ pub(super) fn next(report: &NextReport) -> String {
     }
     for withheld in &report.next.withheld {
         lines.push(match &withheld.why {
+            Withhold::Evidence { hold } => format!("withheld {}: {hold:?}", withheld.item),
             Withhold::OpenDependency { ticket, state } => format!(
                 "withheld {}: it depends on {ticket}, which is {state}",
                 withheld.item
