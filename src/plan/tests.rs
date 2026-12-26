@@ -4487,8 +4487,7 @@ fn merging_batches_whose_waits_would_close_a_cycle_is_refused() {
 }
 mod why_tests;
 
-/// The three fixture packs, with the landing group's `deliver` due once every member has merged.
-fn rules_due_when_all_members_merged(sources: &Sources) -> (tempfile::TempDir, Rules) {
+fn fixture_packs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for pack in ["change", "batch", "landing"] {
         std::fs::create_dir(dir.path().join(pack)).unwrap();
@@ -4497,6 +4496,12 @@ fn rules_due_when_all_members_merged(sources: &Sources) -> (tempfile::TempDir, R
             std::fs::copy(entry.path(), dir.path().join(pack).join(entry.file_name())).unwrap();
         }
     }
+    dir
+}
+
+/// The three fixture packs, with the landing group's `deliver` due once every member has merged.
+fn rules_due_when_all_members_merged(sources: &Sources) -> (tempfile::TempDir, Rules) {
+    let dir = fixture_packs();
     let path = dir.path().join("landing/pack.json");
     let text = std::fs::read_to_string(&path).unwrap();
     let edited = text.replace(
@@ -4509,6 +4514,143 @@ fn rules_due_when_all_members_merged(sources: &Sources) -> (tempfile::TempDir, R
         .unwrap()
         .with_observations(Box::new(sources.clone()));
     (dir, rules)
+}
+
+fn discovery_rules(sources: &Sources) -> Rules {
+    let dir = fixture_packs();
+    let edit = |kind: &str, entries: serde_json::Value| {
+        let path = dir.path().join(kind).join("pack.json");
+        let mut pack: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pack["late_discovery"] = entries;
+        std::fs::write(path, serde_json::to_vec(&pack).unwrap()).unwrap();
+    };
+    edit(
+        "change",
+        serde_json::json!([
+            {"operation":"observe_merge", "from":["Checking"], "to":"Done",
+             "on":["repo.pull_merged"], "sets":{"merged":true}},
+            {"operation":"confirm_merge", "from":["Listed"], "to":"Done",
+             "on":["repo.pull_merged"], "when":{"merged":true}, "sets":{"merged":true}},
+            {"operation":"clear", "from":["Listed"], "to":"Done", "on":["repo.pull_merged"]},
+            {"operation":"bad_target", "from":["Listed"], "to":"Missing", "on":["repo.pull_merged"]}
+        ]),
+    );
+    edit(
+        "batch",
+        serde_json::json!([
+            {"operation":"observe_land", "from":["Sealed"], "to":"Shipped",
+             "on":["repo.pull_merged"], "when":{"all_members_merged":true}, "sets":{"landed":true}},
+            {"operation":"merge", "from":["Sealed"], "to":"Shipped", "on":["repo.pull_merged"]}
+        ]),
+    );
+    edit(
+        "landing",
+        serde_json::json!([
+            {"operation":"observe_land", "from":["Loading"], "to":"Gone",
+             "on":["repo.pull_merged"], "when":{"all_members_merged":true}, "sets":{"landed":true}}
+        ]),
+    );
+    Rules::load(&dirs(dir.path()), Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()))
+}
+
+#[test]
+#[trace("FR-076-AC-26")]
+fn reconcile_uses_a_late_discovery_only_from_its_state_after_lifecycle_moves() {
+    let mut desk = Desk::new(discovery_rules(&Sources::default()));
+    desk.add(1);
+    desk.refused(|e| e.reconcile("EX-1", "observe_merge", None, "too early"));
+    desk.refused(|e| e.reconcile("EX-1", "bad_target", None, "unknown state"));
+    desk.done("reconcile", |e| e.reconcile("EX-1", "clear", None, "ready"));
+    assert_eq!(desk.state("EX-1"), "Cleared");
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    desk.refused(|e| e.move_item("EX-1", "observe_merge", None));
+    let events = desk.done("reconcile", |e| {
+        e.reconcile("EX-1", "observe_merge", Some("pr:o/r#1"), "merged")
+    });
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.from.as_deref(), Some("Checking"));
+    assert_eq!(event.to.as_deref(), Some("Done"));
+    assert_eq!(event.operation.as_deref(), Some("observe_merge"));
+    assert_eq!(event.source.as_deref(), Some("pr:o/r#1"));
+    assert_eq!(event.reason.as_deref(), Some("merged"));
+    assert!(event.reached_before_recording);
+    assert!(desk.plan.status("EX-1").unwrap().ended);
+    assert_eq!(desk.state("EX-1"), "Done");
+    let again = desk.done("reconcile", |e| {
+        e.reconcile("EX-1", "observe_merge", Some("pr:o/r#1"), "again")
+    });
+    assert!(again.is_empty());
+}
+
+#[test]
+#[trace("FR-076-AC-26")]
+fn reconcile_checks_a_changes_observed_facts_before_recording_a_late_merge() {
+    let sources = Sources::default();
+    let mut desk = Desk::new(discovery_rules(&sources));
+    desk.add(1);
+    let observe =
+        |e: &mut Editor<'_>| e.reconcile("EX-1", "confirm_merge", Some("pr:o/r#1"), "merged=true");
+    desk.refused(observe);
+    sources.say("EX-1", "has_pull_request", true);
+    desk.refused(observe);
+    sources.say("EX-1", "merged", false);
+    desk.refused(observe);
+
+    sources.say("EX-1", "merged", true);
+    let events = desk.done("reconcile", observe);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].source.as_deref(), Some("pr:o/r#1"));
+    assert_eq!(events[0].reason.as_deref(), Some("merged=true"));
+    assert_eq!(desk.state("EX-1"), "Done");
+    sources.say("EX-1", "merged", false);
+    assert!(desk.done("reconcile", observe).is_empty());
+}
+
+#[test]
+#[trace("FR-076-AC-26")]
+fn reconcile_requires_every_member_to_merge_before_recording_a_late_landing() {
+    let sources = Sources::at("aaa");
+    let mut desk = sealed(discovery_rules(&sources));
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    desk.done("landing add", |e| e.landing_add("L1", "B2"));
+    desk.refused(|e| e.reconcile("B3", "merge", None, "structural"));
+    sources.say("EX-1", "merged", true);
+    sources.say("EX-3", "merged", true);
+    for id in ["L1", "B3"] {
+        let observe = |e: &mut Editor<'_>| {
+            e.reconcile(
+                id,
+                "observe_land",
+                Some("merged"),
+                "all_members_merged=true",
+            )
+        };
+        desk.refused(observe);
+        let missing = if id == "L1" { "EX-2" } else { "EX-4" };
+        // A member cannot speak for the whole batch when its own merge is unknown.
+        if id == "B3" {
+            sources.say(missing, "all_members_merged", true);
+            desk.refused(observe);
+        }
+        sources.say(missing, "merged", false);
+        desk.refused(observe);
+        sources.say(missing, "merged", true);
+        let events = desk.done("reconcile", observe);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].reached_before_recording);
+    }
+    assert_eq!(desk.state("L1"), "Gone");
+    assert_eq!(desk.state("B1"), "Loaded");
+    assert_eq!(desk.state("B3"), "Shipped");
+    assert_eq!(facts_of(&desk), [("landed", true)]);
+    let batch = desk.plan.batch("B3").unwrap();
+    assert!(batch.facts["checked"]);
+    assert!(batch.facts["landed"]);
 }
 
 #[test]

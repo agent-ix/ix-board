@@ -110,7 +110,8 @@ impl Editor<'_> {
 
     /// Whether every fact of `when` has its value in `facts`; else the facts that decide it and
     /// were not read, or `None` when one that was read differs.
-    fn due_by(
+    #[implements("FR-076-AC-24", "FR-076-AC-26")]
+    pub(super) fn due_by(
         when: &BTreeMap<String, bool>,
         facts: &BTreeMap<String, FactValue>,
     ) -> Result<bool, Vec<String>> {
@@ -928,6 +929,7 @@ impl Editor<'_> {
     /// The facts a batch has for the guard of joining a landing group: each fact its members'
     /// sources give, true when it is true for every member. A fact some member's sources do not
     /// give is left out, so a guard that needs it cannot be told.
+    #[implements("FR-076-AC-19", "FR-076-AC-24", "FR-076-AC-26")]
     pub(super) fn batch_facts(&self, batch: &str) -> Result<BTreeMap<String, FactValue>, String> {
         let sources = self
             .rules()
@@ -954,6 +956,7 @@ impl Editor<'_> {
         let mut facts = all.unwrap_or_default();
         facts.retain(|_, value| matches!(value, FactValue::Boolean(_)));
         // `merged` is already true only when it is for every member.
+        facts.remove(ALL_MEMBERS_MERGED);
         if let Some(merged) = facts.get(MERGED).cloned() {
             facts.insert(ALL_MEMBERS_MERGED.to_owned(), merged);
         }
