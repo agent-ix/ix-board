@@ -357,6 +357,32 @@ fn world() -> World {
 }
 
 #[test]
+#[trace("FR-091-AC-1", "FR-091-AC-6")]
+fn forecast_excludes_a_batch_only_after_its_landing_is_known() {
+    let fixture = world();
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let facts = [
+        opened("repo:o1", 1, 1, "T-1", "h1"),
+        opened("repo:o2", 2, 2, "T-2", "h2"),
+        merged("repo:m1", 3, 1),
+        merged("repo:m2", 4, 2),
+    ];
+    let batch = ItemId::new("B-1").unwrap();
+    let at = |t| super::forecast::forecast(&input, &[], &facts, secs(t), 17, 1000, &[]).unwrap();
+    assert!(at(3).items.contains_key(&batch));
+    let issued = at(4);
+    assert!(!issued.items.contains_key(&batch));
+    assert!(issued.items.contains_key(&ItemId::new("T-1").unwrap()));
+    assert!(!fixture.plan.status("B-1").unwrap().ended);
+}
+
+#[test]
 #[trace("FR-091-AC-1", "FR-091-AC-2", "FR-091-AC-6")]
 fn forecast_duplicate_hosts_do_not_turn_two_journeys_into_three() {
     use super::forecast::{Finish, forecast};

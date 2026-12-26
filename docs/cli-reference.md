@@ -945,6 +945,12 @@ Set `IX_BOARD_FACTORY_CONTROLLER_RECORDS` to the same shared append-only JSONL p
 
 Exit status is 0 when done, 1 when a source was not read, 3 for an unknown program, source, pack or lifecycle, and 4 when the log or a source file cannot be read or written or a line was refused. FR-088 and FR-089 state every rule.
 
+### Timing and rotation
+
+Time a normal view and record its program revision, event count and selected sections. If three consecutive warm views take over five seconds, rotate the host's append-only build and token input files at the next weekly boundary using the producer's own rollover. Keep the current file and at least seven full days of inputs available for backfill. Preserve older segments with their original ids and timestamps. Check that the same replay cut gives identical bytes before retiring a segment from the input directory.
+
+The relay program stream is the replay history. Keep it intact across input rotations. A slow view reads that stream even after host file rotation. Use a fixed `--at` and `--known-at` to compare timings and output across builds.
+
 ## ix-board problem report
 
 ```text

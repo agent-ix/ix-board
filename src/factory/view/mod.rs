@@ -17,7 +17,7 @@ pub mod why_not_moving;
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{Event, EventId, Payload};
 use super::fold::{self, Cut, LateRecord, Replay, ReplayReport};
-use super::model::{PullRequestRef, Source, Subject, Timestamp};
+use super::model::{BuildRef, PullRequestRef, Source, Subject, Timestamp};
 use crate::flow::log::Observation;
 use crate::plan::document::Plan;
 use builds::Builds;
@@ -218,7 +218,9 @@ struct Context<'a> {
     events: &'a [&'a Event],
     lane_items: BTreeMap<&'a EventId, Vec<&'a str>>,
     at: Timestamp,
+    by_request: BTreeMap<&'a BuildRef, &'a builds::Build>,
     builds: &'a Builds,
+    moved: BTreeMap<&'a EventId, Vec<&'a str>>,
     evidence: &'a Evidence,
     holds: &'a Holds,
     rules: &'a super::fold::FoldRules,
@@ -368,6 +370,12 @@ pub fn derive_with_history(
     stalls::assigned_activity(events.iter().copied(), |id, event| {
         lane_items.entry(&event.id).or_default().push(id);
     });
+    // Timeline and stall checks visit each event for each plan row. A single
+    // event may move several rows, and a request may serve several subjects.
+    let mut moved: BTreeMap<&EventId, Vec<&str>> = BTreeMap::new();
+    for step in &fold.moves {
+        moved.entry(&step.event).or_default().push(&step.item.id);
+    }
     let cx = Context {
         plan,
         revision,
@@ -375,7 +383,9 @@ pub fn derive_with_history(
         lane_items,
         fold: &fold,
         at,
+        by_request: builds.requests.iter().map(|b| (&b.request, b)).collect(),
         builds: &builds,
+        moved,
         evidence: &evidence,
         holds: &holds,
         rules: input.rules,

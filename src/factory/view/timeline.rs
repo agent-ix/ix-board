@@ -125,11 +125,9 @@ impl Context<'_> {
                 Subject::Change(t) => direct(t.as_str()),
                 Subject::Batch(b) => direct(b.as_str()),
                 Subject::LandingGroup(g) => direct(g.as_str()),
-                Subject::Build(request) => self
-                    .builds
-                    .requests
-                    .iter()
-                    .any(|b| b.request == *request && b.serves(id)),
+                Subject::Build(request) => {
+                    self.by_request.get(request).is_some_and(|b| b.serves(id))
+                }
                 _ => false,
             })
         {
@@ -144,10 +142,9 @@ impl Context<'_> {
         {
             return true;
         }
-        self.fold
-            .moves
-            .iter()
-            .any(|m| m.event == event.id && m.item.id == id)
+        self.moved
+            .get(&event.id)
+            .is_some_and(|items| items.contains(&id))
     }
 
     #[implements("FR-090-AC-2", "FR-090-AC-3", "FR-090-AC-12")]
