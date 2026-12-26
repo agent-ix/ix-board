@@ -13,7 +13,7 @@ use super::document::{Kind, Plan, Status, Wait};
 use super::edit::ASSIGN;
 use super::rules::Rules;
 use super::{PlanCode, PlanError};
-use crate::factory::view::{Evidence, Hold, eligibility};
+use crate::factory::view::{Evidence, Hold};
 
 /// The kind and status of `id`.
 ///
@@ -294,13 +294,13 @@ fn withhold(
             continue;
         }
         let footprint = Footprint::of(plan, &takeable.item);
-        let holds = eligibility(plan, &takeable.item, &busy, evidence)
-            .into_iter()
-            .filter(|hold| {
-                !(takeable.assigned
-                    && matches!(hold, Hold::LaneBusy { lane: held_lane, .. } if held_lane.eq_ignore_ascii_case(lane)))
-            })
-            .collect::<Vec<_>>();
+        let holds = crate::factory::view::why_not_moving::eligibility_for_lane(
+            plan,
+            &takeable.item,
+            lane,
+            &busy,
+            evidence,
+        );
         if holds.is_empty() {
             busy.push((takeable.item.clone(), footprint));
             offered.push(takeable);

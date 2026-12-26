@@ -665,6 +665,9 @@ fn order_moves_an_item_within_its_queue_only() {
 #[test]
 #[trace("FR-075-AC-11")]
 fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
+    use crate::factory::fold::FoldRules;
+    use crate::factory::view::{Evidence, why_not_moving};
+
     let mut desk = Desk::with_jobs(8);
     // Listed jobs cannot be assigned yet, so no lane is offered one.
     assert!(desk.queue(LANE).is_empty());
@@ -680,6 +683,9 @@ fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
     // Own work first, the furthest along before the rest; the other lane's is not shown.
     desk.moves("EX-5", &["begin", "present"]);
     assert_eq!(desk.queue(LANE), tickets([5, 4, 3, 1, 2]));
+    let holds = why_not_moving::explain(&desk.plan, &Evidence::default(), &FoldRules::new());
+    assert!(!holds.contains_key("EX-4"));
+    assert!(!holds.contains_key("EX-5"));
 
     desk.done("hold", |e| {
         e.hold("EX-5", Some("pause"), waits("parts missing"))
