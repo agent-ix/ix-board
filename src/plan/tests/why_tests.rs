@@ -423,7 +423,9 @@ fn recorded_wait_kinds_agree_in_dispatch_explanation_and_schedule() {
         );
 
         let gates = crate::logjam_facts::recorded_gates(&desk.plan);
-        assert_eq!(gates["EX-1"], *wait);
+        let (declaring_item, recorded_wait) = &gates["EX-1"];
+        assert_eq!(declaring_item, "EX-1");
+        assert_eq!(recorded_wait, wait);
 
         let projection = projected(&desk, 2, "flag");
         let ticket = projection
