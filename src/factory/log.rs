@@ -172,25 +172,16 @@ impl<'a> FactoryLog<'a> {
             .store
             .append_events(self.program.as_str(), &batch)
             .map_err(|error| store_failure(&error))?;
-        let mut conflicts: Vec<Candidate> = Vec::new();
         for ((fact, _), answer) in sent.iter().zip(answers) {
             match answer {
                 Answer::New => report.appended.push(fact.id.clone()),
                 Answer::Duplicate => report.duplicates += 1,
-                Answer::Conflict { first, nth } => {
-                    let first: serde_json::Value = serde_json::from_str(&first)
-                        .map_err(|error| FactoryError::store(error.to_string()))?;
-                    let event =
-                        conflict_event(fact, first, fact.payload.to_value(), nth, observed)?;
+                Answer::Conflict { nth, .. } => {
                     report.conflicts.push(fact.id.clone());
-                    report.appended.push(event.id.clone());
-                    conflicts.push(candidate(&event, observed)?);
+                    report.appended.push(conflict_id(&fact.id, nth)?);
                 }
             }
         }
-        self.store
-            .append_events(self.program.as_str(), &conflicts)
-            .map_err(|error| store_failure(&error))?;
         Ok(report)
     }
 }
@@ -212,18 +203,40 @@ fn parse_log(program: &str, lines: &[String]) -> Result<Vec<Event>, FactoryError
         .collect()
 }
 
+fn conflict_id(id: &EventId, nth: u64) -> Result<EventId, FactoryError> {
+    EventId::new(
+        super::model::Source::Log,
+        &format!("{id}:source_conflict:{nth}"),
+    )
+}
+
+/// Build the conflict records before the append commits. A lost reply must not leave the
+/// conflict marked as answered without the record a second ingest would then skip.
+pub(crate) fn conflicts_for(
+    batch: &[Candidate],
+    answers: &[Answer],
+) -> Result<Vec<Candidate>, FactoryError> {
+    let mut conflicts = Vec::new();
+    for (fact, answer) in batch.iter().zip(answers) {
+        if let Answer::Conflict { first, nth } = answer {
+            let event = Event::parse(&fact.line)?;
+            let first = serde_json::from_str(first)
+                .map_err(|error| FactoryError::store(error.to_string()))?;
+            let conflict = conflict_event(&event.fact, first, *nth, event.observed_time)?;
+            conflicts.push(candidate(&conflict, event.observed_time)?);
+        }
+    }
+    Ok(conflicts)
+}
+
 fn conflict_event(
     fact: &NewEvent,
     first: serde_json::Value,
-    other: serde_json::Value,
     nth: u64,
     observed: Timestamp,
 ) -> Result<NewEvent, FactoryError> {
     Ok(NewEvent {
-        id: EventId::new(
-            super::model::Source::Log,
-            &format!("{}:source_conflict:{nth}", fact.id),
-        )?,
+        id: conflict_id(&fact.id, nth)?,
         host: None,
         subject: fact.subject.clone(),
         related: Vec::new(),
@@ -232,7 +245,7 @@ fn conflict_event(
         payload: super::event::Payload::LogSourceConflict(SourceConflict {
             conflicting: fact.id.clone(),
             first,
-            other,
+            other: fact.payload.to_value(),
         }),
     })
 }

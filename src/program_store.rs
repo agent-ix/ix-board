@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use crate::factory::stream::{Answer, Candidate, Put, RelayStream};
+use crate::factory::stream::{Answer, Candidate, EventBatch, Put, RelayStream};
 use ix_trace_rs::implements;
 use serde::Serialize;
 use thiserror::Error as ThisError;
@@ -78,6 +78,9 @@ pub enum StoreError {
     /// The stored record does not decode.
     #[error("the relay record does not decode: {0}")]
     Broken(String),
+    /// The stream used to derive the step has changed.
+    #[error("the program's factory stream changed while preparing the step")]
+    StreamChanged,
     /// An event of the step has an id the stream already holds, so nothing was written.
     #[error("event {id} is already in the stream{}", if *conflict { " with another payload" } else { "" })]
     EventTaken {
@@ -124,7 +127,7 @@ pub trait ProgramStore {
     ) -> Result<ProgramRecord, StoreError>;
 
     /// [`ProgramStore::put`] and, in the same atomic step, an append to the program's factory
-    /// stream of `events`, each with an id the stream does not hold. Either both are written or
+    /// stream of the events of `batch`, each with an id the stream does not hold. Either both are written or
     /// neither.
     ///
     /// # Errors
@@ -136,7 +139,7 @@ pub trait ProgramStore {
         expected: Option<u64>,
         body: &serde_json::Value,
         updated_by: &str,
-        events: &[Candidate],
+        batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError>;
 
     /// Every line of the program's factory stream, in the order appended.
@@ -157,13 +160,6 @@ pub trait ProgramStore {
         program: &str,
         events: &[Candidate],
     ) -> Result<Vec<Answer>, StoreError>;
-
-    /// Takes the program's factory stream out; a deleted program's events are not kept.
-    ///
-    /// # Errors
-    ///
-    /// The relay cannot be written.
-    fn drop_events(&mut self, program: &str) -> Result<(), StoreError>;
 
     /// Removes the document at revision `expected`; `false` when the program has none.
     ///
@@ -297,26 +293,25 @@ impl ProgramStore for RelayStore {
         expected: Option<u64>,
         body: &serde_json::Value,
         updated_by: &str,
-        events: &[Candidate],
+        batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError> {
+        let events = &batch.events;
         if events.is_empty() {
             return self.put(name, expected, body, updated_by);
         }
         let text = relay_core::program::validate_program_write(name, body, updated_by)
             .map_err(|error| store_error(error.into()))?;
-        let keep: std::collections::BTreeMap<_, _> = body
+        let keep: std::collections::BTreeSet<_> = body
             .pointer("/automation/queues")
             .and_then(serde_json::Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|queue| queue["approval_id"].as_str())
-            .map(|id| (format!("spent:{id}"), true))
+            .map(|id| format!("spent:{id}"))
             .collect();
-        let keep =
-            serde_json::to_string(&keep).map_err(|error| StoreError::Relay(error.to_string()))?;
         let put = self
             .stream
-            .put(name, expected, &text, updated_by, &keep, events)
+            .put(name, expected, &text, updated_by, &keep, batch)
             .map_err(StoreError::Relay)?;
         match put {
             Put::Written { revision, at_ms } => Ok(ProgramRecord {
@@ -328,6 +323,7 @@ impl ProgramStore for RelayStore {
             }),
             Put::Exists => Err(StoreError::Exists),
             Put::NotFound => Err(StoreError::NotFound),
+            Put::StreamChanged => Err(StoreError::StreamChanged),
             Put::Revision(current) => Err(StoreError::RevisionMismatch { current }),
             Put::Taken { at, conflict } => Err(StoreError::EventTaken {
                 id: events
@@ -353,22 +349,14 @@ impl ProgramStore for RelayStore {
             .map_err(StoreError::Relay)
     }
 
-    fn drop_events(&mut self, program: &str) -> Result<(), StoreError> {
-        self.stream.drop_program(program).map_err(StoreError::Relay)
-    }
-
     #[implements("FR-055-AC-21")]
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
-        self.relay
-            .delete_program_doc(name, expected)
-            .map_err(store_error)
+        self.stream.delete(name, Some(expected))
     }
 
     #[implements("FR-055-AC-21")]
     fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
-        self.relay
-            .delete_undecodable_program_doc(name)
-            .map_err(store_error)
+        self.stream.delete(name, None)
     }
 }
 
@@ -456,8 +444,15 @@ impl ProgramStore for MemoryStore {
         expected: Option<u64>,
         body: &serde_json::Value,
         updated_by: &str,
-        events: &[Candidate],
+        batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError> {
+        if batch
+            .read_len
+            .is_some_and(|len| self.stream.len_of(name) != len)
+        {
+            return Err(StoreError::StreamChanged);
+        }
+        let events = &batch.events;
         if let Some((at, conflict)) = self.stream.first_taken(name, events) {
             // The relay answers a revision mismatch before a taken id.
             let current = self.records.get(name).map(|record| record.revision);
@@ -482,26 +477,39 @@ impl ProgramStore for MemoryStore {
         program: &str,
         events: &[Candidate],
     ) -> Result<Vec<Answer>, StoreError> {
-        Ok(self.stream.append(program, events))
-    }
-
-    fn drop_events(&mut self, program: &str) -> Result<(), StoreError> {
-        self.stream.drop_program(program);
-        Ok(())
+        let mut staged = self.stream.clone();
+        let answers = staged.append(program, events);
+        let conflicts = crate::factory::log::conflicts_for(events, &answers)
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        if staged.first_taken(program, &conflicts).is_some() {
+            return Err(StoreError::Relay(
+                "source conflict id already in use".to_owned(),
+            ));
+        }
+        staged.append(program, &conflicts);
+        self.stream = staged;
+        Ok(answers)
     }
 
     fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
         if self.records.contains_key(name) {
             return Err(StoreError::Decodable);
         }
-        Ok(self.broken.remove(name).is_some())
+        let removed = self.broken.remove(name).is_some();
+        if removed {
+            self.stream.drop_program(name);
+        }
+        Ok(removed)
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
         match self.records.get(name).map(|record| record.revision) {
             None => Ok(false),
             Some(current) if current != expected => Err(StoreError::RevisionMismatch { current }),
-            Some(_) => Ok(self.records.remove(name).is_some()),
+            Some(_) => {
+                self.stream.drop_program(name);
+                Ok(self.records.remove(name).is_some())
+            }
         }
     }
 }
@@ -547,9 +555,9 @@ impl ProgramStore for SharedMemoryStore {
         expected: Option<u64>,
         body: &serde_json::Value,
         updated_by: &str,
-        events: &[Candidate],
+        batch: &EventBatch,
     ) -> Result<ProgramRecord, StoreError> {
-        self.with(|store| store.put_with_events(name, expected, body, updated_by, events))
+        self.with(|store| store.put_with_events(name, expected, body, updated_by, batch))
     }
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
@@ -562,10 +570,6 @@ impl ProgramStore for SharedMemoryStore {
         events: &[Candidate],
     ) -> Result<Vec<Answer>, StoreError> {
         self.with(|store| store.append_events(program, events))
-    }
-
-    fn drop_events(&mut self, program: &str) -> Result<(), StoreError> {
-        self.with(|store| store.drop_events(program))
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {

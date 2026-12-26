@@ -21,8 +21,8 @@ use super::rules::{Fsl, PackDirs, Rules, Untold};
 use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
 use crate::factory::log::FactoryLog;
-use crate::factory::model::{ForecastId, ItemId, ProgramId};
-use crate::factory::stream::Candidate;
+use crate::factory::model::ProgramId;
+use crate::factory::stream::EventBatch;
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
 use crate::program_store::{ProgramStore, StoreError};
@@ -842,22 +842,26 @@ pub(super) fn write_plan(
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Changed, PlanError> {
     let mut outcome = Err(PlanError::new(PlanCode::Store, "nothing was applied"));
-    let open = if write.events {
-        open_forecasts_of(store, write.program)?
-    } else {
-        Vec::new()
-    };
-    let mut edit = |scope: &mut ProgramScope, revision: u64| -> Result<Vec<Candidate>, String> {
-        let mut made = Vec::new();
+    let mut edit = |store: &mut dyn ProgramStore,
+                    scope: &mut ProgramScope,
+                    revision: u64|
+     -> Result<EventBatch, String> {
+        let mut made = EventBatch::default();
         outcome = applied(scope, rules, write, &change).and_then(|applied| {
             if write.events {
-                made = plan_candidates(
+                let program = ProgramId::new(write.program)
+                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+                let log = FactoryLog::new(store, &program)
+                    .read()
+                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+                made.read_len = Some(log.len());
+                made.events = plan_candidates(
                     write.program,
                     revision,
                     &scope.plan,
                     rules,
                     (&applied.events, &applied.marks),
-                    &open,
+                    &open_forecasts(&log),
                 )?;
             }
             Ok(applied)
@@ -892,19 +896,6 @@ pub(super) fn write_plan(
             requests,
         }),
     }
-}
-
-/// The forecasts of the program's stream that are open for an item.
-fn open_forecasts_of(
-    store: &mut dyn ProgramStore,
-    program: &str,
-) -> Result<Vec<(ForecastId, Vec<ItemId>)>, PlanError> {
-    let failed = |error: String| PlanError::new(PlanCode::Store, error);
-    let program = ProgramId::new(program).map_err(|error| failed(error.to_string()))?;
-    let events = FactoryLog::new(store, &program)
-        .read()
-        .map_err(|error| failed(error.to_string()))?;
-    Ok(open_forecasts(&events))
 }
 
 fn registry_failure(error: RegistryError) -> PlanError {
@@ -962,7 +953,7 @@ fn write_at(
     store: &mut dyn ProgramStore,
     write: &Write<'_>,
     revision: u64,
-    edit: &mut dyn FnMut(&mut ProgramScope, u64) -> Result<Vec<Candidate>, String>,
+    edit: &mut impl FnMut(&mut dyn ProgramStore, &mut ProgramScope, u64) -> Result<EventBatch, String>,
 ) -> Result<ProgramDefinition, PlanError> {
     let stale = |current: u64| {
         PlanError::new(
@@ -979,7 +970,7 @@ fn write_at(
         return Err(stale(current.revision()));
     }
     let mut scope = current.scope().clone();
-    let events = edit(&mut scope, revision + 1).map_err(failed)?;
+    let events = edit(store, &mut scope, revision + 1).map_err(failed)?;
     let body = scope.to_body().map_err(|error| failed(error.to_string()))?;
     match store.put_with_events(write.program, Some(revision), &body, write.by, &events) {
         Ok(record) => Ok(ProgramDefinition::new(record.revision, scope)),

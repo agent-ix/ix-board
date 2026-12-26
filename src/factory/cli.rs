@@ -160,11 +160,17 @@ fn relay() -> Result<RelayStore, Failure> {
     program_registry::connect().map_err(|error| FactoryError::store(error.to_string()).into())
 }
 
-/// Refuses a program the relay has no document for: its log is not made on the side.
+fn lookup_failure(error: program_registry::RegistryError) -> Failure {
+    match error {
+        program_registry::RegistryError::Store(_) => FactoryError::store(error.to_string()).into(),
+        _ => Failure::unknown(error.to_string()),
+    }
+}
+
 fn known(store: &mut RelayStore, program: &str) -> Result<(), Failure> {
     program_registry::fetch(store, program)
         .map(|_| ())
-        .map_err(|error| Failure::unknown(error.to_string()))
+        .map_err(lookup_failure)
 }
 
 fn source_named(name: &str) -> Result<Source, Failure> {
@@ -313,8 +319,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let rules = rules_of(&args.packs, &args.more)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
-    let program = program_registry::fetch(&mut store, &args.program)
-        .map_err(|error| Failure::unknown(error.to_string()))?;
+    let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
     let runner: Box<dyn RuleRunner> = Box::new(Fsl(args.packs.fsl.clone()));
     let events = FactoryLog::new(&mut store, &program_id).read()?;
     let report = replay(

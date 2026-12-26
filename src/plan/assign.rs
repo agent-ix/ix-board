@@ -275,7 +275,7 @@ fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErro
 /// The plan changed since, or the program store failed.
 #[implements("FR-075-AC-22")]
 pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Result<(), PlanError> {
-    program_registry::edit_events(store, &recorded.program, by, |scope, revision| {
+    program_registry::edit_events(store, &recorded.program, by, |_, scope, revision| {
         if scope.plan != recorded.after {
             return Err(
                 "the plan changed after the assignment was recorded, so it was left as it is"
@@ -285,9 +285,10 @@ pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Resu
         scope.plan = recorded.before.clone();
         if recorded.events {
             taken_back(&recorded.program, revision, &recorded.batch, &recorded.lane)
+                .map(Into::into)
                 .map_err(|error| error.to_string())
         } else {
-            Ok(Vec::new())
+            Ok(Default::default())
         }
     })
     .map(|_| ())

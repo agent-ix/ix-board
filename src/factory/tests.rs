@@ -707,7 +707,6 @@ fn a_fact_read_twice_is_one_event_and_the_same_id_with_another_payload_is_a_conf
         .append(vec![push("o/r#1:pushed:a", "zzz", None)], secs(6))
         .unwrap();
     assert_eq!((repeated.appended.len(), repeated.duplicates), (0, 1));
-    drop(writer);
     let events = log.read().unwrap();
     assert_eq!(events.len(), 3);
     let kept = events
@@ -739,7 +738,6 @@ fn observed_time_is_set_by_the_log_and_a_source_cannot_set_it() {
     )
     .unwrap();
     writer.append(vec![fact], secs(500)).unwrap();
-    drop(writer);
     let events = log.read().unwrap();
     assert_eq!(events[0].event_time, Some(secs(100)));
     assert_eq!(events[0].observed_time, secs(500));

@@ -11,7 +11,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
-use crate::factory::stream::Candidate;
+use crate::factory::stream::EventBatch;
 use crate::program_review::ProgramScope;
 use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
@@ -928,8 +928,8 @@ pub fn edit_at(
     updated_by: &str,
     mut change: impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
 ) -> Result<ProgramDefinition, RegistryError> {
-    edit_events(store, program, updated_by, |scope, revision| {
-        change(scope, revision).map(|()| Vec::new())
+    edit_events(store, program, updated_by, |_, scope, revision| {
+        change(scope, revision).map(|()| EventBatch::default())
     })
 }
 
@@ -946,7 +946,7 @@ pub fn edit_events(
     store: &mut dyn ProgramStore,
     program: &str,
     updated_by: &str,
-    mut change: impl FnMut(&mut ProgramScope, u64) -> Result<Vec<Candidate>, String>,
+    mut change: impl FnMut(&mut dyn ProgramStore, &mut ProgramScope, u64) -> Result<EventBatch, String>,
 ) -> Result<ProgramDefinition, RegistryError> {
     for attempt in 0..EDIT_ATTEMPTS {
         if attempt > 0 {
@@ -970,7 +970,7 @@ fn try_edit(
     store: &mut dyn ProgramStore,
     program: &str,
     updated_by: &str,
-    change: &mut impl FnMut(&mut ProgramScope, u64) -> Result<Vec<Candidate>, String>,
+    change: &mut impl FnMut(&mut dyn ProgramStore, &mut ProgramScope, u64) -> Result<EventBatch, String>,
 ) -> Result<Option<ProgramDefinition>, RegistryError> {
     let current = fetch(store, program)?;
     let name = current.name().to_owned();
@@ -979,11 +979,11 @@ fn try_edit(
         message,
     };
     let mut scope = current.scope().clone();
-    let events = change(&mut scope, current.revision() + 1).map_err(entry)?;
+    let events = change(store, &mut scope, current.revision() + 1).map_err(entry)?;
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
     match store.put_with_events(&name, Some(current.revision()), &body, updated_by, &events) {
         Ok(record) => Ok(Some(ProgramDefinition::new(record.revision, scope))),
-        Err(StoreError::RevisionMismatch { .. }) => Ok(None),
+        Err(StoreError::RevisionMismatch { .. } | StoreError::StreamChanged) => Ok(None),
         Err(error @ StoreError::EventTaken { .. }) => Err(entry(format!("FE_CONFLICT: {error}"))),
         Err(error) => Err(entry(error.to_string())),
     }
@@ -1027,11 +1027,7 @@ pub fn delete(
         None => store.delete_undecodable(program),
     };
     match result {
-        Ok(true) => store.drop_events(program).map_err(|error| {
-            entry(format!(
-                "the program was deleted, its factory stream was not: {error}"
-            ))
-        }),
+        Ok(true) => Ok(()),
         Ok(false) | Err(StoreError::InvalidName) => Err(Programs::read(store)?.missing(program)),
         Err(StoreError::RevisionMismatch { current }) => match store.get(program) {
             Err(StoreError::Broken(_)) => Err(entry(format!(

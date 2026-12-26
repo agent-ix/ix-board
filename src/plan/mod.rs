@@ -52,6 +52,7 @@ pub enum PlanCode {
     /// The program cannot be resolved.
     Program,
     /// The program store failed.
+    #[serde(rename = "FE_STORE")]
     Store,
     /// A rule run gave no answer.
     Run,

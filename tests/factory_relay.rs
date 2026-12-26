@@ -2,49 +2,20 @@
 // Copyright (C) 2026 Agent-IX
 
 //! `ix-board factory` and the plan commands through the real binary and a real Redis: the log
-//! is one stream in the relay, written atomically with the program document. Set
-//! `IX_RELAY_TEST_URL` to a Redis the test may write its own `test:` keys in; without it the
-//! tests say so and pass.
+//! is one stream in the relay, written atomically with the program document. Uses a throwaway
+//! Docker container unless IX_RELAY_TEST_URL points to a Redis for isolated test keys.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::time::Duration;
+#[path = "support/relay.rs"]
+mod relay_support;
+use relay_support::TestRelay;
 
 use ix_board::program_review::ProgramScope;
 use ix_board::program_store::{ProgramStore, RelayStore, StoreError};
 use ix_trace_rs::trace;
 use serde_json::Value;
 
-/// The Redis of the test, with a key prefix of its own that is emptied on drop.
-struct Redis {
-    url: String,
-    prefix: String,
-}
-
-impl Redis {
-    fn open(test: &str) -> Option<Self> {
-        let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
-            eprintln!("skipping {test}: IX_RELAY_TEST_URL unset");
-            return None;
-        };
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        Some(Self {
-            url,
-            prefix: format!("test:{}:{test}:{nonce}:", std::process::id()),
-        })
-    }
-
-    fn store(&self) -> RelayStore {
-        RelayStore::open(&self.url, &self.prefix, Duration::from_secs(5)).unwrap()
-    }
-
-    fn program(&self, name: &str) {
-        let body = ProgramScope::new(name).to_body().unwrap();
-        self.store().put(name, None, &body, "test").unwrap();
-    }
-
+impl TestRelay {
     fn run(&self, args: &[&str]) -> (Option<i32>, String) {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
             .env("IX_RELAY_URL", &self.url)
@@ -69,33 +40,6 @@ impl Redis {
     }
 }
 
-impl Drop for Redis {
-    fn drop(&mut self) {
-        let client = redis::Client::open(self.url.as_str()).unwrap();
-        let mut connection = client.get_connection().unwrap();
-        let mut cursor = 0_u64;
-        loop {
-            let Ok((next, keys)): Result<(u64, Vec<String>), _> = redis::cmd("SCAN")
-                .arg(cursor)
-                .arg("MATCH")
-                .arg(format!("{}*", self.prefix))
-                .arg("COUNT")
-                .arg(1000)
-                .query(&mut connection)
-            else {
-                break;
-            };
-            for key in keys {
-                let _: Result<i64, _> = redis::cmd("DEL").arg(key).query(&mut connection);
-            }
-            if next == 0 {
-                break;
-            }
-            cursor = next;
-        }
-    }
-}
-
 fn build_line(phase: &str, at_ms: i64, extra: &str) -> String {
     format!(
         r#"{{"format":"build-event/1","event_id":"s:r1:{phase}","store_id":"s","request_id":"r1","phase":"{phase}","at_ms":{at_ms},"subjects":[{{"kind":"ticket","id":"T-1","head":"h1"}}]{extra}}}"#
@@ -105,10 +49,7 @@ fn build_line(phase: &str, at_ms: i64, extra: &str) -> String {
 #[trace("FR-088-AC-2", "FR-088-AC-11")]
 #[test]
 fn ingest_appends_each_build_fact_once_and_log_prints_the_events() {
-    let Some(redis) = Redis::open("ingest_once") else {
-        return;
-    };
-    redis.program("demo");
+    let redis = TestRelay::isolated([ProgramScope::new("demo")]);
     let dir = tempfile::tempdir().unwrap();
     let events = dir.path().join("build-events.jsonl");
     let lines = [
@@ -151,15 +92,41 @@ fn ingest_appends_each_build_fact_once_and_log_prints_the_events() {
     assert_eq!(logged.len(), 2);
     assert_eq!(logged[0]["id"], "build:s:r1:queued");
     assert_eq!(logged[1]["payload"]["outcome"], "succeeded");
+
+    let rebuilt = TestRelay::isolated([ProgramScope::new("demo")]);
+    let (code, out) = rebuilt.run(&[&args[..], &["--since", "999999h"]].concat());
+    assert_eq!(code, Some(0), "{out}");
+    let (_, out) = rebuilt.run(&["factory", "log", "--program", "demo"]);
+    let mut rebuilt: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut live = logged;
+    for log in [&mut live, &mut rebuilt] {
+        for event in log {
+            assert_eq!(event["time_quality"], "exact");
+            event.as_object_mut().unwrap().remove("observed_time");
+        }
+    }
+    assert_eq!(live, rebuilt);
+
+    // A repeated conflict is answered once, even in a batch containing the same fact twice.
+    let changed = build_line("ended", 9_000, r#","outcome":"failed","ran":true"#);
+    std::fs::write(events, format!("{changed}\n{changed}\n")).unwrap();
+    let (code, report) = redis.run(&args);
+    assert_eq!(code, Some(0), "{report}");
+    let (_, retry) = redis.run(&args);
+    let report: Value = serde_json::from_str(&retry).unwrap();
+    assert_eq!(report["duplicates"], 2);
+    let (_, log) = redis.run(&["factory", "log", "--program", "demo", "--source", "log"]);
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains("source_conflict"), "{log}");
 }
 
 #[trace("FR-088-AC-1", "FR-088-AC-6", "FR-088-AC-24")]
 #[test]
 fn a_refused_line_exits_4_an_unreadable_source_exits_1_and_a_relay_that_is_down_exits_4() {
-    let Some(redis) = Redis::open("refused_line") else {
-        return;
-    };
-    redis.program("demo");
+    let redis = TestRelay::isolated([ProgramScope::new("demo")]);
     let dir = tempfile::tempdir().unwrap();
     let events = dir.path().join("build-events.jsonl");
     std::fs::write(
@@ -207,23 +174,42 @@ fn a_refused_line_exits_4_an_unreadable_source_exits_1_and_a_relay_that_is_down_
     assert_eq!(code, Some(3), "a program with no document has no log");
 
     // With the relay down nothing is read or written and the command exits 4.
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
-        .env("IX_RELAY_URL", "redis://127.0.0.1:1")
-        .env("IX_RELAY_PREFIX", &redis.prefix)
-        .env("IX_RELAY_CONFIG", "/nonexistent/ix-relay.toml")
-        .args(["--json", "factory", "log", "--program", "demo"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(4));
+    for (group, action) in [
+        ("factory", "log"),
+        ("factory", "ingest"),
+        ("factory", "replay"),
+        ("plan", "show"),
+        ("plan", "next"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
+            .env("IX_RELAY_URL", "redis://127.0.0.1:1")
+            .env("IX_RELAY_PREFIX", &redis.prefix)
+            .env("IX_RELAY_CONFIG", "/nonexistent/ix-relay.toml")
+            .env(
+                "IX_BOARD_PLAN_CHANGE_PACK",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/plan-packs/change"
+                ),
+            )
+            .args(["--json", group, action, "--program", "demo"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{group} {action}: {output:?}"
+        );
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let key = if group == "plan" { "error" } else { "code" };
+        assert_eq!(error[key], "FE_STORE", "{group} {action}: {error}");
+    }
 }
 
-#[trace("FR-088-AC-20", "FR-088-AC-22")]
+#[trace("FR-088-AC-4", "FR-088-AC-20", "FR-088-AC-22")]
 #[test]
 fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
-    let Some(redis) = Redis::open("one_stream") else {
-        return;
-    };
-    redis.program("DEMO");
+    let redis = TestRelay::isolated([ProgramScope::new("DEMO")]);
     let (code, out) = redis.run(&[
         "plan",
         "--program",
@@ -258,7 +244,18 @@ fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
         .collect();
     assert_eq!(ids, ["plan:DEMO:2:0", "build:s:r1:started"]);
 
-    // The script writes the document and the events together, or neither: a taken event id
+    let (code, replay) = redis.run(&["factory", "replay", "--program", "DEMO"]);
+    assert_eq!(code, Some(0), "{replay}");
+    let report: Value = serde_json::from_str(&replay).unwrap();
+    assert_eq!(report["format"], "factory-replay/1");
+    assert_eq!(report["revision"], 2);
+    assert_eq!(report["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        redis.run(&["factory", "replay", "--program", "DEMO"]).1,
+        replay
+    );
+
+    // The transaction writes the document and the events together, or neither: a taken event id
     // refuses the step and leaves the document as it was.
     let mut store = redis.store();
     let program = store.get("DEMO").unwrap().unwrap();
@@ -278,7 +275,7 @@ fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
             Some(program.revision),
             &program.body,
             "test",
-            &[other],
+            &vec![other].into(),
         )
         .unwrap_err();
     assert!(
@@ -295,7 +292,7 @@ fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
             Some(program.revision),
             &program.body,
             "test",
-            &[taken],
+            &vec![taken].into(),
         )
         .unwrap_err();
     assert!(matches!(
@@ -307,7 +304,13 @@ fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
     ));
     // A write with no events is the relay's own write.
     let written = store
-        .put_with_events("DEMO", Some(program.revision), &program.body, "test", &[])
+        .put_with_events(
+            "DEMO",
+            Some(program.revision),
+            &program.body,
+            "test",
+            &Default::default(),
+        )
         .unwrap();
     assert_eq!(written.revision, program.revision + 1);
 }
@@ -315,10 +318,7 @@ fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
 #[trace("FR-088-AC-13", "FR-088-AC-22")]
 #[test]
 fn two_hosts_append_to_one_stream_and_each_event_is_in_it_once() {
-    let Some(redis) = Redis::open("two_hosts") else {
-        return;
-    };
-    redis.program("DEMO");
+    let redis = TestRelay::isolated([ProgramScope::new("DEMO")]);
     let handles: Vec<_> = (0..2)
         .map(|host| {
             let mut store = redis.store();
@@ -345,4 +345,62 @@ fn two_hosts_append_to_one_stream_and_each_event_is_in_it_once() {
     }
     let mut store = redis.store();
     assert_eq!(store.event_lines("DEMO").unwrap().len(), 10 + 2 * 20);
+}
+
+#[trace("FR-088-AC-20", "FR-088-AC-22")]
+#[test]
+fn a_broken_log_refuses_the_document_and_delete_clears_the_stream_at_the_right_revision() {
+    use redis::Commands;
+    let redis = TestRelay::isolated([ProgramScope::new("DEMO")]);
+    let mut store = redis.store();
+    let before = store.get("DEMO").unwrap().unwrap();
+    let event = ix_board::factory::stream::Candidate {
+        id: "plan:DEMO:2:0".into(),
+        payload: "{}".into(),
+        line: "test".into(),
+    };
+    let mut conn = redis::Client::open(redis.url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let key = format!("{}factory:DEMO:log", redis.prefix);
+    let () = conn.set(&key, "wrong type").unwrap();
+    let write = |store: &mut RelayStore, events: &[ix_board::factory::stream::Candidate]| {
+        store.put_with_events(
+            "DEMO",
+            Some(before.revision),
+            &before.body,
+            "test",
+            &events.to_vec().into(),
+        )
+    };
+    assert!(write(&mut store, std::slice::from_ref(&event)).is_err());
+    assert_eq!(store.get("DEMO").unwrap().unwrap(), before);
+    let _: usize = conn.del(key).unwrap();
+    assert!(matches!(
+        write(&mut store, &[event.clone(), event.clone()]),
+        Err(StoreError::EventTaken { .. })
+    ));
+    assert!(store.event_lines("DEMO").unwrap().is_empty());
+    // A forecast issued after the plan read the stream invalidates that step even if
+    // no one edited the program document.
+    let stale = ix_board::factory::stream::EventBatch {
+        events: vec![event.clone()],
+        read_len: Some(1),
+    };
+    assert!(matches!(
+        store.put_with_events("DEMO", Some(before.revision), &before.body, "test", &stale),
+        Err(StoreError::StreamChanged)
+    ));
+    assert_eq!(store.get("DEMO").unwrap().unwrap(), before);
+    let after = write(&mut store, &[event]).unwrap();
+    assert_eq!(store.get("DEMO").unwrap().unwrap(), after);
+    assert!(matches!(
+        store.delete("DEMO", before.revision),
+        Err(StoreError::RevisionMismatch { .. })
+    ));
+    assert_eq!(store.event_lines("DEMO").unwrap(), ["test"]);
+    assert!(store.delete("DEMO", after.revision).unwrap());
+    store.put("DEMO", None, &before.body, "test").unwrap();
+    assert!(store.event_lines("DEMO").unwrap().is_empty());
 }

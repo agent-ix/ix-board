@@ -1159,7 +1159,7 @@ impl ProgramStore for Contended {
         expected: Option<u64>,
         body: &serde_json::Value,
         updated_by: &str,
-        events: &[crate::factory::stream::Candidate],
+        events: &crate::factory::stream::EventBatch,
     ) -> Result<crate::program_store::ProgramRecord, StoreError> {
         self.0
             .put_with_events(name, expected, body, updated_by, events)
@@ -1175,10 +1175,6 @@ impl ProgramStore for Contended {
         events: &[crate::factory::stream::Candidate],
     ) -> Result<Vec<crate::factory::stream::Answer>, StoreError> {
         self.0.append_events(program, events)
-    }
-
-    fn drop_events(&mut self, program: &str) -> Result<(), StoreError> {
-        self.0.drop_events(program)
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
@@ -4683,7 +4679,7 @@ impl ProgramStore for LostReply {
         expected: Option<u64>,
         body: &serde_json::Value,
         updated_by: &str,
-        events: &[crate::factory::stream::Candidate],
+        events: &crate::factory::stream::EventBatch,
     ) -> Result<crate::program_store::ProgramRecord, StoreError> {
         self.0
             .put_with_events(name, expected, body, updated_by, events)?;
@@ -4700,10 +4696,6 @@ impl ProgramStore for LostReply {
         events: &[crate::factory::stream::Candidate],
     ) -> Result<Vec<crate::factory::stream::Answer>, StoreError> {
         self.0.append_events(program, events)
-    }
-
-    fn drop_events(&mut self, program: &str) -> Result<(), StoreError> {
-        self.0.drop_events(program)
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
