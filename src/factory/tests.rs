@@ -357,7 +357,7 @@ fn world() -> World {
 }
 
 #[test]
-#[trace("FR-091-AC-1", "FR-091-AC-6")]
+#[trace("FR-091-AC-13")]
 fn forecast_excludes_a_batch_only_after_its_landing_is_known() {
     let fixture = world();
     let input = Replay {
