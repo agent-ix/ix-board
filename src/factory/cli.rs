@@ -881,6 +881,7 @@ pub(crate) fn round_stalls(
         .collect();
     let facts = crate::logjam_facts::WaitFacts {
         owner_holds: crate::logjam_facts::owner_holds(plan),
+        recorded_gates: crate::logjam_facts::recorded_gates(plan),
         ..crate::logjam_facts::WaitFacts::default()
     };
     let logjam = crate::logjam::LogjamInput {

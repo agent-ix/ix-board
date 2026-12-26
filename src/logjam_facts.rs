@@ -21,6 +21,8 @@ pub const OWNER: &str = "owner";
 pub struct WaitFacts {
     /// Tickets whose plan hold is on the owner, with the hold's reason.
     pub owner_holds: BTreeMap<String, String>,
+    /// Source item to release and its recorded gate, by affected ticket.
+    pub recorded_gates: BTreeMap<String, (String, Wait)>,
     /// Tickets with a queued or admitted ix-build request, with the request ids; the reason when
     /// the status was not read.
     pub build_queue: Result<BTreeMap<String, Vec<String>>, String>,
@@ -37,6 +39,7 @@ impl Default for WaitFacts {
         let unread = || Err("no source was read".to_owned());
         Self {
             owner_holds: BTreeMap::new(),
+            recorded_gates: BTreeMap::new(),
             build_queue: unread(),
             failing_main: unread(),
             main_unread: BTreeMap::new(),
@@ -45,9 +48,29 @@ impl Default for WaitFacts {
 }
 
 fn holds_on_owner(wait: &Wait) -> bool {
-    wait.on
-        .as_deref()
+    wait.target()
         .is_some_and(|on| on.eq_ignore_ascii_case(OWNER))
+}
+
+/// Recorded gates inherited by a ticket through the dispatch rule, including the
+/// reason and the person or system responsible for clearing the hold.
+#[must_use]
+pub fn recorded_gates(plan: &Plan) -> BTreeMap<String, (String, Wait)> {
+    let mut gates = BTreeMap::new();
+    for change in &plan.changes {
+        let ticket = &change.ticket;
+        if let Some((source, wait)) =
+            crate::factory::view::why_not_moving::recorded_waits(plan, ticket)
+                .into_iter()
+                .find(|(_, wait)| wait.kind.is_some())
+        {
+            gates.insert(
+                ticket.to_ascii_uppercase(),
+                (source.to_owned(), wait.clone()),
+            );
+        }
+    }
+    gates
 }
 
 /// The tickets of the plan that wait on the owner: their own hold, or the hold of a batch that
@@ -57,17 +80,10 @@ fn holds_on_owner(wait: &Wait) -> bool {
 pub fn owner_holds(plan: &Plan) -> BTreeMap<String, String> {
     let mut held = BTreeMap::new();
     for change in &plan.changes {
-        let batch_waits = plan
-            .batches
-            .iter()
-            .filter(|batch| !batch.status.ended && batch.members.contains(&change.ticket))
-            .filter_map(|batch| batch.status.wait.as_ref());
-        if let Some(wait) = change
-            .status
-            .wait
-            .iter()
-            .chain(batch_waits)
-            .find(|wait| holds_on_owner(wait))
+        if let Some((_, wait)) =
+            crate::factory::view::why_not_moving::recorded_waits(plan, &change.ticket)
+                .into_iter()
+                .find(|(_, wait)| holds_on_owner(wait))
         {
             held.insert(change.ticket.to_ascii_uppercase(), wait.reason.clone());
         }
@@ -160,6 +176,7 @@ pub fn read(
     let Some(github) = github else {
         return WaitFacts {
             owner_holds: owner_holds(plan),
+            recorded_gates: recorded_gates(plan),
             build_queue,
             failing_main: Err(GITHUB_OFF.to_owned()),
             main_unread: BTreeMap::new(),
@@ -203,6 +220,7 @@ pub fn read(
         .collect();
     WaitFacts {
         owner_holds: owner_holds(plan),
+        recorded_gates: recorded_gates(plan),
         build_queue,
         failing_main: Ok(failing_main(plan, flagged, &states)),
         main_unread,
@@ -238,6 +256,7 @@ mod tests {
 
     fn hold(on: Option<&str>) -> Wait {
         Wait {
+            kind: None,
             reason: "a decision".to_owned(),
             on: on.map(str::to_owned),
             since_ms: 0,

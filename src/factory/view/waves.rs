@@ -33,6 +33,9 @@ pub struct Schedule {
     pub started: Vec<String>,
     /// Items with explicit holds.
     pub waiting: Vec<String>,
+    /// Recorded gates from the same eligibility results, including inherited waits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recorded_waits: BTreeMap<String, Vec<crate::plan::document::Wait>>,
 }
 
 /// Two batches that could share a wave.
@@ -205,7 +208,19 @@ pub(super) fn schedule(plan: &Plan, events: &[&Event], builds: &Builds, holds: &
             }
         }
     }
+    let mut recorded_waits = BTreeMap::<String, Vec<_>>::new();
+    for (id, reasons) in holds {
+        for hold in reasons {
+            if let super::Hold::ManualHold { wait } = hold {
+                recorded_waits
+                    .entry(id.clone())
+                    .or_default()
+                    .push(wait.clone());
+            }
+        }
+    }
     Schedule {
+        recorded_waits,
         plan: levels,
         prerequisites,
         overlap,

@@ -98,6 +98,9 @@ pub struct StageEstimate {
 /// A thing a ticket or a batch waits for.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct WaitsFor {
+    /// The recorded gate, when this is a typed plan hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_kind: Option<crate::plan::document::WaitKind>,
     /// `dependency`, `merge_order`, `lane` or `hold`.
     pub kind: String,
     /// The ticket, batch or person; absent for a lane.

@@ -5634,6 +5634,7 @@ fn logjam(
     let plan = &definition.scope().plan;
     let owner_only = ix_board::logjam_facts::WaitFacts {
         owner_holds: ix_board::logjam_facts::owner_holds(plan),
+        recorded_gates: ix_board::logjam_facts::recorded_gates(plan),
         ..ix_board::logjam_facts::WaitFacts::default()
     };
     Ok(ix_board::logjam::build_reading(

@@ -18,10 +18,7 @@ fn status_text(status: &Status) -> String {
         let _ = write!(text, ", lane {lane}");
     }
     if let Some(wait) = &status.wait {
-        let _ = write!(text, ", waits: {}", wait.reason);
-        if let Some(on) = &wait.on {
-            let _ = write!(text, " (on {on})");
-        }
+        let _ = write!(text, ", waits: {}", wait.description());
         let _ = write!(text, ", returns to {}", wait.resumes_to);
     }
     text
@@ -348,7 +345,8 @@ pub(super) fn show(report: &ShowReport) -> String {
         if let Some(wait) = &row.wait {
             lines.push(format!(
                 "why {}: plan next lists it as waiting: {}",
-                row.item, wait.reason
+                row.item,
+                wait.description()
             ));
         }
         for line in &row.disagreements {
@@ -520,15 +518,11 @@ pub(super) fn next(report: &NextReport) -> String {
     for waiting in &report.next.waiting {
         lines.push(match &waiting.wait {
             Some(wait) => format!(
-                "waits {} in {} since {}: {}{}",
+                "waits {} in {} since {}: {}",
                 waiting.item,
                 waiting.state,
                 rfc3339(wait.since_ms),
-                wait.reason,
-                wait.on
-                    .as_ref()
-                    .map(|on| format!(" (on {on})"))
-                    .unwrap_or_default()
+                wait.description()
             ),
             None => format!("waits {} in {}", waiting.item, waiting.state),
         });

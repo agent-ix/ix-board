@@ -169,6 +169,7 @@ fn two_lanes_run_them_together() {
 fn a_hold_on_a_ticket_makes_it_wait_for_that_ticket() {
     let mut plan = plan_of_two();
     plan.changes[1].status.wait = Some(Wait {
+        kind: None,
         reason: "needs the API".to_owned(),
         on: Some("X-1".to_owned()),
         since_ms: NOW_MS,
@@ -194,6 +195,7 @@ fn a_hold_on_a_ticket_makes_it_wait_for_that_ticket() {
 fn a_hold_on_a_person_has_no_estimate_and_says_why() {
     let mut plan = plan_of_two();
     plan.changes[1].status.wait = Some(Wait {
+        kind: None,
         reason: "owner decides".to_owned(),
         on: Some("peter".to_owned()),
         since_ms: NOW_MS,
@@ -321,6 +323,7 @@ fn a_batch_hold_makes_members_wait_on_it_without_routing_through_the_batch_state
     let mut plan = plan_of_two();
     plan.batches[0].status.state = "Frozen".to_owned();
     plan.batches[0].status.wait = Some(Wait {
+        kind: None,
         reason: "batch waits for X-1".to_owned(),
         on: Some("X-1".to_owned()),
         since_ms: NOW_MS,
@@ -483,6 +486,7 @@ fn projected_starts_reserve_shared_files_like_dispatch() {
     plan.changes[1].repository = plan.changes[0].repository.clone();
     plan.batches[1].repository = plan.batches[0].repository.clone();
     plan.batches[0].status.wait = Some(Wait {
+        kind: None,
         reason: "needs a decision".to_owned(),
         on: Some("owner".to_owned()),
         since_ms: NOW_MS,
