@@ -10,12 +10,14 @@ use clap::{Args, Subcommand};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
+use super::ingest::repo::RepoEvents;
+use super::ingest::tracker::TrackerEvents;
 use super::ingest::{
     Adapter, BuildEvents, BuildRecords, HostCapacity, IngestReport, ReviewRecords, TokenRecords,
     ingest,
 };
 use super::log::FactoryLog;
-use super::model::{ProgramId, Source, Timestamp};
+use super::model::{ProgramId, Repository, Source, Ticket, Timestamp};
 use crate::flow::pack::Pack;
 use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{Fsl, KindRules, PackDirs, RuleRunner};
@@ -191,6 +193,8 @@ fn source_named(name: &str) -> Result<Source, Failure> {
 
 fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let program = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    let definition = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
     let build_events = args
         .build_events
         .clone()
@@ -256,21 +260,26 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let mut wanted = Vec::new();
     for name in &args.sources {
         let source = source_named(name)?;
-        if !matches!(source, Source::Build | Source::Token | Source::Review) {
+        if !matches!(
+            source,
+            Source::Build | Source::Token | Source::Review | Source::Repo | Source::Tracker
+        ) {
             return Err(Failure::unknown(format!(
-                "source {source} has no adapter yet; build, review and token are read"
+                "source {source} has no adapter yet; available sources are build, review, token, repo and tracker"
             )));
         }
         wanted.push(source);
     }
     if wanted.is_empty() {
-        wanted.extend([Source::Build, Source::Review, Source::Token]);
+        wanted.extend([
+            Source::Build,
+            Source::Review,
+            Source::Token,
+            Source::Repo,
+            Source::Tracker,
+        ]);
     }
-    let mut store = relay()?;
-    known(&mut store, &args.program)?;
     let review_records = if wanted.contains(&Source::Review) {
-        let definition =
-            program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
         let tickets: Vec<String> = definition
             .scope()
             .plan
@@ -289,6 +298,75 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     } else {
         None
     };
+    let repositories = definition
+        .scope()
+        .repos
+        .iter()
+        .map(|repository| repository.name.as_str())
+        .chain(
+            definition
+                .scope()
+                .plan
+                .changes
+                .iter()
+                .flat_map(|change| change.repositories()),
+        )
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|name| Repository::new(name.to_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ticket_names = definition
+        .scope()
+        .plan
+        .changes
+        .iter()
+        .map(|change| change.ticket.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(scope) = &definition.scope().scope {
+        ticket_names.extend(
+            scope
+                .refs
+                .iter()
+                .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Ticket)
+                .map(|reference| reference.id.clone()),
+        );
+    }
+    let tickets = ticket_names
+        .into_iter()
+        .map(Ticket::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    let scope = definition.scope().scope.clone();
+    let needs_repo_issue_candidates = wanted.contains(&Source::Repo)
+        && (!tickets.is_empty()
+            || scope.as_ref().is_some_and(|scope| {
+                scope.refs.iter().any(|reference| {
+                    matches!(
+                        reference.kind,
+                        crate::work_scope::ScopeRefKind::Project
+                            | crate::work_scope::ScopeRefKind::Initiative
+                    )
+                })
+            }));
+    let tracker_events = (wanted.contains(&Source::Tracker) || needs_repo_issue_candidates)
+        .then(|| TrackerEvents::from_env(tickets.clone(), scope.clone()));
+    let mut repo_issues = Vec::new();
+    let mut repo_unavailable = None;
+    if needs_repo_issue_candidates {
+        match tracker_events.as_ref() {
+            Some(adapter) => match adapter.repo_issue_candidates() {
+                Ok(candidates) => repo_issues = candidates,
+                Err(error) => repo_unavailable = Some(error.0),
+            },
+            None => {
+                repo_unavailable =
+                    Some("Linear project or initiative scope was not initialized".to_owned())
+            }
+        }
+    }
+    let mut repo_events = RepoEvents::new(repositories, repo_issues);
+    if let Some(reason) = repo_unavailable {
+        repo_events = repo_events.with_unavailable(reason);
+    }
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {
@@ -316,6 +394,12 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
                 .as_ref()
                 .ok_or_else(|| Failure::unknown("HOME is not set; name --token-state"))?;
             adapters.push(adapter);
+        } else if *source == Source::Repo {
+            adapters.push(&repo_events);
+        } else if *source == Source::Tracker {
+            if let Some(adapter) = tracker_events.as_ref() {
+                adapters.push(adapter);
+            }
         }
     }
     let now = Timestamp::from_millis(now_ms())?;
