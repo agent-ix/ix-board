@@ -724,6 +724,46 @@ and a move states what the caller did or saw.
 
 `plan show` also prints the waves (batches that may run together, and what each wave waits for; a batch in a cycle is listed as `CYCLE`, a dependency on a ticket the plan does not hold as `UNRESOLVED WAIT`) and, for each open batch and change `plan next` leaves out, why it does, and a `DISAGREE` line for a batch that waits on an unfinished batch while `plan next` offers it (`plan next` does not read `waits_on`). The packs declare the moves: `on_assign` makes an operation when an item is given to a lane, `observes` marks an operation that records what happened outside the plan, and `when` makes an operation due on observed facts. A move no pack declares is shown and never made.
 
+### Batch analyses and unplanned tickets
+
+```bash
+ix-board plan --program DEMO batch demand B1 --lanes 2 --reason "Two independent changes"
+ix-board plan --program DEMO batch analysis B1 dependencies \
+  --inputs "tracker snapshot 2026-12-26T12:10:00Z" --evidence "TEAM-1#comment-42" \
+  --finding "TEAM-2 needs the API contract" --owner api-lead \
+  --next "Publish the revised schema" --reason "Consumer review"
+ix-board plan --program DEMO show B1 --json
+ix-board plan --program DEMO show --json
+ix-board factory view --program DEMO --section timeline --planning-details --json
+```
+
+Record each pass separately as `dependencies`, `impact`, `staffing` or `estimate`.
+The plan keeps the author, recording time, evidence, input revision, conclusion,
+follow-up and reason with earlier entries. Add `--partial` for unfinished work
+or `--valid-until` with an RFC 3339 time for time-limited evidence. A completed
+pass may identify a blocker. These records have no effect on dispatch eligibility.
+
+Both reads expose `planning.batches[NAME].analyses` with `missing`, `partial`,
+`done` or `stale` and the latest record. Membership changes affect every pass.
+Waits and ticket dependencies affect dependencies. Scope, heads and risk affect
+impact. Lane demand and ownership affect staffing. A changed blast radius
+affects the estimate. Expiry also makes a record stale. Recheck external
+evidence when its revision changes and record the new pass.
+
+`lanes.requested` is a count. Use `batch demand B1 --clear --reason TEXT`
+to withdraw it. Zero is distinct from unknown. `assigned` lists distinct
+plan lanes and `observed` lists distinct lanes with recent linked turns and
+their timestamps. A missing source, gap, stale log or absent turn yields
+`observed: null` with an explanation. An assignment alone proves no work.
+
+Full `plan show` and the live opt-in factory view include
+`planning.unplanned.tickets` for open scope tickets and loose changes outside
+open batches. The local tracker cache supplies titles and states with its fetch
+time and stale flag. An unavailable cache leaves the stored loose changes
+visible and tracker coverage unknown. These reads make no tracker requests.
+The live extension cannot be combined with `--at` or `--known-at`. Existing
+factory readers can omit the flag to keep their original contract.
+
 ### Blast radius and risk
 
 Record what a change reaches before it is coded:

@@ -57,6 +57,7 @@ fn plan() -> Plan {
             waits_on: Vec::new(),
             builds: Vec::new(),
             dispatch: None,
+            planning: Default::default(),
             verification: None,
             status: status("Done", true),
         }],

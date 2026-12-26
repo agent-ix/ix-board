@@ -81,6 +81,7 @@ fn plan_with(times: &[(&str, Option<u64>, i64)]) -> Plan {
             waits_on: Vec::new(),
             builds: Vec::new(),
             dispatch: None,
+            planning: Default::default(),
             verification: None,
             status: status("Done", true),
         }],

@@ -134,6 +134,9 @@ struct ViewArgs {
     /// Include current batch grouping and activities. Uses last cached tracker evidence.
     #[arg(long, conflicts_with_all = ["at", "known_at"])]
     gantt_details: bool,
+    /// Include live batch analyses, lane evidence and open work outside batches.
+    #[arg(long, conflicts_with_all = ["at", "known_at"])]
+    planning_details: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1018,7 +1021,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             &args.sections,
             history.as_deref().map_err(String::as_str),
         );
-        if args.gantt_details {
+        if args.gantt_details || args.planning_details {
             let snapshot = crate::LinearGraphQlSource::from_env()
                 .and_then(crate::ReadService::open_default)
                 .and_then(|service| service.cached_workspace_snapshot())
@@ -1028,11 +1031,18 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
                 Some(super::view::SectionResult::Available { data, .. }) => Some(data),
                 _ => None,
             };
-            view.gantt = Some(super::view::gantt::details(
-                input.plan,
-                builds,
-                snapshot.as_ref().map_err(String::as_str),
-            ));
+            let snapshot = snapshot.as_ref().map_err(String::as_str);
+            if args.gantt_details {
+                view.gantt = Some(super::view::gantt::details(input.plan, builds, snapshot));
+            }
+            if args.planning_details {
+                view.planning = Some(crate::plan::analysis::live(
+                    &program,
+                    None,
+                    Ok(&events),
+                    Some(crate::plan::unplanned::from_snapshot(&program, snapshot)),
+                ));
+            }
         }
         Ok(view)
     };

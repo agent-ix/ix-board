@@ -129,6 +129,9 @@ pub struct FactoryView {
     /// Live Gantt metadata, requested explicitly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gantt: Option<gantt::Details>,
+    /// Current planning passes, lane evidence and tickets outside batches. Opt-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<crate::plan::analysis::PlanningReport>,
     /// Potential and observed concurrency.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waves: Option<SectionResult<waves::Schedule>>,
@@ -187,6 +190,7 @@ impl FactoryView {
             timeline: selected(Section::Timeline)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             gantt: None,
+            planning: None,
             waves: selected(Section::Waves)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             why_not_moving: selected(Section::WhyNotMoving)
@@ -276,6 +280,38 @@ fn ordered(events: &[Event], cut: Cut, revision: u64) -> (Vec<&Event>, Vec<LateR
         .collect();
     events.sort_by(|a, b| fold::sort_key(a).cmp(&fold::sort_key(b)));
     (events, late)
+}
+
+/// Latest ticket-linked turns within the live observation window.
+#[implements("FR-090-AC-2", "FR-090-AC-13")]
+pub(crate) fn lane_turns(
+    log: &[Event],
+    revision: u64,
+    now: i64,
+) -> Result<BTreeMap<String, BTreeMap<String, i64>>, &'static str> {
+    let (events, late) = ordered(log, Cut::default(), revision);
+    let at = Timestamp::from_millis(now).map_err(|_| "unavailable clock")?;
+    let report = coverage::coverage(&events, &late, at);
+    match report.sources[&Source::Lane].freshness {
+        Freshness::Unavailable => return Err("lane source missing or interrupted"),
+        Freshness::Stale => return Err("stale lane evidence"),
+        Freshness::Fresh => {}
+    }
+    let mut turns = BTreeMap::<String, BTreeMap<String, i64>>::new();
+    stalls::assigned_activity(events.into_iter(), |id, event| {
+        if let (Subject::Lane(lane), Payload::LaneTurnEnded(_), Some(when)) =
+            (&event.subject, &event.payload, event.event_time)
+            && when <= at
+            && event.observed_time <= at
+            && now.abs_diff(when.millis()) <= report.fresh_for_seconds * 1000
+        {
+            turns
+                .entry(id.to_owned())
+                .or_default()
+                .insert(lane.as_str().to_owned(), when.millis());
+        }
+    });
+    Ok(turns)
 }
 
 /// Event evidence for a live plan queue, read without contacting the adapters.
@@ -412,6 +448,7 @@ pub fn derive_with_history(
         timeline: selected(Section::Timeline)
             .then(|| section(timeline::timeline(&cx), &coverage, &Source::ALL)),
         gantt: None,
+        planning: None,
         waves: selected(Section::Waves).then(|| {
             section(
                 waves::schedule(plan, &events, &builds, &holds),

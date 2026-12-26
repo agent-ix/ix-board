@@ -286,6 +286,9 @@ pub struct Batch {
     /// The assignment that last gave it to a lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch: Option<Dispatch>,
+    /// Requested capacity and recorded planning work, independent of dispatch.
+    #[serde(default, skip_serializing_if = "super::analysis::Planning::is_empty")]
+    pub planning: super::analysis::Planning,
     /// The yes-or-no facts its operations set, by the pack's declaration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: BTreeMap<String, bool>,

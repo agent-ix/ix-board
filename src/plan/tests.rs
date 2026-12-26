@@ -399,6 +399,163 @@ fn batched() -> Desk {
     desk
 }
 
+#[test]
+#[trace("FR-075-AC-1", "FR-075-AC-16", "FR-090-AC-2", "FR-090-AC-4")]
+fn planning_evidence_separates_demand_assignment_and_analysis_freshness() {
+    use super::analysis::{Analysis, Progress, report};
+    let mut desk = batched();
+    let project = |plan: &Plan| {
+        let view = report(plan, None, Err("no telemetry"), None, 100);
+        view.batches["B1"].clone()
+    };
+    let blank = project(&desk.plan);
+    assert_eq!(blank.analyses.len(), 4);
+    assert!(
+        blank
+            .analyses
+            .values()
+            .all(|row| row.status == Progress::Missing)
+    );
+    assert_eq!(blank.lanes.requested, None);
+    assert_eq!(blank.lanes.assigned.into_iter().collect::<Vec<_>>(), [LANE]);
+    assert_eq!(blank.lanes.observed, None);
+    let check = "batch analysis B1 staffing --inputs v1 --evidence note:1 --finding blocked --owner lead --next reconcile --reason review";
+    desk.line("batch demand B1 --lanes 3 --reason parallel")
+        .unwrap();
+    desk.line(&format!("{check} --partial")).unwrap();
+    assert_eq!(
+        project(&desk.plan).analyses[&Analysis::Staffing].status,
+        Progress::Partial
+    );
+    desk.line(check).unwrap();
+    let row = project(&desk.plan);
+    assert_eq!(row.analyses[&Analysis::Staffing].status, Progress::Done);
+    assert_eq!(row.lanes.requested, Some(3));
+    assert_eq!(row.lanes.assigned.len(), 1);
+    assert!(row.lanes.observed.is_none());
+    desk.line("batch demand B1 --lanes 0 --reason pause")
+        .unwrap();
+    let report = project(&desk.plan);
+    assert_eq!(report.lanes.requested, Some(0));
+    assert_eq!(report.analyses[&Analysis::Staffing].status, Progress::Stale);
+    assert_eq!(
+        report.analyses[&Analysis::Staffing]
+            .record
+            .as_ref()
+            .unwrap()
+            .finding,
+        "blocked"
+    );
+    assert_eq!(
+        desk.plan.batches[0].planning.analyses[&Analysis::Staffing].len(),
+        2
+    );
+    desk.line("batch demand B1 --clear --reason rethink")
+        .unwrap();
+    assert_eq!(project(&desk.plan).lanes.requested, None);
+    desk.line("batch add B1 EX-5").unwrap();
+    assert_eq!(
+        project(&desk.plan).analyses[&Analysis::Staffing].status,
+        Progress::Stale
+    );
+}
+
+#[test]
+#[trace("FR-075-AC-1", "FR-075-AC-16", "FR-090-AC-2")]
+fn planning_evidence_expires_at_the_cut_and_survives_document_round_trip() {
+    use super::analysis::{Analysis, PlanningReport, Progress, report};
+    let mut desk = batched();
+    let base = "batch analysis B1 impact --inputs base --evidence pr:7 --finding shared --owner coord --next verify --reason intake";
+    assert!(
+        desk.line(&format!("{base} --valid-until 2001-01-01T00:00:00Z"))
+            .is_err()
+    );
+    assert!(desk.plan.batch("B1").unwrap().planning.is_empty());
+    let expiry = desk.now_ms + 5000;
+    let date = crate::factory::model::Timestamp::from_millis(expiry).unwrap();
+    desk.line(&format!("{base} --valid-until {date}")).unwrap();
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan;
+    let saved = scope.to_body().unwrap();
+    let mut loaded = ProgramScope::from_body(PROGRAM, &saved).unwrap();
+    let show = |plan: &Plan, time| report(plan, Some("B1"), Err("offline"), None, time);
+    let progress =
+        |plan: &Plan, time| show(plan, time).batches["B1"].analyses[&Analysis::Impact].status;
+    assert_eq!(progress(&loaded.plan, expiry - 1), Progress::Done);
+    assert_eq!(progress(&loaded.plan, expiry), Progress::Stale);
+    loaded.plan.batches[0].planning.requested_lanes = Some(2);
+    assert_eq!(progress(&loaded.plan, expiry - 1), Progress::Done);
+    loaded.plan.batches[0]
+        .heads
+        .insert("EX-1".into(), "changed".into());
+    assert_eq!(progress(&loaded.plan, expiry - 1), Progress::Stale);
+    let report = show(&loaded.plan, expiry - 1);
+    let bytes = serde_json::to_vec(&report).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<PlanningReport>(&bytes).unwrap(),
+        report
+    );
+}
+
+#[test]
+#[trace("FR-055-AC-4", "FR-075-AC-16", "FR-090-AC-4")]
+fn planning_evidence_includes_open_scope_and_loose_changes_once() {
+    use super::unplanned::{Tracker, from_snapshot};
+    use crate::work_scope::{Scope, ScopeRef, ScopeRefKind};
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = batched().plan;
+    scope.plan.changes[5].status.ended = true;
+    scope.scope = Some(Scope::new(
+        tickets([1, 5, 7, 8])
+            .into_iter()
+            .map(|id| ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id,
+                label: None,
+            })
+            .collect(),
+        None,
+        "test",
+    ));
+    let program = crate::program_registry::ProgramDefinition::new(7, scope);
+    let missing = from_snapshot(&program, Err("offline"));
+    assert!(matches!(missing.tracker, Tracker::Unavailable { .. }));
+    assert_eq!(missing.tickets.len(), 1);
+    assert_eq!(missing.tickets[0].identifier, "EX-5");
+    assert!(missing.tickets[0].plan_only);
+    let mut snapshot = crate::WorkspaceSnapshot {
+        fetched_at: 1,
+        projects: vec![],
+        issues: vec![],
+    };
+    for id in [1, 5, 7, 8, 9] {
+        snapshot.issues.push(serde_json::from_value(serde_json::json!({
+            "id": format!("id-{id}"), "identifier": format!("EX-{id}"), "title": "change",
+            "description": null, "state": "Todo", "state_name": "Todo",
+            "state_type": if id == 8 { "completed" } else { "unstarted" },
+            "parent_id": null, "team_key": "EX", "assignee_id": null, "assignee_name": null,
+            "project_id": null, "project_milestone_id": null, "priority": 0.0, "sort_order": 0.0,
+            "blocked_by": [], "created_at": null, "updated_at": null, "attachment_urls": [],
+            "attachments_complete": true
+        })).unwrap());
+    }
+    let result = from_snapshot(&program, Ok(&snapshot));
+    assert!(matches!(
+        result.tracker,
+        Tracker::Available { stale: true, .. }
+    ));
+    assert_eq!(
+        result
+            .tickets
+            .iter()
+            .map(|r| r.identifier.as_str())
+            .collect::<Vec<_>>(),
+        ["EX-5", "EX-7"]
+    );
+    assert!(result.tickets.iter().all(|row| !row.plan_only));
+    assert!(super::unplanned::render(&result).contains("EX-7"));
+}
+
 fn members(desk: &Desk, name: &str) -> Vec<String> {
     desk.plan.batch(name).unwrap().members.clone()
 }

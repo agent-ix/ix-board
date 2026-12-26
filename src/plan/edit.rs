@@ -1096,6 +1096,7 @@ impl<'a> Editor<'a> {
             waits_on: Vec::new(),
             builds: Vec::new(),
             dispatch: None,
+            planning: Default::default(),
             verification: None,
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
@@ -1566,6 +1567,97 @@ impl<'a> Editor<'a> {
             .map(str::to_owned))
     }
 
+    /// Record explicit demand without changing assignments or dispatch.
+    #[implements("FR-075-AC-1", "FR-075-AC-16")]
+    pub(super) fn batch_demand(
+        &mut self,
+        name: &str,
+        lanes: Option<u16>,
+        reason: &str,
+    ) -> Result<(), PlanError> {
+        if reason.trim().is_empty() {
+            return Err(PlanError::refused("lane demand requires a reason"));
+        }
+        let batch = self.batch_mut(name)?;
+        let old = std::mem::replace(&mut batch.planning.requested_lanes, lanes);
+        let count = |n: Option<u16>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+        self.plan.history.push(Event {
+            reason: Some(format!(
+                "lanes requested {} to {} ({reason})",
+                count(old),
+                count(lanes)
+            )),
+            ..self.event(name)
+        });
+        Ok(())
+    }
+
+    /// Keep previous analyses, including findings superseded by this pass.
+    #[implements("FR-075-AC-1", "FR-075-AC-16")]
+    pub(super) fn batch_analysis(
+        &mut self,
+        args: &super::analysis::AnalysisArgs,
+    ) -> Result<(), PlanError> {
+        use super::analysis::{Record, basis};
+        let event = self.event(&args.name);
+        if [
+            &args.inputs,
+            &args.evidence,
+            &args.finding,
+            &args.owner,
+            &args.next,
+            &args.reason,
+        ]
+        .iter()
+        .any(|text| text.trim().is_empty())
+        {
+            return Err(PlanError::refused(
+                "an analysis requires inputs, evidence, finding, owner, next action and reason",
+            ));
+        }
+        if args
+            .valid_until
+            .is_some_and(|end| end.millis() <= event.at_ms)
+        {
+            return Err(PlanError::refused("the analysis would already be expired"));
+        }
+        let batch = self.plan.batch(&args.name).ok_or_else(|| {
+            PlanError::new(
+                PlanCode::UnknownItem,
+                format!("the plan has no batch {}", args.name),
+            )
+        })?;
+        let record = Record {
+            by: event.by.clone(),
+            at_ms: event.at_ms,
+            inputs: args.inputs.clone(),
+            evidence: args.evidence.clone(),
+            finding: args.finding.clone(),
+            owner: args.owner.clone(),
+            next: args.next.clone(),
+            reason: args.reason.clone(),
+            partial: args.partial,
+            valid_until: args.valid_until,
+            basis: basis(&self.plan, batch, args.kind)?,
+        };
+        self.batch_mut(&args.name)?
+            .planning
+            .analyses
+            .entry(args.kind)
+            .or_default()
+            .push(record);
+        self.plan.history.push(Event {
+            reason: Some(format!(
+                "{}: {} ({})",
+                args.kind.label(),
+                args.finding,
+                args.reason
+            )),
+            ..event
+        });
+        Ok(())
+    }
+
     fn batch_mut(&mut self, name: &str) -> Result<&mut Batch, PlanError> {
         self.plan
             .batches
@@ -1684,6 +1776,7 @@ impl<'a> Editor<'a> {
                 .unwrap_or_default(),
             builds: Vec::new(),
             dispatch: None,
+            planning: Default::default(),
             verification: None,
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),

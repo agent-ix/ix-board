@@ -249,6 +249,62 @@ pub(super) fn show(report: &ShowReport) -> String {
                 .filter_map(|id| Some(item_line(plan, id, plan.status(id)?))),
         );
     }
+    for (name, batch) in &report.planning.batches {
+        lines.push(format!("Planning work for {name}:"));
+        for (kind, row) in &batch.analyses {
+            let mut line = format!("  {}: {}", kind.label(), row.status.label());
+            if let Some(entry) = &row.record {
+                let _ = write!(
+                    line,
+                    " — {} ({} at {}, inputs {}, evidence {}, next {} by {})",
+                    entry.finding,
+                    entry.by,
+                    rfc3339(entry.at_ms),
+                    entry.inputs,
+                    entry.evidence,
+                    entry.next,
+                    entry.owner
+                );
+            }
+            lines.push(line);
+        }
+        let lanes = &batch.lanes;
+        let requested = lanes
+            .requested
+            .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+        let assigned = lanes
+            .assigned
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let observed = lanes.observed.as_ref().map_or_else(
+            || {
+                format!(
+                    "unknown ({})",
+                    lanes.unknown_reason.as_deref().unwrap_or("no evidence")
+                )
+            },
+            |rows| {
+                format!(
+                    "{} [{}]",
+                    rows.len(),
+                    rows.iter()
+                        .map(|r| format!("{} at {}", r.lane, rfc3339(r.at_ms)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+        );
+        lines.push(format!(
+            "  lanes requested {requested}, assigned {} [{assigned}], observed {observed}",
+            lanes.assigned.len()
+        ));
+    }
+    if let Some(unplanned) = &report.planning.unplanned {
+        lines.push("Open tickets outside batches:".to_owned());
+        lines.push(super::unplanned::render(unplanned));
+    }
     if !report.waves.waves.is_empty() {
         lines.push("Waves, batches that may run together:".to_owned());
         for wave in &report.waves.waves {

@@ -52,6 +52,7 @@ fn batch(name: &str, members: &[&str]) -> Batch {
         waits_on: Vec::new(),
         builds: Vec::new(),
         dispatch: None,
+        planning: Default::default(),
         verification: None,
         status: status("Listed", 0, None),
     }
