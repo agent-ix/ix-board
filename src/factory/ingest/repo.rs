@@ -6,6 +6,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::super::error::FactoryError;
@@ -49,6 +50,7 @@ impl Adapter for RepoEvents {
         Source::Repo
     }
 
+    #[implements("FR-088-AC-11")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         if let Some(reason) = &self.unavailable {
             return Err(Unreadable(reason.clone()));
@@ -56,35 +58,7 @@ impl Adapter for RepoEvents {
         let github = PullRequestReads::live(Duration::from_secs(10));
         let mut facts = Facts::default();
         for repository in &self.repositories {
-            let output = Command::new("gh")
-                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref,repo:(if .head.repo == null then null else {full_name:.head.repo.full_name} end)}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
-            if !output.status.success() {
-                return Err(Unreadable(format!(
-                    "gh pull requests for {repository}: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )));
-            }
-            let text = String::from_utf8(output.stdout).map_err(|error| {
-                Unreadable(format!("gh pull requests for {repository}: {error}"))
-            })?;
-            let pulls = text
-                .lines()
-                .enumerate()
-                .filter(|(_, line)| !line.trim().is_empty())
-                .map(|(index, line)| {
-                    serde_json::from_str::<GitHubPull>(line).map_err(|error| {
-                        Unreadable(format!(
-                            "gh pull request line {} for {repository}: {error}",
-                            index + 1
-                        ))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut page = Some(pulls);
-            visit_recent_pulls(|| Ok::<_, Unreadable>(page.take()), since, |pull| {
+            visit_recent_pulls(repository, since, read_pull_page, |pull| {
                 let pushes = match pull.head.repo.as_ref().map(|repo| repo.full_name.as_str()) {
                     Some(head_repository) => github
                         .pushes(head_repository, &pull.head.r#ref)
@@ -116,24 +90,11 @@ impl Adapter for RepoEvents {
                     )
                     .map_err(|error| Unreadable(error.to_string()))?,
                 );
-                Ok::<_, Unreadable>(())
+                Ok(())
             })?;
         }
         Ok(facts)
     }
-}
-
-fn visit_recent_pulls<P, E>(
-    mut next_page: impl FnMut() -> Result<Option<Vec<P>>, E>,
-    _since: Option<Timestamp>,
-    mut visit: impl FnMut(P) -> Result<(), E>,
-) -> Result<(), E> {
-    while let Some(page) = next_page()? {
-        for pull in page {
-            visit(pull)?;
-        }
-    }
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -143,11 +104,87 @@ struct GitHubPull {
     state: String,
     draft: bool,
     created_at: String,
+    updated_at: String,
     closed_at: Option<String>,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
     head: GitHubHead,
     title: String,
+}
+
+const PULL_PAGE_SIZE: usize = 100;
+
+fn read_pull_page(repository: &Repository, endpoint: &str) -> Result<Vec<GitHubPull>, Unreadable> {
+    const FIELDS: &str = ".[] | {
+        number,state,draft,created_at,updated_at,title,closed_at,merged_at,merge_commit_sha,
+        head:{sha:.head.sha,ref:.head.ref,repo:(
+            if .head.repo == null then null else {full_name:.head.repo.full_name} end
+        )}
+    }";
+    let output = Command::new("gh")
+        .args(["api", "--jq", FIELDS, endpoint])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
+    if !output.status.success() {
+        return Err(Unreadable(format!(
+            "gh pull requests for {repository}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
+
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            serde_json::from_str(line).map_err(|error| {
+                Unreadable(format!(
+                    "gh pull request line {} for {repository}: {error}",
+                    index + 1
+                ))
+            })
+        })
+        .collect()
+}
+
+/// GitHub lists recently updated pulls first. Stop before issuing any detail requests
+/// for the older part of a page or fetching the next page beyond the cutoff.
+#[implements("FR-088-AC-11")]
+fn visit_recent_pulls(
+    repository: &Repository,
+    since: Option<Timestamp>,
+    mut fetch: impl FnMut(&Repository, &str) -> Result<Vec<GitHubPull>, Unreadable>,
+    mut visit: impl FnMut(GitHubPull) -> Result<(), Unreadable>,
+) -> Result<(), Unreadable> {
+    let order = if since.is_some() {
+        "&sort=updated&direction=desc"
+    } else {
+        ""
+    };
+    let mut page = 1_u64;
+    loop {
+        let endpoint = format!(
+            "repos/{repository}/pulls?state=all&per_page={PULL_PAGE_SIZE}{order}&page={page}"
+        );
+        let pulls = fetch(repository, &endpoint)?;
+        let last_page = pulls.len() < PULL_PAGE_SIZE;
+        for pull in pulls {
+            if let Some(cutoff) = since {
+                let updated = Timestamp::parse(&pull.updated_at)
+                    .map_err(|error| Unreadable(format!("invalid pull updated_at: {error}")))?;
+                if updated < cutoff {
+                    return Ok(());
+                }
+            }
+            visit(pull)?;
+        }
+        if last_page {
+            return Ok(());
+        }
+        page += 1;
+    }
 }
 
 #[derive(Deserialize)]
@@ -557,33 +594,111 @@ fn raw_event_id(id: &EventId) -> Result<&str, FactoryError> {
 mod tests {
     use super::*;
 
-    #[ix_trace_rs::trace("FR-088-AC-11")]
+    use ix_trace_rs::trace;
+
+    fn pull(number: u64, updated_at: &str) -> GitHubPull {
+        GitHubPull {
+            number,
+            state: "open".to_owned(),
+            draft: false,
+            created_at: "2020-01-01T00:00:00Z".to_owned(),
+            updated_at: updated_at.to_owned(),
+            closed_at: None,
+            merged_at: None,
+            merge_commit_sha: None,
+            head: GitHubHead {
+                sha: "head".to_owned(),
+                r#ref: "feature".to_owned(),
+                repo: None,
+            },
+            title: "old pull with a new update".to_owned(),
+        }
+    }
+
+    #[trace("FR-088-AC-11")]
     #[test]
     fn since_scan_stops_before_enriching_first_older_pull() {
-        let since = Timestamp::parse("2026-12-01T00:00:00Z").unwrap();
-        let pages = vec![
-            vec!["2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z"],
-            vec!["2026-12-01T00:00:00Z", "2026-11-30T23:59:59Z"],
-            vec!["2026-11-29T00:00:00Z"],
-        ];
-        let mut pages = pages.into_iter();
-        let mut page_reads = 0;
-        let mut detail_reads = Vec::new();
+        let repo = Repository::new("agent-ix/ix-board").unwrap();
+        let cutoff = "2026-12-01T00:00:00Z";
+        let mut pages = Vec::new();
+        let mut details = Vec::new();
         visit_recent_pulls(
-            || {
-                page_reads += 1;
-                Ok::<_, ()>(pages.next())
+            &repo,
+            Some(Timestamp::parse(cutoff).unwrap()),
+            |_, endpoint| {
+                pages.push(endpoint.to_owned());
+                match pages.len() {
+                    1 => Ok((1..=100).map(|n| pull(n, "2026-12-02T00:00:00Z")).collect()),
+                    2 => Ok(std::iter::once(pull(101, cutoff))
+                        .chain((102..=200).map(|n| pull(n, "2026-11-30T23:59:59Z")))
+                        .collect()),
+                    _ => panic!("requested history beyond the cutoff"),
+                }
             },
-            Some(since),
-            |updated_at| {
-                detail_reads.push(updated_at.to_owned());
-                Ok::<_, ()>(())
+            |pr| {
+                details.push(pr.number);
+                Ok(())
             },
         )
         .unwrap();
+        assert_eq!(details, (1..=101).collect::<Vec<_>>());
+        assert_eq!(
+            pages,
+            [
+                "repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=updated&direction=desc&page=1",
+                "repos/agent-ix/ix-board/pulls?state=all&per_page=100&sort=updated&direction=desc&page=2",
+            ]
+        );
+    }
 
-        assert_eq!(detail_reads, ["2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-01T00:00:00Z"]);
-        assert_eq!(page_reads, 2, "scan stops after the page containing an older pull");
+    #[trace("FR-088-AC-11")]
+    #[test]
+    fn without_a_cutoff_the_reader_keeps_the_original_order_and_full_history() {
+        let repo = Repository::new("owner/repo").unwrap();
+        let mut reads = 0;
+        let mut details = Vec::new();
+        visit_recent_pulls(
+            &repo,
+            None,
+            |_, endpoint| {
+                reads += 1;
+                assert_eq!(
+                    endpoint,
+                    format!("repos/owner/repo/pulls?state=all&per_page=100&page={reads}")
+                );
+                match reads {
+                    1 => Ok((1..=100).map(|n| pull(n, "2026-12-02T00:00:00Z")).collect()),
+                    2 => Ok(vec![pull(101, "2020-01-01T00:00:00Z")]),
+                    _ => panic!("requested a page after the last short page"),
+                }
+            },
+            |pr| {
+                details.push(pr.number);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(details, (1..=101).collect::<Vec<_>>());
+    }
+
+    #[trace("FR-088-AC-6", "FR-088-AC-11")]
+    #[test]
+    fn an_unreadable_page_or_invalid_cutoff_key_stops_the_scan() {
+        let repo = Repository::new("owner/repo").unwrap();
+        let since = Some(Timestamp::parse("2026-12-01T00:00:00Z").unwrap());
+        for page in [
+            Err(Unreadable("rate limited".into())),
+            Ok(vec![pull(7, "bad")]),
+        ] {
+            let mut response = Some(page);
+            let result = visit_recent_pulls(
+                &repo,
+                since,
+                |_, _| response.take().unwrap(),
+                |_| panic!("unexpected details"),
+            );
+            assert!(result.is_err());
+        }
     }
 
     fn attached_issue(identifier: &str, url: &str) -> crate::Issue {
@@ -701,6 +816,7 @@ mod tests {
             state: "closed".to_owned(),
             draft: false,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-03T00:00:00Z".to_owned(),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -803,6 +919,7 @@ mod tests {
             state: "closed".to_owned(),
             draft: false,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-03T00:00:00Z".to_owned(),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),

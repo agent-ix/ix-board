@@ -61,6 +61,11 @@ pub trait Adapter {
         false
     }
 
+    /// Why a successful read supplied only partial coverage of this source.
+    fn gap(&self) -> Option<&str> {
+        None
+    }
+
     /// The facts the source dates at `since` or later; all of them without it.
     ///
     /// # Errors
@@ -80,7 +85,7 @@ pub struct IngestReport {
     pub conflicts: Vec<EventId>,
     /// Lines refused.
     pub refused: Vec<Refused>,
-    /// Sources that could not be read.
+    /// Sources that could not be read completely.
     pub unread: Vec<Source>,
 }
 
@@ -336,7 +341,11 @@ pub fn ingest(
             Ok(read) => {
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);
-                if !readable.contains(&source) {
+                if let Some(reason) = adapter.gap() {
+                    eprintln!("factory ingest: {source} was partially read: {reason}");
+                    unread.push(source);
+                    required_unread.push(source);
+                } else if !readable.contains(&source) {
                     readable.push(source);
                 }
             }

@@ -944,18 +944,24 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
     use super::ingest::ReviewRecords;
     use crate::tracker::{GraphQl, LinearTracker};
 
-    struct Comments(bool);
+    struct Comments(Option<&'static str>);
     impl GraphQl for Comments {
         fn call(&self, _: &str, variables: Value) -> Result<Value, String> {
             let ticket = variables["id"].as_str().unwrap();
             let mut comments = crate::review::tests::recorded_review(Some('b'));
-            if self.0 && ticket == "SWM-1180" {
-                comments[1].body = comments[1].body.replace(" run=run-1", "");
+            if ticket == "SWM-1180"
+                && let Some(field) = self.0
+            {
+                comments[1].body = comments[1].body.replacen(field, "", 1);
             }
-            let nodes = comments.into_iter().enumerate().map(|(index, comment)| {
-                json!({"id": format!("{ticket}-{index}"), "body": comment.body,
+            let nodes = comments
+                .into_iter()
+                .enumerate()
+                .map(|(index, comment)| {
+                    json!({"id": format!("{ticket}-{index}"), "body": comment.body,
                        "createdAt": comment.created_at})
-            }).collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
             Ok(json!({"issue": {
                 "id": ticket, "identifier": ticket, "team": {"id": "team"},
                 "labels": {"nodes": []},
@@ -964,24 +970,47 @@ fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
         }
     }
     let tickets = ["SWM-1180".to_owned(), "SWM-1181".to_owned()];
-    let read = |missing| ReviewRecords::from_tickets(&tickets, &LinearTracker(Comments(missing))).unwrap();
+    let read =
+        |missing| ReviewRecords::from_tickets(&tickets, &LinearTracker(Comments(missing))).unwrap();
     let program = ProgramId::new("p").unwrap();
     let mut store = crate::program_store::MemoryStore::default();
     let mut log = FactoryLog::new(&mut store, &program);
-    let partial = read(true);
+    let partial = read(Some(" run=run-1"));
     let report = ingest(&mut log, &program, &[&partial], None, secs(100)).unwrap();
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(report.unread, [Source::Review]);
     assert_eq!(report.appended, 4, "three valid records and one gap");
     let retry = ingest(&mut log, &program, &[&partial], None, secs(110)).unwrap();
     assert_eq!((retry.appended, retry.duplicates), (0, 3));
-    let clean = read(false);
+    let clean = read(None);
     let resumed = ingest(&mut log, &program, &[&clean], None, secs(120)).unwrap();
     assert!(resumed.unread.is_empty());
-    assert_eq!(resumed.appended, 2, "the repaired disposition and one resume");
+    assert_eq!(
+        resumed.appended, 2,
+        "the repaired disposition and one resume"
+    );
+    let malformed = read(Some(" round=1")).read(None).unwrap();
+    assert_eq!(malformed.refused.len(), 1);
+    assert_eq!(malformed.refused[0].error, FactoryErrorCode::Payload);
     let events = log.read().unwrap();
-    assert_eq!(events.iter().filter(|e| matches!(&e.payload, Payload::LogSourceGap(g) if g.source == Source::Review)).count(), 1);
-    assert_eq!(events.iter().filter(|e| matches!(&e.payload, Payload::LogSourceResumed(r) if r.source == Source::Review)).count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |e| matches!(&e.payload, Payload::LogSourceGap(g) if g.source == Source::Review)
+            )
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |e| matches!(&e.payload, Payload::LogSourceResumed(r) if r.source == Source::Review)
+            )
+            .count(),
+        1
+    );
 }
 
 /// An adapter that cannot be read until it is told it can.
