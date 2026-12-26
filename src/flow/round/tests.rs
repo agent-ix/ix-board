@@ -343,8 +343,8 @@ fn the_store_round_trips_and_the_next_round_numbers_from_the_last_line() {
 }
 
 #[test]
-#[trace("FR-087-AC-6")]
-fn the_json_carries_the_documented_fields() {
+#[trace("FR-092-AC-7")]
+fn flow_round_two_carries_stalls_and_round_trips_without_unknown_fields() {
     let json = serde_json::to_value(round(&slow(), &[], 1_000)).unwrap();
     for key in [
         "format",
@@ -355,6 +355,7 @@ fn the_json_carries_the_documented_fields() {
         "logjams",
         "replanned",
         "rule_changes",
+        "stalls",
         "effects",
         "effects_note",
         "plan",
@@ -363,7 +364,8 @@ fn the_json_carries_the_documented_fields() {
     ] {
         assert!(json.get(key).is_some(), "round lacks {key}");
     }
-    assert_eq!(json["format"], "flow-round/1");
+    assert_eq!(json["format"], "flow-round/2");
+    assert_eq!(json["stalls"], serde_json::json!([]));
     assert_eq!(json["at"], "1970-01-01T00:16:40Z");
     let rule = &json["rule_changes"][0];
     for key in ["id", "rule", "proposal", "evidence", "target"] {
@@ -383,6 +385,33 @@ fn the_json_carries_the_documented_fields() {
         json["measures"][0]["builds"]["figure"]["status"],
         "not_recorded"
     );
+    let round: Round = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&round).unwrap(), json);
+    let mut unknown = json;
+    unknown["unexpected"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<Round>(unknown).is_err());
+}
+
+#[test]
+#[trace("FR-092-AC-7")]
+fn flow_round_two_preserves_live_stall_details_in_the_store() {
+    let mut round = round(&slow(), &[], 1_000);
+    round.stalls.push(crate::factory::view::stalls::Stall {
+        item: crate::factory::fold::ItemKey {
+            kind: crate::factory::fold::FoldKind::Change,
+            id: "T-1".to_owned(),
+        },
+        state: "Building".to_owned(),
+        cause: crate::logjam::Cause::NotRecorded,
+        evidence: Vec::new(),
+        owner: "not recorded".to_owned(),
+        action: "not recorded".to_owned(),
+        quiet_seconds: 301,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    store::append(&path, &round).unwrap();
+    assert_eq!(store::read(&path, "p").unwrap(), vec![round]);
 }
 
 fn times(first: u64, rest: &[u64]) -> Plan {
@@ -799,7 +828,7 @@ fn an_intervention_records_action_owner_baseline_and_expected_fall() {
 }
 
 #[test]
-#[trace("FR-087-AC-10")]
+#[trace("FR-087-AC-10", "FR-092-AC-6")]
 fn an_incomplete_intervention_is_refused() {
     let mut first = round(&slow(), &[], 1_000);
     for bad in [
@@ -823,7 +852,7 @@ fn an_incomplete_intervention_is_refused() {
 }
 
 #[test]
-#[trace("FR-087-AC-10")]
+#[trace("FR-087-AC-10", "FR-092-AC-6")]
 fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evidence() {
     let first = with_intervention(200.0);
     let id = &first.interventions[0].id;
@@ -843,6 +872,226 @@ fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evid
     assert_eq!(thin.verdict, Verdict::NotYetMeasurable);
     let later = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
     assert!(later.render_text().contains("insufficient evidence"));
+}
+
+#[test]
+#[trace("FR-092-AC-5")]
+fn recorded_interventions_append_application_and_judgement_events() {
+    use crate::factory::event::{InterventionVerdict, Payload};
+    use crate::factory::log::FactoryLog;
+    use crate::factory::model::ProgramId;
+
+    let first = with_intervention(200.0);
+    let mut store = crate::program_store::MemoryStore::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    let preview_path = dir.path().join("preview.jsonl");
+    let mut preview_store = crate::program_store::MemoryStore::default();
+    save_and_append_intervention_events(
+        &preview_path,
+        false,
+        "p",
+        &first,
+        None,
+        Some(&mut preview_store),
+    )
+    .unwrap();
+    assert!(!preview_path.exists());
+    assert!(
+        FactoryLog::new(&mut preview_store, &ProgramId::new("p").unwrap())
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+
+    // A failed round write publishes no event; retrying the saved round records it once.
+    let blocked_parent = dir.path().join("not-a-directory");
+    std::fs::write(&blocked_parent, "file").unwrap();
+    let failed_path = blocked_parent.join("rounds.jsonl");
+    assert!(
+        save_and_append_intervention_events(
+            &failed_path,
+            true,
+            "p",
+            &first,
+            None,
+            Some(&mut store),
+        )
+        .is_err()
+    );
+    assert!(
+        FactoryLog::new(&mut store, &ProgramId::new("p").unwrap())
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+
+    save_and_append_intervention_events(&path, true, "p", &first, None, Some(&mut store)).unwrap();
+    let program = ProgramId::new("p").unwrap();
+    let recorded_events = FactoryLog::new(&mut store, &program).read().unwrap();
+    assert_eq!(recorded_events.len(), 1);
+    assert!(matches!(
+        &recorded_events[0].payload,
+        Payload::FactoryInterventionApplied(_)
+    ));
+    let saved = store::read(&path, "p").unwrap();
+    append_intervention_events_to(&mut store, "p", saved.last().unwrap(), None).unwrap();
+    // Recovery from the persisted round retries the exact event, which is idempotent.
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first.clone()]);
+    let applied = FactoryLog::new(&mut store, &program).read().unwrap();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].id.as_str(), "factory:r1-intervention-1:applied");
+    assert!(matches!(
+        &applied[0].payload,
+        Payload::FactoryInterventionApplied(crate::factory::event::InterventionApplied {
+            round: 1,
+            baseline_recorded: true
+        })
+    ));
+
+    let later = round(
+        &times(600, &[300, 300, 300]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    append_intervention_events_to(&mut store, "p", &later, Some(&first)).unwrap();
+    let mut not_yet = later.clone();
+    not_yet.number = 3;
+    not_yet.at = "1970-01-01T00:33:20Z".to_owned();
+    not_yet
+        .effects
+        .iter_mut()
+        .find(|effect| effect.kind == ItemKind::Intervention)
+        .unwrap()
+        .verdict = Verdict::NotYetMeasurable;
+    append_intervention_events_to(&mut store, "p", &not_yet, Some(&first)).unwrap();
+    let mut did_not = later.clone();
+    did_not.number = 4;
+    did_not.at = "1970-01-01T00:50:00Z".to_owned();
+    did_not
+        .effects
+        .iter_mut()
+        .find(|effect| effect.kind == ItemKind::Intervention)
+        .unwrap()
+        .verdict = Verdict::DidNot;
+    append_intervention_events_to(&mut store, "p", &did_not, Some(&first)).unwrap();
+    let outcome = FactoryLog::new(&mut store, &program).read().unwrap();
+    assert_eq!(outcome.len(), 4);
+    assert_eq!(
+        outcome[1].id.as_str(),
+        "factory:r1-intervention-1:outcome:r2"
+    );
+    assert!(matches!(
+        &outcome[1].payload,
+        Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
+            round: 2,
+            verdict: InterventionVerdict::Helped
+        })
+    ));
+    assert!(matches!(
+        &outcome[2].payload,
+        Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
+            round: 3,
+            verdict: InterventionVerdict::NotYetMeasurable
+        })
+    ));
+    assert!(matches!(
+        &outcome[3].payload,
+        Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
+            round: 4,
+            verdict: InterventionVerdict::DidNot
+        })
+    ));
+
+    // Replay the persisted application with each stored verdict in isolation, as the lifecycle
+    // does: not_yet_measurable leaves the intervention Applied for another judgement.
+    let replay_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        replay_dir.path().join("lifecycle.json"),
+        serde_json::json!({
+            "format": "lifecycle/1",
+            "id": "test-intervention",
+            "title": "Test intervention",
+            "states": ["Applied", "Helped", "DidNotHelp"],
+            "moves": [
+                {"from": "Applied", "to": "Helped", "operation": "helped", "guard": null},
+                {"from": "Applied", "to": "DidNotHelp", "operation": "did_not", "guard": null},
+                {"from": "Applied", "to": "Applied", "operation": "not_yet", "guard": null}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        replay_dir.path().join("pack.json"),
+        serde_json::json!({
+            "format": "flow-rule-pack/2",
+            "lifecycle": "test-intervention",
+            "lifecycle_file": "lifecycle.json",
+            "process": "PROC",
+            "domain": "test/intervention",
+            "operations": {
+                "helped": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "helped"}}]},
+                "did_not": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "did_not"}}]},
+                "not_yet": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "not_yet_measurable"}}]}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let pack = crate::flow::pack::Pack::load(replay_dir.path()).unwrap();
+    let lifecycle = crate::plan::lifecycle::Lifecycle::load(&pack).unwrap();
+    let rules = crate::plan::rules::KindRules { pack, lifecycle };
+    let replay_rules = crate::factory::fold::FoldRules::new()
+        .with(crate::factory::fold::FoldKind::Intervention, rules);
+    let replay_runner = crate::plan::rules::Fsl(PathBuf::new());
+    for (verdict, expected) in [
+        (InterventionVerdict::Helped, "Helped"),
+        (InterventionVerdict::NotYetMeasurable, "Applied"),
+        (InterventionVerdict::DidNot, "DidNotHelp"),
+    ] {
+        let outcome_event = outcome
+            .iter()
+            .find(|event| {
+                matches!(
+                    event.payload,
+                    Payload::FactoryInterventionOutcome(ref payload) if payload.verdict == verdict
+                )
+            })
+            .unwrap();
+        let report = crate::factory::fold::replay(
+            &crate::factory::fold::Replay {
+                rules: &replay_rules,
+                plan: &Plan::default(),
+                program: "p",
+                plan_revision: 0,
+                runner: &replay_runner,
+            },
+            &[applied[0].clone(), outcome_event.clone()],
+            crate::factory::fold::Cut::default(),
+        );
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].state, expected);
+    }
+
+    let no_baseline = round(
+        &times(600, &[300, 300, 300]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    let mut no_baseline = no_baseline;
+    no_baseline
+        .effects
+        .iter_mut()
+        .find(|effect| effect.kind == ItemKind::Intervention)
+        .expect("later round judges the intervention")
+        .verdict = Verdict::NoBaseline;
+    assert!(
+        intervention_events("p", &no_baseline, Some(&first))
+            .unwrap()
+            .2
+            .is_empty()
+    );
 }
 
 #[test]

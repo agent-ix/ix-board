@@ -345,6 +345,7 @@ pub(super) fn evidence(
     result
 }
 
+#[implements("FR-090-AC-5", "FR-090-AC-6")]
 pub(crate) fn explain(
     plan: &Plan,
     evidence: &Evidence,
@@ -402,8 +403,10 @@ pub(crate) fn explain(
                 && b.members.iter().any(|m| m == id)
                 && !evidence.partial_batch(plan, &b.name)
         });
-        let assignable =
-            lifecycle(id).is_none_or(|l| crate::plan::queue::can_assign(l, &status.state));
+        let assignable = lifecycle(id).is_none_or(|l| {
+            l.return_operation(&status.state).is_none()
+                && crate::plan::queue::can_assign(l, &status.state)
+        });
         let holds = eligibility(plan, id, &busy, evidence);
         if !holds.is_empty() {
             result.insert(id.to_owned(), holds);

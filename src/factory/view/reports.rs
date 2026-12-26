@@ -218,13 +218,25 @@ fn compare(
         ),
         stages: Figure::of(
             cx.item(id)
-                .filter(|item| !item.stays.is_empty())
-                .map(|item| item.stays.clone()),
+                .map(|item| {
+                    item.stays
+                        .iter()
+                        .filter(|stay| {
+                            dispatch.is_none_or(|d| {
+                                stay.entered
+                                    .is_some_and(|at| at.millis() >= d.assignment_ms)
+                            })
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .filter(|stages| !stages.is_empty()),
             "no recorded stage transitions",
         ),
     }
 }
 
+#[implements("FR-090-AC-11")]
 pub(super) fn reports(cx: &Context<'_>) -> Vec<Comparison> {
     // A request already queued before assignment belongs to the previous work,
     // even if its first run starts later or it never gets a slot.

@@ -103,7 +103,9 @@ pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
                     .rules
                     .of(crate::factory::fold::FoldKind::Change)
                     .is_some_and(|rules| {
-                        crate::plan::queue::can_assign(&rules.lifecycle, &c.status.state)
+                        !rules.lifecycle.is_final(&c.status.state)
+                            && rules.lifecycle.return_operation(&c.status.state).is_none()
+                            && crate::plan::queue::can_assign(&rules.lifecycle, &c.status.state)
                     })
                 && !cx.holds.contains_key(&c.ticket)
                 && !cx
