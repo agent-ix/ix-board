@@ -11,10 +11,12 @@ use serde::Serialize;
 
 use super::PlanError;
 use super::document::{Kind, Plan};
-use super::queue::{Footprint, container, in_progress, open_dependencies};
+use super::queue::{Footprint, Withhold, container, in_progress, next_with_evidence};
 use super::rules::Rules;
+use crate::factory::view::{Evidence, Hold, eligibility};
 use crate::project::Projection;
 use crate::project::model::{TicketProjection, WaitsFor};
+use ix_trace_rs::implements;
 
 /// The format of [`Why`].
 pub const FORMAT: &str = "plan-why/1";
@@ -34,6 +36,10 @@ pub enum Blocker {
         /// Why.
         reason: String,
     },
+    /// A recorded batch prerequisite is unfinished.
+    WaitsOnBatch { batch: String },
+    /// A dispatch hold from live evidence.
+    Dispatch { hold: Hold },
     /// A ticket it depends on is not done.
     OpenDependency {
         /// The ticket.
@@ -257,20 +263,28 @@ struct Context<'a> {
     busy: &'a [(String, Footprint)],
     lanes: Option<u32>,
     running: u32,
+    evidence: &'a Evidence,
 }
 
-fn judge(cx: &Context<'_>, id: &str, footprint: &Footprint) -> Result<Judged, PlanError> {
+fn blocker(hold: Hold) -> Blocker {
+    match hold {
+        Hold::ManualHold { wait } => Blocker::Hold {
+            on: wait.on,
+            reason: wait.reason,
+        },
+        Hold::DependencyOpen { ticket, state, .. } => Blocker::OpenDependency { ticket, state },
+        Hold::WaitsOnBatch { batch } => Blocker::WaitsOnBatch { batch },
+        Hold::FileConflict { with, files } => Blocker::MeasuredOverlap { with, files },
+        hold => Blocker::Dispatch { hold },
+    }
+}
+
+fn judge(cx: &Context<'_>, id: &str, footprint: &Footprint) -> Judged {
     let status = cx.plan.status(id);
-    let mut blockers = Vec::new();
-    if let Some(wait) = status.and_then(|status| status.wait.as_ref()) {
-        blockers.push(Blocker::Hold {
-            on: wait.on.clone(),
-            reason: wait.reason.clone(),
-        });
-    }
-    for (ticket, state) in open_dependencies(cx.plan, cx.rules, footprint)? {
-        blockers.push(Blocker::OpenDependency { ticket, state });
-    }
+    let mut blockers = eligibility(cx.plan, id, cx.busy, cx.evidence)
+        .into_iter()
+        .map(blocker)
+        .collect::<Vec<_>>();
     let assigned = status.is_some_and(|status| status.lane.is_some());
     let covered = !footprint.files.is_empty();
     let mut possible = Vec::new();
@@ -286,14 +300,7 @@ fn judge(cx: &Context<'_>, id: &str, footprint: &Footprint) -> Result<Judged, Pl
             continue;
         };
         let files = footprint.shared(other);
-        if !files.is_empty() {
-            if !assigned {
-                blockers.push(Blocker::MeasuredOverlap {
-                    with: with.clone(),
-                    files,
-                });
-            }
-        } else if !covered || other.files.is_empty() {
+        if files.is_empty() && (!covered || other.files.is_empty()) {
             let side = if covered { with.as_str() } else { id };
             possible.push(PossibleOverlap {
                 with: with.clone(),
@@ -315,11 +322,11 @@ fn judge(cx: &Context<'_>, id: &str, footprint: &Footprint) -> Result<Judged, Pl
     }
     let unknown_coverage = (!covered)
         .then(|| "no recorded radius names files, so file conflicts cannot be judged".to_owned());
-    Ok(Judged {
+    Judged {
         blockers,
         possible,
         unknown_coverage,
-    })
+    }
 }
 
 fn is_final(plan: &Plan, rules: &Rules, kind: Kind, id: &str) -> Result<bool, PlanError> {
@@ -342,7 +349,7 @@ fn members_of(cx: &Context<'_>, batch: &str) -> Result<Members, PlanError> {
             continue;
         }
         let footprint = Footprint::of(cx.plan, member);
-        let judged = judge(cx, member, &footprint)?;
+        let judged = judge(cx, member, &footprint);
         // A member is held by its own dependencies, the batch's lane and files are not its own.
         let blockers = judged
             .blockers
@@ -350,7 +357,9 @@ fn members_of(cx: &Context<'_>, batch: &str) -> Result<Members, PlanError> {
             .filter(|blocker| {
                 matches!(
                     blocker,
-                    Blocker::Hold { .. } | Blocker::OpenDependency { .. }
+                    Blocker::Hold { .. }
+                        | Blocker::OpenDependency { .. }
+                        | Blocker::WaitsOnBatch { .. }
                 )
             })
             .collect::<Vec<_>>();
@@ -378,6 +387,27 @@ pub fn explain(
     revision: u64,
     only: Option<&str>,
     observed: &Observed,
+) -> Result<Why, PlanError> {
+    explain_with_evidence(
+        plan,
+        rules,
+        program,
+        revision,
+        only,
+        observed,
+        &Evidence::default(),
+    )
+}
+
+#[implements("FR-090-AC-5")]
+pub(super) fn explain_with_evidence(
+    plan: &Plan,
+    rules: &Rules,
+    program: &str,
+    revision: u64,
+    only: Option<&str>,
+    observed: &Observed,
+    evidence: &Evidence,
 ) -> Result<Why, PlanError> {
     if let Some(only) = only {
         super::queue::item(plan, only)?;
@@ -413,7 +443,8 @@ pub fn explain(
         }
     }
     // What dispatch offers an unassigned lane: the same rules, so "eligible now" is its answer.
-    let offered = super::queue::next(plan, rules, "")?
+    let next = next_with_evidence(plan, rules, "", evidence)?;
+    let offered = next
         .queue
         .into_iter()
         .map(|takeable| takeable.item)
@@ -424,6 +455,7 @@ pub fn explain(
         busy: &busy,
         lanes,
         running,
+        evidence,
     };
     let mut items = Vec::new();
     for kind in [Kind::Batch, Kind::Change] {
@@ -435,7 +467,18 @@ pub fn explain(
                 continue;
             }
             let footprint = Footprint::of(plan, id);
-            let judged = judge(&cx, id, &footprint)?;
+            let mut judged = judge(&cx, id, &footprint);
+            for withheld in next.withheld.iter().filter(|held| held.item == id) {
+                if let Withhold::SharedFiles { with, files } = &withheld.why {
+                    let hold = Blocker::MeasuredOverlap {
+                        with: with.clone(),
+                        files: files.clone(),
+                    };
+                    if !judged.blockers.contains(&hold) {
+                        judged.blockers.push(hold);
+                    }
+                }
+            }
             let status = plan.status(id);
             let motion = motion(plan, id, &footprint, observed);
             let eligible_now = offered.contains(id);
@@ -458,7 +501,7 @@ pub fn explain(
         }
     }
     let disagreements = match &observed.projection {
-        Ok(projection) => disagreements(plan, rules, projection, only)?,
+        Ok(projection) => disagreements(plan, rules, projection, only, evidence)?,
         Err(_) => Vec::new(),
     };
     Ok(Why {
@@ -499,6 +542,7 @@ fn disagreements(
     rules: &Rules,
     projection: &Projection,
     only: Option<&str>,
+    evidence: &Evidence,
 ) -> Result<Vec<Disagreement>, PlanError> {
     let projected = projected(projection);
     let mut found = Vec::new();
@@ -512,35 +556,33 @@ fn disagreements(
         let Some(ticket) = projected.get(id) else {
             continue;
         };
-        let footprint = Footprint::of(plan, id);
-        let mut dispatch = open_dependencies(plan, rules, &footprint)?
-            .into_iter()
-            .map(|(ticket, _)| ticket)
-            .collect::<BTreeSet<_>>();
-        if let Some(on) = change.status.wait.as_ref().and_then(|wait| wait.on.clone()) {
-            dispatch.insert(on);
-        }
-        // A held batch holds its members: the projection waits on what the batch waits on, and
-        // on the open members of a batch it is held on.
-        for wait in plan
-            .batches
-            .iter()
-            .filter(|batch| !batch.status.ended && batch.members.contains(&change.ticket))
-            .filter_map(|batch| batch.status.wait.as_ref())
-        {
-            let Some(on) = &wait.on else { continue };
-            dispatch.insert(on.clone());
-            if let Some(batch) = plan.batch(on) {
-                dispatch.extend(
-                    batch
-                        .members
-                        .iter()
-                        .filter(|member| plan.change(member).is_some_and(|c| !c.status.ended))
-                        .cloned(),
-                );
+        let mut dispatch = BTreeSet::new();
+        for hold in eligibility(plan, id, &[], evidence) {
+            match hold {
+                Hold::DependencyOpen { ticket, .. } => {
+                    dispatch.insert(ticket);
+                }
+                Hold::WaitsOnBatch { batch } => {
+                    dispatch.insert(batch);
+                }
+                Hold::ManualHold { wait } => dispatch.extend(wait.on),
+                _ => {}
             }
         }
-        dispatch.remove(id);
+        if !dispatch.is_empty()
+            && matches!(
+                ticket.start,
+                crate::project::model::Instant::Estimate { actual: true, .. }
+            )
+        {
+            found.push(Disagreement {
+                item: id.to_owned(),
+                text: format!(
+                    "a lane started it while it still waits on {}",
+                    dispatch.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            });
+        }
         let scheduled = projection_waits(ticket);
         for held in dispatch
             .iter()
@@ -657,6 +699,8 @@ fn blocker_text(blocker: &Blocker) -> String {
             Some(on) => format!("held on {on}: {reason}"),
             None => format!("held: {reason}"),
         },
+        Blocker::WaitsOnBatch { batch } => format!("waits for batch {batch}"),
+        Blocker::Dispatch { hold } => format!("{hold:?}"),
         Blocker::OpenDependency { ticket, state } => {
             format!("depends on {ticket}, which is {state}")
         }

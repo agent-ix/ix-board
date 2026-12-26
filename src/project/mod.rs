@@ -21,6 +21,7 @@ pub mod schedule;
 pub use build::{Input, build};
 pub use model::Projection;
 pub use read::{ProjectArgs, project, run};
+pub(crate) use read::{print_projection, project_with_evidence};
 
 use crate::plan::{PlanCode, PlanError};
 

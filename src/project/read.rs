@@ -14,7 +14,9 @@ use crate::plan::PlanError;
 use crate::plan::lifecycle::Lifecycle;
 use crate::program_registry::ProgramDefinition;
 
-use super::{Input, ProjectError, Projection, build, forecast, render, samples};
+use super::build::build_with_evidence;
+use super::{Input, ProjectError, Projection, forecast, render, samples};
+use crate::factory::view::Evidence;
 
 /// `plan project` inputs.
 #[derive(Args, Debug)]
@@ -102,6 +104,15 @@ pub fn project(
     change_pack: Option<&Path>,
     args: &ProjectArgs,
 ) -> Result<Projection, ProjectError> {
+    project_with_evidence(program, change_pack, args, &Evidence::default())
+}
+
+pub(crate) fn project_with_evidence(
+    program: &ProgramDefinition,
+    change_pack: Option<&Path>,
+    args: &ProjectArgs,
+    evidence: &Evidence,
+) -> Result<Projection, ProjectError> {
     let dir = change_pack.ok_or_else(|| {
         ProjectError::Rules(
             "no change pack: name its directory with --change-pack or IX_BOARD_PLAN_CHANGE_PACK"
@@ -128,19 +139,22 @@ pub fn project(
         );
     }
     let pull_requests = pull_requests(program, args, now_ms, &mut notes);
-    Ok(build(&Input {
-        program: program.name(),
-        revision: program.revision(),
-        plan,
-        lifecycle: &lifecycle,
-        lanes,
-        lanes_source,
-        plan_journeys: samples::from_plan(plan),
-        log_journeys,
-        pull_requests: &pull_requests,
-        notes,
-        now_ms,
-    }))
+    Ok(build_with_evidence(
+        &Input {
+            program: program.name(),
+            revision: program.revision(),
+            plan,
+            lifecycle: &lifecycle,
+            lanes,
+            lanes_source,
+            plan_journeys: samples::from_plan(plan),
+            log_journeys,
+            pull_requests: &pull_requests,
+            notes,
+            now_ms,
+        },
+        evidence,
+    ))
 }
 
 /// Projects and prints, as JSON or text.
@@ -155,10 +169,18 @@ pub fn run(
     json: bool,
 ) -> Result<(), PlanError> {
     let projection = project(program, change_pack, args)?;
+    print_projection(&projection, args, json)
+}
+
+pub(crate) fn print_projection(
+    projection: &Projection,
+    args: &ProjectArgs,
+    json: bool,
+) -> Result<(), PlanError> {
     if !args.no_record {
         let forecasts = |error: forecast::ForecastError| ProjectError::Forecasts(error.to_string());
         let path = forecast::default_path().map_err(forecasts)?;
-        forecast::update(&path, &projection).map_err(forecasts)?;
+        forecast::update(&path, projection).map_err(forecasts)?;
         let history = forecast::read(&path).map_err(forecasts)?;
         let summary = forecast::summarize(&history, &projection.program);
         if !json {
@@ -179,7 +201,7 @@ pub fn run(
             serde_json::to_string_pretty(&projection).unwrap_or_default()
         );
     } else {
-        println!("{}", render::text(&projection));
+        println!("{}", render::text(projection));
     }
     Ok(())
 }

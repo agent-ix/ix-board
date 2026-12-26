@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use ix_trace_rs::implements;
+use ix_trace_rs::{implements, trace};
 
 use crate::flow::pack::Pack;
 use crate::plan::document::{Batch, Change, Landing, LandingGroup, Plan, Status, Wait};
@@ -342,6 +342,35 @@ fn a_batch_hold_makes_members_wait_on_it_without_routing_through_the_batch_state
     assert_eq!(
         second.finish.span().unwrap().median_ms,
         NOW_MS + 125_000 + 210_000
+    );
+}
+
+#[test]
+#[trace("FR-083-AC-4", "FR-090-AC-5")]
+fn an_explicit_batch_wait_delays_start_even_when_a_lane_is_free() {
+    let mut plan = plan_of_two();
+    plan.batches = vec![batch("first", &["X-1"]), batch("second", &["X-2"])];
+    plan.batches[1].waits_on = vec!["first".to_owned()];
+    let projection = project(&plan, four_finished(), 4);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[1].tickets[0];
+    assert_eq!(second.start.span(), first.finish.span());
+    assert!(
+        second
+            .waits_for
+            .iter()
+            .any(|wait| wait.on.as_deref() == Some("first"))
+    );
+
+    plan.batches[0].status.ended = true;
+    let projection = project(&plan, four_finished(), 4);
+    assert_eq!(
+        projection.batches[1].tickets[0]
+            .start
+            .span()
+            .unwrap()
+            .median_ms,
+        NOW_MS
     );
 }
 

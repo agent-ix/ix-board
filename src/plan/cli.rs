@@ -1159,8 +1159,27 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         print(&report, &render::radius(&report), json);
         return Ok(());
     }
+    let dispatch = if matches!(
+        command.action,
+        Action::Next { .. } | Action::Why { .. } | Action::Project(_)
+    ) {
+        let id = ProgramId::new(program.name())
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+        let events = FactoryLog::new(&mut store, &id)
+            .read()
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+        crate::factory::view::dispatch_evidence(&program.scope().plan, &events, program.revision())
+    } else {
+        crate::factory::view::Evidence::default()
+    };
     if let Action::Project(args) = &command.action {
-        return crate::project::run(&program, command.packs.change_pack.as_deref(), args, json);
+        let projection = crate::project::project_with_evidence(
+            &program,
+            command.packs.change_pack.as_deref(),
+            args,
+            &dispatch,
+        )?;
+        return crate::project::print_projection(&projection, args, json);
     }
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
     let merged_within = match &command.action {
@@ -1181,21 +1200,11 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             None => program_registry::caller_address()
                 .map_err(|reason| PlanError::refused(format!("pass --lane: {reason}")))?,
         };
-        let id = ProgramId::new(program.name())
-            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-        let events = FactoryLog::new(&mut store, &id)
-            .read()
-            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-        let evidence = crate::factory::view::dispatch_evidence(
-            &program.scope().plan,
-            &events,
-            program.revision(),
-        );
         let report = NextReport {
             format: "plan-next/1",
             program: program.name().to_owned(),
             revision: program.revision(),
-            next: next_with_evidence(&program.scope().plan, &rules, &lane, &evidence)?,
+            next: next_with_evidence(&program.scope().plan, &rules, &lane, &dispatch)?,
             lane,
         };
         print(&report, &render::next(&report), json);
@@ -1206,7 +1215,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             now_ms: now_ms(),
             builds: super::observe::run_command(&["ix-build".to_owned(), "status".to_owned()])
                 .and_then(|status| crate::logjam_facts::queued_builds(&status)),
-            projection: crate::project::project(
+            projection: crate::project::project_with_evidence(
                 &program,
                 command.packs.change_pack.as_deref(),
                 &crate::project::ProjectArgs {
@@ -1216,16 +1225,18 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
                     no_pull_requests: true,
                     no_record: true,
                 },
+                &dispatch,
             )
             .map_err(|error| error.to_string()),
         };
-        let report = super::why::explain(
+        let report = super::why::explain_with_evidence(
             &program.scope().plan,
             &rules,
             program.name(),
             program.revision(),
             item.as_deref(),
             &observed,
+            &dispatch,
         )?;
         print(&report, &super::why::text(&report), json);
         return Ok(());

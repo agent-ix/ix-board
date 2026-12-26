@@ -121,11 +121,18 @@ pub(crate) fn eligibility(
         }
     }
     if let Some(batch) = plan.batch(id) {
-        for other in &batch.waits_on {
-            if plan.batch(other).is_none_or(|b| !b.status.ended) {
-                holds.push(Hold::WaitsOnBatch {
-                    batch: other.clone(),
-                });
+        batch_start_holds(plan, &mut holds, batch);
+    } else if plan.change(id).is_some() {
+        for batch in plan
+            .batches
+            .iter()
+            .filter(|batch| !batch.status.ended && batch.members.iter().any(|member| member == id))
+        {
+            batch_start_holds(plan, &mut holds, batch);
+            if let Some(wait) = &batch.status.wait
+                && wait.on.as_deref() != Some(id)
+            {
+                holds.push(Hold::ManualHold { wait: wait.clone() });
             }
         }
     }
@@ -195,6 +202,16 @@ pub(crate) fn eligibility(
     });
     holds.dedup();
     holds
+}
+
+fn batch_start_holds(plan: &Plan, holds: &mut Vec<Hold>, batch: &crate::plan::document::Batch) {
+    for other in &batch.waits_on {
+        if plan.batch(other).is_none_or(|b| !b.status.ended) {
+            holds.push(Hold::WaitsOnBatch {
+                batch: other.clone(),
+            });
+        }
+    }
 }
 
 #[implements("FR-090-AC-5", "FR-090-AC-7")]

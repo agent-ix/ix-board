@@ -132,7 +132,8 @@ fn measured_overlap_blocks_and_possible_overlap_is_shown_apart() {
 }
 
 #[test]
-fn a_dependency_dispatch_holds_on_and_the_projection_does_not_is_a_disagreement() {
+#[trace("FR-090-AC-5")]
+fn a_dependency_used_by_dispatch_is_also_used_by_the_projection() {
     let desk = desk_with(&[("EX-1", &["EX-3"], &[])]);
     let pack = Pack::load(&packs().join("change")).unwrap();
     let lifecycle = Lifecycle::load(&pack).unwrap();
@@ -157,13 +158,16 @@ fn a_dependency_dispatch_holds_on_and_the_projection_does_not_is_a_disagreement(
     let report = why(&desk, &observed);
     assert_eq!(report.lanes, Some(2));
     assert!(
-        report
-            .disagreements
-            .iter()
-            .any(|d| d.item == "EX-1" && d.text.contains("dispatch holds it on EX-3")),
+        report.disagreements.is_empty(),
         "{:?}",
         report.disagreements
     );
+    let ex1 = report
+        .items
+        .iter()
+        .find(|item| item.item == "EX-1")
+        .unwrap();
+    assert!(!ex1.eligible_now);
 }
 
 fn projected(desk: &Desk, lanes: u32, source: &'static str) -> crate::project::Projection {

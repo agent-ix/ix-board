@@ -6,6 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ix_trace_rs::implements;
+
+use crate::factory::view::{Evidence, Hold, eligibility};
 use crate::fleet::github::ChangePullRequest;
 use crate::plan::document::{Batch, Change, Plan, Wait};
 use crate::plan::lifecycle::Lifecycle;
@@ -50,8 +53,7 @@ pub struct Input<'a> {
 /// The name the allowance for time off the shortest run of moves goes by.
 const REWORK: &str = "rework";
 
-const NOT_MODELLED: &str =
-    "dependencies are the plan's holds and merge order: tracker blocks edges are not read";
+const NOT_MODELLED: &str = "start prerequisites use dispatch holds; merge order constrains finish";
 
 /// One ticket as the plan lays it out.
 struct Place<'a> {
@@ -354,6 +356,11 @@ fn all_of(instants: &[(&str, &Instant)], latest: bool) -> Instant {
 /// The projection of `input`.
 #[must_use]
 pub fn build(input: &Input<'_>) -> Projection {
+    build_with_evidence(input, &Evidence::default())
+}
+
+#[implements("FR-083-AC-4", "FR-090-AC-5")]
+pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Projection {
     let all = input
         .plan_journeys
         .iter()
@@ -395,30 +402,76 @@ pub fn build(input: &Input<'_>) -> Projection {
         // own states, so a member only waits on what the batch waits on and keeps its own state.
         // A lane belongs to the ticket that holds it, never to the batch.
         let own_wait = change.status.wait.as_ref();
-        let batch_wait = place
-            .batch
-            .and_then(|batch| batch.status.wait.as_ref())
-            .filter(|_| own_wait.is_none());
-        let wait = own_wait.or(batch_wait);
         let lane = change.status.lane.as_ref();
         let (stages, mut left) = remaining(input, &known, end.as_deref(), change, own_wait, rework);
-        if let Some(batch_wait) = batch_wait
-            && left.is_ok()
-            && held_on(input.plan, batch_wait).is_none()
-        {
-            left = Err(hold_text(batch_wait));
-        }
         stages_of.insert(ticket, stages);
-        let mut after = wait
-            .and_then(|wait| held_on(input.plan, wait))
-            .unwrap_or_default();
-        after.retain(|id| id != *ticket);
+        let mut after = BTreeSet::new();
         let mut entries = Vec::new();
-        if let Some(wait) = wait {
+        for hold in eligibility(input.plan, ticket, &[], evidence) {
+            let (kind, on, reason, targets) = match hold {
+                Hold::DependencyOpen { ticket, .. } => {
+                    let targets = layout
+                        .places
+                        .contains_key(ticket.as_str())
+                        .then(|| vec![ticket.clone()]);
+                    (
+                        "dependency",
+                        Some(ticket.clone()),
+                        format!("depends on {ticket}"),
+                        targets,
+                    )
+                }
+                Hold::WaitsOnBatch { batch } => {
+                    let targets = input
+                        .plan
+                        .batch(&batch)
+                        .map(|b| {
+                            b.members
+                                .iter()
+                                .filter(|id| {
+                                    layout
+                                        .places
+                                        .get(id.as_str())
+                                        .is_some_and(|p| !p.change.status.ended)
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|ids| !ids.is_empty());
+                    (
+                        "dependency",
+                        Some(batch.clone()),
+                        format!("waits for batch {batch}"),
+                        targets,
+                    )
+                }
+                Hold::ManualHold { wait } => (
+                    "hold",
+                    wait.on.clone(),
+                    hold_text(&wait),
+                    held_on(input.plan, &wait),
+                ),
+                _ => continue,
+            };
+            match targets {
+                Some(ids) => {
+                    for id in ids.into_iter().filter(|id| id != *ticket) {
+                        if kind == "hold" {
+                            entries.push(WaitsFor {
+                                kind: "dependency".to_owned(),
+                                on: Some(id.clone()),
+                                reason: format!("held until {id} is done"),
+                            });
+                        }
+                        after.insert(id);
+                    }
+                }
+                None => left = Err(reason.clone()),
+            }
             entries.push(WaitsFor {
-                kind: "hold".to_owned(),
-                on: wait.on.clone(),
-                reason: wait.reason.clone(),
+                kind: kind.to_owned(),
+                on,
+                reason,
             });
         }
         let open = |id: &str| {
@@ -435,15 +488,16 @@ pub fn build(input: &Input<'_>) -> Projection {
                 reason: format!("merges after {previous}"),
             });
         }
+        let entries_have_no_manual_hold = entries.iter().all(|wait| wait.kind != "hold");
         waits.insert(ticket, entries);
         let ended = change.status.ended;
         tasks.push(Task {
             id: (*ticket).to_owned(),
             done_ms: ended.then_some(change.status.since_ms),
-            running_since_ms: (lane.is_some() && wait.is_none() && !ended)
+            running_since_ms: (lane.is_some() && entries_have_no_manual_hold && !ended)
                 .then_some(change.status.since_ms),
             remaining: left,
-            after,
+            after: after.into_iter().collect(),
             merges_after: place
                 .merges_after
                 .map(str::to_owned)
@@ -475,13 +529,6 @@ pub fn build(input: &Input<'_>) -> Projection {
         let change = place.change;
         let slot = &scheduled[&task.id];
         let mut waits_for = waits.remove(task.id.as_str()).unwrap_or_default();
-        for id in &task.after {
-            waits_for.push(WaitsFor {
-                kind: "dependency".to_owned(),
-                on: Some(id.clone()),
-                reason: format!("held until {id} is done"),
-            });
-        }
         if let Ok(Scheduled {
             bound: Some((holder, "lane")),
             ..
@@ -550,6 +597,15 @@ pub fn build(input: &Input<'_>) -> Projection {
             .map(|t| (t.ticket.as_str(), &t.finish))
             .collect::<Vec<_>>();
         let mut waits_for = Vec::new();
+        for hold in eligibility(input.plan, &batch.name, &[], evidence) {
+            if let Hold::WaitsOnBatch { batch } = hold {
+                waits_for.push(WaitsFor {
+                    kind: "dependency".to_owned(),
+                    on: Some(batch.clone()),
+                    reason: format!("waits for batch {batch}"),
+                });
+            }
+        }
         if let Some(wait) = &batch.status.wait {
             waits_for.push(WaitsFor {
                 kind: "hold".to_owned(),

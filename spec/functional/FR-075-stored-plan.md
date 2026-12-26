@@ -198,7 +198,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-23 | Operations a pack marks `on_assign` are made on the ticket and the batch when they are given to a lane, in the order the lifecycle allows from the state they are in, each only when declared from that state; a move whose guard refuses refuses the assignment. Assignment never approves: an item that is in a state from which no such move is declared is recorded and stays there, with a note naming the moves open from it. | Test |
 | FR-075-AC-24 | After a send the batch records the lane, the relay's commit time, the plan revision and its ordered tickets: the first dispatch is the baseline, a retry of the same send changes nothing and another lane cannot replace it. | Test |
 | FR-075-AC-26 | `batch build --target` and `batch verify` record a build's targets and a batch's test targets, review methods, review scope and review rounds; `show` prints them. A `verify` that names nothing is refused. | Test |
-| FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, taken from `plan next` and not modelled again, and names a batch that waits on an unfinished batch while `plan next` offers it; it makes no move and reads no projection. | Test |
+| FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, including an explicit wait on an unfinished batch. It takes its explanation from `plan next`, makes no move and reads no projection. | Test |
 
 ## Dependencies
 

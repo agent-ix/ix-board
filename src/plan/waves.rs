@@ -10,7 +10,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::PlanError;
-use super::document::{Batch, Kind, Plan, Wait};
+use super::document::{Batch, Plan, Wait};
 use super::queue::{Withhold, next};
 use super::rules::Rules;
 
@@ -154,7 +154,7 @@ pub struct Explained {
     /// The hold it is listed as waiting for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
-    /// What the plan records that `plan next` does not act on, in words.
+    /// Kept for readers of the original explanation format.
     pub disagreements: Vec<String>,
 }
 
@@ -164,9 +164,6 @@ const NO_LANE: &str = "";
 /// Explains every open item `plan next` leaves out, from the answers `plan next` gives: each
 /// item is read in the run of the lane that holds it, and an unheld one in a run for no lane.
 ///
-/// A batch's `waits_on` is the plan's record of an order that `plan next` does not read. A batch
-/// that waits on a batch that is not final and that `plan next` offers is a disagreement, shown
-/// and not acted on.
 ///
 /// # Errors
 ///
@@ -212,21 +209,6 @@ pub fn explain(plan: &Plan, rules: &Rules) -> Result<Vec<Explained>, PlanError> 
         }
         if let Some(waiting) = run.waiting.iter().find(|w| w.item == item) {
             explained.wait.clone_from(&waiting.wait);
-        }
-        let offered = run.queue.iter().any(|t| t.item == item);
-        if let Some(batch) = plan.batch(item).filter(|_| offered) {
-            for other in &batch.waits_on {
-                let Some(waited) = plan.batch(other) else {
-                    continue;
-                };
-                let lifecycle = rules.lifecycle(Kind::Batch, other, &waited.status)?;
-                if !lifecycle.is_final(&waited.status.state) {
-                    explained.disagreements.push(format!(
-                        "{item} waits on batch {other}, which is not finished; plan next offers \
-                         {item} and does not read waits_on"
-                    ));
-                }
-            }
         }
         if !explained.dispatch.is_empty()
             || explained.wait.is_some()
