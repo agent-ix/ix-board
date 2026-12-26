@@ -1104,6 +1104,7 @@ fn recorded_interventions_append_application_and_judgement_events() {
 }
 
 #[test]
+#[trace("FR-092-AC-5", "FR-092-AC-6")]
 fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
     use crate::factory::event::Payload;
     use crate::factory::log::FactoryLog;
@@ -1125,7 +1126,7 @@ fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
     );
     assert!(
         reader
-            .get_flow_round("p", 1, "wrong-time")
+            .get_flow_round("p", 1, "1970-01-01T00:16:41Z")
             .unwrap()
             .is_none()
     );
@@ -1138,6 +1139,11 @@ fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
     reader
         .put_flow_round("p", round.number, &round.at, &body)
         .unwrap();
+    assert!(
+        reader
+            .put_flow_round("p", round.number, "1970-01-01T00:16:41Z", &body)
+            .is_err()
+    );
     assert!(
         reader
             .put_flow_round("p", round.number, &round.at, "different body")
@@ -1153,11 +1159,22 @@ fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
         events[0].event_time,
         Some(Timestamp::parse(&round.at).unwrap())
     );
-    assert!(events[0].observed_time >= events[0].event_time.unwrap());
+    assert!(events[0].observed_time > events[0].event_time.unwrap());
+    assert_eq!(
+        reader
+            .get_flow_round("p", 1, &events[0].event_time.unwrap().text())
+            .unwrap(),
+        Some(body)
+    );
     assert!(matches!(
         events[0].payload,
         Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: 1 })
     ));
+    reader
+        .put("p", None, &serde_json::json!({}), "test")
+        .unwrap();
+    assert!(reader.delete("p", 1).unwrap());
+    assert!(reader.get_flow_round("p", 1, &round.at).unwrap().is_none());
 }
 
 #[test]

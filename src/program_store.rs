@@ -424,7 +424,7 @@ impl ProgramStore for RelayStore {
 pub struct MemoryStore {
     records: std::collections::BTreeMap<String, ProgramRecord>,
     broken: std::collections::BTreeMap<String, String>,
-    flow_rounds: std::collections::BTreeMap<(String, u64, String), String>,
+    flow_rounds: std::collections::BTreeMap<(String, u64), (String, String)>,
     stream: crate::factory::stream::MemoryStream,
     /// Writes that fail with a revision mismatch before reaching the store, to test retries.
     pub conflicts: u32,
@@ -538,16 +538,20 @@ impl ProgramStore for MemoryStore {
         at: &str,
         body: &str,
     ) -> Result<(), StoreError> {
-        let key = (program.to_owned(), number, at.to_owned());
+        let canonical_at = canonical_flow_round_time(at)?;
+        let key = (program.to_owned(), number);
         match self.flow_rounds.get(&key) {
-            Some(existing) if existing != body => Err(StoreError::FlowRoundConflict {
-                program: program.to_owned(),
-                number,
-                at: at.to_owned(),
-            }),
+            Some(existing) if existing != &(canonical_at.clone(), body.to_owned()) => {
+                Err(StoreError::FlowRoundConflict {
+                    program: program.to_owned(),
+                    number,
+                    at: at.to_owned(),
+                })
+            }
             Some(_) => Ok(()),
             None => {
-                self.flow_rounds.insert(key, body.to_owned());
+                self.flow_rounds
+                    .insert(key, (canonical_at, body.to_owned()));
                 Ok(())
             }
         }
@@ -559,10 +563,11 @@ impl ProgramStore for MemoryStore {
         number: u64,
         at: &str,
     ) -> Result<Option<String>, StoreError> {
+        let canonical_at = canonical_flow_round_time(at)?;
         Ok(self
             .flow_rounds
-            .get(&(program.to_owned(), number, at.to_owned()))
-            .cloned())
+            .get(&(program.to_owned(), number))
+            .and_then(|(stored_at, body)| (stored_at == &canonical_at).then(|| body.clone())))
     }
 
     fn append_events(
@@ -595,6 +600,7 @@ impl ProgramStore for MemoryStore {
         let removed = self.broken.remove(name).is_some();
         if removed {
             self.stream.drop_program(name);
+            self.flow_rounds.retain(|(program, _), _| program != name);
         }
         Ok(removed)
     }
@@ -605,10 +611,17 @@ impl ProgramStore for MemoryStore {
             Some(current) if current != expected => Err(StoreError::RevisionMismatch { current }),
             Some(_) => {
                 self.stream.drop_program(name);
+                self.flow_rounds.retain(|(program, _), _| program != name);
                 Ok(self.records.remove(name).is_some())
             }
         }
     }
+}
+
+fn canonical_flow_round_time(at: &str) -> Result<String, StoreError> {
+    crate::factory::model::Timestamp::parse(at)
+        .map(|time| time.text())
+        .map_err(|error| StoreError::Relay(error.to_string()))
 }
 
 /// One [`MemoryStore`] that several threads share, each standing in for a host of the relay.

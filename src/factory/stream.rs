@@ -310,20 +310,21 @@ impl RelayStream {
         body: &str,
     ) -> Result<(), StoreError> {
         let key = format!("{}factory:{program}:rounds", self.prefix);
-        let field = format!("{number}\n{at}");
+        let canonical_at = canonical_round_time(at)?;
+        let value = format!("{canonical_at}\n{body}");
         let mut connection = self
             .connection()
             .map_err(|error| StoreError::Relay(error.to_string()))?;
         let inserted: bool = connection
-            .hset_nx(&key, &field, body)
+            .hset_nx(&key, number, &value)
             .map_err(|error| StoreError::Relay(error.to_string()))?;
         if inserted {
             return Ok(());
         }
         let existing: Option<String> = connection
-            .hget(&key, &field)
+            .hget(&key, number)
             .map_err(|error| StoreError::Relay(error.to_string()))?;
-        if existing.as_deref() == Some(body) {
+        if existing.as_deref() == Some(value.as_str()) {
             Ok(())
         } else {
             Err(StoreError::FlowRoundConflict {
@@ -342,10 +343,13 @@ impl RelayStream {
         at: &str,
     ) -> Result<Option<String>, StoreError> {
         let key = format!("{}factory:{program}:rounds", self.prefix);
-        let field = format!("{number}\n{at}");
-        self.connection()
-            .and_then(|mut conn| conn.hget(key, field))
-            .map_err(|error| StoreError::Relay(error.to_string()))
+        let canonical_at = canonical_round_time(at)?;
+        let prefix = format!("{canonical_at}\n");
+        let value: Option<String> = self
+            .connection()
+            .and_then(|mut conn| conn.hget(key, number))
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        Ok(value.and_then(|value| value.strip_prefix(&prefix).map(str::to_owned)))
     }
 
     /// Appends the new ids and records each conflicting payload once.
@@ -550,6 +554,8 @@ impl RelayStream {
                 .srem(&index, program)
                 .ignore()
                 .del(&keys[..])
+                .ignore()
+                .del(format!("{}factory:{program}:rounds", self.prefix))
                 .ignore();
             let committed = pipe.query::<Option<()>>(conn)?;
             if committed.is_some()
@@ -561,6 +567,12 @@ impl RelayStream {
         })
         .map_err(relay)?
     }
+}
+
+fn canonical_round_time(at: &str) -> Result<String, StoreError> {
+    crate::factory::model::Timestamp::parse(at)
+        .map(|time| time.text())
+        .map_err(|error| StoreError::Relay(error.to_string()))
 }
 
 fn relay_time(conn: &mut Connection) -> RedisResult<i64> {
