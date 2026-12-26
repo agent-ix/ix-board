@@ -929,7 +929,7 @@ Every host reads and appends to one `factory-event/1` stream per program in the 
 Plan commands and `fleet assign` commit the document revision and its events together. ix-board watches the program and stream keys, checks the revision and event ids, then commits with Redis MULTI/EXEC. A refusal leaves both unchanged. If the reply is lost, read the revision and log to see whether the step committed. An event over 64 KiB, a time outside RFC 3339 or an id already present refuses the entire step. Document-only edits use the relay's revision check. `program delete` removes the stream and document together. When the relay is down, factory commands exit 4.
 
 ```bash
-ix-board factory ingest --program P [--source build|review|token|repo|tracker|lane|controller] [--since 24h] [--build-events FILE] [--build-records FILE] [--host-capacity FILE] [--token-state FILE] [--lane-ledger FILE] [--controller-records FILE]
+ix-board factory ingest --program P [--source build|review|token|repo|tracker|lane|controller] [--since 7d] [--build-events FILE] [--build-records FILE] [--host-capacity FILE] [--token-state FILE] [--lane-ledger FILE] [--controller-records FILE]
 ix-board factory log --program P [--source NAME]
 ix-board factory advance --program P [--change-pack DIR] [--batch-pack DIR] [--landing-pack DIR]
 ix-board factory replay --program P [--at TIME] [--known-at TIME] --change-pack DIR --batch-pack DIR --landing-pack DIR [--build-pack DIR] [--review-pack DIR] [--forecast-pack DIR] [--intervention-pack DIR]

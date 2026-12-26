@@ -27,6 +27,7 @@ use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{KindRules, RuleRunner};
 
 mod advance_tests;
+mod fold_perf;
 
 type Move<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
@@ -925,6 +926,19 @@ fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
     ];
     let report = world.replay(&events);
     assert_eq!(state(&report, FoldKind::Change, "T-1"), "Building");
+    let mut projected = report.clone();
+    projected.late_events.clear();
+    let input = Replay {
+        rules: &world.rules,
+        plan: &world.plan,
+        program: "p",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    assert_eq!(
+        super::fold::project(&input, &events, Cut::default()),
+        projected
+    );
     assert_eq!(
         report
             .late_events
@@ -1197,6 +1211,47 @@ fn a_merge_seen_while_planned_makes_the_one_late_discovery_or_is_listed_as_a_dis
             .iter()
             .any(|d| d.item.id == "T-3" && d.state == "Planned")
     );
+}
+
+#[trace("FR-088-AC-8", "FR-088-AC-18")]
+#[test]
+fn a_recorded_discovery_replays_only_the_declared_outcome_from_its_actual_state() {
+    let world = world();
+    let merged = plan_move(
+        "plan:p:1:0",
+        30,
+        "T-3",
+        "observe_merge",
+        "Planned",
+        "Merged",
+    );
+    let close = plan_move("plan:p:2:0", 40, "T-3", "close", "Merged", "Closed");
+    let report = world.replay(&[merged.clone(), close]);
+    assert_eq!(state(&report, FoldKind::Change, "T-3"), "Closed");
+    assert_eq!(report.moves.len(), 2);
+    assert_eq!(report.moves[0].event, merged.id);
+    assert!(report.moves[0].observed_after);
+    assert!(report.findings.iter().any(|f| f.rule == "MergeNeedsReview"));
+
+    let mut wrong_from = merged.clone();
+    let Payload::PlanMoved(moved) = &mut wrong_from.fact.payload else {
+        unreachable!()
+    };
+    moved.from = "Building".into();
+    let mut wrong_to = merged.clone();
+    let Payload::PlanMoved(moved) = &mut wrong_to.fact.payload else {
+        unreachable!()
+    };
+    moved.to = "Closed".into();
+    let mut echo = merged.clone();
+    let Payload::PlanMoved(moved) = &mut echo.fact.payload else {
+        unreachable!()
+    };
+    moved.origin = Origin::Advance;
+    for invalid in [wrong_from, wrong_to, echo] {
+        assert!(world.replay(&[invalid]).moves.is_empty());
+    }
+    assert!(world_with(false).replay(&[merged]).moves.is_empty());
 }
 
 /// T-3 is in no batch; its pull request is opened while it is Planned.

@@ -351,7 +351,7 @@ pub fn derive_with_history(
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
     let plan = intent.as_ref();
     let projection = Replay { plan, ..*input };
-    let fold = fold::replay(&projection, log, cut);
+    let fold = fold::project(&projection, log, cut);
     let at = cut
         .at
         .or(cut.known_at)

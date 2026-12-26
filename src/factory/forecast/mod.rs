@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::Event;
-use super::fold::{Cut, Replay, replay};
+use super::fold::{Cut, Replay, project};
 use super::model::{Coverage, ForecastId, ItemId, ProgramId, Resource, Timestamp};
 use crate::program_review::LaneRef;
 use crate::project::model::Span;
@@ -180,7 +180,7 @@ pub(super) fn forecast(
         .cloned()
         .collect();
     let events = observations.as_slice();
-    let report = replay(
+    let report = project(
         input,
         events,
         Cut {

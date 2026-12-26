@@ -91,8 +91,8 @@ struct IngestArgs {
     /// A source to read; repeat for several. Without it, every source that has an adapter.
     #[arg(long = "source", value_name = "NAME")]
     sources: Vec<String>,
-    /// Also read each source's history this far back, such as 24h.
-    #[arg(long, value_name = "DURATION", value_parser = crate::agents::parse_duration)]
+    /// Also read each source's history this far back, such as 24h or 7d.
+    #[arg(long, value_name = "DURATION", value_parser = crate::flow::history::parse_duration)]
     since: Option<u64>,
     /// ix-build's `build-events.jsonl`; default `~/.ix/ix-build/state/build-events.jsonl`.
     #[arg(long, value_name = "FILE")]
@@ -584,6 +584,38 @@ mod source_tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-088-AC-11")]
+    fn ingest_accepts_seven_days_as_one_week() {
+        use super::Action;
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+
+        fn parse(duration: &str) -> Result<Option<u64>, clap::Error> {
+            let cli = Factory::try_parse_from([
+                "factory",
+                "ingest",
+                "--program",
+                "FPC",
+                "--since",
+                duration,
+            ])?;
+            let Action::Ingest(args) = cli.action else {
+                unreachable!()
+            };
+            Ok(args.since)
+        }
+        assert_eq!(parse("7d").unwrap(), Some(604_800));
+        assert_eq!(parse("168h").unwrap(), Some(604_800));
+        assert!(parse("0d").is_err());
+        assert!(parse("18446744073709551615d").is_err());
+    }
+
+    #[test]
     #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-23", "FR-089-AC-1")]
     fn controller_cli_records_a_single_gap_and_recovers_in_the_program_log() {
         use super::{Action, FactoryLog, ProgramId, ingest_into};
@@ -795,7 +827,7 @@ pub(crate) fn round_stalls(
         .map_err(|error| error.to_string())?;
     let at = Timestamp::from_millis(now_ms).map_err(|error| error.to_string())?;
     let runner = Fsl(packs.fsl.clone());
-    let report = replay(
+    let report = super::fold::project(
         &Replay {
             rules: &rules,
             plan: &definition.scope().plan,

@@ -17,8 +17,9 @@ use super::event::{
 use super::model::{
     CommitId, EventKind, PullRequestRef, Source, Subject, Ticket, TimeQuality, Timestamp,
 };
-use crate::flow::fsl::Verdict;
-use crate::flow::pack::{FactValue, Operation, Trigger};
+use crate::flow::FlowError;
+use crate::flow::fsl::{Job, Verdict};
+use crate::flow::pack::{FactValue, Operation, Rule, Trigger};
 use crate::plan::document::Plan;
 use crate::plan::lifecycle::Move;
 use crate::plan::rules::{KindRules, RuleRunner};
@@ -310,8 +311,14 @@ struct Gap {
     until: Option<Timestamp>,
 }
 
-struct Fold<'a> {
+// One replay fixes a pack per kind and a rule per clause. Keep only the typed
+// facts that rule reads, shared across the folds that omit one late event.
+type RuleFacts = BTreeMap<String, FactValue>;
+type Verdicts = BTreeMap<(FoldKind, String), Vec<(RuleFacts, Verdict)>>;
+
+struct Fold<'a, 'cache> {
     input: &'a Replay<'a>,
+    verdicts: &'cache mut Verdicts,
     items: BTreeMap<ItemKey, Item>,
     pr_ticket: BTreeMap<PullRequestRef, Ticket>,
     merged: BTreeSet<PullRequestRef>,
@@ -333,7 +340,30 @@ pub(super) fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) 
 #[must_use]
 #[implements("FR-088-AC-4", "FR-088-AC-5", "FR-088-AC-7")]
 pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
-    let taken: Vec<&Event> = events
+    let mut taken = selected(events, cut);
+    let late = lateness(&taken);
+    taken.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    let mut verdicts = Verdicts::new();
+    let mut report = fold_all(input, &taken, &mut verdicts);
+    // A late event is named when the result is not what it would be without it.
+    for (id, delay_seconds) in late {
+        let without: Vec<&Event> = taken
+            .iter()
+            .copied()
+            .filter(|event| event.id != id)
+            .collect();
+        if fold_all(input, &without, &mut verdicts).items != report.items {
+            report.late_events.push(LateRecord {
+                event: id,
+                delay_seconds,
+            });
+        }
+    }
+    report
+}
+
+fn selected(events: &[Event], cut: Cut) -> Vec<&Event> {
+    events
         .iter()
         .filter(|event| {
             cut.known_at
@@ -344,30 +374,22 @@ pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
             (Some(at), None) => event.observed_time <= at,
             (None, _) => true,
         })
-        .collect();
-    let late = lateness(&taken);
-    let mut report = fold_all(input, taken.clone());
-    // A late event is named when the result is not what it would be without it.
-    for (id, delay_seconds) in late {
-        let without: Vec<&Event> = taken
-            .iter()
-            .copied()
-            .filter(|event| event.id != id)
-            .collect();
-        if fold_all(input, without).items != report.items {
-            report.late_events.push(LateRecord {
-                event: id,
-                delay_seconds,
-            });
-        }
-    }
-    report
+        .collect()
 }
 
-fn fold_all(input: &Replay<'_>, mut ordered: Vec<&Event>) -> ReplayReport {
-    ordered.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-    let mut fold = Fold::start(input);
-    fold.collect_gaps(&ordered);
+/// Only full replay publishes which omissions change the result. Consumers of
+/// state and moves can skip that analysis. The view counts late arrivals separately.
+#[implements("FR-088-AC-4", "FR-088-AC-5")]
+pub(super) fn project(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
+    let mut taken = selected(events, cut);
+    taken.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    fold_all(input, &taken, &mut Verdicts::new())
+}
+
+#[implements("FR-088-AC-4", "FR-088-AC-5")]
+fn fold_all(input: &Replay<'_>, ordered: &[&Event], verdicts: &mut Verdicts) -> ReplayReport {
+    let mut fold = Fold::start(input, verdicts);
+    fold.collect_gaps(ordered);
     for event in ordered {
         fold.step(event);
     }
@@ -396,8 +418,8 @@ pub(super) fn lateness(events: &[&Event]) -> BTreeMap<EventId, i64> {
     late
 }
 
-impl<'a> Fold<'a> {
-    fn start(input: &'a Replay<'a>) -> Self {
+impl<'a, 'cache> Fold<'a, 'cache> {
+    fn start(input: &'a Replay<'a>, verdicts: &'cache mut Verdicts) -> Self {
         let mut items = BTreeMap::new();
         let plan = input.plan;
         for (kind, ids) in [
@@ -425,6 +447,7 @@ impl<'a> Fold<'a> {
         }
         Self {
             input,
+            verdicts,
             items,
             pr_ticket: BTreeMap::new(),
             merged: BTreeSet::new(),
@@ -567,9 +590,13 @@ impl<'a> Fold<'a> {
     }
 
     fn ticket_merged(&self, ticket: &str) -> bool {
-        self.pr_ticket
-            .iter()
-            .any(|(pr, owner)| owner.as_str() == ticket && self.merged.contains(pr))
+        self.items
+            .get(&key(FoldKind::Change, ticket))
+            .is_some_and(|item| item.facts.get("merged") == Some(&true))
+            || self
+                .pr_ticket
+                .iter()
+                .any(|(pr, owner)| owner.as_str() == ticket && self.merged.contains(pr))
     }
 
     /// The facts the fold derives from the log and the plan, as they are now.
@@ -1095,7 +1122,6 @@ impl<'a> Fold<'a> {
             }
         }
         let facts = self.fact_map(target);
-        let item = &self.items[target];
         // The operations the event calls for, in the lifecycle's order.
         let (candidates, command): (Vec<String>, bool) = match own_plan_move {
             Some(moved) => (vec![moved.operation.clone()], true),
@@ -1143,6 +1169,7 @@ impl<'a> Fold<'a> {
                 continue;
             }
             let returns = declared.is_some_and(|declared| declared.returns_to_previous);
+            let item = &self.items[target];
             let step = match pick(&moves, returns, item.resumes_to.as_deref()) {
                 Ok(step) => step,
                 Err(reason) => {
@@ -1157,7 +1184,7 @@ impl<'a> Fold<'a> {
                         after.insert(name.clone(), FactValue::Boolean(*value));
                     }
                 }
-                if let Some(reason) = self.guard_fails(rules, clause, &after) {
+                if let Some(reason) = self.guard_fails(target.kind, rules, clause, &after) {
                     refusal = Some((FactoryErrorCode::Guard, reason));
                     continue;
                 }
@@ -1186,8 +1213,21 @@ impl<'a> Fold<'a> {
         let trigger = event.kind().trigger();
         let payload = event.payload.to_value();
         let late = rules.pack.late_discovery.iter().find(|entry| {
+            // A completed reconcile names the discovery in plan.moved. The pack's
+            // source triggers need not name that command. Match the whole edge so
+            // a different state, destination or operation cannot authorize it.
+            let observed = match &event.payload {
+                Payload::PlanMoved(moved) => {
+                    moved.origin == Origin::Command
+                        && moved.item.as_str() == target.id
+                        && moved.from == state
+                        && moved.operation == entry.operation
+                        && moved.to == entry.to
+                }
+                _ => entry.on.iter().any(|on| on.matches(&trigger, &payload)),
+            };
             entry.from.iter().any(|from| from == state)
-                && entry.on.iter().any(|on| on.matches(&trigger, &payload))
+                && observed
                 && entry
                     .when
                     .iter()
@@ -1241,9 +1281,34 @@ impl<'a> Fold<'a> {
         facts
     }
 
+    fn verdict(
+        &mut self,
+        kind: FoldKind,
+        rules: &KindRules,
+        rule: &Rule,
+        read: RuleFacts,
+    ) -> Result<Option<Verdict>, FlowError> {
+        let prior = self
+            .verdicts
+            .entry((kind, rule.clause.clone()))
+            .or_default();
+        if let Some((_, verdict)) = prior.iter().find(|(facts, _)| *facts == read) {
+            return Ok(Some(*verdict));
+        }
+        let job = Job { rule, facts: &read };
+        let answers = self.input.runner.run(&rules.pack, &[job])?;
+        let verdict = answers.first().map(|answer| answer.verdict);
+        if let Some(answer @ (Verdict::Holds | Verdict::Broken)) = verdict {
+            prior.push((read, answer));
+        }
+        Ok(verdict)
+    }
+
     /// Why the guard `clause` does not hold on `facts`, or `None` when it does.
+    #[implements("FR-088-AC-7")]
     fn guard_fails(
-        &self,
+        &mut self,
+        kind: FoldKind,
         rules: &KindRules,
         clause: &str,
         facts: &BTreeMap<String, FactValue>,
@@ -1271,18 +1336,18 @@ impl<'a> Fold<'a> {
                     .join(", ")
             ));
         }
-        let job = crate::flow::fsl::Job { rule, facts: &read };
-        match self.input.runner.run(&rules.pack, &[job]) {
-            Ok(answers) => match answers.first().map(|answer| answer.verdict) {
-                Some(Verdict::Holds) => None,
-                Some(Verdict::Broken) => Some(format!("guard {clause} did not hold")),
-                _ => Some(format!("guard {clause} could not be told")),
-            },
+        match self.verdict(kind, rules, rule, read) {
+            Ok(Some(Verdict::Holds)) => None,
+            Ok(Some(Verdict::Broken)) => Some(format!("guard {clause} did not hold")),
+            Ok(Some(Verdict::CannotTell) | None) => {
+                Some(format!("guard {clause} could not be told"))
+            }
             Err(error) => Some(format!("guard {clause} could not be run: {error}")),
         }
     }
 
     /// The rules the state a late discovery reached breaks.
+    #[implements("FR-088-AC-8")]
     fn find_findings(&mut self, event: &Event, target: &ItemKey, rules: &KindRules) {
         let facts = self.fact_map(target);
         for rule in rules.pack.rules.iter().filter(|rule| rule.limit.is_none()) {
@@ -1292,15 +1357,7 @@ impl<'a> Fold<'a> {
                     .filter(|(name, _)| rule.facts.contains_key(*name))
                     .map(|(name, value)| (name.clone(), *value))
                     .collect();
-                let job = crate::flow::fsl::Job { rule, facts: &read };
-                let broken = self
-                    .input
-                    .runner
-                    .run(&rules.pack, &[job])
-                    .ok()
-                    .and_then(|answers| answers.first().map(|answer| answer.verdict))
-                    == Some(Verdict::Broken);
-                if broken {
+                if let Ok(Some(Verdict::Broken)) = self.verdict(target.kind, rules, rule, read) {
                     self.report.findings.push(Finding {
                         item: target.clone(),
                         event: event.id.clone(),
