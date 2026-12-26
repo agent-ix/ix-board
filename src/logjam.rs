@@ -340,11 +340,11 @@ fn review(issue: &Issue, assignee: &dyn Fn() -> String) -> Option<Explained> {
 }
 
 fn recorded_wait(key: &str, facts: &WaitFacts) -> Option<Explained> {
-    let wait = facts.recorded_gates.get(key)?;
+    let (item, wait) = facts.recorded_gates.get(key)?;
     Some((
         Cause::RecordedWait(wait.kind?),
         vec![wait.reason.clone()],
-        format!("resolve the recorded wait and run ix-board plan release {key}"),
+        format!("resolve the recorded wait and run ix-board plan release {item}"),
         wait.on.clone()?,
     ))
 }
@@ -803,21 +803,23 @@ mod tests {
     #[trace("FR-085-AC-9", "FR-090-AC-5")]
     fn recorded_wait_kinds_explain_a_ticket_from_the_clearer_and_the_reason() {
         use crate::plan::document::{Wait, WaitKind};
+        let mut plan = crate::factory::tests::plan();
+        plan.changes[0].ticket = "SWM-1".into();
+        plan.batches[0].members = vec!["SWM-1".into()];
+        plan.batches[0].status.wait = Some(Wait {
+            kind: Some(WaitKind::PermissionOrSafetyRefusal),
+            on: Some("safety lead".into()),
+            reason: "approval refused to an agent".into(),
+            since_ms: NOW,
+            by: "coordinator".into(),
+            resumes_to: "Coding".into(),
+        });
         let mut input = facts();
-        input.recorded_gates.insert(
-            "SWM-1".to_owned(),
-            Wait {
-                kind: Some(WaitKind::PermissionOrSafetyRefusal),
-                on: Some("safety lead".into()),
-                reason: "approval refused to an agent".into(),
-                since_ms: NOW,
-                by: "coordinator".into(),
-                resumes_to: "Coding".into(),
-            },
-        );
+        input.recorded_gates = crate::logjam_facts::recorded_gates(&plan);
         let report = with_facts(vec![issue("SWM-1", 3600)], &input);
         let flag = &report.flags[0];
         assert_eq!(flag.owner, "safety lead");
+        assert!(flag.action.ends_with("plan release B-1"), "{}", flag.action);
         assert_eq!(flag.evidence, ["approval refused to an agent"]);
         assert_eq!(
             flag.cause,

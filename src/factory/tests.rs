@@ -304,7 +304,7 @@ impl RuleRunner for Guards {
 
 /// A plan: changes T-1 and T-2 in batch B-1, which is the only member of group G-1; and T-3
 /// alone.
-pub(super) fn plan() -> Plan {
+pub(crate) fn plan() -> Plan {
     let status = |lifecycle: &str, state: &str| json!({"lifecycle": lifecycle, "state": state, "since_ms": 0});
     serde_json::from_value(json!({
         "changes": [

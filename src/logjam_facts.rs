@@ -21,8 +21,8 @@ pub const OWNER: &str = "owner";
 pub struct WaitFacts {
     /// Tickets whose plan hold is on the owner, with the hold's reason.
     pub owner_holds: BTreeMap<String, String>,
-    /// Explicitly classified waits, by ticket.
-    pub recorded_gates: BTreeMap<String, Wait>,
+    /// Source item to release and its recorded gate, by affected ticket.
+    pub recorded_gates: BTreeMap<String, (String, Wait)>,
     /// Tickets with a queued or admitted ix-build request, with the request ids; the reason when
     /// the status was not read.
     pub build_queue: Result<BTreeMap<String, Vec<String>>, String>,
@@ -55,15 +55,19 @@ fn holds_on_owner(wait: &Wait) -> bool {
 /// Recorded gates inherited by a ticket through the dispatch rule, including the
 /// reason and the person or system responsible for clearing the hold.
 #[must_use]
-pub fn recorded_gates(plan: &Plan) -> BTreeMap<String, Wait> {
+pub fn recorded_gates(plan: &Plan) -> BTreeMap<String, (String, Wait)> {
     let mut gates = BTreeMap::new();
     for change in &plan.changes {
         let ticket = &change.ticket;
-        if let Some(wait) = crate::factory::view::why_not_moving::recorded_waits(plan, ticket)
-            .into_iter()
-            .find(|wait| wait.kind.is_some())
+        if let Some((source, wait)) =
+            crate::factory::view::why_not_moving::recorded_waits(plan, ticket)
+                .into_iter()
+                .find(|(_, wait)| wait.kind.is_some())
         {
-            gates.insert(ticket.to_ascii_uppercase(), wait.clone());
+            gates.insert(
+                ticket.to_ascii_uppercase(),
+                (source.to_owned(), wait.clone()),
+            );
         }
     }
     gates
@@ -76,10 +80,10 @@ pub fn recorded_gates(plan: &Plan) -> BTreeMap<String, Wait> {
 pub fn owner_holds(plan: &Plan) -> BTreeMap<String, String> {
     let mut held = BTreeMap::new();
     for change in &plan.changes {
-        if let Some(wait) =
+        if let Some((_, wait)) =
             crate::factory::view::why_not_moving::recorded_waits(plan, &change.ticket)
                 .into_iter()
-                .find(|wait| holds_on_owner(wait))
+                .find(|(_, wait)| holds_on_owner(wait))
         {
             held.insert(change.ticket.to_ascii_uppercase(), wait.reason.clone());
         }

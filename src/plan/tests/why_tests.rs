@@ -337,7 +337,7 @@ fn recorded_wait_kinds_keep_a_gated_member_out_of_an_offer_but_leave_its_peer_fr
     let typed = desk.plan.changes[0].status.wait.take().unwrap();
     desk.plan.batches[0].status.wait = Some(typed);
     let inherited = crate::logjam_facts::recorded_gates(&desk.plan);
-    assert_eq!(inherited["EX-2"].kind, Some(WaitKind::UpstreamRelease));
+    assert_eq!(inherited["EX-2"].1.kind, Some(WaitKind::UpstreamRelease));
     assert!(
         !desk
             .queue(LANE)
@@ -495,7 +495,7 @@ fn recorded_wait_kinds_require_a_reason_and_a_named_clearer() {
 }
 
 #[test]
-#[trace("FR-075-AC-6", "FR-088-AC-20")]
+#[trace("FR-075-AC-6")]
 fn recorded_wait_kinds_round_trip_in_the_plan_and_factory_log() {
     use crate::factory::event::Payload;
     use crate::plan::document::WaitKind;

@@ -92,11 +92,11 @@ impl Evidence {
 
 /// Waits entered by a lane, in order of specificity. A partial batch gives
 /// its independent members a separate offer; a batch's own wait still gates each.
-pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &str) -> Vec<&'a Wait> {
+pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &'a str) -> Vec<(&'a str, &'a Wait)> {
     let Some(status) = plan.status(id).filter(|s| !s.ended) else {
         return Vec::new();
     };
-    let mut waits: Vec<_> = status.wait.iter().collect();
+    let mut waits: Vec<_> = status.wait.iter().map(|wait| (id, wait)).collect();
     if let Some(batch) = plan.batch(id) {
         // A held ticket may be left out of a partial offer, never worked inside it.
         for member in &batch.members {
@@ -105,7 +105,7 @@ pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &str) -> Vec<&'a Wait> {
                 .filter(|s| !s.ended)
                 .and_then(|s| s.wait.as_ref())
             {
-                waits.push(wait);
+                waits.push((member.as_str(), wait));
             }
         }
     } else if plan.change(id).is_some() {
@@ -115,7 +115,7 @@ pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &str) -> Vec<&'a Wait> {
                 && let Some(wait) = &batch.status.wait
                 && wait.target() != Some(id)
             {
-                waits.push(wait);
+                waits.push((batch.name.as_str(), wait));
             }
         }
     }
@@ -216,8 +216,7 @@ pub(crate) fn eligibility(
     holds.extend(
         recorded_waits(plan, id)
             .into_iter()
-            .cloned()
-            .map(|wait| Hold::ManualHold { wait }),
+            .map(|(_, wait)| Hold::ManualHold { wait: wait.clone() }),
     );
     holds.sort_by_key(|hold| match hold {
         Hold::DependencyOpen { .. } => 0,
