@@ -7,8 +7,13 @@ mod durations;
 mod issue;
 mod resources;
 mod schedule;
+mod score;
 #[cfg(test)]
 mod tests;
+
+pub use score::{
+    ForecastScore, LeadTimeBand, LeadTimeSummary, MIN_SCORED, Scoreboard, score, scoreboard,
+};
 
 use std::collections::BTreeMap;
 

@@ -143,7 +143,7 @@ pub struct FactoryView {
     pub readings: Option<SectionResult<Vec<Observation>>>,
     /// Forecast scoring, supplied by FR-091.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scoreboard: Option<SectionResult<Vec<super::forecast::Issued>>>,
+    pub scoreboard: Option<SectionResult<super::forecast::Scoreboard>>,
     /// Stall evidence, supplied by FR-092.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stalls: Option<SectionResult<Vec<stalls::Stall>>>,
@@ -409,7 +409,10 @@ pub fn derive_with_history(
             Ok(_) if issued.is_empty() => {
                 SectionResult::missing(FactoryErrorCode::NoEstimate, "no recorded forecast range")
             }
-            Ok(_) => section(issued.clone(), &coverage, &[Factory, Intent]),
+            Ok(_) => match forecast_scoreboard(&issued, &fold, input.rules, &events) {
+                Ok(board) => section(board, &coverage, &[Factory, Intent]),
+                Err(error) => SectionResult::missing(error.code, &error.message),
+            },
         }),
         stalls: selected(Section::Stalls).then(|| live_stalls(&projection, &cx, &coverage)),
         interventions: selected(Section::Interventions).then(|| {
@@ -429,6 +432,55 @@ pub fn derive_with_history(
             section(verdicts, &coverage, &[Factory])
         }),
     }
+}
+
+fn forecast_scoreboard(
+    issued: &[super::forecast::Issued],
+    fold: &ReplayReport,
+    rules: &super::fold::FoldRules,
+    events: &[&Event],
+) -> Result<super::forecast::Scoreboard, FactoryError> {
+    use super::fold::FoldKind;
+    use super::forecast::{score, scoreboard};
+
+    let mut scores = Vec::new();
+    for forecast in issued {
+        for item_id in forecast.items.keys() {
+            let voided = events.iter().any(|event| {
+                event.subject == Subject::Forecast(forecast.id.clone())
+                    && matches!(
+                        &event.payload,
+                        Payload::FactoryForecastVoided(voided) if voided.item == *item_id
+                    )
+            });
+            if voided {
+                continue;
+            }
+            let Some(item) = fold.items.iter().find(|item| {
+                item.id == item_id.as_str()
+                    && matches!(item.kind, FoldKind::Change | FoldKind::Batch)
+                    && rules
+                        .of(item.kind)
+                        .is_some_and(|kind| kind.lifecycle.is_final(&item.state))
+            }) else {
+                continue;
+            };
+            let Some(actual) = item
+                .stays
+                .iter()
+                .rev()
+                .find(|stay| stay.state == item.state)
+                .and_then(|stay| stay.entered)
+                .filter(|actual| *actual > forecast.cutoff)
+            else {
+                continue;
+            };
+            if let Some(score) = score(forecast, item_id, actual)? {
+                scores.push(score);
+            }
+        }
+    }
+    Ok(scoreboard(scores))
 }
 
 fn live_stalls(

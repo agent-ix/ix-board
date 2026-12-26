@@ -1920,10 +1920,7 @@ mod view_tests {
                 .forecast
                 .contains("forecast revision 9, plan revision 10")
         );
-        assert_eq!(
-            data(&mismatch.scoreboard).as_slice(),
-            std::slice::from_ref(&record)
-        );
+        assert!(data(&mismatch.scoreboard).scores.is_empty());
         let failed = read(Err("offline"));
         assert!(
             data(&failed.timeline).batches[0]
