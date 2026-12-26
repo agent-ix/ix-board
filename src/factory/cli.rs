@@ -131,13 +131,15 @@ impl From<FactoryError> for Failure {
 }
 
 /// Runs a `factory` command and prints its result.
-#[must_use]
 pub fn run(command: &Command, json: bool) -> ExitCode {
     match execute(command, json) {
         Ok(status) => ExitCode::from(status),
         Err(failure) => {
             if json {
-                println!("{}", serde_json::to_string(&failure.error).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string(&failure.error).unwrap_or_default()
+                );
             }
             eprintln!("{}", failure.error);
             ExitCode::from(failure.exit)
@@ -224,7 +226,10 @@ fn print_report(report: &IngestReport, json: bool) {
         report.unread.len()
     );
     for refused in &report.refused {
-        println!("  line {}: {}: {}", refused.line, refused.error, refused.message);
+        println!(
+            "  line {}: {}: {}",
+            refused.line, refused.error, refused.message
+        );
     }
 }
 
@@ -273,7 +278,9 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
     if any {
         Ok(rules)
     } else {
-        Err(Failure::unknown("no rule pack is named: use --change-pack and the like"))
+        Err(Failure::unknown(
+            "no rule pack is named: use --change-pack and the like",
+        ))
     }
 }
 
@@ -291,7 +298,8 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let known_at = time_arg(args.known_at.as_ref())?;
     let rules = rules_of(&args.packs, &args.more)?;
     let log = FactoryConfig::load(&args.program)?.open();
-    let mut store = program_registry::connect().map_err(|error| Failure::unknown(error.to_string()))?;
+    let mut store =
+        program_registry::connect().map_err(|error| Failure::unknown(error.to_string()))?;
     let program = program_registry::fetch(&mut store, &args.program)
         .map_err(|error| Failure::unknown(error.to_string()))?;
     let runner: Box<dyn RuleRunner> = Box::new(Fsl(args.packs.fsl.clone()));

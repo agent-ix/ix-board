@@ -856,19 +856,18 @@ pub(super) fn write_plan(
         });
         outcome.as_ref().map(|_| ()).map_err(ToString::to_string)
     };
-    let written = match write.revision {
-        None => {
-            program_registry::edit_at(store, write.program, write.by, &mut edit).map_err(|error| {
-                match error {
+    let written =
+        match write.revision {
+            None => program_registry::edit_at(store, write.program, write.by, &mut edit).map_err(
+                |error| match error {
                     RegistryError::Entry { .. } => {
                         PlanError::new(PlanCode::Store, error.to_string())
                     }
                     other => other.into(),
-                }
-            })
-        }
-        Some(revision) => write_at(store, write, revision, &mut edit),
-    };
+                },
+            ),
+            Some(revision) => write_at(store, write, revision, &mut edit),
+        };
     match (written, outcome) {
         // The command itself was refused: its own error, not the store's.
         (Err(_), Err(refused)) if refused.code != PlanCode::Store => Err(refused),

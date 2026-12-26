@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{
-    Admitted, BuildOutcome, BuildSubject, BuildSubjectKind, Ended, EventId,
-    NewEvent, Payload, Queued, SourceGap, SourceResumed, Started,
+    Admitted, BuildOutcome, BuildSubject, BuildSubjectKind, Ended, EventId, NewEvent, Payload,
+    Queued, SourceGap, SourceResumed, Started,
 };
 use super::log::{Appended, FactoryLog, Refused};
 use super::model::{
@@ -125,7 +125,9 @@ impl BuildLine {
                 class: self.class.clone(),
                 units: self.units.ok_or_else(|| missing("units"))?,
                 memory_bytes: self.memory_bytes.ok_or_else(|| missing("memory_bytes"))?,
-                queue_position: self.queue_position.ok_or_else(|| missing("queue_position"))?,
+                queue_position: self
+                    .queue_position
+                    .ok_or_else(|| missing("queue_position"))?,
             }),
             Phase::Admitted => Payload::BuildAdmitted(Admitted {
                 subjects: self.subjects.clone(),
@@ -208,7 +210,11 @@ impl Adapter for BuildEvents {
             .map_err(|error| Unreadable(format!("{}: {error}", self.path.display())))?;
         let complete = text.rfind('\n').map_or("", |end| &text[..end]);
         let mut read = Facts::default();
-        for (index, line) in complete.split('\n').enumerate().filter(|(_, l)| !l.is_empty()) {
+        for (index, line) in complete
+            .split('\n')
+            .enumerate()
+            .filter(|(_, l)| !l.is_empty())
+        {
             let parsed = serde_json::from_str::<BuildLine>(line)
                 .map_err(|error| {
                     // A field the contract does not name is told from the rest by trying the
@@ -217,7 +223,9 @@ impl Adapter for BuildEvents {
                         .ok()
                         .and_then(|value| value.as_object().cloned())
                         .is_some_and(|object| {
-                            object.keys().any(|key| !BUILD_LINE_FIELDS.contains(&key.as_str()))
+                            object
+                                .keys()
+                                .any(|key| !BUILD_LINE_FIELDS.contains(&key.as_str()))
                         });
                     let code = if unknown {
                         FactoryErrorCode::UnknownField

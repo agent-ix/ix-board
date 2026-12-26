@@ -67,56 +67,69 @@ macro_rules! identity {
 
 identity!(
     /// A program, which names its log file.
-    ProgramId, "program"
+    ProgramId,
+    "program"
 );
 identity!(
     /// A ticket: the identity of a change.
-    Ticket, "ticket"
+    Ticket,
+    "ticket"
 );
 identity!(
     /// A batch.
-    BatchName, "batch"
+    BatchName,
+    "batch"
 );
 identity!(
     /// A landing group.
-    GroupName, "landing group"
+    GroupName,
+    "landing group"
 );
 identity!(
     /// A lane.
-    LaneName, "lane"
+    LaneName,
+    "lane"
 );
 identity!(
     /// A host.
-    HostName, "host"
+    HostName,
+    "host"
 );
 identity!(
     /// A repository, `owner/name`.
-    Repository, "repository"
+    Repository,
+    "repository"
 );
 identity!(
     /// A commit.
-    CommitId, "commit"
+    CommitId,
+    "commit"
 );
 identity!(
     /// A forecast.
-    ForecastId, "forecast"
+    ForecastId,
+    "forecast"
 );
 identity!(
     /// An intervention.
-    InterventionId, "intervention"
+    InterventionId,
+    "intervention"
 );
 identity!(
     /// A token usage series.
-    TokenSeries, "token series"
+    TokenSeries,
+    "token series"
 );
 identity!(
     /// A review method, such as `code-review`.
-    ReviewMethod, "review method"
+    ReviewMethod,
+    "review method"
 );
 identity!(
     /// An item of the plan: a ticket, a batch or a landing group. Convert it to the identity of
     /// its kind with [`ItemId::to_ticket`], [`ItemId::to_batch`] or [`ItemId::to_group`].
-    ItemId, "plan item"
+    ItemId,
+    "plan item"
 );
 
 impl ItemId {
@@ -460,7 +473,12 @@ impl ReviewRef {
 
 /// What an event is about, with the typed id of its kind.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(tag = "kind", content = "id", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Subject {
     /// The program.
     Program(ProgramId),

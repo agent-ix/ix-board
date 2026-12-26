@@ -922,6 +922,20 @@ item or program, a missing or malformed pack or a missing `fsl`, and 4 when the
 relay or a rule run failed.
 [FR-075](../spec/functional/FR-075-stored-plan.md) states every rule.
 
+## ix-board factory
+
+One append-only log of typed `factory-event/1` events for each program, and a replay that folds it. The log is one JSON-lines file, `[factory] log` of the configuration file (`{program}` is the program; default `~/.ix/ix-board/factory/{program}.jsonl`); `lock_wait` is the seconds a writer waits for the log lock (default 30). Every writer takes the same lock: `factory ingest` for the facts a source gives, and the `plan` commands for their own `plan` events, which they append before they write the program document.
+
+```bash
+ix-board factory ingest --program P [--source build] [--since 24h] [--build-events FILE]
+ix-board factory log --program P [--source NAME]
+ix-board factory replay --program P [--at TIME] [--known-at TIME] --change-pack DIR --batch-pack DIR --landing-pack DIR [--build-pack DIR] [--review-pack DIR] [--forecast-pack DIR] [--intervention-pack DIR]
+```
+
+`ingest` reads each source from where it lives. Only the `build` source (ix-build `build-events.jsonl`) has an adapter so far. A fact whose id is in the log with the same payload is dropped; the same id with another payload gives a `source_conflict` event and leaves the first. A source that cannot be read gives one `source_gap` event, and one `source_resumed` when it is read again. `replay` prints `factory-replay/1` JSON: the state of every change, batch, landing group, build, review, forecast and intervention, the moves made, the events that made none with their codes, late events, unapplied plan events and findings. The states, moves, triggers and guards come from the rule packs; the same log gives the same bytes.
+
+Exit status is 0 when done, 1 when a source was not read, 3 for an unknown program, source, pack or lifecycle, and 4 when the log or a source file cannot be read or written or a line was refused. FR-088 and FR-089 state every rule.
+
 ## ix-board problem report
 
 ```text

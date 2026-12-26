@@ -248,6 +248,13 @@ struct Item {
 }
 
 impl Item {
+    fn new_at(state: &str, entered: Option<Timestamp>) -> Self {
+        Self {
+            entered,
+            ..Self::new(state)
+        }
+    }
+
     fn new(state: &str) -> Self {
         Self {
             state: state.to_owned(),
@@ -296,7 +303,10 @@ fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) {
 pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
     let taken: Vec<&Event> = events
         .iter()
-        .filter(|event| cut.known_at.is_none_or(|known| event.observed_time <= known))
+        .filter(|event| {
+            cut.known_at
+                .is_none_or(|known| event.observed_time <= known)
+        })
         .filter(|event| match (cut.at, event.event_time) {
             (Some(at), Some(time)) => time <= at,
             (Some(at), None) => event.observed_time <= at,
@@ -304,13 +314,30 @@ pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
         })
         .collect();
     let late = lateness(&taken);
-    let mut ordered = taken;
+    let mut report = fold_all(input, taken.clone());
+    // A late event is named when the result is not what it would be without it.
+    for (id, delay_seconds) in late {
+        let without: Vec<&Event> = taken
+            .iter()
+            .copied()
+            .filter(|event| event.id != id)
+            .collect();
+        if fold_all(input, without).items != report.items {
+            report.late_events.push(LateRecord {
+                event: id,
+                delay_seconds,
+            });
+        }
+    }
+    report
+}
+
+fn fold_all(input: &Replay<'_>, mut ordered: Vec<&Event>) -> ReplayReport {
     ordered.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     let mut fold = Fold::start(input);
     fold.collect_gaps(&ordered);
     for event in ordered {
-        let delay = late.get(&event.id).copied();
-        fold.step(event, delay);
+        fold.step(event);
     }
     fold.finish()
 }
@@ -322,7 +349,9 @@ fn lateness(events: &[&Event]) -> BTreeMap<EventId, i64> {
     let mut newest: BTreeMap<&Subject, Timestamp> = BTreeMap::new();
     let mut late = BTreeMap::new();
     for event in events {
-        let Some(time) = event.event_time else { continue };
+        let Some(time) = event.event_time else {
+            continue;
+        };
         match newest.get(&event.subject) {
             Some(seen) if time < *seen => {
                 late.insert(event.id.clone(), (seen.millis() - time.millis()) / 1000);
@@ -342,7 +371,10 @@ impl<'a> Fold<'a> {
         for (kind, ids) in [
             (
                 FoldKind::Change,
-                plan.changes.iter().map(|c| c.ticket.clone()).collect::<Vec<_>>(),
+                plan.changes
+                    .iter()
+                    .map(|c| c.ticket.clone())
+                    .collect::<Vec<_>>(),
             ),
             (
                 FoldKind::Batch,
@@ -538,7 +570,10 @@ impl<'a> Fold<'a> {
                     "all_members_merged",
                     !members.is_empty() && members.iter().all(|member| self.ticket_merged(member)),
                 );
-                put("review_recorded", all(&|change| review_now(change).is_some()));
+                put(
+                    "review_recorded",
+                    all(&|change| review_now(change).is_some()),
+                );
                 put(
                     "findings_resolved",
                     all(&|change| review_now(change).is_some_and(|at| at.resolved)),
@@ -583,7 +618,13 @@ impl<'a> Fold<'a> {
             })
     }
 
-    fn no_move(&mut self, event: &Event, item: Option<ItemKey>, code: FactoryErrorCode, why: String) {
+    fn no_move(
+        &mut self,
+        event: &Event,
+        item: Option<ItemKey>,
+        code: FactoryErrorCode,
+        why: String,
+    ) {
         self.report.no_moves.push(NoMoveRecord {
             event: event.id.clone(),
             item,
@@ -593,40 +634,24 @@ impl<'a> Fold<'a> {
     }
 
     /// Handles one event: the facts it states, the subjects it reaches, the moves it makes.
-    fn step(&mut self, event: &Event, delay: Option<i64>) {
+    fn step(&mut self, event: &Event) {
         if plan_revision(&event.payload).is_some_and(|named| named > self.input.plan_revision) {
             self.report.unapplied.push(event.id.clone());
             return;
         }
-        let before = delay.map(|_| self.snapshot());
-        let moves_before = self.report.moves.len();
         self.update_facts(event);
         let reached = self.route(event);
         for target in &reached {
             self.attempt(event, target);
         }
         if reached.is_empty() && reaches_lifecycles(event) {
-            self.no_move(event, None, FactoryErrorCode::NoMove, "no subject".to_owned());
+            self.no_move(
+                event,
+                None,
+                FactoryErrorCode::NoMove,
+                "no subject".to_owned(),
+            );
         }
-        if let (Some(delay), Some(before)) = (delay, before) {
-            if self.report.moves.len() > moves_before || self.snapshot() != before {
-                self.report.late_events.push(LateRecord {
-                    event: event.id.clone(),
-                    delay_seconds: delay,
-                });
-            }
-        }
-    }
-
-    fn snapshot(&self) -> Vec<(ItemKey, String, BTreeMap<String, FactValue>)> {
-        self.items
-            .iter()
-            .map(|(key, item)| {
-                let mut facts = item.facts.iter().map(|(k, v)| (k.clone(), FactValue::Boolean(*v))).collect::<BTreeMap<_, _>>();
-                facts.extend(self.derived(&self.items, key, item));
-                (key.clone(), item.state.clone(), facts)
-            })
-            .collect()
     }
 
     fn ticket_of(&self, event: &Event, pr: &PullRequestRef) -> Option<Ticket> {
@@ -686,7 +711,8 @@ impl<'a> Fold<'a> {
             }
             Payload::ReviewRecorded(recorded) => {
                 if let Some(ticket) = self.ticket_of(event, &recorded.pull_request) {
-                    self.pr_ticket.insert(recorded.pull_request.clone(), ticket.clone());
+                    self.pr_ticket
+                        .insert(recorded.pull_request.clone(), ticket.clone());
                     let change = self.change_mut(&ticket);
                     if change.head.is_none() {
                         change.head = Some(recorded.head.clone());
@@ -717,9 +743,12 @@ impl<'a> Fold<'a> {
                         let item = self
                             .items
                             .entry(key(FoldKind::Forecast, id.as_str()))
-                            .or_insert_with(|| Item::new(&start));
-                        item.forecast_items =
-                            issued.items.iter().map(|id| id.as_str().to_owned()).collect();
+                            .or_insert_with(|| Item::new_at(&start, event.event_time));
+                        item.forecast_items = issued
+                            .items
+                            .iter()
+                            .map(|id| id.as_str().to_owned())
+                            .collect();
                     }
                 }
             }
@@ -755,7 +784,10 @@ impl<'a> Fold<'a> {
                 if matches!(event.payload, Payload::RepoPushed(_)) {
                     for (key, item) in &self.items {
                         if key.kind == FoldKind::Review
-                            && item.review_ref.as_ref().is_some_and(|(owner, _)| owner == pr)
+                            && item
+                                .review_ref
+                                .as_ref()
+                                .is_some_and(|(owner, _)| owner == pr)
                         {
                             reached.push(key.clone());
                         }
@@ -772,7 +804,7 @@ impl<'a> Fold<'a> {
                 {
                     self.items
                         .entry(key(FoldKind::Build, &id))
-                        .or_insert_with(|| Item::new(&start));
+                        .or_insert_with(|| Item::new_at(&start, event.event_time));
                     add(&mut reached, key(FoldKind::Build, &id));
                 }
                 if let Some(subjects) = build_subjects(&event.payload) {
@@ -793,7 +825,7 @@ impl<'a> Fold<'a> {
                     let item = self
                         .items
                         .entry(key(FoldKind::Review, &id))
-                        .or_insert_with(|| Item::new(&start));
+                        .or_insert_with(|| Item::new_at(&start, event.event_time));
                     item.review_ref = Some((review.pull_request(), review.head.clone()));
                     add(&mut reached, key(FoldKind::Review, &id));
                 }
@@ -819,7 +851,7 @@ impl<'a> Fold<'a> {
                 {
                     self.items
                         .entry(key(FoldKind::Forecast, id.as_str()))
-                        .or_insert_with(|| Item::new(&start));
+                        .or_insert_with(|| Item::new_at(&start, event.event_time));
                     add(&mut reached, key(FoldKind::Forecast, id.as_str()));
                 }
             }
@@ -832,7 +864,7 @@ impl<'a> Fold<'a> {
                 {
                     self.items
                         .entry(key(FoldKind::Intervention, id.as_str()))
-                        .or_insert_with(|| Item::new(&start));
+                        .or_insert_with(|| Item::new_at(&start, event.event_time));
                     add(&mut reached, key(FoldKind::Intervention, id.as_str()));
                 }
             }
@@ -949,7 +981,13 @@ impl<'a> Fold<'a> {
 
     /// Makes the one move `event` calls for on `target`, or records why not. Whether a move was
     /// made is returned.
-    #[implements("FR-088-AC-7", "FR-088-AC-8", "FR-088-AC-14", "FR-088-AC-16", "FR-088-AC-9")]
+    #[implements(
+        "FR-088-AC-7",
+        "FR-088-AC-8",
+        "FR-088-AC-14",
+        "FR-088-AC-16",
+        "FR-088-AC-9"
+    )]
     fn attempt(&mut self, event: &Event, target: &ItemKey) -> bool {
         let Some(rules) = self.input.rules.of(target.kind) else {
             return false;
@@ -1016,9 +1054,10 @@ impl<'a> Fold<'a> {
             }
             if !command
                 && let Some(declared) = declared
-                && let Some((name, _)) = declared.when.iter().find(|(name, wanted)| {
-                    facts.get(*name) != Some(&FactValue::Boolean(**wanted))
-                })
+                && let Some((name, _)) = declared
+                    .when
+                    .iter()
+                    .find(|(name, wanted)| facts.get(*name) != Some(&FactValue::Boolean(**wanted)))
             {
                 refusal = Some((
                     FactoryErrorCode::NoMove,
@@ -1034,9 +1073,7 @@ impl<'a> Fold<'a> {
                     continue;
                 }
             };
-            if !command
-                && let Some(clause) = &step.guard
-            {
+            if !command && let Some(clause) = &step.guard {
                 let mut after = facts.clone();
                 if let Some(declared) = declared {
                     for (name, value) in &declared.sets {
@@ -1048,7 +1085,9 @@ impl<'a> Fold<'a> {
                     continue;
                 }
             }
-            let sets = declared.map(|declared| declared.sets.clone()).unwrap_or_default();
+            let sets = declared
+                .map(|declared| declared.sets.clone())
+                .unwrap_or_default();
             let to = step.to.clone();
             self.apply(event, target, operation, &to, &sets, false);
             return true;
@@ -1140,17 +1179,22 @@ impl<'a> Fold<'a> {
             .filter(|(name, _)| rule.facts.contains_key(*name))
             .map(|(name, value)| (name.clone(), *value))
             .collect();
-        let missing: Vec<&String> = rule.facts.keys().filter(|fact| !read.contains_key(*fact)).collect();
+        let missing: Vec<&String> = rule
+            .facts
+            .keys()
+            .filter(|fact| !read.contains_key(*fact))
+            .collect();
         if !missing.is_empty() {
             return Some(format!(
                 "guard {clause} cannot be told: the fold has no fact {}",
-                missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
+                missing
+                    .iter()
+                    .map(|m| m.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
-        let job = crate::flow::fsl::Job {
-            rule,
-            facts: &read,
-        };
+        let job = crate::flow::fsl::Job { rule, facts: &read };
         match self.input.runner.run(&rules.pack, &[job]) {
             Ok(answers) => match answers.first().map(|answer| answer.verdict) {
                 Some(Verdict::Holds) => None,
@@ -1206,7 +1250,9 @@ impl<'a> Fold<'a> {
             .of(target.kind)
             .is_some_and(|rules| rules.lifecycle.return_operation(to).is_some());
         let at = event.event_time;
-        let Some(item) = self.items.get_mut(target) else { return };
+        let Some(item) = self.items.get_mut(target) else {
+            return;
+        };
         let from = item.state.clone();
         item.stays.push(Stay {
             state: from.clone(),
@@ -1271,10 +1317,8 @@ fn build_subjects(payload: &Payload) -> Option<&[BuildSubject]> {
 /// Whether an event is one that is meant to reach a subject with a lifecycle, so that reaching
 /// none is worth saying.
 fn reaches_lifecycles(event: &Event) -> bool {
-    !matches!(
-        event.source(),
-        Source::Token | Source::Lane | Source::Log
-    ) && event.kind() != EventKind::BuildCapacitySampled
+    !matches!(event.source(), Source::Token | Source::Lane | Source::Log)
+        && event.kind() != EventKind::BuildCapacitySampled
 }
 
 /// The one move of `moves` an operation makes: its only one, or the one that returns to where
@@ -1288,7 +1332,9 @@ fn pick<'m>(
         ([only], false) => Ok(only),
         (_, true) => resumes_to
             .and_then(|previous| moves.iter().copied().find(|step| step.to == previous))
-            .ok_or_else(|| "it returns to the state before the wait, and none is recorded".to_owned()),
+            .ok_or_else(|| {
+                "it returns to the state before the wait, and none is recorded".to_owned()
+            }),
         _ => Err("the operation leads to several states and nothing picks one".to_owned()),
     }
 }

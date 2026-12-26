@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::model::{
-    BuildRef, CommitId, EventKind, HostName, ItemId, LaneName, PullRequestRef,
-    Repository, ReviewMethod, Source, Subject, Ticket, TimeQuality, Timestamp, TokenSeries,
+    BuildRef, CommitId, EventKind, HostName, ItemId, LaneName, PullRequestRef, Repository,
+    ReviewMethod, Source, Subject, Ticket, TimeQuality, Timestamp, TokenSeries,
 };
 use crate::plan::document::{Kind as ItemKind, Radius, Verification};
 
@@ -320,7 +320,7 @@ pub enum Payload {
     /// `plan.waits_set`.
     PlanWaitsSet(WaitsSet),
     /// `plan.radius_set`.
-    PlanRadiusSet(RadiusSet),
+    PlanRadiusSet(Box<RadiusSet>),
     /// `plan.verify_set`.
     PlanVerifySet(VerifySet),
     /// `plan.dispatch_recorded`.
@@ -401,16 +401,17 @@ pub enum Payload {
 
 /// Reads `value` as `T`, telling a field `T` does not name from any other mismatch.
 fn typed<T: DeserializeOwned + Fields>(value: Value) -> Result<T, FactoryError> {
-    if let Value::Object(object) = &value {
-        if let Some(unknown) = object
-            .keys()
-            .find(|key| !T::FIELDS.iter().any(|field| field.trim_start_matches("r#") == *key))
-        {
-            return Err(FactoryError::new(
-                FactoryErrorCode::UnknownField,
-                format!("payload field {unknown:?} is not named by its kind"),
-            ));
-        }
+    if let Value::Object(object) = &value
+        && let Some(unknown) = object.keys().find(|key| {
+            !T::FIELDS
+                .iter()
+                .any(|field| field.trim_start_matches("r#") == *key)
+        })
+    {
+        return Err(FactoryError::new(
+            FactoryErrorCode::UnknownField,
+            format!("payload field {unknown:?} is not named by its kind"),
+        ));
     }
     serde_json::from_value(value).map_err(|error| {
         FactoryError::new(
@@ -492,7 +493,7 @@ impl Payload {
             EventKind::PlanAssigned => Self::PlanAssigned(typed(value)?),
             EventKind::PlanOrderSet => Self::PlanOrderSet(typed(value)?),
             EventKind::PlanWaitsSet => Self::PlanWaitsSet(typed(value)?),
-            EventKind::PlanRadiusSet => Self::PlanRadiusSet(typed(value)?),
+            EventKind::PlanRadiusSet => Self::PlanRadiusSet(Box::new(typed(value)?)),
             EventKind::PlanVerifySet => Self::PlanVerifySet(typed(value)?),
             EventKind::PlanDispatchRecorded => Self::PlanDispatchRecorded(typed(value)?),
             EventKind::PlanReconciled => Self::PlanReconciled(typed(value)?),
@@ -648,7 +649,10 @@ fn wire_error(code: FactoryErrorCode, message: impl Into<String>) -> FactoryErro
     FactoryError::new(code, message)
 }
 
-fn take<T: DeserializeOwned>(object: &mut Map<String, Value>, key: &str) -> Result<T, FactoryError> {
+fn take<T: DeserializeOwned>(
+    object: &mut Map<String, Value>,
+    key: &str,
+) -> Result<T, FactoryError> {
     let value = object
         .remove(key)
         .ok_or_else(|| wire_error(FactoryErrorCode::Payload, format!("field {key} is missing")))?;
@@ -672,7 +676,10 @@ fn subject(value: Value) -> Result<Subject, FactoryError> {
         "intervention",
     ];
     if let Value::Object(object) = &value {
-        if let Some(key) = object.keys().find(|key| !matches!(key.as_str(), "kind" | "id")) {
+        if let Some(key) = object
+            .keys()
+            .find(|key| !matches!(key.as_str(), "kind" | "id"))
+        {
             return Err(wire_error(
                 FactoryErrorCode::UnknownField,
                 format!("subject field {key:?} is not named"),
@@ -687,9 +694,8 @@ fn subject(value: Value) -> Result<Subject, FactoryError> {
             ));
         }
     }
-    serde_json::from_value(value).map_err(|error| {
-        wire_error(FactoryErrorCode::Payload, format!("subject: {error}"))
-    })
+    serde_json::from_value(value)
+        .map_err(|error| wire_error(FactoryErrorCode::Payload, format!("subject: {error}")))
 }
 
 impl Event {
@@ -751,7 +757,10 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
     let value: Value = serde_json::from_str(line)
         .map_err(|error| wire_error(FactoryErrorCode::Payload, format!("not JSON: {error}")))?;
     let Value::Object(mut object) = value else {
-        return Err(wire_error(FactoryErrorCode::Payload, "an event is a JSON object"));
+        return Err(wire_error(
+            FactoryErrorCode::Payload,
+            "an event is a JSON object",
+        ));
     };
     if let Some(key) = object
         .keys()
@@ -771,7 +780,10 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
     }
     let source_name: String = take(&mut object, "source")?;
     let source = Source::parse(&source_name).ok_or_else(|| {
-        wire_error(FactoryErrorCode::UnknownKind, format!("source {source_name:?} is not declared"))
+        wire_error(
+            FactoryErrorCode::UnknownKind,
+            format!("source {source_name:?} is not declared"),
+        )
     })?;
     let kind_name: String = take(&mut object, "kind")?;
     let kind = EventKind::parse(source, &kind_name).ok_or_else(|| {
@@ -794,9 +806,15 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         .ok_or_else(|| wire_error(FactoryErrorCode::Payload, "field subject is missing"))?;
     let subject = subject(subject_value)?;
     let related = match object.remove("related") {
-        Some(Value::Array(items)) => items.into_iter().map(self::subject).collect::<Result<_, _>>()?,
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .map(self::subject)
+            .collect::<Result<_, _>>()?,
         _ => {
-            return Err(wire_error(FactoryErrorCode::Payload, "field related is a list"));
+            return Err(wire_error(
+                FactoryErrorCode::Payload,
+                "field related is a list",
+            ));
         }
     };
     let event_time: Option<Timestamp> = take(&mut object, "event_time")?;

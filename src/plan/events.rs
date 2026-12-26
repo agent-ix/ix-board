@@ -13,9 +13,8 @@ use super::rules::Rules;
 use super::{PlanCode, PlanError};
 use crate::factory::error::FactoryError;
 use crate::factory::event::{
-    EventId,
-    Assigned, HoldReleased, HoldSet, ItemAdded, Moved, NewEvent, Origin, OrderSet, Payload,
-    RadiusSet, Reconciled, VerifySet, WaitsSet,
+    Assigned, EventId, HoldReleased, HoldSet, ItemAdded, Moved, NewEvent, OrderSet, Origin,
+    Payload, RadiusSet, Reconciled, VerifySet, WaitsSet,
 };
 use crate::factory::log::LogWriter;
 use crate::factory::model::{
@@ -75,9 +74,13 @@ fn plan_events(
         let item = ItemId::new(entry.item.clone())?;
         let mut payloads: Vec<Payload> = Vec::new();
         let moved = entry.command != RADIUS_SET
-            && matches!((&entry.operation, &entry.from, &entry.to), (Some(_), Some(_), Some(_)));
-        if moved && let (Some(operation), Some(from), Some(to)) =
-            (&entry.operation, &entry.from, &entry.to)
+            && matches!(
+                (&entry.operation, &entry.from, &entry.to),
+                (Some(_), Some(_), Some(_))
+            );
+        if moved
+            && let (Some(operation), Some(from), Some(to)) =
+                (&entry.operation, &entry.from, &entry.to)
         {
             let ended = plan.kind(&entry.item).is_some_and(|kind| {
                 rules
@@ -168,11 +171,11 @@ fn plan_events(
                     .change(&entry.item)
                     .and_then(|change| change.radius.clone())
                 {
-                    payloads.push(Payload::PlanRadiusSet(RadiusSet {
+                    payloads.push(Payload::PlanRadiusSet(Box::new(RadiusSet {
                         revision,
                         ticket: Ticket::new(entry.item.clone())?,
                         radius,
-                    }));
+                    })));
                 }
             }
             _ => {}

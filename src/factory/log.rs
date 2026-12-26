@@ -160,7 +160,8 @@ impl FactoryLog {
         let mut text = String::new();
         match std::fs::File::open(&self.path) {
             Ok(mut file) => {
-                file.read_to_string(&mut text).map_err(|error| self.io(&error))?;
+                file.read_to_string(&mut text)
+                    .map_err(|error| self.io(&error))?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(self.io(&error)),
@@ -179,14 +180,18 @@ impl FactoryLog {
         if let Some(directory) = self.path.parent() {
             std::fs::create_dir_all(directory).map_err(|error| self.io(&error))?;
         }
-        let lock = WriterLock::acquire(&self.path, self.lock_wait).map_err(|error| match error {
-            LedgerError::LockTimeout { .. } => FactoryError::new(
-                FactoryErrorCode::LogLocked,
-                format!("{}: another writer holds the log lock", self.path.display()),
-            ),
-            other => FactoryError::store(other.to_string()),
-        })?;
-        Ok(LogWriter { log: self, _lock: lock })
+        let lock =
+            WriterLock::acquire(&self.path, self.lock_wait).map_err(|error| match error {
+                LedgerError::LockTimeout { .. } => FactoryError::new(
+                    FactoryErrorCode::LogLocked,
+                    format!("{}: another writer holds the log lock", self.path.display()),
+                ),
+                other => FactoryError::store(other.to_string()),
+            })?;
+        Ok(LogWriter {
+            log: self,
+            _lock: lock,
+        })
     }
 
     fn io(&self, error: &std::io::Error) -> FactoryError {
@@ -293,7 +298,11 @@ impl LogWriter<'_> {
         observed: Timestamp,
     ) -> Result<Appended, FactoryError> {
         let pending = Pending {
-            facts: facts.into_iter().enumerate().map(|(i, fact)| (i + 1, fact)).collect(),
+            facts: facts
+                .into_iter()
+                .enumerate()
+                .map(|(i, fact)| (i + 1, fact))
+                .collect(),
             refused: Vec::new(),
         };
         self.write(pending, observed)
@@ -310,9 +319,12 @@ impl LogWriter<'_> {
         for event in &existing {
             if let Payload::LogSourceConflict(conflict) = &event.payload {
                 known_conflicts.push((conflict.conflicting.clone(), conflict.other.clone()));
-                *conflict_count.entry(conflict.conflicting.clone()).or_default() += 1;
+                *conflict_count
+                    .entry(conflict.conflicting.clone())
+                    .or_default() += 1;
             }
-            kept.entry(event.id.clone()).or_insert_with(|| event.payload.clone());
+            kept.entry(event.id.clone())
+                .or_insert_with(|| event.payload.clone());
         }
         let mut report = Appended {
             refused: pending.refused,

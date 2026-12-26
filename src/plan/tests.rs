@@ -1060,6 +1060,65 @@ fn the_plan_is_stored_in_the_program_document_and_kept_by_other_edits() {
     assert_eq!(stored(&mut store), (3, plan));
 }
 
+#[test]
+#[trace("FR-088-AC-13")]
+fn a_plan_command_appends_its_plan_events_naming_the_revision_it_writes() {
+    use crate::factory::event::{Origin, Payload};
+    let dir = tempfile::tempdir().unwrap();
+    let log = crate::factory::log::FactoryLog::new(
+        dir.path().join("factory.jsonl"),
+        std::time::Duration::from_millis(100),
+    );
+    let mut store = store();
+    let rules = rules();
+    let with_log = |command, revision| Write {
+        log: Some(&log),
+        ..write(command, revision)
+    };
+    let changed = write_plan(&mut store, &rules, &with_log("add", None), |e| {
+        e.add(&tickets([1]), REPO)
+    })
+    .unwrap();
+    let moved = write_plan(&mut store, &rules, &with_log("move", None), |e| {
+        e.move_item("EX-1", "clear", None)
+    })
+    .unwrap();
+    let events = log.read().unwrap();
+    assert!(
+        matches!(&events[0].payload, Payload::PlanItemAdded(added) if added.revision == changed.revision)
+    );
+    let Payload::PlanMoved(made) = &events[1].payload else {
+        panic!("the second event is the move: {events:?}");
+    };
+    assert_eq!(
+        (
+            made.revision,
+            made.operation.as_str(),
+            made.to.as_str(),
+            made.origin
+        ),
+        (moved.revision, "clear", "Cleared", Origin::Command)
+    );
+    assert_eq!(
+        events[1].id.as_str(),
+        format!("plan:{PROGRAM}:{}:0", moved.revision)
+    );
+
+    // A log that cannot be locked in time leaves the plan as it was, and the command fails with
+    // the store's exit status.
+    let held = log.lock().unwrap();
+    let before = stored(&mut store);
+    let error = write_plan(&mut store, &rules, &with_log("add", None), |e| {
+        e.add(&tickets([2]), REPO)
+    })
+    .unwrap_err();
+    assert_eq!(error.code, PlanCode::Store);
+    assert_eq!(error.code.exit(), 4);
+    drop(held);
+    assert_eq!(stored(&mut store), before);
+    assert_eq!(log.read().unwrap().len(), events.len());
+}
+
 /// A store in which another writer changes the program between the read and the write.
 struct Contended(MemoryStore);
 

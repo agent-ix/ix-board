@@ -14,3 +14,6 @@ pub mod fold;
 pub mod ingest;
 pub mod log;
 pub mod model;
+#[cfg(test)]
+#[allow(clippy::bool_assert_comparison)]
+mod tests;
