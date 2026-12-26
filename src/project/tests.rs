@@ -482,6 +482,45 @@ fn projected_starts_reserve_shared_files_like_dispatch() {
 
 #[test]
 #[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn a_file_wait_leaves_the_second_lane_free_for_a_disjoint_offer() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Listed", NOW_MS, None),
+            change("X-3", "Listed", NOW_MS, None),
+        ],
+        batches: vec![
+            batch("A", &["X-1"]),
+            batch("B", &["X-2"]),
+            batch("C", &["X-3"]),
+        ],
+        ..Plan::default()
+    };
+    for (change, file) in plan
+        .changes
+        .iter_mut()
+        .zip(["lib.rs", "lib.rs", "other.rs"])
+    {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec![file.to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 2);
+    let first = &projection.batches[0].tickets[0];
+    let held = &projection.batches[1].tickets[0];
+    let independent = &projection.batches[2].tickets[0];
+    assert_eq!(first.start.span().unwrap().median_ms, NOW_MS);
+    assert_eq!(held.start.span(), first.finish.span());
+    assert_eq!(
+        independent.start.span(),
+        first.start.span(),
+        "the offer for other.rs must fill the free lane while B waits for lib.rs"
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
 fn projected_offers_release_a_batch_together_and_reserve_again() {
     let mut plan = Plan {
         changes: vec![
