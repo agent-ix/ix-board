@@ -57,7 +57,7 @@ impl Adapter for RepoEvents {
         let mut facts = Facts::default();
         for repository in &self.repositories {
             let output = Command::new("gh")
-                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
+                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref,repo:(if .head.repo == null then null else {full_name:.head.repo.full_name} end)}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
                 .stdin(Stdio::null())
                 .output()
                 .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
@@ -80,14 +80,17 @@ impl Adapter for RepoEvents {
                         index + 1
                     ))
                 })?;
-                let pushes = github
-                    .pushes(repository.as_str(), &pull.head.r#ref)
-                    .map_err(|error| {
-                        Unreadable(format!(
-                            "GitHub pushes for {repository} pull {}: {error}",
-                            pull.number
-                        ))
-                    })?;
+                let pushes = match pull.head.repository.as_deref() {
+                    Some(head_repository) => github
+                        .pushes(head_repository, &pull.head.r#ref)
+                        .map_err(|error| {
+                            Unreadable(format!(
+                                "GitHub pushes for {head_repository} pull {}: {error}",
+                                pull.number
+                            ))
+                        })?,
+                    None => Vec::new(),
+                };
                 let events = read_pull_events(repository, pull.number)?;
                 let head = CommitId::new(pull.head.sha.clone())
                     .map_err(|error| Unreadable(error.to_string()))?;
@@ -121,6 +124,13 @@ struct GitHubPull {
 struct GitHubHead {
     sha: String,
     r#ref: String,
+    repo: Option<GitHubHeadRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitHubHeadRepository {
+    full_name: String,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +146,7 @@ struct GitHubStatusItem {
     updated_at: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubPullEvent {
     event: String,
@@ -248,6 +258,12 @@ impl GitHubPull {
             .cloned();
         let mut events = Vec::new();
         let created = Timestamp::parse(&self.created_at)?;
+        let ended = self
+            .merged_at
+            .as_deref()
+            .or(self.closed_at.as_deref())
+            .map(Timestamp::parse)
+            .transpose()?;
         let creation_second = created.millis().div_euclid(1000);
         let initial_head = pushes
             .iter()
@@ -292,6 +308,9 @@ impl GitHubPull {
                 .checked_mul(1000)
                 .ok_or_else(|| FactoryError::store("GitHub push timestamp overflow"))?;
             let at = Timestamp::from_millis(millis)?;
+            if ended.is_some_and(|end| at > end) {
+                continue;
+            }
             if since.is_some_and(|cut| at < cut) {
                 continue;
             }
@@ -409,6 +428,7 @@ mod tests {
             head: GitHubHead {
                 sha: "head".to_owned(),
                 r#ref: "SWM-7-feature".to_owned(),
+                repo: None,
             },
             title: "add factory".to_owned(),
         };
@@ -493,6 +513,7 @@ mod tests {
             head: GitHubHead {
                 sha: "head".to_owned(),
                 r#ref: "SWM-7-feature".to_owned(),
+                repo: None,
             },
             title: "add factory".to_owned(),
         }
