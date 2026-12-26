@@ -231,3 +231,135 @@ fn advance_off_still_voids_on_fold_cancellation_and_never_reacts_to_advance() {
     assert_eq!(step.event, events[2].id);
     assert_eq!(log(&mut store).len(), 3);
 }
+
+#[test]
+#[trace("FR-088-AC-12", "FR-088-AC-18")]
+fn advance_refuses_a_late_event_that_replaces_the_trigger_of_a_recorded_move() {
+    let (_dir, args, mut store) = fixture(true);
+    append(&mut store, facts());
+    let first = run_with(&mut store, &args, &Guards).unwrap().unwrap();
+    assert_eq!(first.events[0].source.as_deref(), Some("repo:a"));
+
+    // The new fact has the identical operation, source state and destination, but a
+    // different event id. It sorts before the fact named in the plan's evidence.
+    append(&mut store, vec![opened("earlier", 1, 1, "T-1", "a")]);
+    let before = log(&mut store);
+    let failure = run_with(&mut store, &args, &Guards).unwrap_err();
+    assert_eq!(failure.exit, 2);
+    assert!(failure.error.message.contains(before[3].id.as_str()));
+    let stored = program_registry::fetch(&mut store, "p").unwrap();
+    assert_eq!(stored.revision(), first.revision);
+    assert_eq!(stored.scope().plan.history, first.events);
+    assert_eq!(log(&mut store), before);
+}
+
+mod race {
+    use super::*;
+    use crate::factory::stream::{Answer, Candidate, EventBatch};
+    use crate::program_store::{Listing, ProgramRecord, ProgramStore, StoreError};
+
+    #[derive(Clone, Copy)]
+    enum Winner {
+        Ingest,
+        ProgramEdit,
+    }
+
+    /// Return the actual replay snapshot, then let another relay client win before write-back.
+    struct Contended {
+        relay: MemoryStore,
+        winner: Option<Winner>,
+    }
+
+    impl ProgramStore for Contended {
+        fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
+            let snapshot = self.relay.event_lines(program)?;
+            match self.winner.take() {
+                Some(Winner::Ingest) => {
+                    append(&mut self.relay, vec![pushed("concurrent", 4, 1, "c")])
+                }
+                Some(Winner::ProgramEdit) => {
+                    program_registry::edit(&mut self.relay, program, "planner", |scope| {
+                        scope.factory.advance = false;
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                None => {}
+            }
+            Ok(snapshot)
+        }
+
+        fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
+            self.relay.get(name)
+        }
+        fn list(&mut self) -> Result<Listing, StoreError> {
+            self.relay.list()
+        }
+        fn put(
+            &mut self,
+            name: &str,
+            expected: Option<u64>,
+            body: &Value,
+            by: &str,
+        ) -> Result<ProgramRecord, StoreError> {
+            self.relay.put(name, expected, body, by)
+        }
+        fn put_with_events(
+            &mut self,
+            name: &str,
+            expected: Option<u64>,
+            body: &Value,
+            by: &str,
+            events: &EventBatch,
+        ) -> Result<ProgramRecord, StoreError> {
+            self.relay.put_with_events(name, expected, body, by, events)
+        }
+        fn append_events(
+            &mut self,
+            name: &str,
+            events: &[Candidate],
+            read_len: Option<usize>,
+        ) -> Result<Vec<Answer>, StoreError> {
+            self.relay.append_events(name, events, read_len)
+        }
+        fn delete(&mut self, name: &str, revision: u64) -> Result<bool, StoreError> {
+            self.relay.delete(name, revision)
+        }
+        fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
+            self.relay.delete_undecodable(name)
+        }
+    }
+
+    #[test]
+    #[trace("FR-088-AC-12", "FR-088-AC-20", "FR-075-AC-13")]
+    fn advance_discards_pending_moves_when_ingest_or_a_program_edit_wins_during_replay() {
+        for winner in [Winner::Ingest, Winner::ProgramEdit] {
+            let (_dir, args, mut relay) = fixture(true);
+            append(&mut relay, facts());
+            let before = program_registry::fetch(&mut relay, "p").unwrap();
+            let mut expected = log(&mut relay);
+            let mut store = Contended {
+                relay,
+                winner: Some(winner),
+            };
+            let error = run_with(&mut store, &args, &Guards).unwrap_err();
+            assert_eq!(error.exit, 2);
+            let after = program_registry::fetch(&mut store.relay, "p").unwrap();
+            assert_eq!(after.scope().plan, before.scope().plan);
+            match winner {
+                Winner::Ingest => {
+                    assert_eq!(after.revision(), before.revision());
+                    assert!(after.scope().factory.advance);
+                    let mut extra = pushed("concurrent", 4, 1, "c");
+                    extra.observed_time = secs(20);
+                    expected.push(extra);
+                }
+                Winner::ProgramEdit => {
+                    assert_eq!(after.revision(), before.revision() + 1);
+                    assert!(!after.scope().factory.advance);
+                }
+            }
+            assert_eq!(log(&mut store.relay), expected);
+        }
+    }
+}

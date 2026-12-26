@@ -204,7 +204,8 @@ fn missing<'a>(
                 .ok_or_else(|| Failure::unknown(format!("missing pack for {id}")))?
                 .lifecycle
                 .start();
-            states.insert(id, (subject, start));
+            // Keep both the replay cursor and the end of the prefix already committed.
+            states.insert(id, (subject, start, start));
         }
     }
     let mut pending = Vec::new();
@@ -216,7 +217,7 @@ fn missing<'a>(
             continue;
         }
         let id = step.item.id.as_str();
-        let Some((kind, state)) = states.get_mut(id) else {
+        let Some((kind, cursor, recorded_state)) = states.get_mut(id) else {
             return Err(Failure::refused(format!("unknown plan item {id}")));
         };
         let Some(source) = sources.get(&step.event) else {
@@ -225,7 +226,7 @@ fn missing<'a>(
                 step.event.as_str()
             )));
         };
-        if *kind != step.item.kind || *state != step.from {
+        if *kind != step.item.kind || *cursor != step.from {
             return Err(Failure::refused(format!("inconsistent replay of {id}")));
         }
         if let Some((event, moved)) = recorded.get_mut(id).and_then(VecDeque::pop_front) {
@@ -247,15 +248,16 @@ fn missing<'a>(
                     event.as_str()
                 )));
             }
-            *state = &step.to;
+            *recorded_state = &step.to;
         } else {
             if matches!(source, Payload::PlanMoved(_)) {
                 return Err(Failure::refused(format!("unmatched plan move for {id}")));
             }
             pending.push(step);
         }
+        *cursor = &step.to;
     }
-    for (id, (_, state)) in states {
+    for (id, (_, _, state)) in states {
         if evidence.get(id).is_some_and(|entries| !entries.is_empty()) {
             return Err(Failure::refused(format!(
                 "{id} has unverified advance evidence"
