@@ -259,6 +259,7 @@ mod tests {
             waits_on: Vec::new(),
             builds: Vec::new(),
             dispatch: None,
+            planning: Default::default(),
             verification: None,
             status: status("Held", Some(hold(Some("Owner")))),
         };
@@ -335,6 +336,7 @@ mod tests {
             waits_on: Vec::new(),
             builds: Vec::new(),
             dispatch: None,
+            planning: Default::default(),
             verification: None,
             status: status("Held", Some(hold(Some("owner")))),
         };
