@@ -3266,7 +3266,7 @@ fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
 #[trace("FR-081-AC-3")]
 fn show_prints_the_radius_and_flags_a_change_without_one() {
     let mut store = store();
-    write_plan(&mut store, &rules(), &write("add", None), |e| {
+    write_plan(&mut store, &rules(), &with_events("add", None), |e| {
         e.add(&tickets([1, 2]), REPO)?;
         e.radius_set(
             "EX-1",
