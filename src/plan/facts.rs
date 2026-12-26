@@ -73,6 +73,17 @@ pub fn supply_with_events(
 /// The facts the plan alone gives of `ticket`, for a change no source reads yet.
 #[must_use]
 pub fn ticket_facts(plan: &Plan, pack: &Pack, ticket: &str) -> BTreeMap<String, FactValue> {
+    ticket_facts_with_events(plan, &[], pack, ticket)
+}
+
+/// The facts the plan and its factory event log give of `ticket`.
+#[must_use]
+pub fn ticket_facts_with_events(
+    plan: &Plan,
+    events: &[Event],
+    pack: &Pack,
+    ticket: &str,
+) -> BTreeMap<String, FactValue> {
     let mut subject = Subject {
         subject: ticket.to_owned(),
         url: None,
@@ -82,7 +93,7 @@ pub fn ticket_facts(plan: &Plan, pack: &Pack, ticket: &str) -> BTreeMap<String, 
         facts: BTreeMap::new(),
         missing: BTreeMap::new(),
     };
-    supply(plan, pack, std::slice::from_mut(&mut subject), 0);
+    supply_with_events(plan, events, pack, std::slice::from_mut(&mut subject), 0);
     subject
         .facts
         .into_iter()

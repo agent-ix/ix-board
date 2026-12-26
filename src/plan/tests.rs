@@ -9,7 +9,7 @@ use std::rc::Rc;
 use clap::{CommandFactory, Parser};
 use ix_trace_rs::trace;
 
-use super::cli::{Changed, Command, Write, show, write_plan};
+use super::cli::{Changed, Command, Write, show, show_with_events, write_plan};
 use super::controller::Request;
 use super::document::{Event, Kind, Plan, Radius, Risk};
 use super::edit::{Editor, Hold, Place, RadiusEdit};
@@ -764,6 +764,54 @@ fn next_leaves_out_the_changes_of_an_ended_batch_and_lists_them_apart() {
 }
 
 #[test]
+#[trace("FR-075-AC-11", "FR-088-AC-20")]
+fn next_uses_persisted_batch_membership_after_the_plan_document_is_reloaded() {
+    let mut store = store();
+    let rules = rules();
+    write_plan(&mut store, &rules, &with_events("add", None), |editor| {
+        editor.add(&tickets([1, 2]), REPO)
+    })
+    .unwrap();
+    for ticket in tickets([1, 2]) {
+        write_plan(&mut store, &rules, &with_events("move", None), |editor| {
+            editor.move_item(&ticket, "clear", None)
+        })
+        .unwrap();
+    }
+    write_plan(
+        &mut store,
+        &rules,
+        &with_events("batch create", None),
+        |editor| editor.batch_create("B1", &tickets([1]), None),
+    )
+    .unwrap();
+    write_plan(&mut store, &rules, &with_events("move", None), |editor| {
+        editor.move_item("B1", "empty", None)
+    })
+    .unwrap();
+
+    let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
+    assert!(program.scope().plan.history.is_empty());
+    let events = plan_log(&mut store);
+    let next = queue::next_with_factory_events(
+        &program.scope().plan,
+        &rules,
+        LANE,
+        &crate::factory::view::Evidence::default(),
+        &events,
+    )
+    .unwrap();
+    assert_eq!(
+        next.ended
+            .iter()
+            .map(|ended| (ended.item.as_str(), ended.batch.as_str()))
+            .collect::<Vec<_>>(),
+        [("EX-1", "B1")]
+    );
+    assert!(!next.queue.iter().any(|takeable| takeable.item == "EX-1"));
+}
+
+#[test]
 #[trace("FR-075-AC-11")]
 fn a_change_that_went_on_to_a_later_batch_is_not_left_out_for_an_earlier_one() {
     let mut desk = Desk::with_jobs(3);
@@ -1104,8 +1152,14 @@ fn a_plan_command_appends_its_plan_events_naming_the_revision_it_writes() {
     assert!(
         matches!(&events[0].payload, Payload::PlanItemAdded(added) if added.revision == changed.revision)
     );
-    let Payload::PlanMoved(made) = &events[1].payload else {
-        panic!("the second event is the move: {events:?}");
+    let Some(event) = events
+        .iter()
+        .find(|event| matches!(event.payload, Payload::PlanMoved(_)))
+    else {
+        panic!("the log has no plan move: {events:?}");
+    };
+    let Payload::PlanMoved(made) = &event.payload else {
+        unreachable!();
     };
     assert_eq!(
         (
@@ -1117,9 +1171,10 @@ fn a_plan_command_appends_its_plan_events_naming_the_revision_it_writes() {
         (moved.revision, "clear", "Cleared", Origin::Command)
     );
     assert_eq!(
-        events[1].id.as_str(),
+        event.id.as_str(),
         format!("plan:{PROGRAM}:{}:0", moved.revision)
     );
+    assert_eq!(super::events::activities(&events).len(), 2);
 
     // A refused command leaves the plan and the log as they were.
     let before = (stored(&mut store), events.len());
@@ -1231,25 +1286,39 @@ fn a_stale_revision_is_refused_and_an_unnamed_one_is_applied_again() {
     assert!(error.message.contains("at revision 3"), "{error}");
 
     let mut store = self::store();
-    write_plan(&mut store, &rules, &write("add", None), add(1)).unwrap();
+    write_plan(&mut store, &rules, &with_events("add", None), add(1)).unwrap();
     let mut contended = Contended(store);
-    let changed = write_plan(&mut contended, &rules, &write("add", None), add(2)).unwrap();
+    let changed = write_plan(&mut contended, &rules, &with_events("add", None), add(2)).unwrap();
     assert_eq!((changed.revision, changed.events.len()), (4, 1));
-    assert_eq!(stored(&mut contended.0).1.history.len(), 2);
+    assert!(stored(&mut contended.0).1.history.is_empty());
+    let program = crate::factory::model::ProgramId::new(PROGRAM).unwrap();
+    let events = crate::factory::log::FactoryLog::new(&mut contended.0, &program)
+        .read()
+        .unwrap();
+    assert_eq!(super::events::activities(&events).len(), 2);
 }
 
 #[test]
 #[trace("FR-075-AC-16")]
 fn show_gives_the_plan_or_one_item_with_its_events() {
     let mut store = store();
-    write_plan(&mut store, &rules(), &write("batch create", None), |e| {
-        e.add(&tickets([1, 2]), REPO)?;
-        e.batch_create("B1", &tickets([1]), Some(LANE))?;
-        e.move_item("EX-2", "clear", None)
-    })
+    write_plan(
+        &mut store,
+        &rules(),
+        &with_events("batch create", None),
+        |e| {
+            e.add(&tickets([1, 2]), REPO)?;
+            e.batch_create("B1", &tickets([1]), Some(LANE))?;
+            e.move_item("EX-2", "clear", None)
+        },
+    )
     .unwrap();
     let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
-    let all = show(&program, None).unwrap();
+    let program_id = crate::factory::model::ProgramId::new(PROGRAM).unwrap();
+    let events = crate::factory::log::FactoryLog::new(&mut store, &program_id)
+        .read()
+        .unwrap();
+    let all = show_with_events(&program, None, &events).unwrap();
     assert_eq!(all.plan, program.scope().plan);
     let text = render::show(&all);
     for line in [
@@ -1264,17 +1333,17 @@ fn show_gives_the_plan_or_one_item_with_its_events() {
     assert_eq!(json["format"], "plan-show/1");
     assert_eq!(json["plan"]["changes"][1]["status"]["state"], "Cleared");
 
-    let one = show(&program, Some("ex-1")).unwrap();
+    let one = show_with_events(&program, Some("ex-1"), &events).unwrap();
     assert_eq!(one.plan.ids(Kind::Change), ["EX-1"]);
     assert!(one.plan.batches.is_empty());
     let named = one
-        .plan
-        .history
+        .events
         .iter()
         .map(|event| event.item.as_str())
         .collect::<Vec<_>>();
     assert_eq!(named, ["EX-1", "B1"]);
-    let error = show(&program, Some("B9")).unwrap_err();
+    assert!(serde_json::to_value(&one).unwrap()["events"].is_array());
+    let error = show_with_events(&program, Some("B9"), &events).unwrap_err();
     assert_eq!(error.code, PlanCode::UnknownItem);
 }
 
@@ -1889,7 +1958,7 @@ fn a_controller_run_that_makes_no_move_is_reported_without_a_write() {
     let rules = rules_over(&sources);
     let write = write("controller", None);
     let program = crate::program_registry::ProgramDefinition::new(7, ProgramScope::new(PROGRAM));
-    let report = super::cli::idle_controller(&program, &rules, &write)
+    let report = super::cli::idle_controller(&program, &rules, &write, &[])
         .unwrap()
         .expect("nothing is due, so nothing is written");
     assert!(report.events.is_empty());

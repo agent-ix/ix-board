@@ -329,12 +329,23 @@ pub fn observe_changes(
     repositories: &[String],
     merged_within: i64,
 ) -> Result<ObservedChanges, FlowError> {
+    observe_changes_with_events(pack, plan, &[], repositories, merged_within)
+}
+
+/// Observes changes while supplying plan facts from the factory event log.
+pub(crate) fn observe_changes_with_events(
+    pack: &Pack,
+    plan: &crate::plan::document::Plan,
+    events: &[crate::factory::event::Event],
+    repositories: &[String],
+    merged_within: i64,
+) -> Result<ObservedChanges, FlowError> {
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let mut unavailable = Vec::new();
     let evidence = sources::live(repositories, observed_at, merged_within, &mut unavailable)?;
     let required = crate::review::ready::declared(pack);
     let mut subjects = observe::observe(&evidence, &required);
-    crate::plan::facts::supply(plan, pack, &mut subjects, observed_at);
+    crate::plan::facts::supply_with_events(plan, events, pack, &mut subjects, observed_at);
     let heads = evidence
         .pull_requests
         .iter()

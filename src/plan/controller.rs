@@ -543,12 +543,21 @@ impl Editor<'_> {
         // the facts it closes on read true, so the move that waits for it is still made.
         let closed_line = format!("closed {ticket} in the tracker");
         let found_line = format!("{ticket} was already closed in the tracker");
-        let said = self.plan.history.iter().any(|event| {
+        let said_in_document = self.plan.history.iter().any(|event| {
             event.item == ticket
                 && event.reason.as_deref().is_some_and(|said| {
                     said.starts_with(&closed_line) || said.starts_with(&found_line)
                 })
         });
+        let said_in_log = crate::plan::events::activities(&self.factory_events)
+            .iter()
+            .any(|event| {
+                event.item == ticket
+                    && event.reason.as_deref().is_some_and(|said| {
+                        said.starts_with(&closed_line) || said.starts_with(&found_line)
+                    })
+            });
+        let said = said_in_document || said_in_log;
         if said {
             for (name, wanted) in &pack.closes_ticket {
                 if !wanted {

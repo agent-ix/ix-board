@@ -237,6 +237,7 @@ pub(super) fn show(report: &ShowReport) -> String {
     if plan.is_empty() {
         lines.push("nothing is planned".to_owned());
     }
+    lines.extend(report.events.iter().map(event_text));
     for (kind, title) in [
         (Kind::LandingGroup, "Landing groups, in landing order:"),
         (Kind::Batch, "Batches:"),

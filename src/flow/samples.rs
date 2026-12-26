@@ -86,15 +86,32 @@ impl Journey {
 /// named it.
 #[must_use]
 pub fn from_plan(plan: &Plan) -> Vec<Journey> {
+    from_history(plan, &plan.history)
+}
+
+/// The journeys of the plan's changes from durable plan activities.
+#[must_use]
+pub fn from_factory_events(
+    plan: &Plan,
+    factory_events: &[crate::factory::event::Event],
+) -> Vec<Journey> {
+    let activities = crate::plan::events::activities(factory_events);
+    from_history(
+        plan,
+        if activities.is_empty() {
+            &plan.history
+        } else {
+            &activities
+        },
+    )
+}
+
+fn from_history(plan: &Plan, history: &[crate::plan::document::Event]) -> Vec<Journey> {
     plan.changes
         .iter()
         .filter_map(|change| {
             let mut visits: Vec<Visit> = Vec::new();
-            for event in plan
-                .history
-                .iter()
-                .filter(|event| event.item == change.ticket)
-            {
+            for event in history.iter().filter(|event| event.item == change.ticket) {
                 // A radius event holds the radius in `to`, not a state.
                 let Some(to) = event
                     .to

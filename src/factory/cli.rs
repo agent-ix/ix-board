@@ -1016,10 +1016,12 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
                 .map(|entries| {
                     entries
                         .into_iter()
-                        .map(|entry| match entry {
+                        .filter_map(|entry| match entry {
                             crate::factory::forecast::archive_store::Entry::Issued { forecast } => {
-                                *forecast
+                                Some(*forecast)
                             }
+                            crate::factory::forecast::archive_store::Entry::Forecast { .. }
+                            | crate::factory::forecast::archive_store::Entry::Score { .. } => None,
                         })
                         .collect::<Vec<_>>()
                 })

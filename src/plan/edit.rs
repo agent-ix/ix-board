@@ -182,6 +182,7 @@ pub struct Editor<'a> {
     base: Event,
     /// The program whose plan this is; fills `{program}` of a pack's `asks`.
     pub(super) program: String,
+    pub(super) factory_events: Vec<crate::factory::event::Event>,
 }
 
 /// What a move settles besides the state.
@@ -300,7 +301,15 @@ impl<'a> Editor<'a> {
                 ..Event::default()
             },
             program: String::new(),
+            factory_events: Vec::new(),
         }
+    }
+
+    /// Supplies the persisted event prefix for decisions that must survive a document reload.
+    #[must_use]
+    pub(super) fn with_factory_events(mut self, events: &[crate::factory::event::Event]) -> Self {
+        self.factory_events = events.to_vec();
+        self
     }
 
     /// Names the program whose plan this is.
@@ -575,7 +584,8 @@ impl<'a> Editor<'a> {
         operation: &str,
     ) -> Result<BTreeMap<String, FactValue>, PlanError> {
         let pack = &self.rules.of(Kind::Change)?.pack;
-        let mut facts = super::facts::ticket_facts(&self.plan, pack, ticket);
+        let mut facts =
+            super::facts::ticket_facts_with_events(&self.plan, &self.factory_events, pack, ticket);
         let sets = pack
             .operations
             .get(operation)
@@ -1402,11 +1412,19 @@ impl<'a> Editor<'a> {
         evidence: &str,
     ) -> Result<(), PlanError> {
         if let Some(source) = source
-            && self
+            && (self
                 .plan
                 .history
                 .iter()
                 .any(|event| event.item == id && event.source.as_deref() == Some(source))
+                || self.factory_events.iter().any(|event| {
+                    matches!(
+                        &event.payload,
+                        crate::factory::event::Payload::PlanReconciled(reconciled)
+                            if reconciled.item.as_str() == id
+                                && reconciled.source.as_deref() == Some(source)
+                    )
+                }))
         {
             return Ok(());
         }

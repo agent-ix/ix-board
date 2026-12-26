@@ -400,6 +400,7 @@ macro_rules! kinds {
 
 kinds! {
     PlanItemAdded => (Plan, "item_added"),
+    PlanActivityRecorded => (Plan, "activity_recorded"),
     PlanMoved => (Plan, "moved"),
     PlanAssigned => (Plan, "assigned"),
     PlanOrderSet => (Plan, "order_set"),

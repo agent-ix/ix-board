@@ -177,6 +177,15 @@ fn missing<'a>(
 ) -> Result<Vec<&'a MoveRecord>, Failure> {
     let mut recorded = BTreeMap::<&str, VecDeque<_>>::new();
     let mut sources = BTreeMap::new();
+    let mut legacy_sources = BTreeMap::<&str, VecDeque<Option<&str>>>::new();
+    for entry in &input.plan.history {
+        if entry.command == "factory advance" {
+            legacy_sources
+                .entry(entry.item.as_str())
+                .or_default()
+                .push_back(entry.source.as_deref());
+        }
+    }
     for event in events {
         sources.insert(&event.id, &event.payload);
         if let Payload::PlanMoved(moved) = &event.payload {
@@ -221,11 +230,15 @@ fn missing<'a>(
             return Err(Failure::refused(format!("inconsistent replay of {id}")));
         }
         if let Some((event, moved)) = recorded.get_mut(id).and_then(VecDeque::pop_front) {
+            let legacy_source = legacy_sources
+                .get_mut(id)
+                .and_then(VecDeque::pop_front)
+                .flatten();
             let same_source = match moved.origin {
                 Origin::Command => *event == step.event,
                 Origin::Advance => {
                     !matches!(source, Payload::PlanMoved(_))
-                        && moved.source.as_deref() == Some(step.event.as_str())
+                        && moved.source.as_deref().or(legacy_source) == Some(step.event.as_str())
                 }
             };
             if !same_source
