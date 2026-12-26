@@ -736,10 +736,22 @@ fn the_hook_example_is_report_only_and_requires_an_explicit_owner_install() {
     let command = &commands[0];
     assert_eq!(command["type"], "command");
     let command_line = command["command"].as_str().unwrap();
-    assert!(command_line.starts_with("IX_BOARD_MERGE_GATE=report-only "));
-    assert!(command_line.contains("ix-board review gate --pack /absolute/path/to/pack"));
-    assert!(command_line.contains("--timeout 45s"));
-    assert!(command["timeout"].as_u64().unwrap() > 45);
+    assert_eq!(
+        command_line,
+        concat!(
+            "IX_BOARD_MERGE_GATE=report-only ix-board review gate ",
+            "--pack /absolute/path/to/pack --timeout 45s"
+        )
+    );
+    let gate_timeout_secs = command_line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|words| words[0] == "--timeout")
+        .and_then(|words| words[1].strip_suffix('s'))
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .unwrap();
+    assert!(command["timeout"].as_u64().unwrap() > gate_timeout_secs);
 }
 
 #[test]
