@@ -129,6 +129,9 @@ struct ViewArgs {
     /// Limit the view to named sections. Repeat to combine.
     #[arg(long = "section", value_name = "NAME")]
     sections: Vec<super::view::Section>,
+    /// Include current batch grouping and activities. Uses last cached tracker evidence.
+    #[arg(long, conflicts_with_all = ["at", "known_at"])]
+    gantt_details: bool,
 }
 
 #[derive(Args, Debug)]
@@ -954,13 +957,30 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         } else {
             Ok(Vec::new())
         };
-        Ok(derive_with_history(
+        let mut view = derive_with_history(
             &input,
             &events,
             cut,
             &args.sections,
             history.as_deref().map_err(String::as_str),
-        ))
+        );
+        if args.gantt_details {
+            let snapshot = crate::LinearGraphQlSource::from_env()
+                .and_then(crate::ReadService::open_default)
+                .and_then(|service| service.cached_workspace_snapshot())
+                .map_err(|error| error.to_string())
+                .and_then(|snapshot| snapshot.ok_or_else(|| "no cached tracker snapshot".into()));
+            let builds = match &view.builds {
+                Some(super::view::SectionResult::Available { data, .. }) => Some(data),
+                _ => None,
+            };
+            view.gantt = Some(super::view::gantt::details(
+                input.plan,
+                builds,
+                snapshot.as_ref().map_err(String::as_str),
+            ));
+        }
+        Ok(view)
     };
     let (view, exit) = match read() {
         Ok(view) => (view, 0),

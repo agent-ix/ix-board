@@ -11,7 +11,9 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::controller::{Request, Skipped};
-use super::document::{Event, Kind, Plan, Radius, Risk, Verification};
+use super::document::{
+    Event, Kind, Plan, Radius, ReleaseActivity, ReleaseActivityKind, Risk, Verification,
+};
 use super::edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit};
 use super::events::{open_forecasts, plan_candidates};
 use super::landing_test;
@@ -22,6 +24,7 @@ use super::waves::{Explained, Waves, explain_with_evidence, queue, waves};
 use super::{PlanCode, PlanError, render};
 use crate::factory::log::FactoryLog;
 use crate::factory::model::ProgramId;
+use crate::factory::model::Timestamp;
 use crate::factory::stream::EventBatch;
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
@@ -397,7 +400,7 @@ pub(super) enum BatchAction {
     Build {
         /// The batch.
         name: String,
-        /// What the build is for, such as `merge test`.
+        /// What the build is for, such as `merge test`, `target build` or `full test run`.
         #[arg(long)]
         purpose: String,
         /// A target the build builds or tests; repeat for each.
@@ -406,6 +409,21 @@ pub(super) enum BatchAction {
         /// The id ix-build printed when the build was submitted.
         #[arg(long)]
         request: Option<String>,
+    },
+    /// Record a planned or observed tag or release for the batch.
+    ReleaseActivity {
+        /// The batch.
+        name: String,
+        /// The type of activity.
+        kind: ReleaseActivityKind,
+        /// Repository-qualified tag or release reference.
+        reference: String,
+        /// Scheduled time (RFC 3339).
+        #[arg(long, value_parser = Timestamp::parse)]
+        planned_at: Option<Timestamp>,
+        /// Recorded actual time (RFC 3339).
+        #[arg(long, value_parser = Timestamp::parse)]
+        observed_at: Option<Timestamp>,
     },
     /// Record how a batch is tested and reviewed, replacing what was recorded.
     Verify {
@@ -675,6 +693,7 @@ impl Action {
                 BatchAction::Merge { .. } => "batch merge",
                 BatchAction::WaitsOn { .. } => "batch waits-on",
                 BatchAction::Build { .. } => "batch build",
+                BatchAction::ReleaseActivity { .. } => "batch release-activity",
                 BatchAction::Verify { .. } => "batch verify",
             },
             Self::Landing { action } => match action {
@@ -757,6 +776,21 @@ impl Action {
                     targets,
                     request,
                 } => editor.batch_build(name, purpose, targets, request.as_deref()),
+                BatchAction::ReleaseActivity {
+                    name,
+                    kind,
+                    reference,
+                    planned_at,
+                    observed_at,
+                } => editor.batch_release_activity(
+                    name,
+                    ReleaseActivity {
+                        kind: *kind,
+                        reference: reference.clone(),
+                        planned: *planned_at,
+                        observed: *observed_at,
+                    },
+                ),
                 BatchAction::Verify {
                     name,
                     targets,

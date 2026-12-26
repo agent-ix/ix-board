@@ -9,8 +9,8 @@ use ix_trace_rs::implements;
 
 use super::controller::{ALL_MEMBERS_MERGED, Request, Skipped};
 use super::document::{
-    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan, Radius, Risk,
-    Status, Verification, Wait,
+    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan, Radius,
+    ReleaseActivity, Risk, Status, Verification, Wait,
 };
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
@@ -1079,6 +1079,7 @@ impl<'a> Editor<'a> {
             members: tickets.to_vec(),
             waits_on: Vec::new(),
             builds: Vec::new(),
+            release_activities: Vec::new(),
             dispatch: None,
             verification: None,
             facts: BTreeMap::new(),
@@ -1243,6 +1244,48 @@ impl<'a> Editor<'a> {
             reason: Some(said),
             ..self.event(name)
         };
+        self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Records a tag or release. Reusing its kind and reference updates the supplied clocks.
+    ///
+    /// # Errors
+    /// The batch is absent, the reference is blank, or an observed time is in the future.
+    pub fn batch_release_activity(
+        &mut self,
+        name: &str,
+        mut activity: ReleaseActivity,
+    ) -> Result<(), PlanError> {
+        if activity.reference.trim().is_empty() {
+            return Err(PlanError::refused("a tag or release needs a reference"));
+        }
+        if activity
+            .observed
+            .is_some_and(|at| at.millis() > self.base.at_ms)
+        {
+            return Err(PlanError::refused(
+                "an observed time cannot be in the future",
+            ));
+        }
+        let event = Event {
+            other: Some(activity.reference.clone()),
+            ..self.event(name)
+        };
+        let activities = &mut self.batch_mut(name)?.release_activities;
+        if let Some(prior) = activities
+            .iter_mut()
+            .find(|prior| prior.kind == activity.kind && prior.reference == activity.reference)
+        {
+            activity.planned = activity.planned.or(prior.planned);
+            activity.observed = activity.observed.or(prior.observed);
+            if *prior == activity {
+                return Ok(());
+            }
+            *prior = activity;
+        } else {
+            activities.push(activity);
+        }
         self.plan.history.push(event);
         Ok(())
     }
@@ -1614,6 +1657,7 @@ impl<'a> Editor<'a> {
                 .map(|old| old.waits_on.clone())
                 .unwrap_or_default(),
             builds: Vec::new(),
+            release_activities: Vec::new(),
             dispatch: None,
             verification: None,
             facts: BTreeMap::new(),

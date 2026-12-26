@@ -80,6 +80,7 @@ fn plan_with(times: &[(&str, Option<u64>, i64)]) -> Plan {
             heads: BTreeMap::new(),
             waits_on: Vec::new(),
             builds: Vec::new(),
+            release_activities: Vec::new(),
             dispatch: None,
             verification: None,
             status: status("Done", true),
