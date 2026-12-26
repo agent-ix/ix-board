@@ -315,7 +315,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     ingest_into(args, json, &program, &mut relay()?)
 }
 
-#[implements("FR-088-AC-6", "FR-088-AC-23")]
+#[implements("FR-088-AC-6", "FR-088-AC-15", "FR-088-AC-23")]
 fn ingest_into(
     args: &IngestArgs,
     json: bool,
@@ -344,30 +344,23 @@ fn ingest_into(
             .sources
             .iter()
             .any(|name| Source::parse(name) == Some(Source::Build));
-    let canonical_ended = if needs_build && include_build_events {
+    let canonical_phases = if needs_build && include_build_events {
         build_events
             .as_ref()
             .and_then(|adapter| adapter.read(None).ok())
             .into_iter()
             .flat_map(|facts| facts.facts)
-            .filter(|event| matches!(&event.payload, super::event::Payload::BuildEnded(_)))
+            .filter(|event| {
+                matches!(
+                    &event.payload,
+                    super::event::Payload::BuildEnded(_) | super::event::Payload::BuildAdmitted(_)
+                )
+            })
             .map(|event| event.id.as_str().to_owned())
             .collect::<BTreeSet<_>>()
     } else {
         BTreeSet::new()
     };
-    let build_records = args
-        .build_records
-        .clone()
-        .or_else(BuildRecords::default_path)
-        .map(|path| {
-            let records = BuildRecords::new(path).excluding_ended(canonical_ended);
-            if args.build_records.is_some() {
-                records.required()
-            } else {
-                records
-            }
-        });
     let host_capacity = args
         .host_capacity
         .clone()
@@ -449,6 +442,20 @@ fn ingest_into(
                 .map(|reference| reference.id.clone()),
         );
     }
+    let build_records = args
+        .build_records
+        .clone()
+        .or_else(BuildRecords::default_path)
+        .map(|path| {
+            let records = BuildRecords::new(path)
+                .excluding_phases(canonical_phases)
+                .for_tickets(ticket_names.clone());
+            if args.build_records.is_some() {
+                records.required()
+            } else {
+                records
+            }
+        });
     let tickets = ticket_names
         .into_iter()
         .map(Ticket::new)

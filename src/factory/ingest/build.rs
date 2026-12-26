@@ -11,7 +11,8 @@ use serde::Deserialize;
 
 use super::super::error::{FactoryError, FactoryErrorCode};
 use super::super::event::{
-    BuildOutcome, BuildSubject, BuildSubjectKind, CapacitySampled, Ended, NewEvent, Payload,
+    Admitted, BuildOutcome, BuildSubject, BuildSubjectKind, CapacitySampled, Ended, NewEvent,
+    Payload,
 };
 use super::super::model::{
     BuildRef, HostName, ItemId, RequestId, Source, StoreId, Subject, TimeQuality, Timestamp,
@@ -77,17 +78,13 @@ struct ProcessIdentityLine {
 }
 
 impl BuildRecordLine {
-    #[implements("FR-088-AC-14", "FR-088-AC-17")]
-    fn into_event(self) -> Result<NewEvent, FactoryError> {
-        let at_ms = self.ended_at_ms.unwrap_or(self.queued_at_ms);
-        let ran = self.command.is_some();
-        let at = Timestamp::from_millis(i64::try_from(at_ms).map_err(|_| {
-            FactoryError::new(
-                FactoryErrorCode::Payload,
-                "build record time is out of range",
-            )
-            .from_source(Source::Build)
-        })?)?;
+    #[implements("FR-088-AC-10", "FR-088-AC-14", "FR-088-AC-17")]
+    fn into_events(self) -> Result<Vec<NewEvent>, FactoryError> {
+        // ix-build records admission in started_at_ms. Only its phase feed
+        // records the command start. A completed command can outlive its lease.
+        let ran = self.command.is_some()
+            || self.outcome == BuildOutcome::Succeeded
+            || self.failure_code.as_deref() == Some("IB_COMMAND_EXIT");
         let subject = BuildSubject {
             kind: BuildSubjectKind::Ticket,
             id: ItemId::new(self.ticket)?,
@@ -95,29 +92,53 @@ impl BuildRecordLine {
             base: None,
         };
         let subjects = vec![subject];
-        let mut event = NewEvent::exact(
+        let request = Subject::Build(BuildRef {
+            store_id: StoreId::new(&self.store_id)?,
+            request_id: RequestId::new(&self.request_id)?,
+        });
+        let related = subjects
+            .iter()
+            .map(related)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut events = Vec::new();
+        if let Some(start) = self.started_at_ms {
+            let mut admitted = NewEvent::exact(
+                &format!("{}:{}:admitted", self.store_id, self.request_id),
+                record_time(start)?,
+                request.clone(),
+                Payload::BuildAdmitted(Admitted {
+                    subjects: subjects.clone(),
+                    wait_cause: self.wait_cause,
+                }),
+            )?;
+            admitted.host = Some(self.host.clone());
+            admitted.related = related.clone();
+            events.push(admitted);
+        }
+        let mut ended = NewEvent::exact(
             &format!("{}:{}:ended", self.store_id, self.request_id),
-            at,
-            Subject::Build(BuildRef {
-                store_id: StoreId::new(self.store_id)?,
-                request_id: RequestId::new(self.request_id)?,
-            }),
+            record_time(self.ended_at_ms.unwrap_or_default())?,
+            request,
             Payload::BuildEnded(Ended {
-                subjects: subjects.clone(),
+                subjects,
                 outcome: self.outcome,
                 ran,
                 failure_code: self.failure_code,
             }),
         )?;
-        event.host = Some(self.host);
-        event.related = subjects.iter().map(related).collect::<Result<_, _>>()?;
+        if self.ended_at_ms.is_none() {
+            ended.event_time = None;
+            ended.time_quality = TimeQuality::Unknown;
+        }
+        ended.host = Some(self.host);
+        ended.related = related;
+        events.push(ended);
         let _ = (
             self.owner,
             self.class,
             self.queue_wait_seconds,
             self.run_seconds,
-            self.started_at_ms,
-            self.wait_cause,
+            self.queued_at_ms,
             self.reason,
             self.supervision_detail,
             self.failure_class,
@@ -130,14 +151,25 @@ impl BuildRecordLine {
             self.command
                 .map(|command| (command.pid, command.started_seconds)),
         );
-        Ok(event)
+        Ok(events)
     }
+}
+
+fn record_time(ms: u64) -> Result<Timestamp, FactoryError> {
+    Timestamp::from_millis(i64::try_from(ms).map_err(|_| {
+        FactoryError::new(
+            FactoryErrorCode::Payload,
+            "build record time is out of range",
+        )
+        .from_source(Source::Build)
+    })?)
 }
 
 /// Reads ix-build's durable request completion records.
 pub struct BuildRecords {
     path: PathBuf,
-    canonical_ended: BTreeSet<String>,
+    canonical_phases: BTreeSet<String>,
+    tickets: Option<BTreeSet<String>>,
     required: bool,
 }
 
@@ -147,15 +179,30 @@ impl BuildRecords {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            canonical_ended: BTreeSet::new(),
+            canonical_phases: BTreeSet::new(),
+            tickets: None,
             required: false,
         }
     }
 
-    /// Excludes requests with an exact ended event from the canonical event feed.
+    /// A shared host completes requests from many programs.
+    #[must_use]
+    pub fn for_tickets(mut self, tickets: BTreeSet<String>) -> Self {
+        self.tickets = Some(tickets);
+        self
+    }
+
+    /// Excludes requests with a canonical completion.
     #[must_use]
     pub fn excluding_ended(mut self, event_ids: BTreeSet<String>) -> Self {
-        self.canonical_ended = event_ids;
+        self.canonical_phases.extend(event_ids);
+        self
+    }
+
+    /// Prefer the canonical feed for each phase it recorded.
+    #[must_use]
+    pub(crate) fn excluding_phases(mut self, event_ids: BTreeSet<String>) -> Self {
+        self.canonical_phases = event_ids;
         self
     }
 
@@ -190,6 +237,7 @@ impl Adapter for BuildRecords {
         self.required
     }
 
+    #[implements("FR-088-AC-2", "FR-088-AC-11", "FR-088-AC-15")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         let lines = complete_lines(&self.path)?;
         let mut facts = Facts::default();
@@ -203,13 +251,24 @@ impl Adapter for BuildRecords {
                         Source::Build,
                     )
                 })
-                .and_then(BuildRecordLine::into_event)
-            {
-                Ok(event) if self.canonical_ended.contains(event.id.as_str()) => {}
-                Ok(event) if since.is_none_or(|since| event.event_time >= Some(since)) => {
-                    facts.facts.push(event)
-                }
-                Ok(_) => {}
+                .and_then(|line| {
+                    if self
+                        .tickets
+                        .as_ref()
+                        .is_some_and(|tickets| !tickets.contains(&line.ticket))
+                    {
+                        return Ok(Vec::new());
+                    }
+                    line.into_events()
+                }) {
+                Ok(events)
+                    if events
+                        .last()
+                        .is_some_and(|end| self.canonical_phases.contains(end.id.as_str())) => {}
+                Ok(events) => facts.facts.extend(events.into_iter().filter(|event| {
+                    !self.canonical_phases.contains(event.id.as_str())
+                        && since.is_none_or(|since| event.event_time >= Some(since))
+                })),
                 Err(error) => facts.refused.push(super::super::log::Refused {
                     line: line_number,
                     error: error.code,
@@ -509,7 +568,16 @@ mod tests {
             "ended_at_ms": 25,
         }))
         .unwrap();
-        let event = record.into_event().unwrap();
+        let events = record.into_events().unwrap();
+        let [admission, event] = events.as_slice() else {
+            panic!("expected admission and completion")
+        };
+        assert_eq!(admission.id.as_str(), "build:store:request:admitted");
+        assert_eq!(admission.event_time.unwrap().millis(), 22);
+        assert!(matches!(
+            event.payload,
+            Payload::BuildEnded(Ended { ran: true, .. })
+        ));
         assert_eq!(event.kind().as_str(), "ended");
         assert_eq!(event.id.as_str(), "build:store:request:ended");
         assert_eq!(event.host.as_ref().map(HostName::as_str), Some("host-a"));
@@ -519,6 +587,41 @@ mod tests {
                 ItemId::new("SWM-1").unwrap().to_ticket().unwrap()
             )]
         );
+    }
+
+    #[test]
+    #[trace("FR-088-AC-2", "FR-088-AC-11", "FR-088-AC-14", "FR-088-AC-15")]
+    fn shared_host_records_only_supply_missing_phases_for_selected_tickets() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("builds.jsonl");
+        let row = |ticket: &str, request: &str| {
+            serde_json::json!({
+                "store_id": "s", "request_id": request, "ticket": ticket, "owner": "o",
+                "host": "h", "class": "point", "queued_at_ms": 10, "started_at_ms": 15,
+                "ended_at_ms": 20, "queue_wait_seconds": 0.005, "run_seconds": 0.005,
+                "outcome": "failed", "failure_code": "IB_TARGET_UNAVAILABLE"
+            })
+        };
+        std::fs::write(
+            &path,
+            format!("{}\n{}\n", row("SWM-1", "r1"), row("SWM-2", "r2")),
+        )
+        .unwrap();
+        let records = BuildRecords::new(path).for_tickets(BTreeSet::from(["SWM-1".to_owned()]));
+        let facts = records
+            .read(Some(Timestamp::from_millis(20).unwrap()))
+            .unwrap();
+        assert!(facts.refused.is_empty());
+        assert_eq!(facts.facts.len(), 1);
+        assert_eq!(facts.facts[0].id.as_str(), "build:s:r1:ended");
+        assert!(matches!(
+            facts.facts[0].payload,
+            Payload::BuildEnded(Ended { ran: false, .. })
+        ));
+        let records = records.excluding_phases(BTreeSet::from(["build:s:r1:admitted".to_owned()]));
+        assert_eq!(records.read(None).unwrap().facts, facts.facts);
+        let records = records.excluding_ended(BTreeSet::from(["build:s:r1:ended".to_owned()]));
+        assert!(records.read(None).unwrap().facts.is_empty());
     }
 
     #[test]
