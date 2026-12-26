@@ -414,7 +414,24 @@ impl<'a> Editor<'a> {
             observed
         };
         let settled = self.settle(&id, kind, step, operation, observed)?;
-        let waits = lifecycle.return_operation(&step.to).is_some();
+        let target = step.to.clone();
+        self.apply_move(event, operation, target, hold, settled)?;
+        self.members_follow(&id, kind, operation)
+    }
+
+    /// Commit one checked move, including its wait, final status and recorded facts.
+    fn apply_move(
+        &mut self,
+        event: Event,
+        operation: &str,
+        to: String,
+        hold: Option<Hold>,
+        settled: Settled,
+    ) -> Result<(), PlanError> {
+        let id = event.item.as_str();
+        let (kind, status) = item(&self.plan, id)?;
+        let lifecycle = self.rules.lifecycle(kind, id, status)?;
+        let waits = lifecycle.return_operation(&to).is_some();
         let wait = match (waits, hold) {
             (false, None) => None,
             (true, Some(hold)) => Some(Wait {
@@ -429,22 +446,20 @@ impl<'a> Editor<'a> {
             }),
             (true, None) => {
                 return Err(PlanError::refused(format!(
-                    "{} is a wait and needs a reason: use `ix-board plan hold {id} --operation \
-                     {operation} --reason <text>`",
-                    step.to
+                    "{to} is a wait and needs a reason: use `ix-board plan hold {id} --operation \
+                     {operation} --reason <text>`"
                 )));
             }
             (false, Some(_)) => {
                 return Err(PlanError::refused(format!(
-                    "{operation} leads {id} to {}, which is not a wait",
-                    step.to
+                    "{operation} leads {id} to {to}, which is not a wait"
                 )));
             }
         };
         let event = Event {
             operation: Some(operation.to_owned()),
-            from: Some(step.from.clone()),
-            to: Some(step.to.clone()),
+            from: Some(status.state.clone()),
+            to: Some(to.clone()),
             guard_not_checked: settled.guard_not_checked,
             reached_before_recording: event.reached_before_recording
                 || self
@@ -456,13 +471,13 @@ impl<'a> Editor<'a> {
                     .is_some_and(|declared| declared.observes),
             ..event
         };
-        let next = step.to.clone();
-        let ended = lifecycle.is_final(&next);
+        let id = event.item.as_str();
+        let ended = lifecycle.is_final(&to);
         let at_ms = self.base.at_ms;
-        if let Some(status) = self.plan.status_mut(&id) {
-            if status.state != next {
+        if let Some(status) = self.plan.status_mut(id) {
+            if status.state != to {
                 status.since_ms = at_ms;
-                status.state = next;
+                status.state = to;
             }
             status.wait = wait;
             status.ended = ended;
@@ -499,7 +514,7 @@ impl<'a> Editor<'a> {
             }
         }
         self.plan.history.push(event);
-        self.members_follow(&id, kind, operation)
+        Ok(())
     }
 
     /// Makes the operation a pack names for the members of a landing group that made
@@ -800,7 +815,9 @@ impl<'a> Editor<'a> {
         if pack
             .operations
             .values()
-            .any(|op| op.when.contains_key(ALL_MEMBERS_MERGED))
+            .map(|op| &op.when)
+            .chain(pack.late_discovery.iter().map(|entry| &entry.when))
+            .any(|when| when.contains_key(ALL_MEMBERS_MERGED))
         {
             // Merged for every member of every batch; left out when a batch's sources do not say.
             let merged = members(&self.plan, id)
@@ -820,6 +837,9 @@ impl<'a> Editor<'a> {
             }
         }
         for name in pack.operations.values().flat_map(|op| op.sets.keys()) {
+            if name == ALL_MEMBERS_MERGED {
+                continue;
+            }
             facts.entry(name.clone()).or_insert_with(|| {
                 FactValue::Boolean(recorded.get(name).copied().unwrap_or(false))
             });
@@ -1294,15 +1314,12 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
-    /// Records an outcome that the plan saw only after it happened, by one move the lifecycle
-    /// declares from the item's state: the evidence goes in the reason, the event is marked as
-    /// reached before recording, and its time is when it was seen. No intermediate move is made
-    /// and no guard is claimed to hold. A source id already recorded for the item records nothing.
+    /// Records an observed outcome in one lifecycle move or, if absent, a pack late discovery.
+    /// A source id already recorded for the item records nothing.
     ///
     /// # Errors
     ///
-    /// The lifecycle declares no such move from the item's state, so the pack must declare the
-    /// move before the outcome can be recorded.
+    /// The operation is structural, undeclared from this state or its conditions cannot be met.
     #[implements("FR-076-AC-26")]
     pub fn reconcile(
         &mut self,
@@ -1327,7 +1344,78 @@ impl<'a> Editor<'a> {
             reached_before_recording: true,
             ..self.event(id)
         };
-        self.step(event, operation, None, None)
+        let (kind, status) = item(&self.plan, id)?;
+        let lifecycle = self.rules.lifecycle(kind, id, status)?;
+        if lifecycle.moves(&status.state, operation).next().is_some() {
+            return self.step(event, operation, None, None);
+        }
+        let pack = &self.rules.of(kind)?.pack;
+        let entry = pack
+            .late_discovery
+            .iter()
+            .find(|entry| entry.operation == operation && entry.from.contains(&status.state))
+            .ok_or_else(|| undeclared(lifecycle, id, &status.state, operation))?;
+        if !lifecycle.states.contains(&entry.to) {
+            return Err(PlanError::new(
+                PlanCode::Rules,
+                format!(
+                    "{operation} leads to {}, outside lifecycle {}",
+                    entry.to, lifecycle.id
+                ),
+            ));
+        }
+        if !entry.when.is_empty() {
+            let facts = self.discovery_facts(id, kind)?;
+            match Self::due_by(&entry.when, &facts) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(PlanError::refused(format!(
+                        "{id} does not meet the conditions of {operation}"
+                    )));
+                }
+                Err(missing) => {
+                    return Err(PlanError::refused(format!(
+                        "{operation} on {id} needs facts the sources do not supply: {}",
+                        missing.join(", ")
+                    )));
+                }
+            }
+        }
+        let mut settled = Settled::default();
+        if kind != Kind::Change && !entry.sets.is_empty() {
+            let mut facts = self
+                .plan
+                .batch(id)
+                .map(|batch| batch.facts.clone())
+                .or_else(|| self.plan.landing_group(id).map(|group| group.facts.clone()))
+                .unwrap_or_default();
+            facts.extend(entry.sets.clone());
+            settled.facts = Some(facts);
+        }
+        self.apply_move(event, operation, entry.to.clone(), None, settled)
+    }
+
+    /// Check conditions on the sources before applying any facts the discovery sets.
+    fn discovery_facts(
+        &self,
+        id: &str,
+        kind: Kind,
+    ) -> Result<BTreeMap<String, FactValue>, PlanError> {
+        match kind {
+            Kind::Change => self
+                .rules
+                .observations()
+                .ok_or_else(|| PlanError::refused("no source of the change's facts was given"))?
+                .change_facts(id)
+                .map_err(PlanError::refused),
+            Kind::Batch => self.batch_facts(id).map_err(PlanError::refused),
+            Kind::LandingGroup => {
+                let group = self.plan.landing_group(id).ok_or_else(|| {
+                    PlanError::new(PlanCode::UnknownItem, format!("no landing group {id}"))
+                })?;
+                self.group_facts(id, &group.status.state, &group.facts, group.base.as_deref())
+            }
+        }
     }
 
     /// Carries the item `id` through the moves a pack declares for giving it to `lane`
@@ -1814,8 +1902,15 @@ impl<'a> Editor<'a> {
     fn refuse_structural(&self, id: &str, operation: &str) -> Result<(), PlanError> {
         let (kind, status) = item(&self.plan, id)?;
         let lifecycle = self.rules.lifecycle(kind, id, status)?;
-        if !lifecycle.declared_from(operation).is_empty()
-            && let Some(command) = command_of(kind, operation)
+        if let Some(command) = command_of(kind, operation)
+            && (!lifecycle.declared_from(operation).is_empty()
+                || self
+                    .rules
+                    .of(kind)?
+                    .pack
+                    .late_discovery
+                    .iter()
+                    .any(|entry| entry.operation == operation))
         {
             return Err(PlanError::refused(format!(
                 "{operation} also changes the plan's data: use `ix-board {command}`"

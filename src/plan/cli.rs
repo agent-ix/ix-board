@@ -141,13 +141,13 @@ pub(super) enum Action {
         #[arg(long)]
         to: Option<String>,
     },
-    /// Record an outcome that was seen only after it happened, by the one move the item's
-    /// lifecycle declares from its state. The time is when it was seen, the event is marked as
-    /// reached before recording. No intermediate move is made.
+    /// Record an observed outcome in one move. If the lifecycle has no such move from the
+    /// item's state, the pack may declare a late discovery whose conditions must hold.
+    /// The event is marked as reached before recording.
     Reconcile {
         /// A ticket, batch or landing group.
         item: String,
-        /// The operation, as the lifecycle names it.
+        /// The operation named by the lifecycle or the pack's late discovery.
         operation: String,
         /// What shows the outcome, such as the merged pull request.
         #[arg(long)]

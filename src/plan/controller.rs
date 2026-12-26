@@ -110,7 +110,7 @@ impl Editor<'_> {
 
     /// Whether every fact of `when` has its value in `facts`; else the facts that decide it and
     /// were not read, or `None` when one that was read differs.
-    fn due_by(
+    pub(super) fn due_by(
         when: &BTreeMap<String, bool>,
         facts: &BTreeMap<String, FactValue>,
     ) -> Result<bool, Vec<String>> {
@@ -954,6 +954,7 @@ impl Editor<'_> {
         let mut facts = all.unwrap_or_default();
         facts.retain(|_, value| matches!(value, FactValue::Boolean(_)));
         // `merged` is already true only when it is for every member.
+        facts.remove(ALL_MEMBERS_MERGED);
         if let Some(merged) = facts.get(MERGED).cloned() {
             facts.insert(ALL_MEMBERS_MERGED.to_owned(), merged);
         }

@@ -709,7 +709,7 @@ and a move states what the caller did or saw.
 | `batch build <name> --purpose <text> [--target <target>]… [--request <id>]` | Records a build the batch needs, or the ix-build request once it was submitted |
 | `batch verify <name> [--target <target>]… [--review-method <method>]… [--review-scope <text>] [--review-rounds <n>]` | Records how the batch is tested and reviewed |
 | `queue` | Prints the merge queue: landing groups in landing order with their batches in merge order, the batches that wait to be put in a group, and every build with its state from `ix-build status` |
-| `reconcile <item> <operation> --evidence <text> [--source <id>]` | Records an outcome seen after it happened by the one move the lifecycle declares from the item's state; the event is marked `reached_before_recording`, and the same source id records nothing twice |
+| `reconcile <item> <operation> --evidence <text> [--source <id>]` | Records one lifecycle move from the item's state or, when absent, a matching pack `late_discovery` whose `when` conditions the sources establish. The event is marked `reached_before_recording`. The same source id records nothing twice for the item. |
 | `landing create <name> --repository <owner/name> [--lane <lane>]` | Creates a landing group |
 | `landing add <group> <batch>` | Adds a batch to a landing group |
 | `landing order <group>`, `order <item>` with `--before <item>`, `--after <item>`, `--first` or `--last` | Moves an item within its queue |
