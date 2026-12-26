@@ -100,6 +100,7 @@ impl Context<'_> {
         self.fold.items.iter().find(|row| row.id == id)
     }
 
+    #[implements("FR-090-AC-2")]
     pub(super) fn touches(&self, event: &Event, id: &str) -> bool {
         let direct = |item: &str| {
             item == id
@@ -108,6 +109,13 @@ impl Context<'_> {
                     .batch(id)
                     .is_some_and(|b| b.members.iter().any(|t| t == item))
         };
+        if self
+            .lane_items
+            .get(&event.id)
+            .is_some_and(|items| items.iter().any(|item| direct(item)))
+        {
+            return true;
+        }
         if std::iter::once(&event.subject)
             .chain(&event.related)
             .any(|s| match s {

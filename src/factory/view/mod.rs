@@ -14,7 +14,7 @@ pub mod waves;
 pub mod why_not_moving;
 
 use super::error::{FactoryError, FactoryErrorCode};
-use super::event::{Event, Payload};
+use super::event::{Event, EventId, Payload};
 use super::fold::{self, Cut, LateRecord, Replay, ReplayReport};
 use super::model::{PullRequestRef, Source, Subject, Timestamp};
 use crate::flow::log::Observation;
@@ -211,6 +211,7 @@ struct Context<'a> {
     plan: &'a Plan,
     revision: Option<u64>,
     events: &'a [&'a Event],
+    lane_items: BTreeMap<&'a EventId, Vec<&'a str>>,
     at: Timestamp,
     builds: &'a Builds,
     evidence: &'a Evidence,
@@ -301,7 +302,7 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
 
 /// Join only the immutable records named by this cut's issuance events.
 #[must_use]
-#[implements("FR-090-AC-4")]
+#[implements("FR-090-AC-2", "FR-090-AC-4", "FR-090-AC-12")]
 pub fn derive_with_history(
     input: &Replay<'_>,
     log: &[Event],
@@ -358,10 +359,15 @@ pub fn derive_with_history(
     }
     let evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
+    let mut lane_items: BTreeMap<&EventId, Vec<&str>> = BTreeMap::new();
+    stalls::assigned_activity(events.iter().copied(), |id, event| {
+        lane_items.entry(&event.id).or_default().push(id);
+    });
     let cx = Context {
         plan,
         revision,
         events: &events,
+        lane_items,
         fold: &fold,
         at,
         builds: &builds,

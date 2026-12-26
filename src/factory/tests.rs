@@ -1857,6 +1857,137 @@ mod view_tests {
 
     mod landing_base;
 
+    #[test]
+    #[trace("FR-090-AC-2", "FR-090-AC-12")]
+    fn timeline_attributes_lane_hooks_only_during_the_recorded_assignment() {
+        use crate::factory::event::{Assigned, Empty, TurnEnded};
+        use crate::factory::model::LaneName;
+        let mut world = world();
+        // A current owner alone is not evidence of who held an earlier turn.
+        world.plan.changes[0].status.lane = Some("a".into());
+        let assign = |at, lane: Option<&str>| {
+            event(
+                &format!("assign-{at}"),
+                at,
+                Subject::Change(ticket("T-1")),
+                Payload::PlanAssigned(Assigned {
+                    revision: at as u64,
+                    item: ItemId::new("T-1").unwrap(),
+                    lane: lane.map(|name| LaneName::new(name).unwrap()),
+                }),
+            )
+        };
+        let hook = |at, lane: &str, payload| {
+            event(
+                &format!("hook-{at}"),
+                at,
+                Subject::Lane(LaneName::new(lane).unwrap()),
+                payload,
+            )
+        };
+        let stop = || Payload::LaneTurnEnded(TurnEnded { branch: None });
+        let quiet = || Payload::LaneWentQuiet(Empty {});
+        let log = [
+            hook(1, "a", stop()),
+            assign(2, Some("a")),
+            hook(3, "a", stop()),
+            hook(4, "a", quiet()),
+            assign(5, Some("b")),
+            hook(6, "a", stop()),
+            hook(7, "b", quiet()),
+            assign(8, None),
+            hook(9, "b", stop()),
+        ];
+        for (cut, expected) in [(2, None), (3, Some(3)), (6, Some(4)), (9, Some(7))] {
+            let report = view(
+                &world,
+                &log,
+                Cut {
+                    at: Some(secs(cut)),
+                    known_at: None,
+                },
+                &[Section::Timeline],
+            );
+            let batch = &data(&report.timeline).batches[0];
+            let seen = batch.tickets[0].last_activity.as_ref().map(|a| a.observed);
+            assert_eq!(seen, expected.map(secs));
+            assert_eq!(batch.last_activity, batch.tickets[0].last_activity);
+            assert!(batch.tickets[1].last_activity.is_none());
+        }
+    }
+
+    #[test]
+    #[trace("FR-090-AC-5", "FR-090-AC-7")]
+    fn never_seen_sources_only_hold_work_that_needs_the_observation() {
+        use crate::factory::view::{dispatch_evidence, eligibility};
+        use crate::plan::document::BatchBuild;
+        let mut world = world();
+        world.plan.batches[0].builds.push(BatchBuild {
+            purpose: "merge test".into(),
+            targets: Vec::new(),
+            request: Some("req".into()),
+            failed: None,
+        });
+        world.plan.changes[0].status.lane = Some("worker".into());
+        world.plan.changes[0].radius = Some(Radius {
+            depends_on: vec!["T-99".into()],
+            ..Radius::default()
+        });
+        let first = [opened("open", 1, 3, "T-1", "h")];
+        let report = view(&world, &first, Cut::default(), &[]);
+        let rows = data(&report.why_not_moving);
+        let missing = |source| Hold::SourceMissing { source };
+        let evidence = dispatch_evidence(&world.plan, &first, 10);
+        assert_eq!(rows["T-1"], eligibility(&world.plan, "T-1", &[], &evidence));
+        assert_eq!(
+            rows["T-1"],
+            [
+                missing(Source::Tracker),
+                missing(Source::Review),
+                missing(Source::Lane)
+            ]
+        );
+        assert!(rows["B-1"].contains(&missing(Source::Build)));
+        assert!(!rows.contains_key("T-2"));
+        assert!(!rows.contains_key("T-3"));
+        let mut later = first.to_vec();
+        later.push(reviewed("clean", 2, 3, "h", ReviewVerdict::Clean));
+        let resumed = view(&world, &later, Cut::default(), &[]);
+        let holds = &data(&resumed.why_not_moving)["T-1"];
+        assert!(!holds.contains(&missing(Source::Review)));
+        assert!(holds.contains(&missing(Source::Lane)));
+    }
+
+    #[test]
+    #[trace("FR-090-AC-5", "FR-090-AC-7")]
+    fn review_without_repo_cannot_establish_current_head_and_failed_request_needs_no_poll() {
+        use crate::plan::document::BatchBuild;
+        let mut world = world();
+        world.plan.batches[0].builds.push(BatchBuild {
+            purpose: "merge test".into(),
+            targets: Vec::new(),
+            request: Some("old".into()),
+            failed: Some("compile failed".into()),
+        });
+        let mut review = reviewed("findings", 2, 3, "h", ReviewVerdict::Findings);
+        review.fact.related.push(Subject::Change(ticket("T-1")));
+        let report = view(&world, &[review], Cut::default(), &[]);
+        let rows = data(&report.why_not_moving);
+        assert!(matches!(
+            rows["T-1"].as_slice(),
+            [
+                Hold::FindingsOpen { .. },
+                Hold::SourceMissing {
+                    source: Source::Repo
+                }
+            ]
+        ));
+        assert!(!rows["B-1"].contains(&Hold::SourceMissing {
+            source: Source::Build
+        }));
+        assert!(!rows.contains_key("T-2"));
+    }
+
     #[trace("FR-090-AC-5", "FR-090-AC-6")]
     #[test]
     fn independent_member_of_blocked_batch_has_no_dependency_hold() {

@@ -295,16 +295,53 @@ fn wait_has_active_cause(wait: &Wait, flag: &Flag) -> bool {
         .any(|evidence| evidence.eq_ignore_ascii_case(on))
 }
 
+/// Resolve hooks in the order assignments took effect. A lane in today's plan
+/// alone cannot tell us who owned an earlier turn.
+#[implements("FR-090-AC-2", "FR-092-AC-1")]
+pub(super) fn assigned_activity<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    mut visit: impl FnMut(&'a str, &'a Event),
+) {
+    let mut ordered: Vec<_> = events
+        .filter(|e| {
+            matches!(
+                e.payload,
+                Payload::LaneAssigned(_)
+                    | Payload::PlanAssigned(_)
+                    | Payload::LaneTurnEnded(_)
+                    | Payload::LaneWentQuiet(_)
+            )
+        })
+        .collect();
+    ordered.sort_by_key(|event| (super::time(event), event.observed_time, &event.id));
+    let mut assigned: BTreeMap<&str, &LaneName> = BTreeMap::new();
+    for event in ordered {
+        match (&event.subject, &event.payload) {
+            (Subject::Lane(lane), Payload::LaneAssigned(payload)) => {
+                assigned.insert(payload.item.as_str(), lane);
+            }
+            (_, Payload::PlanAssigned(payload)) => match &payload.lane {
+                Some(lane) => {
+                    assigned.insert(payload.item.as_str(), lane);
+                }
+                None => {
+                    assigned.remove(payload.item.as_str());
+                }
+            },
+            (Subject::Lane(lane), Payload::LaneTurnEnded(_) | Payload::LaneWentQuiet(_)) => {
+                for (&id, &owner) in &assigned {
+                    if owner == lane {
+                        visit(id, event);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[implements("FR-092-AC-1", "FR-092-AC-2")]
 fn lane_turn_progress(plan: &Plan, events: &[Event], now_ms: i64) -> BTreeMap<ItemKey, i64> {
-    let mut ordered: Vec<&Event> = events.iter().collect();
-    ordered.sort_by_key(|event| {
-        (
-            event.event_time.unwrap_or(event.observed_time),
-            event.observed_time,
-            &event.id,
-        )
-    });
-    let mut assigned: BTreeMap<String, LaneName> = BTreeMap::new();
     let mut progress = BTreeMap::new();
     let items: Vec<ItemKey> = [
         (Kind::Change, FoldKind::Change),
@@ -320,41 +357,17 @@ fn lane_turn_progress(plan: &Plan, events: &[Event], now_ms: i64) -> BTreeMap<It
     })
     .collect();
 
-    for event in ordered {
-        let at_ms = event.event_time.unwrap_or(event.observed_time).millis();
-        if at_ms > now_ms {
-            continue;
-        }
-        match (&event.subject, &event.payload) {
-            (Subject::Lane(lane), Payload::LaneAssigned(payload)) => {
-                assigned.insert(payload.item.as_str().to_owned(), lane.clone());
-            }
-            (_, Payload::PlanAssigned(payload)) => match &payload.lane {
-                Some(lane) => {
-                    assigned.insert(payload.item.as_str().to_owned(), lane.clone());
-                }
-                None => {
-                    assigned.remove(payload.item.as_str());
-                }
-            },
-            (Subject::Lane(lane), Payload::LaneTurnEnded(_)) => {
-                for (assigned_id, assigned_lane) in &assigned {
-                    if assigned_lane != lane {
-                        continue;
-                    }
-                    for item in &items {
-                        if plan_contains_item(plan, item, assigned_id) {
-                            progress
-                                .entry(item.clone())
-                                .and_modify(|last: &mut i64| *last = (*last).max(at_ms))
-                                .or_insert(at_ms);
-                        }
-                    }
+    assigned_activity(events.iter(), |assigned_id, event| {
+        let at_ms = super::time(event).millis();
+        // A quiet observation is activity on the timeline, but not progress.
+        if at_ms <= now_ms && matches!(event.payload, Payload::LaneTurnEnded(_)) {
+            for item in &items {
+                if plan_contains_item(plan, item, assigned_id) {
+                    progress.insert(item.clone(), at_ms);
                 }
             }
-            _ => {}
         }
-    }
+    });
     progress
 }
 

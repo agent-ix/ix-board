@@ -97,6 +97,7 @@ pub trait Observations {
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
 pub struct Live {
+    journal: Option<crate::factory::ingest::controller::Journal>,
     program: String,
     repositories: Vec<String>,
     pack: Option<Pack>,
@@ -124,6 +125,7 @@ impl Live {
         merged_within: i64,
     ) -> Self {
         Self {
+            journal: None,
             program,
             repositories,
             pack,
@@ -135,6 +137,12 @@ impl Live {
             closed: RefCell::new(BTreeMap::new()),
             submitted: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Capture only facts this live controller reads, never plan previews or other commands.
+    pub(super) fn for_controller(mut self) -> Self {
+        self.journal = crate::factory::ingest::controller::Journal::configured();
+        self
     }
 
     /// `command` with `{program}` replaced by the program the controller runs for.
@@ -206,6 +214,9 @@ impl Observations for Live {
                 }
             }
         }
+        if let Some(journal) = &self.journal {
+            journal.observe(&self.program, ticket, observed, &facts);
+        }
         Ok(facts)
     }
 
@@ -259,7 +270,13 @@ impl Observations for Live {
             .or_insert_with(|| {
                 let source =
                     crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-                crate::tracker::LinearTracker(source).complete(ticket)
+                let result = crate::tracker::LinearTracker(source).complete(ticket)?;
+                if result == Completion::Now
+                    && let Some(journal) = &self.journal
+                {
+                    journal.closed(&self.program, ticket);
+                }
+                Ok(result)
             })
             .clone()
     }

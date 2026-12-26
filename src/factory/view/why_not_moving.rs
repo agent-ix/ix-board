@@ -193,8 +193,41 @@ pub(crate) fn eligibility(
         Hold::ManualHold { .. } => 8,
         Hold::SourceMissing { .. } => 9,
     });
+    // Several members may depend on the same missing source. Sorting by hold kind
+    // alone does not make repetitions adjacent when two sources are missing.
+    let mut missing = BTreeSet::new();
+    holds.retain(|hold| match hold {
+        Hold::SourceMissing { source } => missing.insert(*source),
+        _ => true,
+    });
     holds.dedup();
     holds
+}
+
+/// Before the first observation there is no gap marker. Only a concrete reference
+/// to work needing this adapter makes its silence relevant to dispatch.
+#[implements("FR-090-AC-7")]
+fn needs_source(plan: &Plan, evidence: &Evidence, id: &str, source: Source) -> bool {
+    match source {
+        Source::Lane => plan.status(id).is_some_and(|s| s.lane.is_some()),
+        Source::Build => plan.batch(id).is_some_and(|batch| {
+            batch
+                .builds
+                .iter()
+                .any(|build| build.request.is_some() && build.failed.is_none())
+        }),
+        Source::Repo | Source::Review => evidence.pulls.contains_key(id),
+        Source::Tracker => plan
+            .change(id)
+            .and_then(|change| change.radius.as_ref())
+            .is_some_and(|radius| {
+                radius
+                    .depends_on
+                    .iter()
+                    .any(|dep| plan.status(dep).is_none())
+            }),
+        _ => false,
+    }
 }
 
 #[implements("FR-090-AC-5", "FR-090-AC-7")]
@@ -319,20 +352,22 @@ pub(super) fn evidence(
         }
     }
     for (source, health) in &coverage.sources {
-        if health.gaps.is_empty() || health.freshness == Freshness::Fresh {
+        if health.freshness != Freshness::Unavailable {
             continue;
         }
         for kind in [Kind::Batch, Kind::Change] {
             for id in plan.ids(kind) {
-                if matches!(
-                    source,
-                    Source::Tracker
-                        | Source::Build
-                        | Source::Repo
-                        | Source::Review
-                        | Source::Plan
-                        | Source::Lane
-                ) {
+                let unreadable = !health.gaps.is_empty()
+                    && matches!(
+                        source,
+                        Source::Tracker
+                            | Source::Build
+                            | Source::Repo
+                            | Source::Review
+                            | Source::Plan
+                            | Source::Lane
+                    );
+                if unreadable || needs_source(plan, &result, id, *source) {
                     result
                         .holds
                         .entry(id.to_owned())
