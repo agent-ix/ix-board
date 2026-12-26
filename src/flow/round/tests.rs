@@ -1224,7 +1224,7 @@ fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
 }
 
 #[test]
-#[trace("FR-092-AC-5")]
+#[trace("FR-055-AC-21")]
 fn round_write_after_program_deletion_is_refused() {
     use crate::program_store::{MemoryStore, ProgramStore, StoreError};
 
