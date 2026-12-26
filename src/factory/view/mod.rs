@@ -327,6 +327,11 @@ pub fn derive_with_history(
             _ => None,
         })
         .collect::<Vec<_>>();
+    let issuance_count = events
+        .iter()
+        .filter(|event| matches!(event.payload, Payload::FactoryForecastIssued(_)))
+        .count();
+    let history_complete = issued.len() == issuance_count;
     // Event revisions identify individual writes. The current document's
     // revision cannot identify a snapshot that excludes one of those writes.
     let revision = if cut.at.is_some() || cut.known_at.is_some() {
@@ -423,6 +428,14 @@ pub fn derive_with_history(
             .contains(&Section::ForecastScores)
             .then(|| match history {
                 Err(reason) => SectionResult::missing(FactoryErrorCode::SourceUnreadable, reason),
+                Ok(_) if issued.is_empty() => SectionResult::missing(
+                    FactoryErrorCode::NoEstimate,
+                    "no recorded forecast range",
+                ),
+                Ok(_) if !history_complete => SectionResult::missing(
+                    FactoryErrorCode::NoEstimate,
+                    "issued forecast history is incomplete",
+                ),
                 Ok(_) => match forecast_scoreboard(&issued, &fold, input.rules, &events) {
                     Ok(board) => section(board, &coverage, &[Factory, Intent]),
                     Err(error) => SectionResult::missing(error.code, &error.message),
