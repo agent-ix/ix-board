@@ -1034,6 +1034,26 @@ impl Adapter for Flaky {
 
 #[trace("FR-088-AC-6")]
 #[test]
+fn a_skewed_resume_does_not_suppress_the_next_recovery_in_replay_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let flaky = Flaky {
+        readable: std::cell::Cell::new(false),
+    };
+    let adapters: [&dyn Adapter; 1] = [&flaky];
+    run_ingest(&log, &program, &adapters, None, secs(100)).unwrap();
+    flaky.readable.set(true);
+    // A different host reports a successful read just before the gap in event time.
+    run_ingest(&log, &program, &adapters, None, secs(99)).unwrap();
+    let recovered = run_ingest(&log, &program, &adapters, None, secs(101)).unwrap();
+    assert_eq!(recovered.appended, 1);
+    let retry = run_ingest(&log, &program, &adapters, None, secs(102)).unwrap();
+    assert_eq!(retry.appended, 0);
+}
+
+#[trace("FR-088-AC-6")]
+#[test]
 fn an_unreadable_source_gives_one_gap_and_one_resume_and_a_stay_over_the_gap_is_incomplete() {
     let dir = tempfile::tempdir().unwrap();
     let log = log_in(dir.path());

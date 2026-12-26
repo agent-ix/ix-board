@@ -212,15 +212,24 @@ fn related(subject: &BuildSubject) -> Result<Subject, FactoryError> {
 /// ix-build's `build-events.jsonl`, read with the contract of ix-build FR-023.
 pub struct BuildEvents {
     path: PathBuf,
+    subjects: Option<std::collections::BTreeSet<Subject>>,
     required: bool,
 }
 
 impl BuildEvents {
+    /// Keep a shared request intact when any of its subjects belongs to this program.
+    #[must_use]
+    pub(crate) fn for_subjects(mut self, subjects: std::collections::BTreeSet<Subject>) -> Self {
+        self.subjects = Some(subjects);
+        self
+    }
+
     /// The record at `path`.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            subjects: None,
             required: false,
         }
     }
@@ -253,6 +262,7 @@ impl Adapter for BuildEvents {
         self.required
     }
 
+    #[implements("FR-088-AC-15")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         let text = std::fs::read_to_string(&self.path)
             .map_err(|error| Unreadable(format!("{}: {error}", self.path.display())))?;
@@ -277,6 +287,13 @@ impl Adapter for BuildEvents {
                 })
                 .and_then(BuildLine::into_event);
             match parsed {
+                Ok(event)
+                    if self.subjects.as_ref().is_some_and(|subjects| {
+                        !event
+                            .related
+                            .iter()
+                            .any(|subject| subjects.contains(subject))
+                    }) => {}
                 Ok(event) if since.is_none_or(|since| event.event_time >= Some(since)) => {
                     read.facts.push(event);
                 }
@@ -422,17 +439,18 @@ pub(super) fn source_changes(
     Ok(extra)
 }
 
-/// Whether the newest gap or resume of `source` in the log is a gap.
+/// Use replay order. A slower host can append a resume dated before the gap.
+#[implements("FR-088-AC-6")]
 fn gap_open(events: &[super::event::Event], source: Source) -> bool {
     events
         .iter()
-        .rev()
-        .find_map(|event| match &event.payload {
-            Payload::LogSourceGap(gap) if gap.source == source => Some(true),
-            Payload::LogSourceResumed(resumed) if resumed.source == source => Some(false),
-            _ => None,
+        .filter(|event| match &event.payload {
+            Payload::LogSourceGap(gap) => gap.source == source,
+            Payload::LogSourceResumed(resumed) => resumed.source == source,
+            _ => false,
         })
-        .unwrap_or(false)
+        .max_by_key(|event| super::fold::sort_key(event))
+        .is_some_and(|event| matches!(event.payload, Payload::LogSourceGap(_)))
 }
 
 fn log_event(
