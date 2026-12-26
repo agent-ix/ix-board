@@ -127,7 +127,7 @@ A batch records the batches it waits on (`waits_on`) and the builds it needs (`b
 
 A state the plan sees only after it happened is recorded by `reconcile`. It uses the move the lifecycle declares for the operation from the item's state. Only when there is no such move may it use the pack's `late_discovery` for that operation and state ([FR-088](./FR-088-factory-event-log.md)). The target must belong to the lifecycle and the plan's sources must establish every `when` condition. Evidence and source text supply no facts. The move applies the declared `sets` where the plan stores facts, marks the event `reached_before_recording`, names the evidence and the source id (seeing the same id again for the item records nothing), and makes no intermediate move.
 
-`show` also explains each open batch and change that `plan next` leaves out, from the answers `plan next` itself gives (an item is read in the run of the lane that holds it, held items included), and shows where the plan records a wait that `plan next` does not read: a batch that waits on an unfinished batch and is still offered. It shows that and moves nothing.
+`show` explains why `plan next` withholds each open batch and change, including a wait on an unfinished batch. It uses the same factory log evidence as `plan next` and reads each assigned item in the run for its lane. It moves nothing.
 
 ### Queues
 
