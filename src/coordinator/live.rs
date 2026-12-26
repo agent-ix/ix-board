@@ -1043,6 +1043,15 @@ mod tests {
             snapshot.fetched_at = fetched_at;
             Ok(snapshot)
         };
+        let complete_github_read = |_: Duration| Ok(ReconcileEvidence::default());
+        let (complete_inventory, _) = inventory_with_sources(
+            &scope,
+            Some(&assignments),
+            Duration::from_secs(1),
+            &workspace_read,
+            &complete_github_read,
+        )
+        .expect("complete source evidence");
         let github_read = |timeout: Duration| {
             let mut command = std::process::Command::new("sleep");
             command.arg("30");
@@ -1074,17 +1083,33 @@ mod tests {
         };
         let observed_ms = crate::coordinator::now_ms();
         inventory.observed_ms = observed_ms;
-        let observation = Observation {
-            observed_ms,
-            scope_revision: scope.report_revision(),
-            binding: None,
-            lanes: Vec::new(),
-            inventory,
-            faults: BTreeMap::new(),
-            assignment: scope.assignment.clone(),
-        };
+        let lane_names = BTreeSet::from(["draco:qsl:code".into()]);
+        let lane_assignments = BTreeMap::from([("draco:qsl:code".into(), Vec::new())]);
+        let mut lane_faults = BTreeMap::new();
+        let lanes = lane_observations(
+            &lane_report(ClassKind::Working, observed_ms),
+            &lane_names,
+            Some(&lane_assignments),
+            &BTreeMap::new(),
+            (&BTreeMap::new(), &BTreeMap::new()),
+            &mut lane_faults,
+        );
+        assert!(lane_faults.is_empty());
+        let mut complete_observation = guard_observation(observed_ms, lanes.clone());
+        complete_observation.scope_revision = scope.report_revision();
+        complete_observation.inventory = complete_inventory;
+        complete_observation.assignment = scope.assignment.clone();
         let mut store = super::super::store::Store::open(&config.state_path)
             .expect("scratch coordinator cache");
+        let complete_report = store
+            .observe("qsl", &entry, complete_observation)
+            .expect("persist complete source evidence");
+        assert_eq!(complete_report.result, ResultKind::Waiting);
+
+        let mut observation = guard_observation(observed_ms, lanes);
+        observation.scope_revision = scope.report_revision();
+        observation.inventory = inventory;
+        observation.assignment = scope.assignment.clone();
         let report = store
             .observe("qsl", &entry, observation)
             .expect("persist UNKNOWN source evidence");
