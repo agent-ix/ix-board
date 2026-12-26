@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use super::controller::{Request, Skipped};
+use super::controller::{ALL_MEMBERS_MERGED, Request, Skipped};
 use super::document::{
     Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan, Radius, Risk,
     Status, Verification, Wait,
@@ -147,6 +147,8 @@ pub struct Editor<'a> {
     rules: &'a Rules,
     first_event: usize,
     base: Event,
+    /// The program whose plan this is; fills `{program}` of a pack's `asks`.
+    pub(super) program: String,
 }
 
 /// What a move settles besides the state.
@@ -263,7 +265,15 @@ impl<'a> Editor<'a> {
                 command: command.to_owned(),
                 ..Event::default()
             },
+            program: String::new(),
         }
+    }
+
+    /// Names the program whose plan this is.
+    #[must_use]
+    pub fn for_program(mut self, program: &str) -> Self {
+        program.clone_into(&mut self.program);
+        self
     }
 
     pub(super) fn rules(&self) -> &'a Rules {
@@ -757,6 +767,28 @@ impl<'a> Editor<'a> {
             (Some(_), None) => {}
         }
         let pack = &self.rules.of(kind)?.pack;
+        if pack
+            .operations
+            .values()
+            .any(|op| op.when.contains_key(ALL_MEMBERS_MERGED))
+        {
+            // Merged for every member of every batch; left out when a batch's sources do not say.
+            let merged = members(&self.plan, id)
+                .iter()
+                .map(|batch| match self.batch_facts(batch) {
+                    Ok(facts) => facts.get(ALL_MEMBERS_MERGED).cloned(),
+                    Err(_) => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(batches) = merged
+                && !batches.is_empty()
+            {
+                let all = batches
+                    .iter()
+                    .all(|value| *value == FactValue::Boolean(true));
+                facts.insert(ALL_MEMBERS_MERGED.to_owned(), FactValue::Boolean(all));
+            }
+        }
         for name in pack.operations.values().flat_map(|op| op.sets.keys()) {
             facts.entry(name.clone()).or_insert_with(|| {
                 FactValue::Boolean(recorded.get(name).copied().unwrap_or(false))

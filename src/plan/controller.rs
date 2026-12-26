@@ -19,6 +19,12 @@ use crate::flow::pack::FactValue;
 /// Most moves the controller makes in a row on one change.
 const MOST_MOVES_PER_CHANGE: usize = 8;
 
+/// The fact a source gives of one change: its pull requests are merged.
+const MERGED: &str = "merged";
+
+/// The fact of a batch or group: every pull request of its members is merged.
+pub(super) const ALL_MEMBERS_MERGED: &str = "all_members_merged";
+
 /// A due move the controller did not make, and why.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -303,18 +309,82 @@ impl Editor<'_> {
             .then(|| format!("build {id} {first}")))
     }
 
+    /// The tickets of the group's batches, in merge order, each with the head commit of its open
+    /// pull request in the group's repository: what the test merges onto the recorded main head.
+    fn member_heads(&self, request: &Request) -> Result<Vec<(String, String)>, String> {
+        let sources = self
+            .rules()
+            .observations()
+            .ok_or_else(|| "no source of the pull requests was given".to_owned())?;
+        let prefix = format!("{}#", request.repository);
+        let mut pairs = Vec::new();
+        for batch in &request.members {
+            for ticket in members(&self.plan, batch) {
+                let mut heads = sources
+                    .open_pull_request_heads(&ticket)
+                    .map_err(|reason| {
+                        format!("the pull requests of {ticket} cannot be read: {reason}")
+                    })?
+                    .into_iter()
+                    .filter(|(pull_request, _)| pull_request.starts_with(&prefix))
+                    .collect::<Vec<_>>();
+                match heads.len() {
+                    0 => {}
+                    1 => pairs.push((ticket, heads.remove(0).1)),
+                    _ => {
+                        return Err(format!(
+                            "{ticket} has more than one open pull request in {}, so no one head names it",
+                            request.repository
+                        ));
+                    }
+                }
+            }
+        }
+        if pairs.is_empty() {
+            return Err(format!(
+                "{} holds no open pull request of {}",
+                request.group, request.repository
+            ));
+        }
+        Ok(pairs)
+    }
+
     /// Runs the declared command for `request` and records that it was submitted.
     #[implements("FR-076-AC-18")]
     fn submit_test(&mut self, request: &Request, asks: &[String]) -> Result<String, String> {
-        let command = asks
+        let needs_heads = asks
             .iter()
-            .map(|part| {
-                part.replace("{group}", &request.group)
-                    .replace("{repository}", &request.repository)
-                    .replace("{base}", &request.base)
-                    .replace("{members}", &request.members.join(","))
-            })
-            .collect::<Vec<_>>();
+            .any(|part| part == "{member_tickets}" || part == "{member_heads}");
+        let pairs = if needs_heads {
+            self.member_heads(request)?
+        } else {
+            Vec::new()
+        };
+        let mut command = Vec::new();
+        for part in asks {
+            match part.as_str() {
+                "{member_tickets}" => {
+                    for (ticket, _) in &pairs {
+                        command.extend(["--ticket".to_owned(), ticket.clone()]);
+                    }
+                }
+                "{member_heads}" => {
+                    for (ticket, commit) in &pairs {
+                        command.extend(["--head".to_owned(), format!("{ticket}={commit}")]);
+                    }
+                }
+                _ => command.push(
+                    part.replace("{group}", &request.group)
+                        .replace("{program}", &self.program)
+                        .replace("{repository}", &request.repository)
+                        .replace("{base}", &request.base)
+                        // The group's own head is the main head its test was recorded on: the
+                        // one commit of the test that exists before the build is asked for.
+                        .replace("{group_head}", &request.base)
+                        .replace("{members}", &request.members.join(",")),
+                ),
+            }
+        }
         let id = self
             .rules()
             .observations()
@@ -883,6 +953,10 @@ impl Editor<'_> {
         }
         let mut facts = all.unwrap_or_default();
         facts.retain(|_, value| matches!(value, FactValue::Boolean(_)));
+        // `merged` is already true only when it is for every member.
+        if let Some(merged) = facts.get(MERGED).cloned() {
+            facts.insert(ALL_MEMBERS_MERGED.to_owned(), merged);
+        }
         Ok(facts)
     }
 

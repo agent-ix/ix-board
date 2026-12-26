@@ -829,7 +829,10 @@ change that its sources say are due. It closes the ticket of a merged change in 
 (`closes_ticket` of the change pack) when a pull request of it says `Closes`, `Fixes` or `Resolves`
 before the identifier in the same sentence without negating it (`Refs` does not close it), and
 submits the build a landing group waits for by running the command the landing pack declares as
-`asks` (`{program}`, `{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for
+`asks` (`{program}`, `{group}`, `{repository}`, `{base}`, `{group_head}` (the recorded main head,
+a commit that exists before the build is asked for) and `{members}` are replaced; `{member_tickets}`
+and `{member_heads}` as whole arguments become `--ticket <KEY>` and `--head <KEY>=<commit>` for each
+member ticket with an open pull request in the group's repository), once for
 each recorded main head. On each later run it reads the build back with the `reads` command the
 pack declares (`{submitted}` is the id the ask printed): a build whose first line starts with
 `failed` is printed as a `TEST BUILD FAILED` line, and under `requests` in JSON, on every run while

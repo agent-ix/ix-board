@@ -249,7 +249,9 @@ pub struct Operation {
     #[serde(default)]
     pub when_broken: Vec<String>,
     /// Facts that must all have these values, as the sources read them, for the operation to be
-    /// due. An operation with neither this nor `when_broken` is never made by the controller.
+    /// due. `all_members_merged` of a batch or a landing group is supplied by the plan: true when
+    /// every member's pull requests are merged. An operation with neither this nor `when_broken`
+    /// is never made by the controller.
     #[serde(default)]
     pub when: BTreeMap<String, bool>,
     /// Whether the operation records the head of the repository's main branch as the base of a
@@ -264,8 +266,12 @@ pub struct Operation {
     #[serde(default)]
     pub members_make: Option<String>,
     /// The command the controller runs to ask for the test of a landing group that waits for one,
-    /// as program and arguments. `{program}`, `{group}`, `{repository}`, `{base}` and `{members}` (the batches
-    /// in merge order, joined by commas) are replaced. Without one the request is only reported.
+    /// as program and arguments. `{program}`, `{group}`, `{repository}`, `{base}`, `{group_head}`
+    /// (the recorded main head: the one commit of the test that exists before it is asked for) and
+    /// `{members}` (the batches in merge order, joined by commas) are replaced inside an argument;
+    /// an argument that is exactly `{member_tickets}` becomes `--ticket <KEY>` and one that is
+    /// exactly `{member_heads}` becomes `--head <KEY>=<commit>`, for each member ticket with an
+    /// open pull request in the group's repository. Without one the request is only reported.
     #[serde(default)]
     pub asks: Vec<String>,
     /// The command the controller runs to read back the build `asks` submitted, as program and
@@ -557,14 +563,21 @@ struct PackFile {
     lifecycle_file: Option<String>,
     process: String,
     domain: String,
-    model: String,
-    rules_file: String,
-    limits_file: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    rules_file: Option<String>,
+    #[serde(default)]
+    limits_file: Option<String>,
     #[serde(default)]
     risk_file: Option<String>,
+    #[serde(default)]
     limit_type: String,
+    #[serde(default)]
     limit_population: String,
+    #[serde(default)]
     limit_field: String,
+    #[serde(default)]
     rules: Vec<Rule>,
     #[serde(default)]
     states: Option<StatesFile>,
@@ -581,7 +594,7 @@ struct PackFile {
     #[serde(default)]
     closes_ticket: BTreeMap<String, bool>,
     /// Prose for the reader of the pack.
-    #[serde(rename = "fact_types")]
+    #[serde(default, rename = "fact_types")]
     _fact_types: BTreeMap<String, String>,
 }
 
@@ -688,9 +701,36 @@ impl Pack {
                 format!("format {} is not {PACK_FORMAT}", file.format),
             ));
         }
-        let limits: LimitsFile = read_json(&dir.join(&file.limits_file))?;
-        if file.rules.is_empty() {
-            return Err(invalid(&path, "it lists no rule"));
+        // A pack may be only a lifecycle and its triggers: the model, rules and limits are needed
+        // only for the rules it lists, and the limits only for a rule that names one.
+        if !file.rules.is_empty() && (file.model.is_none() || file.rules_file.is_none()) {
+            return Err(invalid(
+                &path,
+                "it lists rules and names no model or rules file",
+            ));
+        }
+        let limits_file = file.limits_file.as_deref().unwrap_or("limits.json");
+        let limits = match &file.limits_file {
+            Some(name) => read_json::<LimitsFile>(&dir.join(name))?.values,
+            None => {
+                if file.rules.iter().any(|rule| rule.limit.is_some()) {
+                    return Err(invalid(
+                        &path,
+                        "a rule names a limit and the pack names no limits file",
+                    ));
+                }
+                BTreeMap::new()
+            }
+        };
+        if file.rules.iter().any(|rule| rule.limit.is_some())
+            && (file.limit_type.is_empty()
+                || file.limit_population.is_empty()
+                || file.limit_field.is_empty())
+        {
+            return Err(invalid(
+                &path,
+                "a rule names a limit and the pack gives no limit_type, limit_population or limit_field",
+            ));
         }
         let mut clauses = BTreeSet::new();
         let mut types = BTreeMap::new();
@@ -710,13 +750,13 @@ impl Pack {
                 ));
             }
             if let Some(limit) = &rule.limit
-                && !limits.values.contains_key(limit)
+                && !limits.contains_key(limit)
             {
                 return Err(invalid(
                     &path,
                     format!(
                         "rule {} uses limit {limit}, which {} does not give",
-                        rule.clause, file.limits_file
+                        rule.clause, limits_file
                     ),
                 ));
             }
@@ -863,8 +903,14 @@ impl Pack {
             None => BTreeSet::new(),
         };
         Ok(Self {
-            model: source(&file.model)?,
-            rules_file: source(&file.rules_file)?,
+            model: file
+                .model
+                .as_deref()
+                .map_or_else(|| Ok(PathBuf::new()), source)?,
+            rules_file: file
+                .rules_file
+                .as_deref()
+                .map_or_else(|| Ok(PathBuf::new()), source)?,
             lifecycle_file,
             final_states,
             lifecycle: file.lifecycle,
@@ -873,7 +919,7 @@ impl Pack {
             limit_type: file.limit_type,
             limit_population: file.limit_population,
             limit_field: file.limit_field,
-            limits: limits.values,
+            limits,
             rules: file.rules,
             states,
             entered_as,
@@ -962,9 +1008,13 @@ pub struct Case {
 /// # Errors
 ///
 /// [`FlowCode::Pack`] when there is no case, or a case is malformed or names a clause, fact or
-/// result category the pack does not have.
+/// result category the pack does not have. A pack that lists no rule has nothing to replay and
+/// gives no case.
 #[implements("FR-071-AC-4")]
 pub fn load_cases(pack: &Pack) -> Result<Vec<Case>, FlowError> {
+    if pack.rules.is_empty() {
+        return Ok(Vec::new());
+    }
     let dir = pack.dir.join("cases");
     let mut paths = std::fs::read_dir(&dir)
         .and_then(|entries| {

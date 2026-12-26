@@ -15,7 +15,7 @@
       "sets": { "inspected": true },
       "when_broken": ["LorryCloses"],
       "records_base": true,
-      "asks": ["build", "{group}", "{repository}", "{base}", "{members}"],
+      "asks": ["build", "{program}", "{group}", "{repository}", "{base}", "{group_head}", "{members}", "{member_tickets}", "{member_heads}"],
       "reads": ["build-state", "{submitted}"]
     },
     "refuse": { "sets": { "inspected": false } },

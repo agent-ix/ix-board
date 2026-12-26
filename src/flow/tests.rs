@@ -1574,7 +1574,7 @@ fn a_pack_the_configuration_file_declares_is_loaded_and_the_file_is_read_only_wi
 }
 
 #[test]
-#[trace("FR-088-AC-8")]
+#[trace("FR-071-AC-1")]
 fn a_pack_reads_triggers_late_discovery_and_returns_to_previous() {
     let dir = edited("pack.json", |text| {
         text.replacen(
@@ -1611,7 +1611,7 @@ fn a_pack_reads_triggers_late_discovery_and_returns_to_previous() {
 }
 
 #[test]
-#[trace("FR-088-AC-8")]
+#[trace("FR-071-AC-1")]
 fn a_malformed_trigger_or_late_discovery_is_a_pack_error() {
     for (operations, expected) in [
         (
@@ -1626,7 +1626,33 @@ fn a_malformed_trigger_or_late_discovery_is_a_pack_error() {
             r#""operations": {"a": {"on": [{"event": "x.y", "payload": {"k": []}}]}},"#,
             "no value",
         ),
-        (r#""operations": {"a": {"on": [{"event": "x.y"}]}},"#, "on"),
+        (
+            r#""operations": {"a": {"on": [{"event": "x.y"}]}},"#,
+            "untagged enum Trigger",
+        ),
+        (
+            r#""operations": {"a": {"on": [{"event": "x.y", "payload": {"k": 1}, "extra": 1}]}},"#,
+            "untagged enum Trigger",
+        ),
+        (r#""operations": {"a": {"on": [".x"]}},"#, "<source>.<kind>"),
+        (r#""operations": {"a": {"on": ["x."]}},"#, "<source>.<kind>"),
+        (
+            r#""operations": {"a": {"colour": 1}},"#,
+            "unknown field `colour`",
+        ),
+        (
+            r#""late_discovery": [{"operation": "o", "from": ["A"], "to": "S", "on": ["x.y"], "colour": 1}],"#,
+            "unknown field `colour`",
+        ),
+        (
+            r#""late_discovery": [{"operation": "o", "from": ["A"], "to": "S", "on": []}],"#,
+            "needs from states and on events",
+        ),
+        (
+            r#""operations": {"o": {}},
+               "late_discovery": [{"operation": "o", "from": ["A"], "to": "S", "on": ["x.y"]}],"#,
+            "repeats an operation name",
+        ),
         (
             r#""late_discovery": [{"operation": "o", "from": [], "to": "S", "on": ["x.y"]}],"#,
             "needs from",
@@ -1640,6 +1666,39 @@ fn a_malformed_trigger_or_late_discovery_is_a_pack_error() {
         let dir = edited("pack.json", |text| {
             text.replacen("\"rules\": [", &format!("{operations} \"rules\": ["), 1)
         });
+        let error = Pack::load(dir.path()).unwrap_err();
+        assert_eq!(error.code, FlowCode::Pack);
+        assert!(error.message.contains(expected), "{expected}: {error}");
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-1")]
+fn a_pack_of_a_lifecycle_and_triggers_needs_no_model_rules_limits_or_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("pack.json"),
+        r#"{"format": "flow-rule-pack/2", "lifecycle": "L", "process": "P", "domain": "d/l",
+            "rules": [], "operations": {"a": {"on": ["x.y"]}}}"#,
+    )
+    .unwrap();
+    let pack = Pack::load(dir.path()).unwrap();
+    assert!(pack.rules.is_empty() && pack.operations.contains_key("a"));
+    assert!(load_cases(&pack).unwrap().is_empty());
+}
+
+#[test]
+#[trace("FR-071-AC-1")]
+fn a_pack_with_a_rule_needs_its_model_and_the_limits_a_rule_names() {
+    for (from, expected) in [
+        ("\"model\": \"model.fsl\",", "no model or rules file"),
+        ("\"limits_file\": \"limits.json\",", "names no limits file"),
+        (
+            "\"limit_field\": \"most\",",
+            "limit_type, limit_population or limit_field",
+        ),
+    ] {
+        let dir = edited("pack.json", |text| text.replacen(from, "", 1));
         let error = Pack::load(dir.path()).unwrap_err();
         assert_eq!(error.code, FlowCode::Pack);
         assert!(error.message.contains(expected), "{expected}: {error}");
