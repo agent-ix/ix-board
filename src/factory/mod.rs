@@ -15,6 +15,10 @@ pub mod ingest;
 pub mod log;
 pub mod model;
 pub mod stream;
+pub mod view {
+    #[path = "stalls.rs"]
+    pub mod stalls;
+}
 #[cfg(test)]
 #[allow(clippy::bool_assert_comparison)]
 mod tests;
