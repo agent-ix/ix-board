@@ -1,44 +1,154 @@
 name: Release
 
-# A vX.Y.Z tag attaches the Linux x86_64 binary. The macOS asset is attached
-# separately; both land on the same GitHub release.
 on:
-  push:
-    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z or vX.Y.Z-pre)
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
-  linux-binary:
-    # ubuntu-22.04 links glibc 2.35, the floor of the oldest target (WSL).
-    runs-on: ubuntu-22.04
+  source:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag_object: ${{ steps.source.outputs.tag_object }}
+      commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - name: Require a version tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Bind the existing tag to the crate and its commit
+        id: source
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          test "$commit" = "$(git rev-parse HEAD)"
+          version=$(yq -p=toml -r '.package.version' Cargo.toml)
+          test "v$version" = "$TAG"
+          echo "tag_object=$(git rev-parse --verify "refs/tags/$TAG")" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: source
+    strategy:
+      matrix:
+        include:
+          # Keep the standalone Linux x86_64 build at the glibc 2.35 floor for WSL.
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
     env:
-      TARGET: x86_64-unknown-linux-gnu
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install pinned toolchain
-        run: rustup toolchain install 1.100.0
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build release binaries
-        run: cargo build --release --locked --bins -j 4
-
-      - name: Package ix-board
-        run: |
-          mkdir -p dist/stage
-          cp target/release/ix-board target/release/ix-team-exporter target/release/ix-board-install-launchd LICENSE dist/stage/
-          tar -C dist/stage -czf "dist/ix-board-${GITHUB_REF_NAME}-${TARGET}.tar.gz" ix-board ix-team-exporter ix-board-install-launchd LICENSE
-          rm -rf dist/stage
-
-      - name: Write checksum
-        working-directory: dist
-        run: sha256sum "ix-board-${GITHUB_REF_NAME}-${TARGET}.tar.gz" > "ix-board-${GITHUB_REF_NAME}-${TARGET}.tar.gz.sha256"
-
-      - name: Attach to release
-        uses: softprops/action-gh-release@v2
         with:
-          name: ix-board ${{ github.ref_name }}
-          files: dist/*
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+
+      - name: Build the tagged native tools
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          cargo build --release --locked -j 4 --target "$TARGET" --bins
+
+      - name: Stage the command and standalone archives
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/bin/$TARGET" dist/standalone
+          install -m 755 "target/$TARGET/release/ix-board" "dist/bin/$TARGET/ix-board"
+          tar -czf "dist/standalone/ix-board-${TAG}-${TARGET}.tar.gz" -C "target/$TARGET/release" ix-board ix-team-exporter ix-board-install-launchd -C "$GITHUB_WORKSPACE" LICENSE
+          cd dist/standalone
+          shasum -a 256 "ix-board-${TAG}-${TARGET}.tar.gz" > "ix-board-${TAG}-${TARGET}.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  package:
+    needs: [source, native]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
+
+      - name: Package the three command modules with the pinned release writer
+        run: |
+          set -euo pipefail
+          chmod +x dist/bin/*/ix-board
+          make module-package VERSION="$VERSION"
+          test -s dist/ix-module/board-${VERSION}-linux-x86_64.tar
+          test -s dist/ix-module/board-${VERSION}-linux-aarch64.tar
+          test -s dist/ix-module/board-${VERSION}-macos-aarch64.tar
+          test -s dist/ix-module/ix-index.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/standalone/
+            dist/ix-module/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [source, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Attach the standalone and module assets to the selected tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          TAG_OBJECT: ${{ needs.source.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$TAG_OBJECT"
+          gh release view "$TAG" >/dev/null || gh release create "$TAG" --verify-tag --generate-notes --title "ix-board $TAG"
+          gh release upload "$TAG" dist/standalone/* dist/ix-module/*.tar dist/ix-module/ix-index.json
