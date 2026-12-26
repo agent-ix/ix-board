@@ -23,6 +23,8 @@ use super::model::{
 pub mod build;
 pub mod review;
 pub mod token;
+pub mod repo;
+pub mod tracker;
 
 pub use build::BuildRecords;
 pub use build::HostCapacity;

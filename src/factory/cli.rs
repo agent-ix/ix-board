@@ -10,12 +10,14 @@ use clap::{Args, Subcommand};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
+use super::ingest::repo::RepoEvents;
+use super::ingest::tracker::TrackerEvents;
 use super::ingest::{
     Adapter, BuildEvents, BuildRecords, HostCapacity, IngestReport, ReviewRecords, TokenRecords,
     ingest,
 };
 use super::log::FactoryLog;
-use super::model::{ProgramId, Source, Timestamp};
+use super::model::{ProgramId, Repository, Source, Ticket, Timestamp};
 use crate::flow::pack::Pack;
 use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{Fsl, KindRules, PackDirs, RuleRunner};
@@ -191,6 +193,8 @@ fn source_named(name: &str) -> Result<Source, Failure> {
 
 fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let program = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    let definition = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
     let build_events = args
         .build_events
         .clone()
@@ -256,21 +260,26 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let mut wanted = Vec::new();
     for name in &args.sources {
         let source = source_named(name)?;
-        if !matches!(source, Source::Build | Source::Token | Source::Review) {
+        if !matches!(
+            source,
+            Source::Build | Source::Token | Source::Review | Source::Repo | Source::Tracker
+        ) {
             return Err(Failure::unknown(format!(
-                "source {source} has no adapter yet; build, review and token are read"
+                "source {source} has no adapter yet; available sources are build, review, token, repo and tracker"
             )));
         }
         wanted.push(source);
     }
     if wanted.is_empty() {
-        wanted.extend([Source::Build, Source::Review, Source::Token]);
+        wanted.extend([
+            Source::Build,
+            Source::Review,
+            Source::Token,
+            Source::Repo,
+            Source::Tracker,
+        ]);
     }
-    let mut store = relay()?;
-    known(&mut store, &args.program)?;
     let review_records = if wanted.contains(&Source::Review) {
-        let definition =
-            program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
         let tickets: Vec<String> = definition
             .scope()
             .plan
@@ -289,6 +298,45 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     } else {
         None
     };
+    let repositories = definition
+        .scope()
+        .repos
+        .iter()
+        .map(|repository| repository.name.as_str())
+        .chain(
+            definition
+                .scope()
+                .plan
+                .changes
+                .iter()
+                .flat_map(|change| change.repositories()),
+        )
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|name| Repository::new(name.to_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ticket_names = definition
+        .scope()
+        .plan
+        .changes
+        .iter()
+        .map(|change| change.ticket.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(scope) = &definition.scope().scope {
+        ticket_names.extend(
+            scope
+                .refs
+                .iter()
+                .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Ticket)
+                .map(|reference| reference.id.clone()),
+        );
+    }
+    let tickets = ticket_names
+        .into_iter()
+        .map(Ticket::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    let repo_events = RepoEvents::new(repositories);
+    let tracker_events = TrackerEvents::from_env(tickets);
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {
@@ -316,6 +364,10 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
                 .as_ref()
                 .ok_or_else(|| Failure::unknown("HOME is not set; name --token-state"))?;
             adapters.push(adapter);
+        } else if *source == Source::Repo {
+            adapters.push(&repo_events);
+        } else if *source == Source::Tracker {
+            adapters.push(&tracker_events);
         }
     }
     let now = Timestamp::from_millis(now_ms())?;
