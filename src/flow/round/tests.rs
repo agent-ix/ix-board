@@ -343,8 +343,8 @@ fn the_store_round_trips_and_the_next_round_numbers_from_the_last_line() {
 }
 
 #[test]
-#[trace("FR-087-AC-6")]
-fn the_json_carries_the_documented_fields() {
+#[trace("FR-092-AC-7")]
+fn flow_round_two_carries_stalls_and_round_trips_without_unknown_fields() {
     let json = serde_json::to_value(round(&slow(), &[], 1_000)).unwrap();
     for key in [
         "format",
@@ -355,6 +355,7 @@ fn the_json_carries_the_documented_fields() {
         "logjams",
         "replanned",
         "rule_changes",
+        "stalls",
         "effects",
         "effects_note",
         "plan",
@@ -363,7 +364,8 @@ fn the_json_carries_the_documented_fields() {
     ] {
         assert!(json.get(key).is_some(), "round lacks {key}");
     }
-    assert_eq!(json["format"], "flow-round/1");
+    assert_eq!(json["format"], "flow-round/2");
+    assert_eq!(json["stalls"], serde_json::json!([]));
     assert_eq!(json["at"], "1970-01-01T00:16:40Z");
     let rule = &json["rule_changes"][0];
     for key in ["id", "rule", "proposal", "evidence", "target"] {
@@ -383,6 +385,11 @@ fn the_json_carries_the_documented_fields() {
         json["measures"][0]["builds"]["figure"]["status"],
         "not_recorded"
     );
+    let round: Round = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&round).unwrap(), json);
+    let mut unknown = json;
+    unknown["unexpected"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<Round>(unknown).is_err());
 }
 
 fn times(first: u64, rest: &[u64]) -> Plan {
@@ -799,7 +806,7 @@ fn an_intervention_records_action_owner_baseline_and_expected_fall() {
 }
 
 #[test]
-#[trace("FR-087-AC-10")]
+#[trace("FR-087-AC-10", "FR-092-AC-6")]
 fn an_incomplete_intervention_is_refused() {
     let mut first = round(&slow(), &[], 1_000);
     for bad in [
@@ -823,7 +830,7 @@ fn an_incomplete_intervention_is_refused() {
 }
 
 #[test]
-#[trace("FR-087-AC-10")]
+#[trace("FR-087-AC-10", "FR-092-AC-6")]
 fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evidence() {
     let first = with_intervention(200.0);
     let id = &first.interventions[0].id;
@@ -843,6 +850,62 @@ fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evid
     assert_eq!(thin.verdict, Verdict::NotYetMeasurable);
     let later = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
     assert!(later.render_text().contains("insufficient evidence"));
+}
+
+#[test]
+#[trace("FR-092-AC-5")]
+fn recorded_interventions_append_application_and_judgement_events() {
+    use crate::factory::event::{InterventionVerdict, Payload};
+
+    let first = with_intervention(200.0);
+    let (_, _, applied) = intervention_events("p", &first, None).unwrap();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].id.as_str(), "factory:r1-intervention-1:applied");
+    assert!(matches!(
+        &applied[0].payload,
+        Payload::FactoryInterventionApplied(crate::factory::event::InterventionApplied {
+            round: 1,
+            baseline_recorded: true
+        })
+    ));
+
+    let later = round(
+        &times(600, &[300, 300, 300]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    let (_, _, outcome) = intervention_events("p", &later, Some(&first)).unwrap();
+    assert_eq!(outcome.len(), 1);
+    assert_eq!(
+        outcome[0].id.as_str(),
+        "factory:r1-intervention-1:outcome:r2"
+    );
+    assert!(matches!(
+        &outcome[0].payload,
+        Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
+            round: 2,
+            verdict: InterventionVerdict::Helped
+        })
+    ));
+
+    let no_baseline = round(
+        &times(600, &[300, 300, 300]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    let mut no_baseline = no_baseline;
+    no_baseline
+        .effects
+        .iter_mut()
+        .find(|effect| effect.kind == ItemKind::Intervention)
+        .expect("later round judges the intervention")
+        .verdict = Verdict::NoBaseline;
+    assert!(
+        intervention_events("p", &no_baseline, Some(&first))
+            .unwrap()
+            .2
+            .is_empty()
+    );
 }
 
 #[test]

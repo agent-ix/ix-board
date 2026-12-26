@@ -19,6 +19,10 @@ use super::measures::{Kind, TicketLine};
 use super::pack::time_text;
 use super::ticket_report::{Figure, SourceArgs, duration};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
+use crate::factory::event::{EventId, InterventionVerdict, NewEvent, Payload};
+use crate::factory::log::FactoryLog;
+use crate::factory::model::{InterventionId, ProgramId, Subject, TimeQuality, Timestamp};
+use crate::factory::view::stalls::Stall;
 use crate::plan::document::Plan;
 
 pub(super) const EXIT_HELP: &str = "\
@@ -436,11 +440,11 @@ pub struct Effect {
     pub verdict: Verdict,
 }
 
-/// One improvement round: the `flow-round/1` record.
+/// One improvement round: the `flow-round/2` record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Round {
-    /// `flow-round/1`.
+    /// `flow-round/2`.
     pub format: String,
     /// The program.
     pub program: String,
@@ -462,6 +466,9 @@ pub struct Round {
     /// The intervention made at this round, if any.
     #[serde(default)]
     pub interventions: Vec<Intervention>,
+    /// Live stalls from the factory fold at this wake.
+    #[serde(default)]
+    pub stalls: Vec<Stall>,
     /// Earlier items and what became of them.
     pub effects: Vec<Effect>,
     /// Says whether there was an earlier round to check.
@@ -847,7 +854,7 @@ fn effects(plan: &Plan, history: &[Round], lines: &BTreeMap<&str, &TicketLine>) 
 /// # Errors
 ///
 /// A proposal was made without evidence.
-#[implements("FR-087-AC-1", "FR-087-AC-2", "FR-087-AC-5")]
+#[implements("FR-087-AC-1", "FR-087-AC-2", "FR-087-AC-5", "FR-092-AC-7")]
 pub fn compute(
     program: &str,
     plan: &Plan,
@@ -885,7 +892,7 @@ pub fn compute(
         .map(|l| l.ticket.clone())
         .collect();
     let round = Round {
-        format: "flow-round/1".to_owned(),
+        format: "flow-round/2".to_owned(),
         program: program.to_owned(),
         number,
         at: time_text(now),
@@ -895,6 +902,7 @@ pub fn compute(
         replanned,
         rule_changes,
         interventions: Vec::new(),
+        stalls: Vec::new(),
         effects,
         effects_note,
         plan: current,
@@ -1213,8 +1221,111 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let mut round = compute(&args.program, plan, &report, &history, now)?;
     round.intervene(&args.intervention)?;
     print(&round, round.render_text(), json);
+    if args.record {
+        append_intervention_events(&args.program, &round, history.last())?;
+    }
     save(&args.store, args.record, &round)?;
     Ok(round.unavailable.is_empty())
+}
+
+#[implements("FR-092-AC-5", "FR-092-AC-6")]
+fn intervention_events(
+    program: &str,
+    round: &Round,
+    previous: Option<&Round>,
+) -> Result<(ProgramId, Timestamp, Vec<NewEvent>), FlowError> {
+    let program_id = ProgramId::new(program)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    let at = Timestamp::parse(&round.at)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    let round_number = u32::try_from(round.number)
+        .map_err(|_| FlowError::new(FlowCode::Log, "round number exceeds event range"))?;
+    let mut events = Vec::new();
+    for intervention in &round.interventions {
+        let id = InterventionId::new(intervention.id.clone())
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+        let already_stored = previous.is_some_and(|previous| {
+            previous
+                .interventions
+                .iter()
+                .any(|old| old.id == intervention.id)
+        });
+        if !already_stored {
+            events.push(NewEvent {
+                id: EventId::intervention_applied(&id)
+                    .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?,
+                host: None,
+                subject: Subject::Intervention(id.clone()),
+                related: Vec::new(),
+                event_time: Some(at),
+                time_quality: TimeQuality::Exact,
+                payload: Payload::FactoryInterventionApplied(
+                    crate::factory::event::InterventionApplied {
+                        round: round_number,
+                        baseline_recorded: matches!(
+                            &intervention.target.baseline,
+                            Figure::Recorded { .. }
+                        ),
+                    },
+                ),
+            });
+        }
+    }
+    for effect in &round.effects {
+        if effect.kind != ItemKind::Intervention || effect.verdict == Verdict::NoBaseline {
+            continue;
+        }
+        let id = InterventionId::new(effect.item.clone())
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+        let verdict = match effect.verdict {
+            Verdict::Helped => InterventionVerdict::Helped,
+            Verdict::DidNot => InterventionVerdict::DidNot,
+            Verdict::NotYetMeasurable => InterventionVerdict::NotYetMeasurable,
+            Verdict::NoBaseline => continue,
+        };
+        let source_id = EventId::intervention_outcome(&id, &format!("r{}", round.number))
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+        events.push(NewEvent {
+            id: source_id,
+            host: None,
+            subject: Subject::Intervention(id),
+            related: Vec::new(),
+            event_time: Some(at),
+            time_quality: TimeQuality::Exact,
+            payload: Payload::FactoryInterventionOutcome(
+                crate::factory::event::InterventionOutcome {
+                    round: round_number,
+                    verdict,
+                },
+            ),
+        });
+    }
+    Ok((program_id, at, events))
+}
+
+fn append_intervention_events(
+    program: &str,
+    round: &Round,
+    previous: Option<&Round>,
+) -> Result<(), FlowError> {
+    let (program_id, at, events) = intervention_events(program, round, previous)?;
+    if events.is_empty() {
+        return Ok(());
+    }
+    let mut store = crate::program_registry::connect()
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    crate::program_registry::fetch(&mut store, program)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    let appended = FactoryLog::new(&mut store, &program_id)
+        .append(events, at)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    if !appended.conflicts.is_empty() || !appended.refused.is_empty() {
+        return Err(FlowError::new(
+            FlowCode::Log,
+            format!("factory log refused intervention events: {:?}", appended),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
