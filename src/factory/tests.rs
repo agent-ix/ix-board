@@ -26,6 +26,8 @@ use crate::plan::document::Plan;
 use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{KindRules, RuleRunner};
 
+mod advance_tests;
+
 type Move<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
 /// Writes a pack and its lifecycle into `dir`, and loads them.

@@ -7,6 +7,7 @@
 //! `factory-event/1` contract, [`log`] the locked append-only store every writer shares and
 //! [`fold`] the replay that turns the log into the state of every subject.
 
+mod advance;
 pub mod cli;
 pub mod error;
 pub mod event;

@@ -193,11 +193,16 @@ fn plan_events(
                 to: to.clone(),
                 guard_not_checked: entry.guard_not_checked.clone(),
                 r#final: ended,
-                origin: Origin::Command,
+                origin: if marks.contains(&(at, Mark::Advanced)) {
+                    Origin::Advance
+                } else {
+                    Origin::Command
+                },
             }));
         }
         for (_, mark) in marks.iter().filter(|(marked, _)| *marked == at) {
             match mark {
+                Mark::Advanced => {}
                 Mark::Assigned => payloads.push(Payload::PlanAssigned(Assigned {
                     revision,
                     item: item.clone(),

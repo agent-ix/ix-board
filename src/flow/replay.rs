@@ -56,6 +56,24 @@ pub struct ReplayReport {
 /// A malformed case, or a rule run that gave no answer.
 #[implements("FR-071-AC-4")]
 pub fn replay(pack: &Pack, evaluator: &Evaluator) -> Result<ReplayReport, FlowError> {
+    let (cases, results) = run_cases(pack, |jobs| evaluator.run_all(pack, jobs))?;
+    let matched = results.iter().filter(|result| result.matched).count();
+    Ok(ReplayReport {
+        format: "flow-replay/1",
+        pack: pack.dir.clone(),
+        evaluator: evaluator.clone(),
+        cases,
+        matched,
+        mismatched: results.len() - matched,
+        results,
+    })
+}
+
+/// Run the same recorded jobs for flow replay and the factory write-back gate.
+pub(crate) fn run_cases(
+    pack: &Pack,
+    run: impl FnOnce(&[Job<'_>]) -> Result<Vec<Evaluation>, FlowError>,
+) -> Result<(usize, Vec<ReplayResult>), FlowError> {
     let cases = load_cases(pack)?;
     let mut expected = Vec::new();
     let mut jobs = Vec::new();
@@ -70,7 +88,13 @@ pub fn replay(pack: &Pack, evaluator: &Evaluator) -> Result<ReplayReport, FlowEr
             }
         }
     }
-    let answers = evaluator.run_all(pack, &jobs)?;
+    let answers = run(&jobs)?;
+    if answers.len() != jobs.len() {
+        return Err(FlowError::new(
+            super::FlowCode::Run,
+            "incomplete replay answers",
+        ));
+    }
     let results = expected
         .into_iter()
         .zip(&jobs)
@@ -84,16 +108,7 @@ pub fn replay(pack: &Pack, evaluator: &Evaluator) -> Result<ReplayReport, FlowEr
             actual,
         })
         .collect::<Vec<_>>();
-    let matched = results.iter().filter(|result| result.matched).count();
-    Ok(ReplayReport {
-        format: "flow-replay/1",
-        pack: pack.dir.clone(),
-        evaluator: evaluator.clone(),
-        cases: cases.len(),
-        matched,
-        mismatched: results.len() - matched,
-        results,
-    })
+    Ok((cases.len(), results))
 }
 
 impl ReplayReport {
