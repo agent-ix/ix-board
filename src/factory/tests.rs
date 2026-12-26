@@ -938,6 +938,52 @@ fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
     assert_eq!(state(&without, FoldKind::Change, "T-1"), "Planned");
 }
 
+#[trace("FR-088-AC-6", "FR-088-AC-14")]
+#[test]
+fn a_review_marker_without_run_leaves_one_gap_and_keeps_other_reviews() {
+    use super::ingest::ReviewRecords;
+    use crate::tracker::{GraphQl, LinearTracker};
+
+    struct Comments(bool);
+    impl GraphQl for Comments {
+        fn call(&self, _: &str, variables: Value) -> Result<Value, String> {
+            let ticket = variables["id"].as_str().unwrap();
+            let mut comments = crate::review::tests::recorded_review(Some('b'));
+            if self.0 && ticket == "SWM-1180" {
+                comments[1].body = comments[1].body.replace(" run=run-1", "");
+            }
+            let nodes = comments.into_iter().enumerate().map(|(index, comment)| {
+                json!({"id": format!("{ticket}-{index}"), "body": comment.body,
+                       "createdAt": comment.created_at})
+            }).collect::<Vec<_>>();
+            Ok(json!({"issue": {
+                "id": ticket, "identifier": ticket, "team": {"id": "team"},
+                "labels": {"nodes": []},
+                "comments": {"nodes": nodes, "pageInfo": {"hasNextPage": false}}
+            }}))
+        }
+    }
+    let tickets = ["SWM-1180".to_owned(), "SWM-1181".to_owned()];
+    let read = |missing| ReviewRecords::from_tickets(&tickets, &LinearTracker(Comments(missing))).unwrap();
+    let program = ProgramId::new("p").unwrap();
+    let mut store = crate::program_store::MemoryStore::default();
+    let mut log = FactoryLog::new(&mut store, &program);
+    let partial = read(true);
+    let report = ingest(&mut log, &program, &[&partial], None, secs(100)).unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(report.unread, [Source::Review]);
+    assert_eq!(report.appended, 4, "three valid records and one gap");
+    let retry = ingest(&mut log, &program, &[&partial], None, secs(110)).unwrap();
+    assert_eq!((retry.appended, retry.duplicates), (0, 3));
+    let clean = read(false);
+    let resumed = ingest(&mut log, &program, &[&clean], None, secs(120)).unwrap();
+    assert!(resumed.unread.is_empty());
+    assert_eq!(resumed.appended, 2, "the repaired disposition and one resume");
+    let events = log.read().unwrap();
+    assert_eq!(events.iter().filter(|e| matches!(&e.payload, Payload::LogSourceGap(g) if g.source == Source::Review)).count(), 1);
+    assert_eq!(events.iter().filter(|e| matches!(&e.payload, Payload::LogSourceResumed(r) if r.source == Source::Review)).count(), 1);
+}
+
 /// An adapter that cannot be read until it is told it can.
 struct Flaky {
     readable: std::cell::Cell<bool>,

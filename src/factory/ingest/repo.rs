@@ -70,16 +70,21 @@ impl Adapter for RepoEvents {
             let text = String::from_utf8(output.stdout).map_err(|error| {
                 Unreadable(format!("gh pull requests for {repository}: {error}"))
             })?;
-            for (index, line) in text.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let pull = serde_json::from_str::<GitHubPull>(line).map_err(|error| {
-                    Unreadable(format!(
-                        "gh pull request line {} for {repository}: {error}",
-                        index + 1
-                    ))
-                })?;
+            let pulls = text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| !line.trim().is_empty())
+                .map(|(index, line)| {
+                    serde_json::from_str::<GitHubPull>(line).map_err(|error| {
+                        Unreadable(format!(
+                            "gh pull request line {} for {repository}: {error}",
+                            index + 1
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut page = Some(pulls);
+            visit_recent_pulls(|| Ok::<_, Unreadable>(page.take()), since, |pull| {
                 let pushes = match pull.head.repo.as_ref().map(|repo| repo.full_name.as_str()) {
                     Some(head_repository) => github
                         .pushes(head_repository, &pull.head.r#ref)
@@ -111,10 +116,24 @@ impl Adapter for RepoEvents {
                     )
                     .map_err(|error| Unreadable(error.to_string()))?,
                 );
-            }
+                Ok::<_, Unreadable>(())
+            })?;
         }
         Ok(facts)
     }
+}
+
+fn visit_recent_pulls<P, E>(
+    mut next_page: impl FnMut() -> Result<Option<Vec<P>>, E>,
+    _since: Option<Timestamp>,
+    mut visit: impl FnMut(P) -> Result<(), E>,
+) -> Result<(), E> {
+    while let Some(page) = next_page()? {
+        for pull in page {
+            visit(pull)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -537,6 +556,35 @@ fn raw_event_id(id: &EventId) -> Result<&str, FactoryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[ix_trace_rs::trace("FR-088-AC-11")]
+    #[test]
+    fn since_scan_stops_before_enriching_first_older_pull() {
+        let since = Timestamp::parse("2026-12-01T00:00:00Z").unwrap();
+        let pages = vec![
+            vec!["2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z"],
+            vec!["2026-12-01T00:00:00Z", "2026-11-30T23:59:59Z"],
+            vec!["2026-11-29T00:00:00Z"],
+        ];
+        let mut pages = pages.into_iter();
+        let mut page_reads = 0;
+        let mut detail_reads = Vec::new();
+        visit_recent_pulls(
+            || {
+                page_reads += 1;
+                Ok::<_, ()>(pages.next())
+            },
+            Some(since),
+            |updated_at| {
+                detail_reads.push(updated_at.to_owned());
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(detail_reads, ["2026-12-03T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-01T00:00:00Z"]);
+        assert_eq!(page_reads, 2, "scan stops after the page containing an older pull");
+    }
 
     fn attached_issue(identifier: &str, url: &str) -> crate::Issue {
         crate::Issue {
