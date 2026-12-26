@@ -496,6 +496,47 @@ fn a_series_leaving_the_retention_is_kept_in_the_durable_record() {
 
 #[trace("FR-065-AC-16")]
 #[test]
+fn legacy_unversioned_records_are_migrated_for_ticket_reports() {
+    let rig = Rig::new();
+    let config = rig.config(4_000);
+    let record = TokenRecord {
+        format: "token-record/2".to_owned(),
+        host: "host-a".to_owned(),
+        tickets: vec!["SWM-1".to_owned()],
+        series: SeriesKey {
+            key: "swm".to_owned(),
+            ticket: "SWM-1".to_owned(),
+            role: Role::Coder,
+            model: "model-x".to_owned(),
+            harness: Harness::Codex,
+        },
+        counts: Counts {
+            usage: usage(5, 2, 1, 3),
+            calls: 2,
+            dispatches: 1,
+            first_call_input: 5,
+        },
+        born: 10,
+        last_grew: 20,
+    };
+    let mut value = serde_json::to_value(record).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("format");
+    object.remove("host");
+    object.remove("tickets");
+    let records_path = config.state_path.with_extension("records.jsonl");
+    std::fs::create_dir_all(records_path.parent().unwrap()).unwrap();
+    std::fs::write(&records_path, value.to_string()).unwrap();
+
+    let migrated = read_token_records(&config.state_path).unwrap();
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0].format, "token-record/2");
+    assert_eq!(migrated[0].host, "unknown");
+    assert_eq!(migrated[0].tickets, ["SWM-1"]);
+}
+
+#[trace("FR-065-AC-16")]
+#[test]
 fn a_series_stays_when_its_record_cannot_be_written() {
     let rig = Rig::new();
     let main = rig.claude.join("proj").join("S1.jsonl");

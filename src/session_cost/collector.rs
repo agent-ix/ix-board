@@ -124,6 +124,14 @@ pub enum SessionCostError {
         /// Version found.
         found: u32,
     },
+    /// A durable record has an unsupported format.
+    #[error("session cost records {path}: format {found:?} is not token-record/2")]
+    RecordFormat {
+        /// Record file.
+        path: PathBuf,
+        /// Format found.
+        found: String,
+    },
 }
 
 /// Accumulated counters of one label set.
@@ -162,6 +170,8 @@ struct SavedSeries {
 #[serde(deny_unknown_fields)]
 struct Saved {
     version: u32,
+    #[serde(default)]
+    host: Option<String>,
     counting_since: i64,
     saved_at: i64,
     series: Vec<SavedSeries>,
@@ -195,6 +205,7 @@ enum Change {
 /// Reads local session files and keeps per-ticket counters (FR-065).
 pub struct Collector {
     config: SessionCostConfig,
+    host: String,
     keys: TrackerKeys,
     retention_secs: i64,
     counting_since: i64,
@@ -249,9 +260,15 @@ impl Collector {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(source) => return Err(SessionCostError::Io { path, source }),
         };
+        let host = saved
+            .as_ref()
+            .and_then(|saved| saved.host.clone())
+            .or_else(local_host)
+            .unwrap_or_else(|| "unknown".to_owned());
         let mut collector = Self {
             retention_secs: i64::try_from(config.retention_seconds).unwrap_or(i64::MAX),
             config,
+            host,
             keys,
             counting_since: now,
             saved_at: None,
@@ -312,7 +329,7 @@ impl Collector {
             .series
             .iter()
             .filter(|(_, totals)| totals.grew_at < oldest)
-            .map(|(key, totals)| TokenRecord::of(key, totals))
+            .map(|(key, totals)| TokenRecord::of(key, totals, &self.host))
             .collect();
         self.append_records(&expired)?;
         self.series.retain(|_, totals| totals.grew_at >= oldest);
@@ -578,6 +595,7 @@ impl Collector {
         };
         let saved = Saved {
             version: STATE_VERSION,
+            host: Some(self.host.clone()),
             counting_since: self.counting_since,
             saved_at: now,
             series: self
@@ -678,6 +696,12 @@ impl Collector {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenRecord {
+    /// Contract version.
+    pub format: String,
+    /// Host whose local sessions were collected.
+    pub host: String,
+    /// Tickets served by this series; empty for unattributed usage.
+    pub tickets: Vec<String>,
     /// The series labels.
     pub series: SeriesKey,
     /// Tokens by kind, model calls and dispatches.
@@ -688,9 +712,52 @@ pub struct TokenRecord {
     pub last_grew: i64,
 }
 
-impl TokenRecord {
-    fn of(key: &SeriesKey, totals: &Totals) -> Self {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyTokenRecord {
+    series: SeriesKey,
+    counts: Counts,
+    born: i64,
+    last_grew: i64,
+}
+
+impl From<LegacyTokenRecord> for TokenRecord {
+    fn from(record: LegacyTokenRecord) -> Self {
         Self {
+            format: "token-record/2".to_owned(),
+            host: "unknown".to_owned(),
+            tickets: (!record.series.ticket.is_empty())
+                .then(|| vec![record.series.ticket.clone()])
+                .unwrap_or_default(),
+            series: record.series,
+            counts: record.counts,
+            born: record.born,
+            last_grew: record.last_grew,
+        }
+    }
+}
+
+impl TokenRecord {
+    /// Exact fields accepted by the `token-record/2` line reader.
+    pub(crate) const FIELDS: &'static [&'static str] = &[
+        "format",
+        "host",
+        "tickets",
+        "series",
+        "counts",
+        "born",
+        "last_grew",
+    ];
+}
+
+impl TokenRecord {
+    fn of(key: &SeriesKey, totals: &Totals, host: &str) -> Self {
+        Self {
+            format: "token-record/2".to_owned(),
+            host: host.to_owned(),
+            tickets: (!key.ticket.is_empty())
+                .then(|| vec![key.ticket.clone()])
+                .unwrap_or_default(),
             series: key.clone(),
             counts: totals.counts.clone(),
             born: totals.born,
@@ -719,18 +786,48 @@ pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, Session
         Err(source) => return Err(SessionCostError::Io { path, source }),
     };
     let mut records: Vec<TokenRecord> = Vec::new();
-    let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
-    for line in text.lines() {
-        // A line torn by a crash during an append does not parse and holds no complete record.
-        let Ok(record) = serde_json::from_str::<TokenRecord>(line) else {
+    let mut at: HashMap<(String, SeriesKey, i64), usize> = HashMap::new();
+    let terminated = text.ends_with('\n');
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if line.is_empty() {
             continue;
+        }
+        let value = match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(value) => value,
+            Err(_) if !terminated && index + 1 == lines.len() => {
+                continue;
+            }
+            Err(source) => {
+                return Err(SessionCostError::Json {
+                    path: path.clone(),
+                    source,
+                });
+            }
         };
-        match at.get(&(record.series.clone(), record.born)) {
+        let has_format = value.get("format").is_some();
+        let parsed = if has_format {
+            serde_json::from_value::<TokenRecord>(value)
+        } else {
+            serde_json::from_value::<LegacyTokenRecord>(value).map(TokenRecord::from)
+        };
+        let record = parsed.map_err(|source| SessionCostError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        if record.format != "token-record/2" {
+            return Err(SessionCostError::RecordFormat {
+                path: path.clone(),
+                found: record.format,
+            });
+        }
+        let key = (record.host.clone(), record.series.clone(), record.born);
+        match at.get(&key) {
             // The same series life written again after it grew: the later record holds more.
             Some(&index) if records[index].last_grew < record.last_grew => records[index] = record,
             Some(_) => {}
             None => {
-                at.insert((record.series.clone(), record.born), records.len());
+                at.insert(key, records.len());
                 records.push(record);
             }
         }
@@ -772,11 +869,46 @@ pub fn read_token_state(state_path: &Path) -> Result<Vec<TokenRecord>, SessionCo
         });
     }
     let saved: Saved = serde_json::from_slice(&bytes).map_err(json)?;
+    let host = saved_host(&saved);
     Ok(saved
         .series
         .iter()
-        .map(|series| TokenRecord::of(&series.key, &series.totals))
+        .map(|series| TokenRecord::of(&series.key, &series.totals, &host))
         .collect())
+}
+
+fn saved_host(saved: &Saved) -> String {
+    saved
+        .host
+        .clone()
+        .or_else(local_host)
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn local_host() -> Option<String> {
+    let configured = std::env::var("IX_BOARD_HOST").ok();
+    let hostname = std::env::var("HOSTNAME").ok();
+    #[cfg(unix)]
+    let system = Some(
+        rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    #[cfg(not(unix))]
+    let system: Option<String> = None;
+    [configured, hostname, system]
+        .into_iter()
+        .flatten()
+        .find_map(|name| {
+            let label = name
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            (!label.is_empty()).then_some(label)
+        })
 }
 
 fn escape(value: &str) -> String {

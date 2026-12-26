@@ -20,6 +20,15 @@ use super::model::{
     Timestamp,
 };
 
+pub mod build;
+pub mod review;
+pub mod token;
+
+pub use build::BuildRecords;
+pub use build::HostCapacity;
+pub use review::ReviewRecords;
+pub use token::TokenRecords;
+
 /// The format of one line of ix-build's `build-events.jsonl`.
 const BUILD_EVENT_FORMAT: &str = "build-event/1";
 
@@ -28,7 +37,7 @@ const BUILD_EVENT_FORMAT: &str = "build-event/1";
 pub struct Unreadable(pub String);
 
 /// What an adapter read.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Facts {
     /// The facts, each with the time the source gave it.
     pub facts: Vec<NewEvent>,
@@ -40,6 +49,11 @@ pub struct Facts {
 pub trait Adapter {
     /// The source it reads.
     fn source(&self) -> Source;
+
+    /// Whether this adapter was explicitly named and must be readable for a source to resume.
+    fn required(&self) -> bool {
+        false
+    }
 
     /// The facts the source dates at `since` or later; all of them without it.
     ///
@@ -93,6 +107,8 @@ struct BuildLine {
     ran: Option<bool>,
     #[serde(default)]
     failure_code: Option<String>,
+    #[serde(default)]
+    failure_class: Option<build::FailureClass>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -106,6 +122,7 @@ enum Phase {
 
 impl BuildLine {
     fn into_event(self) -> Result<NewEvent, FactoryError> {
+        let _failure_class = self.failure_class;
         if self.format != BUILD_EVENT_FORMAT {
             return Err(FactoryError::new(
                 FactoryErrorCode::Format,
@@ -184,13 +201,24 @@ fn related(subject: &BuildSubject) -> Result<Subject, FactoryError> {
 /// ix-build's `build-events.jsonl`, read with the contract of ix-build FR-023.
 pub struct BuildEvents {
     path: PathBuf,
+    required: bool,
 }
 
 impl BuildEvents {
     /// The record at `path`.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            required: false,
+        }
+    }
+
+    /// Marks the path as an explicit input that must be readable.
+    #[must_use]
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// Where ix-build keeps the record by default: `~/.ix/ix-build/state/build-events.jsonl`.
@@ -199,11 +227,19 @@ impl BuildEvents {
         std::env::var_os("HOME")
             .map(|home| Path::new(&home).join(".ix/ix-build/state/build-events.jsonl"))
     }
+
+    pub(crate) fn exists(&self) -> bool {
+        self.path.exists()
+    }
 }
 
 impl Adapter for BuildEvents {
     fn source(&self) -> Source {
         Source::Build
+    }
+
+    fn required(&self) -> bool {
+        self.required
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
@@ -220,14 +256,7 @@ impl Adapter for BuildEvents {
                 .map_err(|error| {
                     // A field the contract does not name is told from the rest by trying the
                     // line as a generic object against the names the type declares.
-                    let unknown = serde_json::from_str::<serde_json::Value>(line)
-                        .ok()
-                        .and_then(|value| value.as_object().cloned())
-                        .is_some_and(|object| {
-                            object
-                                .keys()
-                                .any(|key| !BUILD_LINE_FIELDS.contains(&key.as_str()))
-                        });
+                    let unknown = build::line_has_unknown_fields(line, &BUILD_LINE_FIELDS);
                     let code = if unknown {
                         FactoryErrorCode::UnknownField
                     } else {
@@ -252,7 +281,7 @@ impl Adapter for BuildEvents {
     }
 }
 
-const BUILD_LINE_FIELDS: [&str; 16] = [
+const BUILD_LINE_FIELDS: [&str; 17] = [
     "format",
     "event_id",
     "store_id",
@@ -269,6 +298,7 @@ const BUILD_LINE_FIELDS: [&str; 16] = [
     "outcome",
     "ran",
     "failure_code",
+    "failure_class",
 ];
 
 /// Reads each adapter and appends what it gave, to the log. A source that cannot be
@@ -292,20 +322,37 @@ pub fn ingest(
     let mut report = IngestReport::default();
     let mut facts = Vec::new();
     let mut readable = Vec::new();
+    let mut unread = Vec::new();
+    let mut required_unread = Vec::new();
     for adapter in adapters {
         let source = adapter.source();
         match adapter.read(since) {
             Ok(read) => {
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);
-                readable.push(source);
+                if !readable.contains(&source) {
+                    readable.push(source);
+                }
             }
             Err(Unreadable(reason)) => {
                 eprintln!("factory ingest: {source} was not read: {reason}");
-                report.unread.push(source);
+                unread.push(source);
+                if adapter.required() && !required_unread.contains(&source) {
+                    required_unread.push(source);
+                }
             }
         }
     }
+    readable.retain(|source| !required_unread.contains(source));
+    report.unread = unread
+        .into_iter()
+        .filter(|source| required_unread.contains(source) || !readable.contains(source))
+        .fold(Vec::new(), |mut unique, source| {
+            if !unique.contains(&source) {
+                unique.push(source);
+            }
+            unique
+        });
     let written = log.append_derived(&facts, now, |held| {
         source_changes(held, program, now, &report.unread, &readable)
     })?;

@@ -142,28 +142,27 @@ fn counts(input: u64, output: u64, calls: u64) -> Counts {
     }
 }
 
+fn record(series: SeriesKey, counts: Counts, born: i64, last_grew: i64) -> TokenRecord {
+    TokenRecord {
+        format: "token-record/2".to_owned(),
+        host: "host-a".to_owned(),
+        tickets: (!series.ticket.is_empty())
+            .then(|| vec![series.ticket.clone()])
+            .unwrap_or_default(),
+        series,
+        counts,
+        born,
+        last_grew,
+    }
+}
+
 #[test]
 #[trace("FR-084-AC-4")]
 fn tokens_join_durable_records_and_live_series_by_role_and_model() {
     let records = [
-        TokenRecord {
-            series: series("SWM-1", Role::Coder, "m"),
-            counts: counts(10, 5, 2),
-            born: 0,
-            last_grew: 9,
-        },
-        TokenRecord {
-            series: series("SWM-1", Role::Coder, "m"),
-            counts: counts(1, 1, 1),
-            born: 20,
-            last_grew: 29,
-        },
-        TokenRecord {
-            series: series("SWM-2", Role::Coder, "m"),
-            counts: counts(99, 99, 9),
-            born: 0,
-            last_grew: 9,
-        },
+        record(series("SWM-1", Role::Coder, "m"), counts(10, 5, 2), 0, 9),
+        record(series("SWM-1", Role::Coder, "m"), counts(1, 1, 1), 20, 29),
+        record(series("SWM-2", Role::Coder, "m"), counts(99, 99, 9), 0, 9),
     ];
     let mut live = BTreeMap::new();
     live.insert(series("SWM-1", Role::Reviewer, "m"), counts(7, 3, 1));
@@ -460,6 +459,7 @@ fn write_records(dir: &std::path::Path, name: &str, records: &[TokenRecord]) -> 
         .map(|record| serde_json::to_string(record).unwrap())
         .collect();
     std::fs::write(dir.join(format!("{name}.records.jsonl")), lines.join("\n")).unwrap();
+    std::fs::write(&state, "").unwrap();
     state
 }
 
@@ -467,14 +467,16 @@ fn write_records(dir: &std::path::Path, name: &str, records: &[TokenRecord]) -> 
 #[trace("FR-084-AC-4")]
 fn token_files_of_two_hosts_are_summed_and_a_missing_one_is_named() {
     let dir = tempfile::tempdir().unwrap();
-    let record = |input, born| TokenRecord {
-        series: series("SWM-1", Role::Coder, "m"),
-        counts: counts(input, 1, 1),
-        born,
-        last_grew: born + 1,
+    let record_for = |input, born| {
+        record(
+            series("SWM-1", Role::Coder, "m"),
+            counts(input, 1, 1),
+            born,
+            born + 1,
+        )
     };
-    let titan = write_records(dir.path(), "titan", &[record(10, 0)]);
-    let terra = write_records(dir.path(), "terra", &[record(5, 100)]);
+    let titan = write_records(dir.path(), "titan", &[record_for(10, 0)]);
+    let terra = write_records(dir.path(), "terra", &[record_for(5, 100)]);
     let gone = dir.path().join("gone.json");
     let mut notes = Vec::new();
     let records = read_token_files(&[titan, gone, terra], &mut |s: &str, r: &str| {
@@ -565,14 +567,16 @@ fn freshness_is_the_latest_record_per_host_and_per_file() {
 #[trace("FR-084-AC-12")]
 fn the_same_token_file_given_twice_counts_once_and_the_later_record_wins() {
     let dir = tempfile::tempdir().unwrap();
-    let record = |input, last_grew| TokenRecord {
-        series: series("SWM-1", Role::Coder, "m"),
-        counts: counts(input, 1, 1),
-        born: 5,
-        last_grew,
+    let record_for = |input, last_grew| {
+        record(
+            series("SWM-1", Role::Coder, "m"),
+            counts(input, 1, 1),
+            5,
+            last_grew,
+        )
     };
-    let titan = write_records(dir.path(), "titan", &[record(10, 6)]);
-    let terra = write_records(dir.path(), "terra", &[record(14, 9)]);
+    let titan = write_records(dir.path(), "titan", &[record_for(10, 6)]);
+    let terra = write_records(dir.path(), "terra", &[record_for(14, 9)]);
     let read = read_token_files(
         &[titan.clone(), titan.clone(), terra],
         &mut |_: &str, _: &str| {},
@@ -608,22 +612,24 @@ fn write_state(dir: &std::path::Path, name: &str, live: &[TokenRecord]) -> std::
 #[trace("FR-084-AC-14")]
 fn a_live_series_counts_once_when_it_later_expires_into_the_records() {
     let dir = tempfile::tempdir().unwrap();
-    let record = |input, last_grew| TokenRecord {
-        series: series("SWM-1", Role::Coder, "m"),
-        counts: counts(input, 1, 1),
-        born: 5,
-        last_grew,
+    let record_for = |input, last_grew| {
+        record(
+            series("SWM-1", Role::Coder, "m"),
+            counts(input, 1, 1),
+            5,
+            last_grew,
+        )
     };
     // Live only: no records file beside the state file.
-    let live = write_state(dir.path(), "live", &[record(10, 6)]);
+    let live = write_state(dir.path(), "live", &[record_for(10, 6)]);
     let read = read_token_files(&[live], &mut |_: &str, _: &str| {}).unwrap();
     assert_eq!(read.records.len(), 1);
     assert_eq!(read.records[0].counts.usage.input, 10);
     assert_eq!(read.files[0].latest_last_grew, Some(6));
 
     // The same life live on one read and expired on the next: once, the later record.
-    let both = write_state(dir.path(), "both", &[record(10, 6)]);
-    write_records(dir.path(), "both", &[record(14, 9)]);
+    let both = write_state(dir.path(), "both", &[record_for(10, 6)]);
+    write_records(dir.path(), "both", &[record_for(14, 9)]);
     let read = read_token_files(&[both], &mut |_: &str, _: &str| {}).unwrap();
     assert_eq!(read.records.len(), 1);
     assert_eq!(read.records[0].counts.usage.input, 14);
@@ -633,14 +639,16 @@ fn a_live_series_counts_once_when_it_later_expires_into_the_records() {
 #[trace("FR-084-AC-10")]
 fn each_token_file_reports_the_latest_growth_of_its_records() {
     let dir = tempfile::tempdir().unwrap();
-    let record = |born, last_grew| TokenRecord {
-        series: series("SWM-1", Role::Coder, "m"),
-        counts: counts(1, 1, 1),
-        born,
-        last_grew,
+    let record_for = |born, last_grew| {
+        record(
+            series("SWM-1", Role::Coder, "m"),
+            counts(1, 1, 1),
+            born,
+            last_grew,
+        )
     };
-    let titan = write_records(dir.path(), "titan", &[record(0, 7), record(10, 30)]);
-    let terra = write_records(dir.path(), "terra", &[record(0, 12)]);
+    let titan = write_records(dir.path(), "titan", &[record_for(0, 7), record_for(10, 30)]);
+    let terra = write_records(dir.path(), "terra", &[record_for(0, 12)]);
     let read = read_token_files(&[titan, terra], &mut |_: &str, _: &str| {}).unwrap();
     assert_eq!(read.files[0].latest_last_grew, Some(30));
     assert_eq!(read.files[1].latest_last_grew, Some(12));
