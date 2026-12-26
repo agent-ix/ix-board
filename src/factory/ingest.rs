@@ -271,7 +271,7 @@ const BUILD_LINE_FIELDS: [&str; 16] = [
     "failure_code",
 ];
 
-/// Reads each adapter and appends what it gave, under the log's lock. A source that cannot be
+/// Reads each adapter and appends what it gave, to the log. A source that cannot be
 /// read gives one `source_gap` event while it stays unreadable and one `source_resumed` when it
 /// is read again.
 ///
@@ -280,10 +280,10 @@ const BUILD_LINE_FIELDS: [&str; 16] = [
 ///
 /// # Errors
 ///
-/// [`FactoryErrorCode::LogLocked`] or [`FactoryErrorCode::Store`] when the log cannot be written.
+/// [`FactoryErrorCode::Store`] when the log cannot be read or written.
 #[implements("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-11")]
 pub fn ingest(
-    log: &FactoryLog,
+    log: &mut FactoryLog<'_>,
     program: &ProgramId,
     adapters: &[&dyn Adapter],
     since: Option<Timestamp>,
@@ -308,8 +308,7 @@ pub fn ingest(
             }
         }
     }
-    let mut writer = log.lock()?;
-    let held = writer.events()?;
+    let held = log.read()?;
     let mut extra = Vec::new();
     for source in &unreadable {
         if !gap_open(&held, *source) {
@@ -343,7 +342,7 @@ pub fn ingest(
         duplicates,
         conflicts,
         refused,
-    } = writer.append(facts, now)?;
+    } = log.append(facts, now)?;
     report.appended = appended.len();
     report.duplicates = duplicates;
     report.conflicts = conflicts;

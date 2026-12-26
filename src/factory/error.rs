@@ -39,9 +39,6 @@ pub enum FactoryErrorCode {
     /// The move's guard did not hold.
     #[serde(rename = "FE_GUARD")]
     Guard,
-    /// The log lock was not obtained.
-    #[serde(rename = "FE_LOG_LOCKED")]
-    LogLocked,
     /// A store could not be read or written.
     #[serde(rename = "FE_STORE")]
     Store,
@@ -64,7 +61,6 @@ impl FactoryErrorCode {
             Self::SourceUnreadable => "FE_SOURCE_UNREADABLE",
             Self::NoMove => "FE_NO_MOVE",
             Self::Guard => "FE_GUARD",
-            Self::LogLocked => "FE_LOG_LOCKED",
             Self::Store => "FE_STORE",
             Self::NoEstimate => "FE_NO_ESTIMATE",
         }
@@ -83,7 +79,6 @@ impl FactoryErrorCode {
             | Self::UnknownKind
             | Self::Payload
             | Self::TooLarge
-            | Self::LogLocked
             | Self::Store => 4,
         }
     }

@@ -11,6 +11,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
+use crate::factory::stream::Candidate;
 use crate::program_review::ProgramScope;
 use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
@@ -927,6 +928,26 @@ pub fn edit_at(
     updated_by: &str,
     mut change: impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
 ) -> Result<ProgramDefinition, RegistryError> {
+    edit_events(store, program, updated_by, |scope, revision| {
+        change(scope, revision).map(|()| Vec::new())
+    })
+}
+
+/// [`edit_at`] for a change that also gives the factory events it makes, which the relay appends
+/// to the program's stream in the same atomic step as the document write. A write that meets
+/// another writer is applied again to the program as it then is, and its events are made again
+/// naming the revision they will reach; none of a refused attempt is kept.
+///
+/// # Errors
+///
+/// As [`edit`]; an event id the stream already holds refuses the whole step.
+#[implements("FR-088-AC-20")]
+pub fn edit_events(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    mut change: impl FnMut(&mut ProgramScope, u64) -> Result<Vec<Candidate>, String>,
+) -> Result<ProgramDefinition, RegistryError> {
     for attempt in 0..EDIT_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(backoff(attempt));
@@ -943,32 +964,13 @@ pub fn edit_at(
         ),
     })
 }
-/// [`edit_at`] with one attempt, for a change whose closure must not run twice: a command that
-/// appends to the factory log before it writes. A write that meets another writer is refused.
-///
-/// # Errors
-///
-/// As [`edit`]; another writer changed the program between the read and the write.
-pub fn edit_once(
-    store: &mut dyn ProgramStore,
-    program: &str,
-    updated_by: &str,
-    mut change: impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
-) -> Result<ProgramDefinition, RegistryError> {
-    try_edit(store, program, updated_by, &mut change)?.ok_or_else(|| RegistryError::Entry {
-        program: program.to_owned(),
-        message: "another writer changed the program while the command ran; nothing was written, \
-                  run the command again"
-            .to_owned(),
-    })
-}
 
 /// One read, change and revision-checked write; `None` when another writer got in between.
 fn try_edit(
     store: &mut dyn ProgramStore,
     program: &str,
     updated_by: &str,
-    change: &mut impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
+    change: &mut impl FnMut(&mut ProgramScope, u64) -> Result<Vec<Candidate>, String>,
 ) -> Result<Option<ProgramDefinition>, RegistryError> {
     let current = fetch(store, program)?;
     let name = current.name().to_owned();
@@ -977,11 +979,12 @@ fn try_edit(
         message,
     };
     let mut scope = current.scope().clone();
-    change(&mut scope, current.revision() + 1).map_err(entry)?;
+    let events = change(&mut scope, current.revision() + 1).map_err(entry)?;
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
-    match store.put(&name, Some(current.revision()), &body, updated_by) {
+    match store.put_with_events(&name, Some(current.revision()), &body, updated_by, &events) {
         Ok(record) => Ok(Some(ProgramDefinition::new(record.revision, scope))),
         Err(StoreError::RevisionMismatch { .. }) => Ok(None),
+        Err(error @ StoreError::EventTaken { .. }) => Err(entry(format!("FE_CONFLICT: {error}"))),
         Err(error) => Err(entry(error.to_string())),
     }
 }
@@ -1024,7 +1027,11 @@ pub fn delete(
         None => store.delete_undecodable(program),
     };
     match result {
-        Ok(true) => Ok(()),
+        Ok(true) => store.drop_events(program).map_err(|error| {
+            entry(format!(
+                "the program was deleted, its factory stream was not: {error}"
+            ))
+        }),
         Ok(false) | Err(StoreError::InvalidName) => Err(Programs::read(store)?.missing(program)),
         Err(StoreError::RevisionMismatch { current }) => match store.get(program) {
             Err(StoreError::Broken(_)) => Err(entry(format!(

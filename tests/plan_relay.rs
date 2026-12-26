@@ -25,14 +25,7 @@ fn plan_commands_write_the_program_document_and_exit_by_the_kind_of_refusal() {
     let relay = TestRelay::with_programs([ProgramScope::new("DEMO")]);
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "[factory]\nlog = \"{}/factory.jsonl\"\n",
-            dir.path().display()
-        ),
-    )
-    .unwrap();
+    std::fs::write(&config, "").unwrap();
     let pack = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/plan-packs/change"

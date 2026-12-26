@@ -91,9 +91,9 @@ pub struct Replay<'a> {
     pub rules: &'a FoldRules,
     /// The plan: which tickets a batch holds and which batches a group holds.
     pub plan: &'a Plan,
-    /// The revision the plan is at. A plan event naming a later one never moved the plan.
     /// The program the log belongs to.
     pub program: &'a str,
+    /// The revision the plan is at. A plan event naming a later one never moved the plan.
     pub plan_revision: u64,
     /// Runs the rules a guard names.
     pub runner: &'a dyn RuleRunner,
@@ -1407,8 +1407,10 @@ fn ending_sources(rules: &KindRules, state: &str) -> BTreeSet<Source> {
     sources
 }
 
-/// Refuses a pack in which two operations from one state can match one event: the fold would
-/// have to choose between them, and an event makes the one move its value names.
+/// Refuses a pack in which two operations from one state can match one event (the fold would
+/// have to choose between them, and an event makes the one move its value names), and one in
+/// which an operation with triggers leads to several targets and does not return to the state
+/// before a wait.
 ///
 /// # Errors
 ///
@@ -1417,6 +1419,24 @@ fn ending_sources(rules: &KindRules, state: &str) -> BTreeSet<Source> {
 pub fn check_unambiguous(rules: &KindRules) -> Result<(), String> {
     for state in &rules.lifecycle.states {
         let operations = rules.lifecycle.operations(state);
+        for operation in &operations {
+            let Some(declared) = rules.pack.operations.get(*operation) else {
+                continue;
+            };
+            let mut targets: Vec<&str> = rules
+                .lifecycle
+                .moves(state, operation)
+                .map(|step| step.to.as_str())
+                .collect();
+            targets.sort_unstable();
+            targets.dedup();
+            if !declared.on.is_empty() && targets.len() > 1 && !declared.returns_to_previous {
+                return Err(format!(
+                    "operation {operation} from {state} has triggers and leads to {}: a payload or `when` selects an operation, never a target; declare `returns_to_previous` or take the triggers off",
+                    targets.join(" or ")
+                ));
+            }
+        }
         for (index, first) in operations.iter().enumerate() {
             for second in &operations[index + 1..] {
                 let (Some(a), Some(b)) = (

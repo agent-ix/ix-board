@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Agent-IX
 
 use std::path::Path;
-use std::time::Duration;
 
 use ix_trace_rs::trace;
 use serde_json::{Value, json};
@@ -526,8 +525,62 @@ fn state(report: &ReplayReport, kind: FoldKind, id: &str) -> String {
     item(report, kind, id).state.clone()
 }
 
-fn log_in(dir: &Path) -> FactoryLog {
-    FactoryLog::new(dir.join("factory.jsonl"), Duration::from_secs(5))
+/// The log of program `p` in a relay held in memory.
+struct TestLog(std::cell::RefCell<crate::program_store::MemoryStore>);
+
+/// A writer of [`TestLog`].
+struct TestWriter<'a>(&'a TestLog);
+
+impl TestLog {
+    fn read(&self) -> Result<Vec<Event>, super::error::FactoryError> {
+        FactoryLog::new(&mut *self.0.borrow_mut(), &ProgramId::new("p").unwrap()).read()
+    }
+
+    fn lock(&self) -> Result<TestWriter<'_>, super::error::FactoryError> {
+        Ok(TestWriter(self))
+    }
+}
+
+impl TestWriter<'_> {
+    fn append(
+        &mut self,
+        facts: Vec<NewEvent>,
+        observed: Timestamp,
+    ) -> Result<super::log::Appended, super::error::FactoryError> {
+        FactoryLog::new(&mut *self.0.0.borrow_mut(), &ProgramId::new("p").unwrap())
+            .append(facts, observed)
+    }
+
+    fn append_lines(
+        &mut self,
+        lines: &[&str],
+        observed: Timestamp,
+    ) -> Result<super::log::Appended, super::error::FactoryError> {
+        FactoryLog::new(&mut *self.0.0.borrow_mut(), &ProgramId::new("p").unwrap())
+            .append_lines(lines, observed)
+    }
+}
+
+fn log_in(_dir: &Path) -> TestLog {
+    TestLog(std::cell::RefCell::new(
+        crate::program_store::MemoryStore::default(),
+    ))
+}
+
+fn run_ingest(
+    log: &TestLog,
+    program: &ProgramId,
+    adapters: &[&dyn Adapter],
+    since: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<super::ingest::IngestReport, super::error::FactoryError> {
+    ingest(
+        &mut FactoryLog::new(&mut *log.0.borrow_mut(), program),
+        program,
+        adapters,
+        since,
+        now,
+    )
 }
 
 fn valid_line(id: &str, at: &str) -> Value {
@@ -848,12 +901,12 @@ fn an_unreadable_source_gives_one_gap_and_one_resume_and_a_stay_over_the_gap_is_
         readable: std::cell::Cell::new(false),
     };
     let adapters: [&dyn Adapter; 1] = [&flaky];
-    let first = ingest(&log, &program, &adapters, None, secs(100)).unwrap();
+    let first = run_ingest(&log, &program, &adapters, None, secs(100)).unwrap();
     assert_eq!(first.unread, vec![Source::Build]);
-    ingest(&log, &program, &adapters, None, secs(110)).unwrap();
+    run_ingest(&log, &program, &adapters, None, secs(110)).unwrap();
     flaky.readable.set(true);
-    ingest(&log, &program, &adapters, None, secs(200)).unwrap();
-    ingest(&log, &program, &adapters, None, secs(210)).unwrap();
+    run_ingest(&log, &program, &adapters, None, secs(200)).unwrap();
+    run_ingest(&log, &program, &adapters, None, secs(210)).unwrap();
     let events = log.read().unwrap();
     let gaps = events
         .iter()
@@ -1116,17 +1169,17 @@ fn ingest_since_writes_dated_exact_facts_and_rebuilds_what_a_live_ingest_wrote()
     let adapters: [&dyn Adapter; 1] = [&adapter];
     let live_dir = tempfile::tempdir().unwrap();
     let live = log_in(live_dir.path());
-    ingest(&live, &program, &adapters, None, secs(1000)).unwrap();
+    run_ingest(&live, &program, &adapters, None, secs(1000)).unwrap();
     let rebuilt_dir = tempfile::tempdir().unwrap();
     let rebuilt = log_in(rebuilt_dir.path());
-    ingest(&rebuilt, &program, &adapters, Some(secs(0)), secs(1000)).unwrap();
+    run_ingest(&rebuilt, &program, &adapters, Some(secs(0)), secs(1000)).unwrap();
     assert_eq!(live.read().unwrap(), rebuilt.read().unwrap());
     for event in rebuilt.read().unwrap() {
         assert_eq!(event.time_quality, super::model::TimeQuality::Exact);
         assert!(event.event_time.is_some());
     }
     // A later live ingest reads the whole source and adds only what is new, by id.
-    let again = ingest(&live, &program, &adapters, None, secs(2000)).unwrap();
+    let again = run_ingest(&live, &program, &adapters, None, secs(2000)).unwrap();
     assert_eq!(
         (again.appended, again.duplicates),
         (0, 4),
@@ -1137,17 +1190,15 @@ fn ingest_since_writes_dated_exact_facts_and_rebuilds_what_a_live_ingest_wrote()
 #[trace("FR-088-AC-13")]
 #[test]
 fn concurrent_writers_append_each_event_once_and_leave_whole_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("factory.jsonl");
+    let relay = crate::program_store::SharedMemoryStore::default();
     let handles: Vec<_> = (0..4)
         .map(|writer| {
-            let path = path.clone();
+            let mut store = relay.clone();
             std::thread::spawn(move || {
-                let log = FactoryLog::new(path, Duration::from_secs(30));
+                let program = ProgramId::new("p").unwrap();
                 for n in 0..25 {
                     // Every writer also writes the shared facts 0..10.
-                    let shared = n < 10;
-                    let id = if shared {
+                    let id = if n < 10 {
                         format!("s{n}")
                     } else {
                         format!("w{writer}-{n}")
@@ -1159,7 +1210,9 @@ fn concurrent_writers_append_each_event_once_and_leave_whole_lines() {
                         Payload::RepoPushed(Pushed { head: head("a") }),
                     )
                     .unwrap();
-                    log.lock().unwrap().append(vec![fact], secs(1)).unwrap();
+                    FactoryLog::new(&mut store, &program)
+                        .append(vec![fact], secs(1))
+                        .unwrap();
                 }
             })
         })
@@ -1167,11 +1220,10 @@ fn concurrent_writers_append_each_event_once_and_leave_whole_lines() {
     for handle in handles {
         handle.join().unwrap();
     }
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.ends_with('\n'));
-    let log = FactoryLog::new(path, Duration::from_secs(1));
-    let events = log.read().unwrap();
-    assert_eq!(events.len(), text.lines().count());
+    let mut store = relay;
+    let events = FactoryLog::new(&mut store, &ProgramId::new("p").unwrap())
+        .read()
+        .unwrap();
     let ids: std::collections::BTreeSet<&EventId> = events.iter().map(|e| &e.id).collect();
     assert_eq!(ids.len(), events.len(), "no event twice");
     assert_eq!(events.len(), 10 + 4 * 15);
@@ -1456,7 +1508,7 @@ fn a_time_that_cannot_be_written_is_refused_with_its_line_and_the_log_stays_read
     let log = log_in(dir.path());
     let program = ProgramId::new("p").unwrap();
     let adapters: [&dyn Adapter; 1] = [&adapter];
-    let report = ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    let report = run_ingest(&log, &program, &adapters, None, secs(10)).unwrap();
     assert_eq!(report.appended, 1);
     assert_eq!(
         report
@@ -1468,7 +1520,7 @@ fn a_time_that_cannot_be_written_is_refused_with_its_line_and_the_log_stays_read
     );
     // Every later read and ingest still works.
     assert_eq!(log.read().unwrap().len(), 1);
-    ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+    run_ingest(&log, &program, &adapters, None, secs(11)).unwrap();
 }
 
 #[trace("FR-088-AC-5")]
@@ -1479,14 +1531,14 @@ fn a_live_ingest_appends_a_fact_dated_before_the_newest_one_in_the_log() {
     let program = ProgramId::new("p").unwrap();
     let first = build_file(dir.path(), &[build_line("r1", 9_000)]);
     let adapters: [&dyn Adapter; 1] = [&first];
-    ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    run_ingest(&log, &program, &adapters, None, secs(10)).unwrap();
     // Another host's clock dated the next fact earlier than the first.
     let both = build_file(
         dir.path(),
         &[build_line("r1", 9_000), build_line("r2", 5_000)],
     );
     let adapters: [&dyn Adapter; 1] = [&both];
-    let report = ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+    let report = run_ingest(&log, &program, &adapters, None, secs(11)).unwrap();
     assert_eq!((report.appended, report.duplicates), (1, 1));
     let ids: Vec<String> = log
         .read()
@@ -1637,4 +1689,38 @@ fn the_replay_output_is_one_type_that_refuses_an_unknown_field_or_format() {
     value["format"] = json!("factory-replay/2");
     let error = super::fold::ReplayReport::parse(&value.to_string()).unwrap_err();
     assert_eq!(error.code, FactoryErrorCode::Format);
+}
+
+#[trace("FR-088-AC-21")]
+#[test]
+fn an_operation_with_triggers_and_several_targets_must_return_to_the_previous_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let states = ["Queued", "Failed", "Cancelled"];
+    let moves: [Move<'_>; 2] = [
+        ("Queued", "Failed", "split", None),
+        ("Queued", "Cancelled", "split", None),
+    ];
+    let make = |name: &str, operation: Value| {
+        pack(
+            &dir.path().join(name),
+            "T-SPLIT",
+            &states,
+            &moves,
+            &json!({ "split": operation }),
+            &json!([]),
+        )
+    };
+    let error = super::fold::check_unambiguous(&make("triggered", json!({"on": ["build.ended"]})))
+        .unwrap_err();
+    assert!(
+        error.contains("split") && error.contains("returns_to_previous"),
+        "{error}"
+    );
+    // Only a command makes an operation with no triggers, so several targets are fine.
+    super::fold::check_unambiguous(&make("commanded", json!({}))).unwrap();
+    super::fold::check_unambiguous(&make(
+        "returning",
+        json!({"on": ["build.ended"], "returns_to_previous": true}),
+    ))
+    .unwrap();
 }

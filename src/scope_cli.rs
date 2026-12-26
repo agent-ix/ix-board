@@ -382,16 +382,6 @@ impl ProgramShow {
     }
 }
 
-/// Holds the program's factory log lock while its program document is written, so that a plan
-/// command that appended its events and is about to write the document does not meet this write.
-/// A program with no log has no plan command to wait for.
-fn hold_factory_log(program: &str) -> Result<Option<ix_board::factory::log::LogGuard>, Error> {
-    let log = ix_board::factory::log::FactoryConfig::load(program)
-        .map_err(review)?
-        .open();
-    log.hold_if_present().map_err(review)
-}
-
 fn review(error: impl ToString) -> Error {
     Error::ProgramReview {
         message: error.to_string(),
@@ -520,7 +510,6 @@ fn write_program_scope(
     keep_description: bool,
 ) -> Result<Option<Scope>, Error> {
     let mut stored = None;
-    let _held = hold_factory_log(program)?;
     program_registry::edit(store, program, &setter(), |file| {
         let mut next = scope.clone();
         if let Some(next) = next.as_mut().filter(|_| keep_description) {
@@ -747,7 +736,6 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 enforce,
                 assignment,
             };
-            let _held = hold_factory_log(&program)?;
             let edited =
                 program_registry::set_fields(&mut programs_store()?, &program, &setter(), fields)
                     .map_err(review)?;
@@ -762,7 +750,6 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 } => (program, repo, Some(purpose)),
                 RepoCommand::Remove { program, repo } => (program, repo, None),
             };
-            let _held = hold_factory_log(&program)?;
             let edited = program_registry::edit_repos(
                 &mut programs_store()?,
                 &program,
@@ -822,7 +809,6 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
 
 #[implements("FR-057-AC-7")]
 fn bind_lane(program: &str, address: &str, binding: Option<DutyBinding>) -> Result<Output, Error> {
-    let _held = hold_factory_log(program)?;
     let edited = program_registry::edit(&mut programs_store()?, program, &setter(), |scope| {
         let entry = scope
             .lanes
@@ -841,7 +827,6 @@ fn bind_lane(program: &str, address: &str, binding: Option<DutyBinding>) -> Resu
 /// the roster edit stands.
 #[implements("FR-055-AC-25")]
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
-    let _held = hold_factory_log(program)?;
     let mut store = programs_store()?;
     let edited = program_registry::edit_roster(&mut store, program, &setter(), address, add)
         .map_err(review)?;

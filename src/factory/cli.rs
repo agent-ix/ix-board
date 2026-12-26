@@ -11,12 +11,13 @@ use clap::{Args, Subcommand};
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
 use super::ingest::{Adapter, BuildEvents, IngestReport, ingest};
-use super::log::FactoryConfig;
+use super::log::FactoryLog;
 use super::model::{ProgramId, Source, Timestamp};
 use crate::flow::pack::Pack;
 use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{Fsl, KindRules, PackDirs, RuleRunner};
 use crate::program_registry;
+use crate::program_store::RelayStore;
 use crate::work_scope::now_ms;
 
 const EXIT_HELP: &str = "\
@@ -154,13 +155,24 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
     }
 }
 
+/// The relay the log is in; when it cannot be reached the command changes nothing and exits 4.
+fn relay() -> Result<RelayStore, Failure> {
+    program_registry::connect().map_err(|error| FactoryError::store(error.to_string()).into())
+}
+
+/// Refuses a program the relay has no document for: its log is not made on the side.
+fn known(store: &mut RelayStore, program: &str) -> Result<(), Failure> {
+    program_registry::fetch(store, program)
+        .map(|_| ())
+        .map_err(|error| Failure::unknown(error.to_string()))
+}
+
 fn source_named(name: &str) -> Result<Source, Failure> {
     Source::parse(name).ok_or_else(|| Failure::unknown(format!("{name:?} is not a source")))
 }
 
 fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
-    let config = FactoryConfig::load(&args.program)?;
-    let program = ProgramId::for_file(&args.program)?;
+    let program = ProgramId::new(args.program.as_str())?;
     let build_events = args
         .build_events
         .clone()
@@ -200,7 +212,15 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
                 .and_then(|ms| Timestamp::from_millis(ms).map_err(Failure::from))
         })
         .transpose()?;
-    let report = ingest(&config.open(), &program, &adapters, since, now)?;
+    let mut store = relay()?;
+    known(&mut store, &args.program)?;
+    let report = ingest(
+        &mut FactoryLog::new(&mut store, &program),
+        &program,
+        &adapters,
+        since,
+        now,
+    )?;
     print_report(&report, json);
     Ok(if !report.refused.is_empty() {
         4
@@ -234,8 +254,10 @@ fn print_report(report: &IngestReport, json: bool) {
 
 fn log_command(args: &LogArgs) -> Result<u8, Failure> {
     let source = args.source.as_deref().map(source_named).transpose()?;
-    let log = FactoryConfig::load(&args.program)?.open();
-    for event in log.read()? {
+    let program = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    known(&mut store, &args.program)?;
+    for event in FactoryLog::new(&mut store, &program).read()? {
         if source.is_none_or(|source| event.source() == source) {
             println!("{}", event.line()?);
         }
@@ -289,13 +311,12 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
     let rules = rules_of(&args.packs, &args.more)?;
-    let log = FactoryConfig::load(&args.program)?.open();
-    let mut store =
-        program_registry::connect().map_err(|error| Failure::unknown(error.to_string()))?;
+    let program_id = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program)
         .map_err(|error| Failure::unknown(error.to_string()))?;
     let runner: Box<dyn RuleRunner> = Box::new(Fsl(args.packs.fsl.clone()));
-    let events = log.read()?;
+    let events = FactoryLog::new(&mut store, &program_id).read()?;
     let report = replay(
         &Replay {
             rules: &rules,

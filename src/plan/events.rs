@@ -3,97 +3,76 @@
 
 //! The `plan` events a plan command appends to the factory log (FR-088): what the command did,
 //! in the vocabulary of `factory-event/1`, with the revision of the program document it writes.
+//! The relay appends them in the same atomic step as the document.
 
 use ix_trace_rs::implements;
 
-use super::cli::Write;
 use super::document::{Event, Kind, Plan};
 use super::edit::{Mark, RADIUS_SET};
 use super::rules::Rules;
 use super::{PlanCode, PlanError};
-use crate::factory::error::{FactoryError, FactoryErrorCode};
+use crate::factory::error::FactoryError;
 use crate::factory::event::{
-    Assigned, DispatchRecorded, EventId, HoldReleased, HoldSet, ItemAdded, Moved, NewEvent,
-    OrderSet, Origin, Payload, RadiusSet, Reconciled, Stage, TakenBack, VerifySet, WaitsSet,
+    Assigned, DispatchRecorded, EventId, ForecastVoided, HoldReleased, HoldSet, ItemAdded, Moved,
+    NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled, Stage, TakenBack, VerifySet,
+    WaitsSet,
 };
-use crate::factory::log::LogWriter;
+use crate::factory::log::candidate;
 use crate::factory::model::{
-    BatchName, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket, Timestamp,
+    BatchName, ForecastId, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket,
+    Timestamp,
 };
+use crate::factory::stream::Candidate;
 
-/// Appends the events of one command, each naming `revision`, the revision its program document
-/// write will reach.
+/// The events of one command, each naming `revision`, the revision its program document write
+/// will reach, ready for the atomic step.
 ///
 /// # Errors
 ///
-/// [`PlanCode::Store`] when the log cannot be written; the caller then writes no plan.
+/// [`PlanCode::Store`] when an event cannot be formed or is over the size limit
+/// (`FE_TOO_LARGE`) or its time cannot be written (`FE_PAYLOAD`); the caller then writes no plan.
 #[implements("FR-088-AC-20")]
-pub(super) fn append_events(
-    log: &mut LogWriter<'_>,
-    write: &Write<'_>,
+pub(super) fn plan_candidates(
+    program: &str,
     revision: u64,
     plan: &Plan,
     rules: &Rules,
     (history, marks): (&[Event], &[(usize, Mark)]),
-) -> Result<(), PlanError> {
-    let facts = plan_events(write.program, revision, plan, rules, history, marks)
+    open: &[(ForecastId, Vec<ItemId>)],
+) -> Result<Vec<Candidate>, PlanError> {
+    let facts = plan_events(program, revision, plan, rules, history, marks, open)
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    append_facts(log, facts)
+    candidates_of(&facts)
 }
 
-/// Appends the events of one plan step to `log`, all or an error.
+/// The stream's form of `facts`, the log having seen them now.
+fn candidates_of(facts: &[NewEvent]) -> Result<Vec<Candidate>, PlanError> {
+    let store = |error: FactoryError| {
+        PlanError::new(
+            PlanCode::Store,
+            format!("{}: {}", error.code, error.message),
+        )
+    };
+    let observed = Timestamp::from_millis(crate::work_scope::now_ms()).map_err(store)?;
+    facts
+        .iter()
+        .map(|fact| candidate(fact, observed).map_err(store))
+        .collect()
+}
+
+/// The event that `fleet assign` took back the record of the assignment of `lane` to `batch`,
+/// naming the revision the taking back writes.
 ///
 /// # Errors
 ///
-/// [`PlanCode::Store`] when the log cannot be written, an event is refused (`FE_TOO_LARGE`), or an
-/// event id is already in the log (`FE_CONFLICT`), as after a program was deleted and made again.
-pub(super) fn append_facts(log: &mut LogWriter<'_>, facts: Vec<NewEvent>) -> Result<(), PlanError> {
-    if facts.is_empty() {
-        return Ok(());
-    }
-    let observed = Timestamp::from_millis(crate::work_scope::now_ms())
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    let wanted = facts.len();
-    let report = log
-        .append(facts, observed)
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    // A plan event has one writer and a new id: one the log already holds, or refuses, means the
-    // plan step cannot be recorded, so none of it is written.
-    if let Some(refused) = report.refused.first() {
-        return Err(PlanError::new(
-            PlanCode::Store,
-            format!(
-                "the plan event of line {} was refused ({}): {}",
-                refused.line, refused.error, refused.message
-            ),
-        ));
-    }
-    if report.appended.len() != wanted || report.duplicates != 0 || !report.conflicts.is_empty() {
-        return Err(PlanError::new(
-            PlanCode::Store,
-            format!(
-                "{}: a plan event id is already in the log; the plan is unchanged",
-                FactoryErrorCode::Conflict
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Appends the event that `fleet assign` took back the record of the assignment of `lane` to
-/// `batch`, naming the revision the taking back writes.
-///
-/// # Errors
-///
-/// As [`append_events`].
+/// As [`plan_candidates`].
 #[implements("FR-088-AC-20")]
-pub(super) fn append_taken_back(
-    log: &mut LogWriter<'_>,
+pub(super) fn taken_back(
     program: &str,
     revision: u64,
     batch: &str,
     lane: &str,
-) -> Result<(), PlanError> {
+) -> Result<Vec<Candidate>, PlanError> {
     let fact = || -> Result<NewEvent, FactoryError> {
         Ok(NewEvent {
             id: EventId::new(Source::Plan, &format!("{program}:{revision}:0"))?,
@@ -110,7 +89,7 @@ pub(super) fn append_taken_back(
         })
     };
     let fact = fact().map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    append_facts(log, vec![fact])
+    candidates_of(&[fact])
 }
 
 fn subject_of(plan: &Plan, item: &str) -> Result<Subject, FactoryError> {
@@ -122,6 +101,28 @@ fn subject_of(plan: &Plan, item: &str) -> Result<Subject, FactoryError> {
     })
 }
 
+/// The forecasts of `events` that are open for an item: issued and not voided for it.
+pub(super) fn open_forecasts(
+    events: &[crate::factory::event::Event],
+) -> Vec<(ForecastId, Vec<ItemId>)> {
+    let mut open: std::collections::BTreeMap<ForecastId, Vec<ItemId>> =
+        std::collections::BTreeMap::new();
+    for event in events {
+        match (&event.payload, &event.subject) {
+            (Payload::FactoryForecastIssued(issued), Subject::Forecast(forecast)) => {
+                open.insert(forecast.clone(), issued.items.clone());
+            }
+            (Payload::FactoryForecastVoided(voided), Subject::Forecast(forecast)) => {
+                if let Some(items) = open.get_mut(forecast) {
+                    items.retain(|item| *item != voided.item);
+                }
+            }
+            _ => {}
+        }
+    }
+    open.into_iter().collect()
+}
+
 /// The events of a command's history entries, in order. An entry the plan no longer holds an
 /// item for is not an event of the log.
 fn plan_events(
@@ -131,9 +132,11 @@ fn plan_events(
     rules: &Rules,
     history: &[Event],
     marks: &[(usize, Mark)],
+    open: &[(ForecastId, Vec<ItemId>)],
 ) -> Result<Vec<NewEvent>, FactoryError> {
     let program = ProgramId::new(program)?;
     let mut out = Vec::new();
+    let mut voided = Vec::new();
     for (at, entry) in history.iter().enumerate() {
         let Ok(subject) = subject_of(plan, &entry.item) else {
             continue;
@@ -154,6 +157,34 @@ fn plan_events(
                     .of(kind)
                     .is_ok_and(|rules| rules.lifecycle.is_final(to))
             });
+            let cancels = plan.kind(&entry.item).is_some_and(|kind| {
+                rules.of(kind).is_ok_and(|rules| {
+                    rules
+                        .pack
+                        .operations
+                        .get(operation)
+                        .is_some_and(|declared| declared.cancels)
+                })
+            });
+            if cancels {
+                for (forecast, items) in open.iter().filter(|(_, items)| items.contains(&item)) {
+                    let _ = items;
+                    voided.push(NewEvent {
+                        id: EventId::new(
+                            Source::Factory,
+                            &format!("{}:voided:{}", forecast.as_str(), item.as_str()),
+                        )?,
+                        host: None,
+                        subject: Subject::Forecast(forecast.clone()),
+                        related: vec![subject.clone()],
+                        event_time: Some(Timestamp::from_millis(entry.at_ms)?),
+                        time_quality: crate::factory::model::TimeQuality::Exact,
+                        payload: Payload::FactoryForecastVoided(ForecastVoided {
+                            item: item.clone(),
+                        }),
+                    });
+                }
+            }
             payloads.push(Payload::PlanMoved(Moved {
                 revision,
                 item: item.clone(),
@@ -172,6 +203,19 @@ fn plan_events(
                     item: item.clone(),
                     lane: entry.other.as_deref().map(LaneName::new).transpose()?,
                 })),
+                Mark::WaitsSet => {
+                    if let Some(batch) = plan.batch(&entry.item) {
+                        payloads.push(Payload::PlanWaitsSet(WaitsSet {
+                            revision,
+                            item: item.clone(),
+                            waits_on: batch
+                                .waits_on
+                                .iter()
+                                .map(ItemId::new)
+                                .collect::<Result<_, _>>()?,
+                        }));
+                    }
+                }
                 Mark::Added => payloads.push(Payload::PlanItemAdded(ItemAdded {
                     revision,
                     item: item.clone(),
@@ -220,19 +264,6 @@ fn plan_events(
                     }));
                 }
             }
-            "batch waits-on" => {
-                if let Some(batch) = plan.batch(&entry.item) {
-                    payloads.push(Payload::PlanWaitsSet(WaitsSet {
-                        revision,
-                        item: item.clone(),
-                        waits_on: batch
-                            .waits_on
-                            .iter()
-                            .map(ItemId::new)
-                            .collect::<Result<_, _>>()?,
-                    }));
-                }
-            }
             "batch verify" => {
                 if let Some(verification) = plan
                     .batch(&entry.item)
@@ -272,5 +303,6 @@ fn plan_events(
             });
         }
     }
+    out.extend(voided);
     Ok(out)
 }

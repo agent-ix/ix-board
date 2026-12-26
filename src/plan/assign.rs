@@ -12,12 +12,11 @@ use ix_trace_rs::implements;
 use super::cli::{DEFAULT_MERGED_WITHIN_SECONDS, Write, write_plan};
 use super::document::{Kind, Plan, Risk};
 use super::edit::{Editor, RadiusEdit};
-use super::events::append_taken_back;
+use super::events::taken_back;
 use super::observe::Live;
 use super::queue::container;
 use super::rules::{Fsl, PackDirs, Rules};
 use super::{PlanCode, PlanError};
-use crate::factory::log::{FactoryConfig, FactoryLog, LogWriter};
 use crate::program_registry::{self, ProgramDefinition};
 use crate::program_store::ProgramStore;
 
@@ -56,9 +55,9 @@ pub struct Recorded {
     pub notes: Vec<String>,
     before: Plan,
     after: Plan,
-    /// The factory log the recording appended its events to, which its taking back and its
-    /// dispatch append to as well.
-    log: Option<FactoryLog>,
+    /// Whether the recording appended plan events, which its taking back and its dispatch
+    /// append as well.
+    events: bool,
 }
 
 /// Whether the program has a plan or packs, so that an assignment must be recorded in it.
@@ -103,10 +102,7 @@ pub fn record(
         i64::try_from(DEFAULT_MERGED_WITHIN_SECONDS).unwrap_or(i64::MAX),
     );
     let rules = rules.with_observations(Box::new(live));
-    let log = FactoryConfig::load(program.name())
-        .map(|config| config.open())
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    record_with(store, program.name(), &rules, by, wanted, Some(&log))
+    record_with(store, program.name(), &rules, by, wanted, true)
 }
 
 /// [`record`] with the rules already loaded.
@@ -120,14 +116,14 @@ pub(super) fn record_with(
     rules: &Rules,
     by: &str,
     wanted: &Wanted,
-    log: Option<&FactoryLog>,
+    events: bool,
 ) -> Result<Recorded, PlanError> {
     let write = Write {
         program,
         command: COMMAND,
         by,
         revision: None,
-        log,
+        events,
     };
     let seen = RefCell::new(None);
     let changed = write_plan(store, rules, &write, |editor| {
@@ -147,7 +143,7 @@ pub(super) fn record_with(
         notes,
         before,
         after,
-        log: log.cloned(),
+        events,
     })
 }
 
@@ -279,46 +275,23 @@ fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErro
 /// The plan changed since, or the program store failed.
 #[implements("FR-075-AC-22")]
 pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Result<(), PlanError> {
-    let store_error = |error: String| PlanError::new(PlanCode::Store, error);
-    let mut writer = recorded
-        .log
-        .as_ref()
-        .map(FactoryLog::lock)
-        .transpose()
-        .map_err(|error| store_error(error.to_string()))?;
-    let mark = writer
-        .as_ref()
-        .map(LogWriter::mark)
-        .transpose()
-        .map_err(|error| store_error(error.to_string()))?;
-    let result = program_registry::edit_once(store, &recorded.program, by, |scope, revision| {
+    program_registry::edit_events(store, &recorded.program, by, |scope, revision| {
         if scope.plan != recorded.after {
             return Err(
                 "the plan changed after the assignment was recorded, so it was left as it is"
                     .to_owned(),
             );
         }
-        if let Some(writer) = writer.as_mut() {
-            append_taken_back(
-                writer,
-                &recorded.program,
-                revision,
-                &recorded.batch,
-                &recorded.lane,
-            )
-            .map_err(|error| error.to_string())?;
-        }
         scope.plan = recorded.before.clone();
-        Ok(())
-    });
-    if result.is_err()
-        && let (Some(writer), Some(mark)) = (writer.as_ref(), mark)
-    {
-        writer
-            .rollback(mark)
-            .map_err(|error| store_error(error.to_string()))?;
-    }
-    result.map(|_| ()).map_err(PlanError::from)
+        if recorded.events {
+            taken_back(&recorded.program, revision, &recorded.batch, &recorded.lane)
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(Vec::new())
+        }
+    })
+    .map(|_| ())
+    .map_err(PlanError::from)
 }
 
 /// Records on the batch of `recorded` that `lane` was given it by the assignment the relay
@@ -369,7 +342,7 @@ pub(super) fn dispatched_with(
         command: COMMAND,
         by,
         revision: None,
-        log: recorded.log.as_ref(),
+        events: recorded.events,
     };
     write_plan(store, rules, &write, |editor| {
         editor.batch_dispatched(&recorded.batch, lane, assignment_ms, recorded.revision)

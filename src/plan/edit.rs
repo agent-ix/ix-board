@@ -143,6 +143,8 @@ pub(super) enum Mark {
     Dispatched,
     /// The item was added to the plan.
     Added,
+    /// The batch's waits were set.
+    WaitsSet,
 }
 
 /// One command at work on a copy of the plan. A command that fails leaves the copy half changed:
@@ -1161,6 +1163,7 @@ impl<'a> Editor<'a> {
             ..self.event(name)
         };
         self.plan.history.push(event);
+        self.mark_last(Mark::WaitsSet);
         Ok(())
     }
 
