@@ -1852,6 +1852,8 @@ mod view_tests {
     use crate::factory::view::{FactoryView, Hold, Section, SectionResult, derive};
     use crate::plan::document::{Dispatch, Radius, Verification};
 
+    mod landing_base;
+
     #[trace("FR-090-AC-5", "FR-090-AC-6")]
     #[test]
     fn independent_member_of_blocked_batch_has_no_dependency_hold() {
