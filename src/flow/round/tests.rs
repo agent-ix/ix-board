@@ -930,20 +930,28 @@ fn recorded_interventions_append_application_and_judgement_events() {
     save_and_append_intervention_events(&path, true, "p", &first, None, Some(&mut store)).unwrap();
     let program = ProgramId::new("p").unwrap();
     let recorded_events = FactoryLog::new(&mut store, &program).read().unwrap();
-    assert_eq!(recorded_events.len(), 1);
+    assert_eq!(recorded_events.len(), 2);
     assert!(matches!(
-        &recorded_events[0].payload,
+        &recorded_events[1].payload,
         Payload::FactoryInterventionApplied(_)
     ));
+    assert!(matches!(
+        &recorded_events[0].payload,
+        Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: 1 })
+    ));
+    assert_eq!(
+        recorded_events[0].id.as_str(),
+        "factory:p:r1:round_recorded"
+    );
     let saved = store::read(&path, "p").unwrap();
     append_intervention_events_to(&mut store, "p", saved.last().unwrap(), None).unwrap();
     // Recovery from the persisted round retries the exact event, which is idempotent.
     assert_eq!(store::read(&path, "p").unwrap(), vec![first.clone()]);
     let applied = FactoryLog::new(&mut store, &program).read().unwrap();
-    assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].id.as_str(), "factory:r1-intervention-1:applied");
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[1].id.as_str(), "factory:r1-intervention-1:applied");
     assert!(matches!(
-        &applied[0].payload,
+        &applied[1].payload,
         Payload::FactoryInterventionApplied(crate::factory::event::InterventionApplied {
             round: 1,
             baseline_recorded: true
@@ -977,27 +985,27 @@ fn recorded_interventions_append_application_and_judgement_events() {
         .verdict = Verdict::DidNot;
     append_intervention_events_to(&mut store, "p", &did_not, Some(&first)).unwrap();
     let outcome = FactoryLog::new(&mut store, &program).read().unwrap();
-    assert_eq!(outcome.len(), 4);
+    assert_eq!(outcome.len(), 8);
     assert_eq!(
-        outcome[1].id.as_str(),
+        outcome[3].id.as_str(),
         "factory:r1-intervention-1:outcome:r2"
     );
     assert!(matches!(
-        &outcome[1].payload,
+        &outcome[3].payload,
         Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
             round: 2,
             verdict: InterventionVerdict::Helped
         })
     ));
     assert!(matches!(
-        &outcome[2].payload,
+        &outcome[5].payload,
         Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
             round: 3,
             verdict: InterventionVerdict::NotYetMeasurable
         })
     ));
     assert!(matches!(
-        &outcome[3].payload,
+        &outcome[7].payload,
         Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
             round: 4,
             verdict: InterventionVerdict::DidNot
@@ -1068,7 +1076,7 @@ fn recorded_interventions_append_application_and_judgement_events() {
                 plan_revision: 0,
                 runner: &replay_runner,
             },
-            &[applied[0].clone(), outcome_event.clone()],
+            &[applied[1].clone(), outcome_event.clone()],
             crate::factory::fold::Cut::default(),
         );
         assert_eq!(report.items.len(), 1);
@@ -1087,12 +1095,86 @@ fn recorded_interventions_append_application_and_judgement_events() {
         .find(|effect| effect.kind == ItemKind::Intervention)
         .expect("later round judges the intervention")
         .verdict = Verdict::NoBaseline;
-    assert!(
-        intervention_events("p", &no_baseline, Some(&first))
-            .unwrap()
-            .2
-            .is_empty()
+    let (_, _, no_baseline_events) = intervention_events("p", &no_baseline, Some(&first)).unwrap();
+    assert_eq!(no_baseline_events.len(), 1);
+    assert!(matches!(
+        no_baseline_events[0].payload,
+        Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: 2 })
+    ));
+}
+
+#[test]
+#[trace("FR-092-AC-5", "FR-092-AC-6")]
+fn every_recorded_round_has_an_exact_shared_lookup_and_stable_marker() {
+    use crate::factory::event::Payload;
+    use crate::factory::log::FactoryLog;
+    use crate::factory::model::ProgramId;
+    use crate::program_store::{ProgramStore, SharedMemoryStore};
+
+    let round = round(&slow(), &[], 1_000);
+    let store = SharedMemoryStore::default();
+    let mut writer = store.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    save_and_append_intervention_events(&path, true, "p", &round, None, Some(&mut writer)).unwrap();
+
+    let body = serde_json::to_string(&round).unwrap();
+    let mut reader = store.clone();
+    assert_eq!(
+        reader.get_flow_round("p", round.number, &round.at).unwrap(),
+        Some(body.clone())
     );
+    assert!(
+        reader
+            .get_flow_round("p", 1, "1970-01-01T00:16:41Z")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reader
+            .get_flow_round("other", 1, &round.at)
+            .unwrap()
+            .is_none()
+    );
+    reader
+        .put_flow_round("p", round.number, &round.at, &body)
+        .unwrap();
+    assert!(
+        reader
+            .put_flow_round("p", round.number, "1970-01-01T00:16:41Z", &body)
+            .is_err()
+    );
+    assert!(
+        reader
+            .put_flow_round("p", round.number, &round.at, "different body")
+            .is_err()
+    );
+
+    let events = FactoryLog::new(&mut reader, &ProgramId::new("p").unwrap())
+        .read()
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].id.as_str(), "factory:p:r1:round_recorded");
+    assert_eq!(
+        events[0].event_time,
+        Some(Timestamp::parse(&round.at).unwrap())
+    );
+    assert!(events[0].observed_time > events[0].event_time.unwrap());
+    assert_eq!(
+        reader
+            .get_flow_round("p", 1, &events[0].event_time.unwrap().text())
+            .unwrap(),
+        Some(body)
+    );
+    assert!(matches!(
+        events[0].payload,
+        Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded { round: 1 })
+    ));
+    reader
+        .put("p", None, &serde_json::json!({}), "test")
+        .unwrap();
+    assert!(reader.delete("p", 1).unwrap());
+    assert!(reader.get_flow_round("p", 1, &round.at).unwrap().is_none());
 }
 
 #[test]

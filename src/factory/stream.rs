@@ -300,6 +300,58 @@ impl RelayStream {
             .map_err(|error| error.to_string())
     }
 
+    /// Writes a flow-round/2 record under its exact program, number and round-time key. The
+    /// hash is immutable: a retry with identical bytes succeeds, and a changed record is refused.
+    pub fn put_flow_round(
+        &self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        let key = format!("{}factory:{program}:rounds", self.prefix);
+        let canonical_at = canonical_round_time(at)?;
+        let value = format!("{canonical_at}\n{body}");
+        let mut connection = self
+            .connection()
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        let inserted: bool = connection
+            .hset_nx(&key, number, &value)
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        if inserted {
+            return Ok(());
+        }
+        let existing: Option<String> = connection
+            .hget(&key, number)
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        if existing.as_deref() == Some(value.as_str()) {
+            Ok(())
+        } else {
+            Err(StoreError::FlowRoundConflict {
+                program: program.to_owned(),
+                number,
+                at: at.to_owned(),
+            })
+        }
+    }
+
+    /// Reads the exact flow-round/2 record named by the program, number and saved round time.
+    pub fn get_flow_round(
+        &self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let key = format!("{}factory:{program}:rounds", self.prefix);
+        let canonical_at = canonical_round_time(at)?;
+        let prefix = format!("{canonical_at}\n");
+        let value: Option<String> = self
+            .connection()
+            .and_then(|mut conn| conn.hget(key, number))
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        Ok(value.and_then(|value| value.strip_prefix(&prefix).map(str::to_owned)))
+    }
+
     /// Appends the new ids and records each conflicting payload once.
     ///
     /// # Errors
@@ -502,6 +554,8 @@ impl RelayStream {
                 .srem(&index, program)
                 .ignore()
                 .del(&keys[..])
+                .ignore()
+                .del(format!("{}factory:{program}:rounds", self.prefix))
                 .ignore();
             let committed = pipe.query::<Option<()>>(conn)?;
             if committed.is_some()
@@ -513,6 +567,12 @@ impl RelayStream {
         })
         .map_err(relay)?
     }
+}
+
+fn canonical_round_time(at: &str) -> Result<String, StoreError> {
+    crate::factory::model::Timestamp::parse(at)
+        .map(|time| time.text())
+        .map_err(|error| StoreError::Relay(error.to_string()))
 }
 
 fn relay_time(conn: &mut Connection) -> RedisResult<i64> {

@@ -81,6 +81,18 @@ pub enum StoreError {
     /// The stream used to derive the step has changed.
     #[error("the program's factory stream changed while preparing the step")]
     StreamChanged,
+    /// The immutable flow-round key already contains different bytes.
+    #[error(
+        "flow round {number} of program {program} at {at} is already stored with different contents"
+    )]
+    FlowRoundConflict {
+        /// Program name.
+        program: String,
+        /// Round number.
+        number: u64,
+        /// Saved round time.
+        at: String,
+    },
     /// An event of the step has an id the stream already holds, so nothing was written.
     #[error("event {id} is already in the stream{}", if *conflict { " with another payload" } else { "" })]
     EventTaken {
@@ -148,6 +160,32 @@ pub trait ProgramStore {
     ///
     /// The relay cannot be read.
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError>;
+
+    /// Stores one immutable `flow-round/2` record under its program, number and saved time.
+    /// Repeating identical bytes succeeds; another record for the same key is refused.
+    ///
+    /// # Errors
+    ///
+    /// The relay cannot be read or written, or the key already has different contents.
+    fn put_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Reads the immutable round at the exact program, number and saved time.
+    ///
+    /// # Errors
+    ///
+    /// The relay cannot be read.
+    fn get_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError>;
 
     /// Appends events to the program's factory stream, answering for each id whether it was new,
     /// a duplicate or a conflict. When supplied, the number of lines the caller read must
@@ -341,6 +379,25 @@ impl ProgramStore for RelayStore {
         self.stream.lines(program).map_err(StoreError::Relay)
     }
 
+    fn put_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        self.stream.put_flow_round(program, number, at, body)
+    }
+
+    fn get_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.stream.get_flow_round(program, number, at)
+    }
+
     fn append_events(
         &mut self,
         program: &str,
@@ -367,6 +424,7 @@ impl ProgramStore for RelayStore {
 pub struct MemoryStore {
     records: std::collections::BTreeMap<String, ProgramRecord>,
     broken: std::collections::BTreeMap<String, String>,
+    flow_rounds: std::collections::BTreeMap<(String, u64), (String, String)>,
     stream: crate::factory::stream::MemoryStream,
     /// Writes that fail with a revision mismatch before reaching the store, to test retries.
     pub conflicts: u32,
@@ -473,6 +531,45 @@ impl ProgramStore for MemoryStore {
         Ok(self.stream.lines(program))
     }
 
+    fn put_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        let canonical_at = canonical_flow_round_time(at)?;
+        let key = (program.to_owned(), number);
+        match self.flow_rounds.get(&key) {
+            Some(existing) if existing != &(canonical_at.clone(), body.to_owned()) => {
+                Err(StoreError::FlowRoundConflict {
+                    program: program.to_owned(),
+                    number,
+                    at: at.to_owned(),
+                })
+            }
+            Some(_) => Ok(()),
+            None => {
+                self.flow_rounds
+                    .insert(key, (canonical_at, body.to_owned()));
+                Ok(())
+            }
+        }
+    }
+
+    fn get_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let canonical_at = canonical_flow_round_time(at)?;
+        Ok(self
+            .flow_rounds
+            .get(&(program.to_owned(), number))
+            .and_then(|(stored_at, body)| (stored_at == &canonical_at).then(|| body.clone())))
+    }
+
     fn append_events(
         &mut self,
         program: &str,
@@ -503,6 +600,7 @@ impl ProgramStore for MemoryStore {
         let removed = self.broken.remove(name).is_some();
         if removed {
             self.stream.drop_program(name);
+            self.flow_rounds.retain(|(program, _), _| program != name);
         }
         Ok(removed)
     }
@@ -513,10 +611,17 @@ impl ProgramStore for MemoryStore {
             Some(current) if current != expected => Err(StoreError::RevisionMismatch { current }),
             Some(_) => {
                 self.stream.drop_program(name);
+                self.flow_rounds.retain(|(program, _), _| program != name);
                 Ok(self.records.remove(name).is_some())
             }
         }
     }
+}
+
+fn canonical_flow_round_time(at: &str) -> Result<String, StoreError> {
+    crate::factory::model::Timestamp::parse(at)
+        .map(|time| time.text())
+        .map_err(|error| StoreError::Relay(error.to_string()))
 }
 
 /// One [`MemoryStore`] that several threads share, each standing in for a host of the relay.
@@ -567,6 +672,25 @@ impl ProgramStore for SharedMemoryStore {
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
         self.with(|store| store.event_lines(program))
+    }
+
+    fn put_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        self.with(|store| store.put_flow_round(program, number, at, body))
+    }
+
+    fn get_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.with(|store| store.get_flow_round(program, number, at))
     }
 
     fn append_events(
