@@ -310,29 +310,32 @@ impl RelayStream {
         body: &str,
     ) -> Result<(), StoreError> {
         let key = format!("{}factory:{program}:rounds", self.prefix);
+        let doc = format!("{}program:{program}", self.prefix);
         let canonical_at = canonical_round_time(at)?;
         let value = format!("{canonical_at}\n{body}");
         let mut connection = self
             .connection()
             .map_err(|error| StoreError::Relay(error.to_string()))?;
-        let inserted: bool = connection
-            .hset_nx(&key, number, &value)
-            .map_err(|error| StoreError::Relay(error.to_string()))?;
-        if inserted {
-            return Ok(());
-        }
-        let existing: Option<String> = connection
-            .hget(&key, number)
-            .map_err(|error| StoreError::Relay(error.to_string()))?;
-        if existing.as_deref() == Some(value.as_str()) {
-            Ok(())
-        } else {
-            Err(StoreError::FlowRoundConflict {
-                program: program.to_owned(),
-                number,
-                at: at.to_owned(),
-            })
-        }
+        let relay = |error: redis::RedisError| StoreError::Relay(error.to_string());
+        redis::transaction(&mut connection, &[&doc, &key], |connection, pipe| {
+            if !connection.hexists::<_, _, bool>(&doc, "revision")? {
+                return Ok(Some(Err(StoreError::NotFound)));
+            }
+            let existing: Option<String> = connection.hget(&key, number)?;
+            match existing {
+                Some(existing) if existing == value => Ok(Some(Ok(()))),
+                Some(_) => Ok(Some(Err(StoreError::FlowRoundConflict {
+                    program: program.to_owned(),
+                    number,
+                    at: at.to_owned(),
+                }))),
+                None => {
+                    pipe.hset(&key, number, &value).ignore();
+                    Ok(pipe.query::<Option<()>>(connection)?.map(|()| Ok(())))
+                }
+            }
+        })
+        .map_err(relay)?
     }
 
     /// Reads the exact flow-round/2 record named by the program, number and saved round time.
