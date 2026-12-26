@@ -349,15 +349,23 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let tracker_events = (wanted.contains(&Source::Tracker) || needs_scope_candidates)
         .then(|| TrackerEvents::from_env(tickets.clone(), scope.clone()));
     let mut repo_tickets = tickets.clone();
+    let mut repo_unavailable = None;
     if needs_scope_candidates {
-        let candidates = tracker_events
-            .as_ref()
-            .ok_or_else(|| Failure::unknown("tracker scope was not resolved"))?
-            .scope_ticket_candidates()
-            .map_err(|error| Failure::from(FactoryError::store(error.0)))?;
-        repo_tickets.extend(candidates);
+        match tracker_events.as_ref() {
+            Some(adapter) => match adapter.scope_ticket_candidates() {
+                Ok(candidates) => repo_tickets.extend(candidates),
+                Err(error) => repo_unavailable = Some(error.0),
+            },
+            None => {
+                repo_unavailable =
+                    Some("Linear project or initiative scope was not initialized".to_owned())
+            }
+        }
     }
-    let repo_events = RepoEvents::new(repositories, repo_tickets);
+    let mut repo_events = RepoEvents::new(repositories, repo_tickets);
+    if let Some(reason) = repo_unavailable {
+        repo_events = repo_events.with_unavailable(reason);
+    }
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {

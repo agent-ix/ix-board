@@ -4,6 +4,7 @@
 //! GitHub pull request facts for `factory ingest` (FR-088).
 
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -15,11 +16,13 @@ use super::super::model::{
     CommitId, PullRequestRef, Repository, Source, Subject, Ticket, Timestamp,
 };
 use super::{Adapter, Facts, Unreadable};
+use crate::fleet::github::{PullRequestReads, Push};
 
 /// Reads pull request facts from the configured GitHub repositories.
 pub struct RepoEvents {
     repositories: Vec<Repository>,
     tickets: Vec<Ticket>,
+    unavailable: Option<String>,
 }
 
 impl RepoEvents {
@@ -29,7 +32,15 @@ impl RepoEvents {
         Self {
             repositories,
             tickets,
+            unavailable: None,
         }
+    }
+
+    /// Records a ticket-scope lookup failure as an unread repo source during ingestion.
+    #[must_use]
+    pub fn with_unavailable(mut self, reason: String) -> Self {
+        self.unavailable = Some(reason);
+        self
     }
 }
 
@@ -39,10 +50,14 @@ impl Adapter for RepoEvents {
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
+        if let Some(reason) = &self.unavailable {
+            return Err(Unreadable(reason.clone()));
+        }
+        let github = PullRequestReads::live(Duration::from_secs(10));
         let mut facts = Facts::default();
         for repository in &self.repositories {
             let output = Command::new("gh")
-                .args(["api", "--paginate", "--jq", ".[] | {number,state,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
+                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
                 .stdin(Stdio::null())
                 .output()
                 .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
@@ -65,12 +80,20 @@ impl Adapter for RepoEvents {
                         index + 1
                     ))
                 })?;
+                let pushes = github
+                    .pushes(repository.as_str(), &pull.head.r#ref)
+                    .map_err(|error| {
+                        Unreadable(format!(
+                            "GitHub pushes for {repository} pull {}: {error}",
+                            pull.number
+                        ))
+                    })?;
                 let events = read_pull_events(repository, pull.number)?;
                 let head = CommitId::new(pull.head.sha.clone())
                     .map_err(|error| Unreadable(error.to_string()))?;
                 let checks = read_checks(repository, pull.number, &head)?;
                 facts.facts.extend(
-                    pull.into_events(repository, &self.tickets, events, checks, since)
+                    pull.into_events(repository, &self.tickets, pushes, events, checks, since)
                         .map_err(|error| Unreadable(error.to_string()))?,
                 );
             }
@@ -84,6 +107,8 @@ impl Adapter for RepoEvents {
 struct GitHubPull {
     number: u64,
     state: String,
+    draft: bool,
+    created_at: String,
     closed_at: Option<String>,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
@@ -116,7 +141,6 @@ struct GitHubStatusItem {
 struct GitHubPullEvent {
     event: String,
     created_at: Option<String>,
-    after_commit: Option<String>,
 }
 
 fn read_pull_events(
@@ -128,7 +152,7 @@ fn read_pull_events(
             "api",
             "--paginate",
             "--jq",
-            ".[] | {event,created_at,after_commit}",
+            ".[] | {event,created_at}",
             &format!(
                 "repos/{}/issues/{number}/events?per_page=100",
                 repository.as_str()
@@ -205,6 +229,7 @@ impl GitHubPull {
         self,
         repository: &Repository,
         tickets: &[Ticket],
+        pushes: Vec<Push>,
         mut source_events: Vec<GitHubPullEvent>,
         checks: Option<(ChecksState, Timestamp, &'static str)>,
         since: Option<Timestamp>,
@@ -222,6 +247,63 @@ impl GitHubPull {
             })
             .cloned();
         let mut events = Vec::new();
+        let created = Timestamp::parse(&self.created_at)?;
+        let creation_second = created.millis().div_euclid(1000);
+        let initial_head = pushes
+            .iter()
+            .filter(|push| push.at <= creation_second)
+            .max_by_key(|push| push.at)
+            .map(|push| CommitId::new(push.head.clone()))
+            .transpose()?;
+        source_events.sort_by_key(|event| {
+            event
+                .created_at
+                .as_deref()
+                .and_then(|value| Timestamp::parse(value).ok())
+        });
+        let initial_draft = source_events
+            .iter()
+            .find_map(|event| match event.event.as_str() {
+                "ready_for_review" => Some(true),
+                "converted_to_draft" | "convert_to_draft" => Some(false),
+                _ => None,
+            })
+            .unwrap_or(self.draft);
+        if let Some(initial_head) = initial_head
+            && since.is_none_or(|cut| created >= cut)
+        {
+            events.push(super::super::event::NewEvent::exact(
+                &format!("{}#{}:pull_opened", repository.as_str(), self.number),
+                created,
+                Subject::PullRequest(pull_request.clone()),
+                Payload::RepoPullOpened(super::super::event::PullOpened {
+                    ticket: ticket.clone(),
+                    head: initial_head,
+                    draft: initial_draft,
+                }),
+            )?);
+        }
+        for push in pushes {
+            if push.at <= creation_second {
+                continue;
+            }
+            let millis = push
+                .at
+                .checked_mul(1000)
+                .ok_or_else(|| FactoryError::store("GitHub push timestamp overflow"))?;
+            let at = Timestamp::from_millis(millis)?;
+            if since.is_some_and(|cut| at < cut) {
+                continue;
+            }
+            let pushed = CommitId::new(push.head)?;
+            let id = EventId::pushed(&pull_request, &pushed)?;
+            events.push(super::super::event::NewEvent::exact(
+                raw_event_id(&id)?,
+                at,
+                Subject::PullRequest(pull_request.clone()),
+                Payload::RepoPushed(Pushed { head: pushed }),
+            )?);
+        }
         for event in source_events {
             let Some(native_at) = event.created_at.as_deref() else {
                 continue;
@@ -240,18 +322,6 @@ impl GitHubPull {
                         Subject::PullRequest(pull_request.clone()),
                         Payload::RepoDraftChanged(DraftChanged { draft }),
                     )?);
-                }
-                "head_ref_force_pushed" => {
-                    if let Some(sha) = event.after_commit {
-                        let pushed = CommitId::new(sha)?;
-                        let id = EventId::pushed(&pull_request, &pushed)?;
-                        events.push(super::super::event::NewEvent::exact(
-                            raw_event_id(&id)?,
-                            at,
-                            Subject::PullRequest(pull_request.clone()),
-                            Payload::RepoPushed(Pushed { head: pushed }),
-                        )?);
-                    }
                 }
                 _ => {}
             }
@@ -331,6 +401,8 @@ mod tests {
         let pull = GitHubPull {
             number: 7,
             state: "closed".to_owned(),
+            draft: false,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -344,25 +416,41 @@ mod tests {
             Ticket::new("SWM-70").unwrap(),
             Ticket::new("SWM-7").unwrap(),
         ];
-        let source_events = vec![
-            GitHubPullEvent {
-                event: "ready_for_review".to_owned(),
-                created_at: Some("2026-01-01T00:05:00Z".to_owned()),
-                after_commit: None,
+        let source_events = vec![GitHubPullEvent {
+            event: "ready_for_review".to_owned(),
+            created_at: Some("2026-01-01T00:05:00Z".to_owned()),
+        }];
+        let pushes = vec![
+            Push {
+                at: Timestamp::parse("2025-12-31T23:55:00Z").unwrap().millis() / 1000,
+                head: "initial-head".to_owned(),
             },
-            GitHubPullEvent {
-                event: "head_ref_force_pushed".to_owned(),
-                created_at: Some("2026-01-01T00:10:00Z".to_owned()),
-                after_commit: Some("new-head".to_owned()),
+            Push {
+                at: Timestamp::parse("2026-01-01T00:10:00Z").unwrap().millis() / 1000,
+                head: "new-head".to_owned(),
             },
         ];
         let first = pull
-            .into_events(&repo, &tickets, source_events.clone(), None, None)
+            .into_events(
+                &repo,
+                &tickets,
+                pushes.clone(),
+                source_events.clone(),
+                None,
+                None,
+            )
             .unwrap();
         assert!(
             first
                 .iter()
                 .any(|event| event.kind().as_str() == "pull_merged")
+        );
+        let opened = first
+            .iter()
+            .find(|event| event.kind().as_str() == "pull_opened")
+            .unwrap();
+        assert!(
+            matches!(&opened.payload, Payload::RepoPullOpened(super::super::super::event::PullOpened { head, draft: true, .. }) if head.as_str() == "initial-head")
         );
         assert!(first.iter().all(|event| event.event_time.is_some()));
         assert!(
@@ -397,6 +485,8 @@ mod tests {
         let again = GitHubPull {
             number: 7,
             state: "closed".to_owned(),
+            draft: false,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -406,7 +496,7 @@ mod tests {
             },
             title: "add factory".to_owned(),
         }
-        .into_events(&repo, &tickets, source_events, None, None)
+        .into_events(&repo, &tickets, pushes, source_events, None, None)
         .unwrap();
         assert_eq!(first, again);
     }
