@@ -14,7 +14,7 @@ use crate::fleet::{HookKind, contract::relay, ledger, live};
 use crate::program_review::ProgramScope;
 
 use super::super::event::{Empty, LaneAssigned, NewEvent, Payload, TurnEnded};
-use super::super::model::{HostName, ItemId, LaneName, Source, Subject, Ticket, Timestamp};
+use super::super::model::{HostName, ItemId, LaneName, Source, Subject, Timestamp};
 use super::{Adapter, Facts, Unreadable};
 
 /// Only the program's lanes on the machine running ingest.
@@ -73,21 +73,24 @@ impl Adapter for LaneRecords<'_> {
             return Err(Unreadable("program has no roster lane on this host".into()));
         }
         let mut facts = Facts::default();
-        if let Some(path) = &self.ledger {
+        let history = if let Some(path) = &self.ledger {
             ledger::check_compatible(path).map_err(|e| Unreadable(e.to_string()))?;
             let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|e| Unreadable(e.to_string()))?;
-            assignments(&connection, &lanes, self.scope, since, &mut facts)?;
-        }
+            assignments(&connection, &lanes, self.scope, since, &mut facts)?
+        } else {
+            History::new()
+        };
         let mut cursor = None;
-        loop {
+        // Bound a pass even if producers keep the stream full while we read.
+        for _ in 0..=relay_core::ACTIVITY_MAX_EVENTS.div_ceil(live::SESSION_TURN_PAGE_SIZE) {
             let page = live::read_session_turn_page(cursor, Duration::from_secs(5))
                 .map_err(|e| Unreadable(e.0))?;
             for entry in &page.entries {
-                hook(entry, &lanes, since, &mut facts)?;
+                hook(entry, &lanes, &history, since, &mut facts)?;
             }
             if page.entries.len() < live::SESSION_TURN_PAGE_SIZE {
-                break;
+                return Ok(facts);
             }
             cursor = page.entries.last().and_then(|entry| {
                 let (ms, seq) = entry.id.split_once('-')?;
@@ -97,7 +100,9 @@ impl Adapter for LaneRecords<'_> {
                 return Err(Unreadable("invalid relay activity stream id".into()));
             }
         }
-        Ok(facts)
+        Err(Unreadable(
+            "relay activity changed faster than the retained window".into(),
+        ))
     }
 }
 
@@ -122,6 +127,15 @@ fn local_host() -> Option<String> {
         .filter(|host| !host.is_empty())
 }
 
+// The ledger replaces all tickets on a lane at once. Retain empty sets too:
+// a new assignment outside the program closes the previous one.
+struct Assignment {
+    replaced: Option<i64>,
+    items: Vec<Subject>,
+}
+
+type History = BTreeMap<String, BTreeMap<i64, Assignment>>;
+
 #[implements("FR-088-AC-2", "FR-088-AC-11", "FR-088-AC-23")]
 fn assignments(
     connection: &Connection,
@@ -129,7 +143,8 @@ fn assignments(
     scope: &ProgramScope,
     since: Option<Timestamp>,
     facts: &mut Facts,
-) -> Result<(), Unreadable> {
+) -> Result<History, Unreadable> {
+    let mut history = History::new();
     let tickets: BTreeSet<_> = scope
         .work_scope()
         .tickets()
@@ -146,13 +161,11 @@ fn assignments(
     let failure = |error: rusqlite::Error| Unreadable(format!("lane assignment history: {error}"));
     let mut select = connection
         .prepare(
-            "SELECT lane,ticket,assigned_at FROM assignment_history
-         WHERE assigned_at >= ?1 ORDER BY assigned_at, lane, ticket",
+            "SELECT lane,ticket,assigned_at,replaced_at FROM assignment_history
+             ORDER BY assigned_at, id",
         )
         .map_err(failure)?;
-    let mut rows = select
-        .query([since.map_or(i64::MIN, Timestamp::millis)])
-        .map_err(failure)?;
+    let mut rows = select.query([]).map_err(failure)?;
     while let Some(row) = rows.next().map_err(failure)? {
         let address: String = row.get(0).map_err(failure)?;
         let Some(lane) = lanes.get(&address.to_lowercase()) else {
@@ -160,6 +173,8 @@ fn assignments(
         };
         let assigned: Option<String> = row.get(1).map_err(failure)?;
         let at: i64 = row.get(2).map_err(failure)?;
+        let replaced = row.get(3).map_err(failure)?;
+        let mut items = Vec::new();
         for id in assigned
             .as_deref()
             .unwrap_or_default()
@@ -170,25 +185,33 @@ fn assignments(
                 continue;
             };
             let item = ItemId::new(id.clone()).map_err(|e| Unreadable(e.message))?;
+            let subject = Subject::Change(item.to_ticket().map_err(|e| Unreadable(e.message))?);
+            items.push(subject.clone());
+            if since.is_some_and(|cut| at < cut.millis()) {
+                continue;
+            }
             let mut fact = lane_event(
                 lane,
                 at,
                 &format!("assigned:{at}:{id}"),
                 Payload::LaneAssigned(LaneAssigned { item }),
             )?;
-            fact.related.push(Subject::Change(
-                Ticket::new(id.clone()).map_err(|e| Unreadable(e.message))?,
-            ));
+            fact.related.push(subject);
             facts.facts.push(fact);
         }
+        history
+            .entry(lane.clone())
+            .or_default()
+            .insert(at, Assignment { replaced, items });
     }
-    Ok(())
+    Ok(history)
 }
 
 #[implements("FR-088-AC-2", "FR-088-AC-11", "FR-088-AC-23")]
 fn hook(
     entry: &live::SessionTurnStreamEntry,
     lanes: &BTreeMap<String, String>,
+    history: &History,
     since: Option<Timestamp>,
     facts: &mut Facts,
 ) -> Result<(), Unreadable> {
@@ -219,11 +242,18 @@ fn hook(
         HookKind::Idle => Payload::LaneWentQuiet(Empty {}),
         _ => return Ok(()),
     };
-    // Ticket links follow recorded assignments in replay. A later ledger read must
-    // never change the payload of an already observed turn.
-    facts
-        .facts
-        .push(lane_event(lane, raw.event.server_ms, &entry.id, payload)?);
+    let at = raw.event.server_ms;
+    let mut fact = lane_event(lane, at, &entry.id, payload)?;
+    if let Some((_, assignment)) = history
+        .get(lane)
+        .and_then(|rows| rows.range(..=at).next_back())
+    {
+        if assignment.items.is_empty() || assignment.replaced.is_some_and(|end| at >= end) {
+            return Ok(());
+        }
+        fact.related.clone_from(&assignment.items);
+    }
+    facts.facts.push(fact);
     Ok(())
 }
 
@@ -244,9 +274,19 @@ fn lane_event(lane: &str, at: i64, key: &str, payload: Payload) -> Result<NewEve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::factory::model::Ticket;
     use crate::program_review::LaneRef;
     use crate::work_scope::{Scope, ScopeRef, ScopeRefKind};
     use ix_trace_rs::trace;
+
+    fn history_fixture(sql: &str) -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet.sqlite");
+        drop(ledger::Ledger::open(&path, &crate::fleet::FleetConfig::default()).unwrap());
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(sql).unwrap();
+        (dir, connection)
+    }
 
     fn roster() -> ProgramScope {
         let mut scope = ProgramScope::new("DEMO");
@@ -272,17 +312,13 @@ mod tests {
     #[trace("FR-088-AC-2", "FR-088-AC-11", "FR-088-AC-23")]
     #[test]
     fn lane_assignment_history_filters_the_machine_program_and_source_time() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE assignment_history(lane TEXT, ticket TEXT, assigned_at INTEGER);
-            INSERT INTO assignment_history VALUES
-                ('local:DEMO:1','DEMO-1',10),
-                ('remote:DEMO:1','DEMO-1',20),
-                ('local:DEMO:2','DEMO-1',20),
-                ('LOCAL:demo:1','DEMO-1,OTHER-2',20);",
-            )
-            .unwrap();
+        let (_directory, connection) = history_fixture(
+            "INSERT INTO assignment_history(lane,ticket,assigned_at,replaced_at) VALUES
+                ('local:DEMO:1','DEMO-1',10,20),
+                ('remote:DEMO:1','DEMO-1',20,NULL),
+                ('local:DEMO:2','DEMO-1',20,NULL),
+                ('LOCAL:demo:1','DEMO-1,OTHER-2',20,NULL);",
+        );
         let scope = roster();
         let lanes = LaneRecords::new(&scope, None).local("local");
         let mut facts = Facts::default();
@@ -322,7 +358,7 @@ mod tests {
                     .to_string(),
                 ),
             };
-            hook(&entry, &lanes, Some(cut), &mut output)
+            hook(&entry, &lanes, &History::new(), Some(cut), &mut output)
         };
         feed("90-0", "remote:DEMO:1", "bad", 110).unwrap();
         feed("90-1", "local:DEMO:1", "bad", 99).unwrap();
@@ -342,5 +378,66 @@ mod tests {
             &output.facts[2].payload,
             Payload::LaneWentQuiet(_)
         ));
+    }
+
+    #[trace("FR-088-AC-2", "FR-088-AC-11", "FR-088-AC-23")]
+    #[test]
+    fn hooks_follow_current_assignment_even_before_since_and_stop_at_replacement() {
+        let (_directory, connection) = history_fixture(
+            "INSERT INTO assignment_history(lane,ticket,assigned_at,replaced_at) VALUES
+                ('local:DEMO:1','DEMO-1',10,20),
+                ('local:DEMO:1','OTHER-2',20,30),
+                ('local:DEMO:1','DEMO-1,DEMO-2,OTHER-2',30,35);",
+        );
+        let mut scope = roster();
+        scope.scope.as_mut().unwrap().refs.push(ScopeRef {
+            kind: ScopeRefKind::Ticket,
+            id: "DEMO-2".into(),
+            label: None,
+        });
+        let lanes = LaneRecords::new(&scope, None).local("local");
+        let mut output = Facts::default();
+        let cut = Some(Timestamp::from_millis(15).unwrap());
+        let history = assignments(&connection, &lanes, &scope, cut, &mut output).unwrap();
+        assert_eq!(output.facts.len(), 2);
+        for at in [14, 15, 15, 20, 29, 30, 35] {
+            let entry = live::SessionTurnStreamEntry {
+                id: format!("{at}-0"),
+                event_json: Some(
+                    serde_json::json!({"kind":"stop","addr":"local:DEMO:1","server_ms":at})
+                        .to_string(),
+                ),
+            };
+            hook(&entry, &lanes, &history, cut, &mut output).unwrap();
+        }
+        assert_eq!(output.facts.len(), 5);
+        assert_eq!(output.facts[2], output.facts[3]);
+        assert_eq!(output.facts[2].event_time, cut);
+        assert_eq!(output.facts[4].event_time.unwrap().millis(), 30);
+        let ticket = |id: &str| Subject::Change(Ticket::new(id).unwrap());
+        assert_eq!(output.facts[2].related, [ticket("DEMO-1")]);
+        assert_eq!(
+            output.facts[4].related,
+            [ticket("DEMO-1"), ticket("DEMO-2")]
+        );
+    }
+
+    #[trace("FR-088-AC-6", "FR-088-AC-23")]
+    #[test]
+    fn no_local_roster_or_missing_explicit_ledger_is_unreadable_without_creating_files() {
+        let mut scope = roster();
+        scope.lanes.truncate(1);
+        let host = local_host().unwrap();
+        scope.lanes[0].address = format!("{host}_remote:DEMO:1");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.sqlite");
+        let empty = LaneRecords::new(&scope, Some(path.clone()));
+        assert!(!empty.configured());
+        assert!(empty.read(None).is_err());
+        scope.lanes[0].address = format!("{host}:DEMO:1");
+        let local = LaneRecords::new(&scope, Some(path.clone()));
+        assert!(local.configured());
+        assert!(local.read(None).is_err());
+        assert!(!path.exists());
     }
 }

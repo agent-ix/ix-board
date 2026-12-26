@@ -4,7 +4,7 @@
 //! Shared observations from an opted-in plan controller. This is a source record, not
 //! a second writer of the factory stream. Ingest never runs the controller (FR-088).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -21,7 +21,6 @@ use super::super::model::{
 };
 use super::{Adapter, Facts, Unreadable};
 use crate::flow::ObservedChanges;
-use crate::flow::pack::FactValue;
 
 /// Set on the controller and any ingest host that reads its shared file.
 pub const RECORDS_ENV: &str = "IX_BOARD_FACTORY_CONTROLLER_RECORDS";
@@ -48,14 +47,37 @@ enum Fact {
 }
 
 impl Observation {
-    #[implements("FR-089-AC-1")]
+    #[implements("FR-089-AC-1", "FR-089-AC-3")]
+    fn invalid_code(line: &str) -> FactoryErrorCode {
+        use serde_json::Value;
+        let Ok(data) = serde_json::from_str::<Value>(line) else {
+            return FactoryErrorCode::Payload;
+        };
+        let extra = |value: &Value, fields: &[&str]| {
+            value
+                .as_object()
+                .is_some_and(|map| map.keys().any(|key| !fields.contains(&key.as_str())))
+        };
+        let fact = &data["fact"];
+        let fields: &[&str] = match fact["kind"].as_str() {
+            Some("merge_observed") => &["kind", "pull_request", "merge_commit"],
+            Some("close_observed") => &["kind"],
+            _ => return FactoryErrorCode::UnknownKind,
+        };
+        if extra(&data, &["format", "program", "ticket", "at", "fact"])
+            || extra(fact, fields)
+            || extra(&fact["pull_request"], &["repository", "number"])
+        {
+            FactoryErrorCode::UnknownField
+        } else {
+            FactoryErrorCode::Payload
+        }
+    }
+
+    #[implements("FR-089-AC-1", "FR-089-AC-3")]
     fn parse(line: &str) -> Result<Self, FactoryError> {
         let record: Self = serde_json::from_str(line).map_err(|error| {
-            let code = if error.to_string().contains("unknown field") {
-                FactoryErrorCode::UnknownField
-            } else {
-                FactoryErrorCode::Payload
-            };
+            let code = Self::invalid_code(line);
             FactoryError::new(code, error.to_string()).from_source(Source::Controller)
         })?;
         if record.format != FORMAT {
@@ -170,6 +192,15 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
+    #[cfg(test)]
+    pub(crate) fn for_test(path: PathBuf) -> Self {
+        Self {
+            path,
+            lookup: |_| panic!("this fixture has no merged pull requests"),
+            recorded: Default::default(),
+        }
+    }
+
     pub(crate) fn configured() -> Option<Self> {
         std::env::var_os(RECORDS_ENV)
             .filter(|path| !path.is_empty())
@@ -181,20 +212,14 @@ impl Journal {
     }
 
     #[implements("FR-088-AC-2", "FR-088-AC-3")]
-    pub(crate) fn observe(
-        &self,
-        program: &str,
-        ticket: &str,
-        changes: &ObservedChanges,
-        facts: &BTreeMap<String, FactValue>,
-    ) {
-        if facts.get("closed") == Some(&FactValue::Boolean(true))
-            && let Some(FactValue::Time(Some(at))) = facts.get("closed_at")
-            && let Some(ms) = at.checked_mul(1_000)
-        {
-            self.once(ticket, "closed", || {
-                self.append(program, ticket, ms, Fact::CloseObserved {})
-            });
+    pub(crate) fn observe(&self, program: &str, ticket: &str, changes: &ObservedChanges) {
+        match &changes.completed {
+            Ok(dates) => {
+                if let Some(at) = dates.get(ticket) {
+                    self.closed(program, ticket, at.as_deref());
+                }
+            }
+            Err(reason) => self.once(ticket, "tracker read", || Err(reason.clone())),
         }
         for subject in changes.subjects.iter().filter(|s| {
             s.tickets.iter().any(|id| id == ticket) && changes.merged.contains(&s.subject)
@@ -223,14 +248,11 @@ impl Journal {
         }
     }
 
-    pub(crate) fn closed(&self, program: &str, ticket: &str) {
+    pub(crate) fn closed(&self, program: &str, ticket: &str, completed_at: Option<&str>) {
         self.once(ticket, "closed", || {
-            self.append(
-                program,
-                ticket,
-                crate::work_scope::now_ms(),
-                Fact::CloseObserved {},
-            )
+            let at = Timestamp::parse(completed_at.ok_or("tracker supplied no completion date")?)
+                .map_err(|err| err.to_string())?;
+            self.append(program, ticket, at.millis(), Fact::CloseObserved {})
         });
     }
 
@@ -327,7 +349,9 @@ mod tests {
             tickets: vec![ticket.into()],
             ..Change::default()
         };
+        let date = "2026-01-03T12:00:01.123Z";
         let changes = ObservedChanges {
+            completed: Ok([("SWM-1".to_owned(), Some(date.to_owned()))].into()),
             subjects: vec![
                 change("o/r#42", "SWM-1"),
                 change("o/r#43", "SWM-1"),
@@ -338,19 +362,12 @@ mod tests {
             bodies: Default::default(),
         };
         let at = Timestamp::parse("2026-01-03T12:00:00Z").unwrap();
-        let closed = Timestamp::from_millis(at.millis() + 1_000).unwrap();
-        let facts = BTreeMap::from([
-            ("closed".into(), FactValue::Boolean(true)),
-            (
-                "closed_at".into(),
-                FactValue::Time(Some(closed.millis() / 1_000)),
-            ),
-        ]);
+        let closed = Timestamp::parse(date).unwrap();
         let first = writer(path.clone());
-        first.observe("FPC", "SWM-1", &changes, &facts);
-        first.observe("FPC", "SWM-1", &changes, &facts);
-        first.closed("FPC", "SWM-1");
-        first.closed("REG", "REG-1");
+        first.closed("FPC", "SWM-1", Some(date));
+        first.observe("FPC", "SWM-1", &changes);
+        first.observe("FPC", "SWM-1", &changes);
+        first.closed("REG", "REG-1", Some(date));
         let events = records.read(None).unwrap().facts;
         assert_eq!(events.len(), 2);
         assert!(
@@ -372,12 +389,56 @@ mod tests {
         );
         assert_eq!(records.read(Some(closed)).unwrap().facts, events[..1]);
         assert_eq!(records.read(Some(at)).unwrap().facts, events);
-        writer(path).observe("FPC", "SWM-1", &changes, &facts);
+        writer(path).observe("FPC", "SWM-1", &changes);
         let reread = records.read(None).unwrap().facts;
+        assert_eq!(reread[0].id, reread[2].id);
+        assert_eq!(reread[2].event_time, Some(closed));
         assert_eq!(reread[..2], reread[2..]);
     }
 
-    #[trace("FR-088-AC-1", "FR-088-AC-6", "FR-089-AC-1")]
+    #[trace("FR-088-AC-2", "FR-088-AC-3", "FR-088-AC-11")]
+    #[test]
+    fn one_pull_does_not_give_its_aggregate_closed_time_to_each_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("observations.jsonl");
+        let records = ControllerRecords::new(Some(path.clone()), ProgramId::new("FPC").unwrap());
+        let mut change = Change {
+            subject: "o/r#1".into(),
+            tickets: vec!["SWM-1".into(), "SWM-2".into(), "SWM-3".into()],
+            ..Change::default()
+        };
+        use crate::flow::pack::FactValue;
+        change.observe("closed", FactValue::Boolean(true), "tracker", 100);
+        change.observe("closed_at", FactValue::Time(Some(99)), "tracker", 100);
+        let changes = ObservedChanges {
+            completed: Ok([
+                ("SWM-1".into(), Some("1970-01-01T00:00:00.123Z".into())),
+                ("SWM-2".into(), Some("1970-01-01T00:01:39Z".into())),
+            ]
+            .into()),
+            subjects: vec![change],
+            heads: Default::default(),
+            bodies: Default::default(),
+            merged: Default::default(),
+        };
+        let journal = writer(path);
+        for ticket in ["SWM-1", "SWM-2", "SWM-3"] {
+            journal.observe("FPC", ticket, &changes);
+        }
+        journal.closed("FPC", "SWM-4", None);
+        let facts = records.read(None).unwrap().facts;
+        assert_eq!(facts.len(), 2);
+        assert_eq!(
+            facts[0].event_time,
+            Some(Timestamp::from_millis(123).unwrap())
+        );
+        assert_eq!(
+            facts[1].event_time,
+            Some(Timestamp::from_millis(99_000).unwrap())
+        );
+    }
+
+    #[trace("FR-088-AC-1", "FR-088-AC-6", "FR-089-AC-1", "FR-089-AC-3")]
     #[test]
     fn unreadable_controller_and_invalid_observations_do_not_create_progress() {
         let dir = tempfile::tempdir().unwrap();
@@ -397,15 +458,22 @@ mod tests {
             "fact":{"kind":"close_observed","invented":true}
         });
         let mut source = format!("{record}\n");
+        record["fact"] = serde_json::json!({"kind":"merge_observed","pull_request":{"repository":"o/r","number":17,"unknown":true},"merge_commit":"merge"});
+        source.push_str(&format!("{record}\n"));
         record["fact"] = serde_json::json!({"kind":"close_observed"});
         record["format"] = "controller-observation/2".into();
+        source.push_str(&format!("{record}\n"));
+        record["format"] = FORMAT.into();
+        record["fact"] = serde_json::json!({"kind":"unknown field"});
         source.push_str(&format!("{record}\n"));
         std::fs::write(path, source).unwrap();
         let read = records.read(None).unwrap();
         assert!(read.facts.is_empty());
         assert_eq!(read.refused[0].line, 1);
         assert_eq!(read.refused[0].error, FactoryErrorCode::UnknownField);
-        assert_eq!(read.refused[1].error, FactoryErrorCode::Format);
+        assert_eq!(read.refused[1].error, FactoryErrorCode::UnknownField);
+        assert_eq!(read.refused[2].error, FactoryErrorCode::Format);
+        assert_eq!(read.refused[3].error, FactoryErrorCode::UnknownKind);
         assert!(decode_merge(br#"{"merged_at":null,"merge_commit_sha":"head"}"#).is_err());
     }
 }

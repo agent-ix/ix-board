@@ -308,30 +308,49 @@ pub(super) fn assigned_activity<'a>(
                 e.payload,
                 Payload::LaneAssigned(_)
                     | Payload::PlanAssigned(_)
+                    | Payload::PlanRecordTakenBack(_)
                     | Payload::LaneTurnEnded(_)
                     | Payload::LaneWentQuiet(_)
             )
         })
         .collect();
     ordered.sort_by_key(|event| (super::time(event), event.observed_time, &event.id));
-    let mut assigned: BTreeMap<&str, &LaneName> = BTreeMap::new();
+    // Preserve dated releases so a later hook cannot restore an old assignment.
+    let mut assigned: BTreeMap<&str, Option<&LaneName>> = BTreeMap::new();
     for event in ordered {
         match (&event.subject, &event.payload) {
             (Subject::Lane(lane), Payload::LaneAssigned(payload)) => {
-                assigned.insert(payload.item.as_str(), lane);
+                assigned.insert(payload.item.as_str(), Some(lane));
             }
-            (_, Payload::PlanAssigned(payload)) => match &payload.lane {
-                Some(lane) => {
-                    assigned.insert(payload.item.as_str(), lane);
+            (_, Payload::PlanAssigned(payload)) => {
+                assigned.insert(payload.item.as_str(), payload.lane.as_ref());
+            }
+            (_, Payload::PlanRecordTakenBack(payload)) => {
+                if assigned
+                    .get(payload.item.as_str())
+                    .is_none_or(|owner| *owner == Some(&payload.lane))
+                {
+                    assigned.insert(payload.item.as_str(), None);
                 }
-                None => {
-                    assigned.remove(payload.item.as_str());
-                }
-            },
+            }
             (Subject::Lane(lane), Payload::LaneTurnEnded(_) | Payload::LaneWentQuiet(_)) => {
-                for (&id, &owner) in &assigned {
-                    if owner == lane {
-                        visit(id, event);
+                // A hook linked by the ledger carries the full membership at its
+                // source time, even when --since excluded its assignment event.
+                if !event.related.is_empty() {
+                    for subject in &event.related {
+                        if let Subject::Change(ticket) = subject
+                            && assigned
+                                .get(ticket.as_str())
+                                .is_none_or(|owner| *owner == Some(lane))
+                        {
+                            visit(ticket.as_str(), event);
+                        }
+                    }
+                } else {
+                    for (&id, &owner) in &assigned {
+                        if owner == Some(lane) {
+                            visit(id, event);
+                        }
                     }
                 }
             }
@@ -377,6 +396,14 @@ fn event_reaches_item(
     plan: &Plan,
     pull_tickets: &BTreeMap<PullRequestRef, Ticket>,
 ) -> bool {
+    // Only the assignment-aware lane progress pass can credit a turn. Silence
+    // remains a timeline observation and never restarts the progress timer.
+    if matches!(
+        event.payload,
+        Payload::LaneTurnEnded(_) | Payload::LaneWentQuiet(_)
+    ) {
+        return false;
+    }
     let names = |subject: &Subject| match (item.kind, subject) {
         (FoldKind::Change, Subject::Change(ticket)) => {
             plan_contains_item(plan, item, ticket.as_str())
@@ -827,6 +854,38 @@ mod tests {
             62_000,
         );
         assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    #[trace("FR-092-AC-1", "FR-092-AC-2")]
+    fn a_linked_idle_or_turn_for_a_replacement_does_not_reset_the_stall_timer() {
+        use crate::factory::event::Empty;
+        let plan = make_plan("Building", None);
+        let replay = replay("Building", 1_000, false);
+        let snapshot = logjam_snapshot(Vec::new());
+        let members = member_set();
+        let facts = WaitFacts::default();
+        let logjam = logjam_input(&snapshot, &members, &facts);
+        let mut turn = lane_turn_ended(60_000, "lane-a");
+        turn.fact
+            .related
+            .push(Subject::Change(Ticket::new("SWM-2").unwrap()));
+        let mut quiet = lane_turn_ended(59_000, "lane-a");
+        quiet.fact.payload = Payload::LaneWentQuiet(Empty {});
+        quiet
+            .fact
+            .related
+            .push(Subject::Change(Ticket::new("SWM-1").unwrap()));
+        let stalls = derive(
+            &plan,
+            &replay,
+            &[lane_assigned(1_000, "lane-a"), quiet, turn],
+            &timer("Building", 30),
+            &logjam,
+            62_000,
+        );
+        assert_eq!(stalls.len(), 1);
+        assert_eq!(stalls[0].quiet_seconds, 61);
     }
 
     #[test]

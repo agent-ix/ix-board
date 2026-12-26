@@ -109,12 +109,15 @@ impl Context<'_> {
                     .batch(id)
                     .is_some_and(|b| b.members.iter().any(|t| t == item))
         };
-        if self
-            .lane_items
-            .get(&event.id)
-            .is_some_and(|items| items.iter().any(|item| direct(item)))
-        {
-            return true;
+        if matches!(
+            event.payload,
+            Payload::LaneTurnEnded(_) | Payload::LaneWentQuiet(_)
+        ) {
+            // Assignment replay has already excluded stale related tickets.
+            return self
+                .lane_items
+                .get(&event.id)
+                .is_some_and(|items| items.iter().any(|item| direct(item)));
         }
         if std::iter::once(&event.subject)
             .chain(&event.related)
@@ -205,6 +208,7 @@ impl Context<'_> {
                     Hold::WaitsOnBatch { batch } => batch,
                     Hold::DependencyOpen { ticket, .. } => ticket,
                     Hold::FileConflict { with, .. } => with,
+                    Hold::LaneBusy { lane, .. } => return Some(lane.clone()),
                     _ => return None,
                 };
                 self.plan

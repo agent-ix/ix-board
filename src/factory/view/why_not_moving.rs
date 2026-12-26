@@ -365,7 +365,6 @@ pub(super) fn evidence(
                             | Source::Repo
                             | Source::Review
                             | Source::Plan
-                            | Source::Lane
                     );
                 if unreadable || needs_source(plan, &result, id, *source) {
                     result

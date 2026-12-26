@@ -316,6 +316,8 @@ pub struct ObservedChanges {
     pub bodies: std::collections::BTreeMap<String, String>,
     /// The pull requests that are merged, by subject id.
     pub merged: std::collections::BTreeSet<String>,
+    /// Tracker completion dates per ticket, before pull-request facts combine several tickets.
+    pub completed: Result<std::collections::BTreeMap<String, Option<String>>, String>,
 }
 
 /// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
@@ -362,7 +364,20 @@ pub fn observe_changes(
         .filter(|read| read.pr.merged_at.is_some())
         .map(|read| format!("{}#{}", read.pr.repository, read.pr.number))
         .collect();
+    let completed = evidence
+        .snapshot
+        .as_ref()
+        .map_err(Clone::clone)
+        .map(|snapshot| {
+            snapshot
+                .issues
+                .iter()
+                .filter(|issue| issue.state_type == crate::WorkflowStateType::Completed)
+                .map(|issue| (issue.identifier.clone(), issue.completed_at.clone()))
+                .collect()
+        });
     Ok(ObservedChanges {
+        completed,
         subjects,
         heads,
         bodies,

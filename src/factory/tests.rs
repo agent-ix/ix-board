@@ -1858,6 +1858,133 @@ mod view_tests {
     mod landing_base;
 
     #[test]
+    #[trace("FR-090-AC-2", "FR-090-AC-5", "FR-090-AC-7")]
+    fn a_lane_gap_only_holds_assigned_work_and_a_lane_conflict_names_its_owner() {
+        use crate::factory::event::{LaneAssigned, SourceResumed};
+        use crate::factory::model::LaneName;
+        use crate::factory::view::{dispatch_evidence, eligibility};
+        let mut world = world();
+        world.plan.changes[0].status.lane = Some("worker".into());
+        let gap = event(
+            "lane-offline",
+            10,
+            Subject::Program(ProgramId::new("p").unwrap()),
+            Payload::LogSourceGap(SourceGap {
+                source: Source::Lane,
+                since: secs(2),
+                code: FactoryErrorCode::SourceUnreadable,
+            }),
+        );
+        let log = [gap];
+        let evidence = dispatch_evidence(&world.plan, &log, 10);
+        let report = view(&world, &log, Cut::default(), &[]);
+        let rows = data(&report.why_not_moving);
+        assert!(rows["T-1"].contains(&Hold::SourceMissing {
+            source: Source::Lane
+        }));
+        assert!(!rows.contains_key("T-3"));
+        assert!(eligibility(&world.plan, "T-3", &[], &evidence).is_empty());
+        world.plan.changes[2].status.lane = Some("worker".into());
+        let report = view(&world, &log, Cut::default(), &[]);
+        let row = &data(&report.timeline).loose[0];
+        assert!(
+            row.holds
+                .iter()
+                .any(|h| matches!(h, Hold::LaneBusy { with, .. } if with == "T-1"))
+        );
+        assert_eq!(row.wait_owner.as_deref(), Some("worker"));
+
+        world.plan.changes[2].status.lane = None;
+        let mut recovered = log.to_vec();
+        recovered.push(event(
+            "assigned",
+            11,
+            Subject::Lane(LaneName::new("worker").unwrap()),
+            Payload::LaneAssigned(LaneAssigned {
+                item: ItemId::new("T-1").unwrap(),
+            }),
+        ));
+        recovered.push(event(
+            "lane-resumed",
+            12,
+            Subject::Program(ProgramId::new("p").unwrap()),
+            Payload::LogSourceResumed(SourceResumed {
+                source: Source::Lane,
+            }),
+        ));
+        let fresh = view(&world, &recovered, Cut::default(), &[]);
+        let rows = data(&fresh.why_not_moving);
+        assert!(!rows.contains_key("T-1"));
+        assert!(!rows.contains_key("T-3"));
+        let evidence = dispatch_evidence(&world.plan, &recovered, 10);
+        assert!(eligibility(&world.plan, "T-1", &[], &evidence).is_empty());
+        assert!(eligibility(&world.plan, "T-3", &[], &evidence).is_empty());
+    }
+
+    #[test]
+    #[trace("FR-090-AC-2", "FR-090-AC-12")]
+    fn linked_lane_turns_respect_takeover_membership_and_recorded_release() {
+        use crate::factory::event::{Assigned, LaneAssigned, TurnEnded};
+        use crate::factory::model::LaneName;
+        let world = world();
+        let lane = || LaneName::new("worker").unwrap();
+        let assignment = |at, id| {
+            event(
+                &format!("assign-{at}"),
+                at,
+                Subject::Lane(lane()),
+                Payload::LaneAssigned(LaneAssigned {
+                    item: ItemId::new(id).unwrap(),
+                }),
+            )
+        };
+        let hook = |at, ids: &[&str]| {
+            let mut turn = event(
+                &format!("turn-{at}"),
+                at,
+                Subject::Lane(lane()),
+                Payload::LaneTurnEnded(TurnEnded { branch: None }),
+            );
+            turn.fact
+                .related
+                .extend(ids.iter().map(|id| Subject::Change(ticket(id))));
+            turn
+        };
+        let release = |at, owner| {
+            event(
+                &format!("release-{at}"),
+                at,
+                Subject::Change(ticket("T-2")),
+                Payload::PlanAssigned(Assigned {
+                    revision: u64::try_from(at).unwrap(),
+                    item: ItemId::new("T-2").unwrap(),
+                    lane: owner,
+                }),
+            )
+        };
+        let log = [
+            assignment(1, "T-1"),
+            hook(2, &["T-1"]),
+            assignment(3, "T-2"),
+            hook(4, &["T-2", "T-3"]),
+            release(5, Some(LaneName::new("another").unwrap())),
+            hook(6, &["T-2"]),
+            release(7, None),
+            hook(8, &["T-2"]),
+        ];
+        let report = view(&world, &log, Cut::default(), &[]);
+        let timeline = data(&report.timeline);
+        let observed = |row: &crate::factory::view::timeline::Row| {
+            row.last_activity.as_ref().map(|a| a.observed)
+        };
+        let batch = &timeline.batches[0];
+        assert_eq!(observed(&batch.tickets[0]), Some(secs(2)));
+        assert_eq!(observed(&batch.tickets[1]), Some(secs(4)));
+        assert_eq!(observed(&timeline.loose[0]), Some(secs(4)));
+        assert_eq!(observed(batch), Some(secs(4)));
+    }
+
+    #[test]
     #[trace("FR-090-AC-2", "FR-090-AC-12")]
     fn timeline_attributes_lane_hooks_only_during_the_recorded_assignment() {
         use crate::factory::event::{Assigned, Empty, TurnEnded};
