@@ -30,7 +30,7 @@ provenance:
 | `timeline` | one row per batch in plan order, expandable to tickets in merge order and their pull requests: lane, recorded state and its age, the state the fold derives, the last observed activity with its time, what it waits on, who owns the wait, the forecast range or `no estimate` with its reason, and every disagreement |
 | `waves` | batches that could run side by side and what each wave waits for, derived from the plan's waits and radii; cycles and unresolved waits are listed; independent chains have no barrier |
 | `why_not_moving` | for each open batch and change that is not progressing, its holds in order |
-| `merge_queue` | landing groups in landing order, their batches in merge order, base, the build that tests each group and its outcome, eligible work outside any group, and each position's place |
+| `merge_queue` | landing groups in landing order, their batches in merge order, base, the build that tests each group and its outcome only when the group subject and plan both record the same base (even with a submitted request id), eligible work outside any group, and each position's place |
 | `builds` | builds queued, running and failed with rank, wait cause and the batch or tickets each serves; a shared build is one entry against each served ticket |
 | `reports` | planned against actual for each batch and ticket: files, builds, test minutes, review methods and rounds, findings, tokens by role and model, time in each stage; an absent figure is `not recorded` with its reason |
 | `readings` | the newest reading of each change in `flow-observation/1` shape, for the process viewer |

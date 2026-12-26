@@ -1433,10 +1433,13 @@ fn a_merge_reaches_its_change_batch_and_group_and_the_second_member_makes_the_mo
 #[trace("FR-088-AC-15", "FR-088-AC-17")]
 #[test]
 fn a_build_reaches_each_subject_it_names_and_passes_a_test_only_at_the_head_now() {
-    let world = world();
+    let mut world = world();
+    world.plan.landing_groups[0].base = Some("base1".into());
     let named = |h1: Option<&str>, h2: Option<&str>| {
+        let mut group = subject_of(BuildSubjectKind::LandingGroup, "G-1", Some("g"));
+        group.base = Some(head("base1"));
         vec![
-            subject_of(BuildSubjectKind::LandingGroup, "G-1", Some("g")),
+            group,
             subject_of(BuildSubjectKind::Batch, "B-1", Some("g")),
             subject_of(BuildSubjectKind::Ticket, "T-1", h1),
             subject_of(BuildSubjectKind::Ticket, "T-2", h2),
@@ -1851,6 +1854,8 @@ mod view_tests {
     use crate::factory::model::BatchName;
     use crate::factory::view::{FactoryView, Hold, Section, SectionResult, derive};
     use crate::plan::document::{Dispatch, Radius, Verification};
+
+    mod landing_base;
 
     #[trace("FR-090-AC-5", "FR-090-AC-6")]
     #[test]

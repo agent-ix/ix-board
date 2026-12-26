@@ -880,7 +880,7 @@ impl<'a> Fold<'a> {
                         .or_insert_with(|| Item::new_at(&start, event.event_time));
                     add(&mut reached, key(FoldKind::Build, &id));
                 }
-                if let Some(subjects) = build_subjects(&event.payload) {
+                if let Some(subjects) = event.payload.build_subjects() {
                     self.add_served(&mut reached, event, subjects);
                 }
             }
@@ -988,6 +988,10 @@ impl<'a> Fold<'a> {
                     let kind = if subject.kind == BuildSubjectKind::Batch {
                         FoldKind::Batch
                     } else {
+                        let group = self.input.plan.landing_group(subject.id.as_str());
+                        if !group.is_some_and(|group| subject.tests_group(group)) {
+                            continue;
+                        }
                         FoldKind::LandingGroup
                     };
                     let target = key(kind, subject.id.as_str());
@@ -1374,16 +1378,6 @@ pub(super) fn plan_revision(payload: &Payload) -> Option<u64> {
         Payload::PlanHoldSet(p) => Some(p.revision),
         Payload::PlanHoldReleased(p) => Some(p.revision),
         Payload::PlanRecordTakenBack(p) => Some(p.revision),
-        _ => None,
-    }
-}
-
-fn build_subjects(payload: &Payload) -> Option<&[BuildSubject]> {
-    match payload {
-        Payload::BuildQueued(p) => Some(&p.subjects),
-        Payload::BuildAdmitted(p) => Some(&p.subjects),
-        Payload::BuildStarted(p) => Some(&p.subjects),
-        Payload::BuildEnded(p) => Some(&p.subjects),
         _ => None,
     }
 }
