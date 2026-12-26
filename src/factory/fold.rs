@@ -589,6 +589,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         }
     }
 
+    #[implements("FR-088-AC-16")]
     fn ticket_merged(&self, ticket: &str) -> bool {
         self.items
             .get(&key(FoldKind::Change, ticket))

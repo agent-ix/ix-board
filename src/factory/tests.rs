@@ -1280,6 +1280,32 @@ fn a_recorded_discovery_replays_only_the_declared_outcome_from_its_actual_state(
     assert!(world_with(false).replay(&[merged]).moves.is_empty());
 }
 
+#[test]
+#[trace("FR-088-AC-16")]
+fn a_recorded_merge_and_a_repo_merge_together_cover_the_members_once() {
+    let fixture = world();
+    let mut events = vec![
+        plan_move(
+            "plan:p:1:0",
+            10,
+            "T-1",
+            "observe_merge",
+            "Planned",
+            "Merged",
+        ),
+        opened("repo:o2", 20, 2, "T-2", "h2"),
+    ];
+    let before = fixture.replay(&events);
+    assert_eq!(state(&before, FoldKind::Batch, "B-1"), "Planned");
+    assert_eq!(state(&before, FoldKind::LandingGroup, "G-1"), "Forming");
+    events.push(merged("repo:m2", 30, 2));
+    let after = fixture.replay(&events);
+    for (kind, id) in [(FoldKind::Batch, "B-1"), (FoldKind::LandingGroup, "G-1")] {
+        assert_eq!(state(&after, kind, id), "Landed");
+        assert_eq!(after.moves.iter().filter(|m| m.item.id == id).count(), 1);
+    }
+}
+
 /// T-3 is in no batch; its pull request is opened while it is Planned.
 fn opened_planned(id: &str, at: i64) -> Event {
     opened(id, at, 1, "T-3", "h1")
