@@ -377,6 +377,13 @@ the facts from GitHub, Linear and the relay, and the `fsl` binary answers each
 rule. A rule that needs a fact that was not read is listed as "could not tell"
 with the reason. It is never counted as holding.
 
+A pack has format `flow-rule-pack/2`; a `flow-rule-pack/1` pack is refused. An
+operation names the events that make it in `on`: a kind `<source>.<kind>`, or
+`{event, payload}` with a value or a list of values, and `returns_to_previous`
+marks a move back to the state held before a block. `late_discovery` lists the
+single moves made when a fact is seen after the state it follows: the
+operation, `from` states, `to` state, `when`, `on` events and `sets`.
+
 | Input | Flag | Environment | Default |
 |-------|------|-------------|---------|
 | Rule pack directory | `--pack` | `IX_BOARD_FLOW_PACK` | none |
@@ -822,7 +829,10 @@ change that its sources say are due. It closes the ticket of a merged change in 
 (`closes_ticket` of the change pack) when a pull request of it says `Closes`, `Fixes` or `Resolves`
 before the identifier in the same sentence without negating it (`Refs` does not close it), and
 submits the build a landing group waits for by running the command the landing pack declares as
-`asks` (`{program}`, `{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for
+`asks` (`{program}`, `{group}`, `{repository}`, `{base}`, `{group_head}` (the recorded main head,
+a commit that exists before the build is asked for) and `{members}` are replaced; `{member_tickets}`
+and `{member_heads}` as whole arguments become `--ticket <KEY>` and `--head <KEY>=<commit>` for each
+member ticket with an open pull request in the group's repository), once for
 each recorded main head. On each later run it reads the build back with the `reads` command the
 pack declares (`{submitted}` is the id the ask printed): a build whose first line starts with
 `failed` is printed as a `TEST BUILD FAILED` line, and under `requests` in JSON, on every run while

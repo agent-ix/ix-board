@@ -119,7 +119,8 @@ impl Desk {
             command,
             "tester",
             self.now_ms,
-        );
+        )
+        .for_program("prog");
         change(&mut editor)?;
         let events = editor.events().to_vec();
         self.plan = editor.plan;
@@ -2021,9 +2022,12 @@ fn the_controller_submits_the_declared_build_once_for_each_base() {
     });
     assert_eq!(
         *sources.submitted.borrow(),
-        [["build", "L1", REPO, "aaa", "B1"]
-            .map(str::to_owned)
-            .to_vec()]
+        [[
+            "build", "prog", "L1", REPO, "aaa", "aaa", "B1", "--ticket", "EX-1", "--ticket",
+            "EX-2", "--head", "EX-1=h1", "--head", "EX-2=h1",
+        ]
+        .map(str::to_owned)
+        .to_vec()]
     );
     assert_eq!(requests[0].submitted.as_deref(), Some("req-1"));
     // The group still waits for its result: it is listed again, and not submitted again.
@@ -2588,7 +2592,7 @@ fn a_pack_that_reads_a_build_back_without_asking_for_one_is_refused() {
     }
     let pack = std::fs::read_to_string(dir.path().join("pack.json")).unwrap();
     let without = pack.replace(
-        r#""asks": ["build", "{group}", "{repository}", "{base}", "{members}"],"#,
+        r#""asks": ["build", "{program}", "{group}", "{repository}", "{base}", "{group_head}", "{members}", "{member_tickets}", "{member_heads}"],"#,
         "",
     );
     assert_ne!(pack, without);
@@ -4389,3 +4393,134 @@ fn merging_batches_whose_waits_would_close_a_cycle_is_refused() {
     assert_eq!(desk.plan.batch("B1").unwrap().waits_on, ["B2"]);
 }
 mod why_tests;
+
+/// The three fixture packs, with the landing group's `deliver` due once every member has merged.
+fn rules_due_when_all_members_merged(sources: &Sources) -> (tempfile::TempDir, Rules) {
+    let dir = tempfile::tempdir().unwrap();
+    for pack in ["change", "batch", "landing"] {
+        std::fs::create_dir(dir.path().join(pack)).unwrap();
+        for entry in std::fs::read_dir(packs().join(pack)).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), dir.path().join(pack).join(entry.file_name())).unwrap();
+        }
+    }
+    let path = dir.path().join("landing/pack.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let edited = text.replace(
+        r#""deliver": { "members_make": "ship" }"#,
+        r#""deliver": { "members_make": "ship", "when": { "all_members_merged": true } }"#,
+    );
+    assert_ne!(text, edited);
+    std::fs::write(&path, edited).unwrap();
+    let rules = Rules::load(&dirs(dir.path()), Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()));
+    (dir, rules)
+}
+
+#[test]
+#[trace("FR-076-AC-24")]
+fn a_batch_and_a_group_supply_all_members_merged_only_when_every_member_has_merged() {
+    let sources = Sources::at("aaa");
+    let (_dir, rules) = rules_due_when_all_members_merged(&sources);
+    let mut desk = sealed(rules);
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    let all_merged = |desk: &mut Desk| {
+        let mut seen = None;
+        desk.done("read", |e| {
+            let batch = e.batch_facts("B1").unwrap();
+            let group = e
+                .group_facts("L1", "Forming", &BTreeMap::new(), None)
+                .unwrap();
+            seen = Some((
+                batch.get("all_members_merged").cloned(),
+                group.get("all_members_merged").cloned(),
+            ));
+            Ok(())
+        });
+        seen.unwrap()
+    };
+    let yes = Some(FactValue::Boolean(true));
+    let no = Some(FactValue::Boolean(false));
+    for ticket in ["EX-1", "EX-2"] {
+        sources.say(ticket, "merged", false);
+    }
+    assert_eq!(all_merged(&mut desk), (no, no));
+    sources.say("EX-1", "merged", true);
+    assert_eq!(all_merged(&mut desk), (no, no));
+    sources.say("EX-2", "merged", true);
+    assert_eq!(all_merged(&mut desk), (yes, yes));
+}
+
+#[test]
+#[trace("FR-076-AC-24")]
+fn a_group_is_not_all_merged_while_one_of_its_batches_is_open() {
+    let sources = Sources::at("aaa");
+    let (_dir, rules) = rules_due_when_all_members_merged(&sources);
+    let mut desk = sealed(rules);
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    desk.done("landing add", |e| e.landing_add("L1", "B2"));
+    for (ticket, merged) in [("EX-1", true), ("EX-2", true), ("EX-3", false)] {
+        sources.say(ticket, "merged", merged);
+    }
+    let mut seen = None;
+    desk.done("read", |e| {
+        seen = Some((
+            e.batch_facts("B1")
+                .unwrap()
+                .get("all_members_merged")
+                .copied(),
+            e.group_facts("L1", "Forming", &BTreeMap::new(), None)
+                .unwrap()
+                .get("all_members_merged")
+                .copied(),
+        ));
+        Ok(())
+    });
+    assert_eq!(
+        seen,
+        Some((
+            Some(FactValue::Boolean(true)),
+            Some(FactValue::Boolean(false))
+        ))
+    );
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn the_asked_build_names_each_open_ticket_at_its_own_head_and_skips_a_merged_one() {
+    let sources = Sources::at("aaa");
+    let mut desk = due_to_close(&sources);
+    sources.push("EX-2", "h2");
+    sources.merged_prs.borrow_mut().push("EX-1".to_owned());
+    desk.done("controller", |e| e.controller());
+    let submitted = sources.submitted.borrow();
+    assert_eq!(
+        submitted[0][7..],
+        ["--ticket", "EX-2", "--head", "EX-2=h2"].map(str::to_owned)
+    );
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn a_group_with_no_open_pull_request_asks_for_no_build_and_says_why() {
+    let sources = Sources::at("aaa");
+    let mut desk = due_to_close(&sources);
+    sources
+        .merged_prs
+        .borrow_mut()
+        .extend(["EX-1".to_owned(), "EX-2".to_owned()]);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped.clone_from(&e.skipped);
+        Ok(())
+    });
+    assert!(sources.submitted.borrow().is_empty());
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.reason.contains("no open pull request")),
+        "{skipped:?}"
+    );
+}

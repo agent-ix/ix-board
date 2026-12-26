@@ -13,5 +13,5 @@
     { "cmd": "controller" }
   ],
   "state": { "lorry-B1": "Inspecting" },
-  "effects": { "submitted": [["build", "lorry-B1", "example-org/parcels", "aaa", "B1"]] }
+  "effects": { "submitted": [["build", "prog", "lorry-B1", "example-org/parcels", "aaa", "aaa", "B1", "--ticket", "EX-1", "--ticket", "EX-2", "--head", "EX-1=h1", "--head", "EX-2=h1"]] }
 }

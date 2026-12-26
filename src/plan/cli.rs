@@ -891,7 +891,8 @@ fn applied(
     write: &Write<'_>,
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Applied, PlanError> {
-    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms());
+    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms())
+        .for_program(write.program);
     change(&mut editor)?;
     let events = editor.events().to_vec();
     let mut edited = scope.clone();
@@ -1058,7 +1059,8 @@ pub(super) fn idle_controller(
         write.command,
         write.by,
         now_ms(),
-    );
+    )
+    .for_program(write.program);
     dry.controller()?;
     if !dry.events().is_empty() {
         return Ok(None);
