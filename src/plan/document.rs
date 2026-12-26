@@ -280,9 +280,6 @@ pub struct Batch {
     /// The builds it needs, in the order they are needed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BatchBuild>,
-    /// Tags and releases planned or observed for this batch.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub release_activities: Vec<ReleaseActivity>,
     /// How it is to be tested and reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
@@ -412,6 +409,19 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Tags and releases recorded for the batch. The activity snapshot is stored
+    /// with its edit so older program readers can still open the document.
+    #[must_use]
+    pub fn release_activities(&self, batch: &str) -> Vec<ReleaseActivity> {
+        self.history
+            .iter()
+            .rev()
+            .find(|event| event.item == batch && event.command == RELEASE_ACTIVITY)
+            .and_then(|event| event.reason.as_deref())
+            .and_then(|snapshot| serde_json::from_str(snapshot).ok())
+            .unwrap_or_default()
+    }
+
     /// Whether nothing was ever planned; the program document then leaves the plan out.
     #[must_use]
     #[implements("FR-075-AC-1")]
@@ -489,3 +499,5 @@ impl Plan {
         }
     }
 }
+
+pub(super) const RELEASE_ACTIVITY: &str = "batch release-activity";

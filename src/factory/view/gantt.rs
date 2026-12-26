@@ -121,11 +121,17 @@ fn build_activity(batch: &Batch, builds: Option<&Builds>) -> impl Iterator<Item 
 }
 
 fn matches_request(build: &Build, request: &str, batch: &Batch) -> bool {
-    let matches_id = if let Some((store, id)) = request.split_once(':') {
-        build.request.store_id.as_str() == store && build.request.request_id.as_str() == id
-    } else {
-        build.request.request_id.as_str() == request
-    };
+    let id = build.request.request_id.as_str();
+    let store = build.request.store_id.as_str();
+    let local = id
+        .split_once(':')
+        .filter(|(prefix, _)| *prefix == store)
+        .map_or(id, |(_, local)| local);
+    let matches_id = request
+        .split_once(':')
+        .map_or(request == local, |(prefix, key)| {
+            prefix == store && key == local
+        });
     matches_id
         && (build.batches.contains(&batch.name)
             || batch
@@ -167,16 +173,20 @@ pub(crate) fn details(
             })
             .map(|slug| slug.to_string());
             let activities = build_activity(batch, builds)
-                .chain(batch.release_activities.iter().map(|activity| Activity {
-                    kind: match activity.kind {
-                        ReleaseActivityKind::Tag => ActivityKind::Tag,
-                        ReleaseActivityKind::Release => ActivityKind::Release,
-                    },
-                    reference: activity.reference.clone(),
-                    planned: activity.planned,
-                    observed: activity.observed,
-                    outcome: None,
-                }))
+                .chain(
+                    plan.release_activities(&batch.name)
+                        .into_iter()
+                        .map(|activity| Activity {
+                            kind: match activity.kind {
+                                ReleaseActivityKind::Tag => ActivityKind::Tag,
+                                ReleaseActivityKind::Release => ActivityKind::Release,
+                            },
+                            reference: activity.reference,
+                            planned: activity.planned,
+                            observed: activity.observed,
+                            outcome: None,
+                        }),
+                )
                 .collect();
             (
                 batch.name.clone(),
@@ -210,23 +220,26 @@ mod tests {
                     {"purpose":"target build", "targets":["api"], "request":"r1"},
                     {"purpose":"full test run", "request":"store:r2"},
                     {"purpose":"merge test", "request":"r3"}
-                ],
-                "release_activities": [
+                ]
+            }],
+            "history": [{
+                "at_ms": 1, "by": "plan", "command": "batch release-activity", "item": "batch-a",
+                "reason": json!([
                     {"kind":"tag", "reference":"o/r:v1", "planned":"2026-12-27T00:00:00Z"},
                     {"kind":"release", "reference":"o/r:v1"}
-                ]
+                ]).to_string()
             }]
         }))
         .expect("stored plan");
         let build: Builds = serde_json::from_value(json!({
             "requests":[
-                {"request":{"store_id":"store","request_id":"r1"},"phase":"ended",
+                {"request":{"store_id":"store","request_id":"store:r1"},"phase":"ended",
                  "outcome":"succeeded", "batches":["batch-a"],"groups":[],"tickets":[],
                  "ended":"2026-12-26T00:00:00Z"},
                 {"request":{"store_id":"second-store","request_id":"r1"},"phase":"ended",
                  "outcome":"succeeded", "batches":["batch-a"],"groups":[],"tickets":[],
                  "ended":"2026-12-26T01:00:00Z"},
-                {"request":{"store_id":"store","request_id":"r2"},"phase":"ended",
+                {"request":{"store_id":"store","request_id":"store:r2"},"phase":"ended",
                  "outcome":"failed", "batches":["batch-a"],"groups":[],"tickets":[],
                  "ended":"2026-12-26T02:00:00Z"}
             ], "by_ticket":{}, "total":3, "hosts":{}

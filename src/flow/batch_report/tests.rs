@@ -56,7 +56,6 @@ fn plan() -> Plan {
             heads: BTreeMap::new(),
             waits_on: Vec::new(),
             builds: Vec::new(),
-            release_activities: Vec::new(),
             dispatch: None,
             verification: None,
             status: status("Done", true),

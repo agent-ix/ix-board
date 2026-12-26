@@ -9,15 +9,31 @@ use ix_trace_rs::implements;
 
 use super::controller::{ALL_MEMBERS_MERGED, Request, Skipped};
 use super::document::{
-    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan, Radius,
-    ReleaseActivity, Risk, Status, Verification, Wait,
+    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan,
+    RELEASE_ACTIVITY, Radius, ReleaseActivity, Risk, Status, Verification, Wait,
 };
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
 use super::rules::{Rules, Untold};
 use super::{PlanCode, PlanError};
+use crate::factory::model::Timestamp;
 use crate::flow::fsl::Verdict;
 use crate::flow::pack::{FactValue, Pack};
+
+fn merge_activity_time(
+    first: Option<Timestamp>,
+    second: Option<Timestamp>,
+) -> Result<Option<Timestamp>, PlanError> {
+    if first
+        .zip(second)
+        .is_some_and(|(first, second)| first != second)
+    {
+        return Err(PlanError::refused(
+            "the batches record different times for the same release activity",
+        ));
+    }
+    Ok(first.or(second))
+}
 
 /// The operations a command makes together with its change of the plan's data. They are matched
 /// with the lifecycle's by name; a lifecycle that declares none of them loses nothing but the
@@ -1079,7 +1095,6 @@ impl<'a> Editor<'a> {
             members: tickets.to_vec(),
             waits_on: Vec::new(),
             builds: Vec::new(),
-            release_activities: Vec::new(),
             dispatch: None,
             verification: None,
             facts: BTreeMap::new(),
@@ -1268,11 +1283,8 @@ impl<'a> Editor<'a> {
                 "an observed time cannot be in the future",
             ));
         }
-        let event = Event {
-            other: Some(activity.reference.clone()),
-            ..self.event(name)
-        };
-        let activities = &mut self.batch_mut(name)?.release_activities;
+        self.batch_mut(name)?;
+        let mut activities = self.plan.release_activities(name);
         if let Some(prior) = activities
             .iter_mut()
             .find(|prior| prior.kind == activity.kind && prior.reference == activity.reference)
@@ -1286,7 +1298,21 @@ impl<'a> Editor<'a> {
         } else {
             activities.push(activity);
         }
-        self.plan.history.push(event);
+        self.record_release_activities(name, &activities)
+    }
+
+    fn record_release_activities(
+        &mut self,
+        name: &str,
+        activities: &[ReleaseActivity],
+    ) -> Result<(), PlanError> {
+        let reason = serde_json::to_string(activities)
+            .map_err(|error| PlanError::refused(error.to_string()))?;
+        self.plan.history.push(Event {
+            command: RELEASE_ACTIVITY.into(),
+            reason: Some(reason),
+            ..self.event(name)
+        });
         Ok(())
     }
 
@@ -1657,7 +1683,6 @@ impl<'a> Editor<'a> {
                 .map(|old| old.waits_on.clone())
                 .unwrap_or_default(),
             builds: Vec::new(),
-            release_activities: Vec::new(),
             dispatch: None,
             verification: None,
             facts: BTreeMap::new(),
@@ -1705,6 +1730,22 @@ impl<'a> Editor<'a> {
             .batch(from)
             .map(|batch| batch.waits_on.clone())
             .unwrap_or_default();
+        let activities = self.plan.release_activities(from);
+        if !activities.is_empty() {
+            let mut combined = self.plan.release_activities(into);
+            for activity in activities {
+                if let Some(existing) = combined.iter_mut().find(|existing| {
+                    existing.kind == activity.kind && existing.reference == activity.reference
+                }) {
+                    existing.planned = merge_activity_time(existing.planned, activity.planned)?;
+                    existing.observed = merge_activity_time(existing.observed, activity.observed)?;
+                } else {
+                    combined.push(activity);
+                }
+            }
+            self.record_release_activities(into, &combined)?;
+            self.record_release_activities(from, &[])?;
+        }
         self.plan.batches.retain(|batch| batch.name != from);
         // What waited on the removed batch waits on the one that took its members.
         for batch in &mut self.plan.batches {
