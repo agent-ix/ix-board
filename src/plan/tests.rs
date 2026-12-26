@@ -5004,7 +5004,15 @@ fn factory_dispatch_and_view_offer_the_independent_member() {
     );
     assert!(next.withheld.iter().any(|item| item.item == "EX-1"
         && matches!(&item.why,queue::Withhold::OpenDependency{ticket,..} if ticket=="EX-3")));
-    desk.done("radius set", |e| e.radius_set("EX-1", Radius::default()));
+    desk.done("radius set", |e| {
+        e.radius_set(
+            "EX-1",
+            RadiusEdit {
+                depends_on: Some(Vec::new()),
+                ..RadiusEdit::default()
+            },
+        )
+    });
     assert!(desk.queue(LANE).contains(&"B1".to_string()));
     assert!(
         !why_not_moving::explain(&desk.plan, &Evidence::default(), &FoldRules::new())
