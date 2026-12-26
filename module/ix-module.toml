@@ -1,0 +1,16 @@
+manifest_version = 1
+id = "agent-ix/board"
+# The release writer replaces this with the release version.
+version = "0.0.0"
+
+[compatibility]
+host = ">=0.1.0"
+platforms = ["linux/x86_64", "linux/aarch64", "macos/aarch64"]
+
+[[commands]]
+root = "board"
+
+[[commands.routes]]
+path = []
+help = "Read ready work, scopes and program state from Linear"
+executable = { entrypoint = "bin/ix-board", mode = "passthrough" }

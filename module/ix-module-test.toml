@@ -1,0 +1,5 @@
+[[cases]]
+name = "ix-board reports its version"
+command = ["board"]
+arguments = ["--version"]
+expect = { exit = 0 }
