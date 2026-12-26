@@ -82,7 +82,15 @@ impl BuildRecordLine {
     fn into_events(self) -> Result<Vec<NewEvent>, FactoryError> {
         // ix-build records admission in started_at_ms. Only its phase feed
         // records the command start. A completed command can outlive its lease.
+        if !self.run_seconds.is_finite() || self.run_seconds < 0.0 {
+            return Err(FactoryError::new(
+                FactoryErrorCode::Payload,
+                "build execution duration must be finite and nonnegative",
+            )
+            .from_source(Source::Build));
+        }
         let ran = self.command.is_some()
+            || self.run_seconds > 0.0
             || self.outcome == BuildOutcome::Succeeded
             || self.failure_code.as_deref() == Some("IB_COMMAND_EXIT");
         let subject = BuildSubject {
@@ -137,7 +145,6 @@ impl BuildRecordLine {
             self.owner,
             self.class,
             self.queue_wait_seconds,
-            self.run_seconds,
             self.queued_at_ms,
             self.reason,
             self.supervision_detail,
@@ -598,7 +605,7 @@ mod tests {
             serde_json::json!({
                 "store_id": "s", "request_id": request, "ticket": ticket, "owner": "o",
                 "host": "h", "class": "point", "queued_at_ms": 10, "started_at_ms": 15,
-                "ended_at_ms": 20, "queue_wait_seconds": 0.005, "run_seconds": 0.005,
+                "ended_at_ms": 20, "queue_wait_seconds": 0.005, "run_seconds": 0.0,
                 "outcome": "failed", "failure_code": "IB_TARGET_UNAVAILABLE"
             })
         };
@@ -622,6 +629,40 @@ mod tests {
         assert_eq!(records.read(None).unwrap().facts, facts.facts);
         let records = records.excluding_ended(BTreeSet::from(["build:s:r1:ended".to_owned()]));
         assert!(records.read(None).unwrap().facts.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-088-AC-10", "FR-088-AC-14")]
+    fn measured_execution_survives_loss_of_the_command_identity() {
+        let row = |seconds| {
+            let mut line: BuildRecordLine = serde_json::from_value(serde_json::json!({
+                "store_id": "s", "request_id": "r", "ticket": "SWM-1", "owner": "o",
+                "host": "h", "class": "point", "queued_at_ms": 10, "started_at_ms": 15,
+                "ended_at_ms": 20, "queue_wait_seconds": 0.005, "run_seconds": 0.005,
+                "outcome": "failed", "failure_code": "IB_OOM_KILLED", "signal": 9,
+                "command": null
+            }))
+            .unwrap();
+            line.run_seconds = seconds;
+            line.into_events()
+        };
+        let events = row(0.005).unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [
+                NewEvent {
+                    payload: Payload::BuildAdmitted(_),
+                    ..
+                },
+                NewEvent {
+                    payload: Payload::BuildEnded(Ended { ran: true, .. }),
+                    ..
+                }
+            ]
+        ));
+        assert!(row(-1.0).is_err());
+        assert!(row(f64::INFINITY).is_err());
+        assert!(row(f64::NAN).is_err());
     }
 
     #[test]
