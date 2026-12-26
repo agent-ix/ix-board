@@ -59,6 +59,8 @@ pub enum Section {
     Readings,
     /// Forecast scoring.
     Scoreboard,
+    /// Derived scores for matured forecast items.
+    ForecastScores,
     /// Live stall evidence.
     Stalls,
     /// Latest interventions.
@@ -141,9 +143,12 @@ pub struct FactoryView {
     /// Viewer observations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readings: Option<SectionResult<Vec<Observation>>>,
-    /// Forecast scoring, supplied by FR-091.
+    /// Issued forecast ranges, supplied by FR-091.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scoreboard: Option<SectionResult<super::forecast::Scoreboard>>,
+    pub scoreboard: Option<SectionResult<Vec<super::forecast::Issued>>>,
+    /// Derived scores, selected explicitly to preserve the default factory-view/1 bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_scores: Option<SectionResult<super::forecast::Scoreboard>>,
     /// Stall evidence, supplied by FR-092.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stalls: Option<SectionResult<Vec<stalls::Stall>>>,
@@ -190,6 +195,9 @@ impl FactoryView {
             readings: selected(Section::Readings)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             scoreboard: selected(Section::Scoreboard)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            forecast_scores: sections
+                .contains(&Section::ForecastScores)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             stalls: selected(Section::Stalls)
                 .then(|| SectionResult::missing(error.code, &error.message)),
@@ -409,11 +417,17 @@ pub fn derive_with_history(
             Ok(_) if issued.is_empty() => {
                 SectionResult::missing(FactoryErrorCode::NoEstimate, "no recorded forecast range")
             }
-            Ok(_) => match forecast_scoreboard(&issued, &fold, input.rules, &events) {
-                Ok(board) => section(board, &coverage, &[Factory, Intent]),
-                Err(error) => SectionResult::missing(error.code, &error.message),
-            },
+            Ok(_) => section(issued.clone(), &coverage, &[Factory, Intent]),
         }),
+        forecast_scores: sections
+            .contains(&Section::ForecastScores)
+            .then(|| match history {
+                Err(reason) => SectionResult::missing(FactoryErrorCode::SourceUnreadable, reason),
+                Ok(_) => match forecast_scoreboard(&issued, &fold, input.rules, &events) {
+                    Ok(board) => section(board, &coverage, &[Factory, Intent]),
+                    Err(error) => SectionResult::missing(error.code, &error.message),
+                },
+            }),
         stalls: selected(Section::Stalls).then(|| live_stalls(&projection, &cx, &coverage)),
         interventions: selected(Section::Interventions).then(|| {
             let last = events.iter().rev().find_map(|e| match &e.payload {
@@ -469,7 +483,7 @@ fn forecast_scoreboard(
                 .stays
                 .iter()
                 .rev()
-                .find(|stay| stay.state == item.state)
+                .find(|stay| stay.state == item.state && !stay.observed_after && !stay.incomplete)
                 .and_then(|stay| stay.entered)
                 .filter(|actual| *actual > forecast.cutoff)
             else {

@@ -12,7 +12,8 @@ mod score;
 mod tests;
 
 pub use score::{
-    ForecastScore, LeadTimeBand, LeadTimeSummary, MIN_SCORED, Scoreboard, score, scoreboard,
+    ForecastScore, LeadTimeBand, LeadTimeSummary, MIN_SCORED, ScoreStatus, Scoreboard, score,
+    scoreboard,
 };
 
 use std::collections::BTreeMap;

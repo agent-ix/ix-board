@@ -32,6 +32,16 @@ pub enum LeadTimeBand {
     OverSevenDays,
 }
 
+/// Whether the band's sample supports an accuracy figure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoreStatus {
+    /// The band has enough matured items for accuracy figures.
+    Scored,
+    /// The band is below the configured minimum sample count.
+    NotEnoughScored,
+}
+
 impl LeadTimeBand {
     #[implements("FR-091-AC-9")]
     fn of(lead_time_ms: i64) -> Self {
@@ -55,6 +65,8 @@ pub struct LeadTimeSummary {
     pub sample_count: usize,
     /// Whether this band meets [`MIN_SCORED`].
     pub enough_scored: bool,
+    /// Explicit result when accuracy figures are withheld.
+    pub status: ScoreStatus,
     /// Nominal interval coverage of the issued forecast ranges (80%).
     pub nominal_interval_coverage_basis_points: u16,
     /// Median absolute error in milliseconds, absent below [`MIN_SCORED`].
@@ -197,6 +209,11 @@ pub fn scoreboard(scores: impl IntoIterator<Item = ForecastScore>) -> Scoreboard
             band,
             sample_count: items.len(),
             enough_scored,
+            status: if enough_scored {
+                ScoreStatus::Scored
+            } else {
+                ScoreStatus::NotEnoughScored
+            },
             nominal_interval_coverage_basis_points: NOMINAL_INTERVAL_COVERAGE_BASIS_POINTS,
             median_absolute_error_ms,
             interval_coverage_basis_points,
@@ -386,6 +403,7 @@ mod tests {
         let one_to_seven = &board.bands[1];
         assert_eq!(one_to_seven.sample_count, 1);
         assert!(!one_to_seven.enough_scored);
+        assert_eq!(one_to_seven.status, ScoreStatus::NotEnoughScored);
         assert_eq!(one_to_seven.median_absolute_error_ms, None);
         assert_eq!(one_to_seven.interval_coverage_basis_points, None);
     }
