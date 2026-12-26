@@ -201,7 +201,7 @@ pub struct Queue {
 
 /// The tickets, repositories and files an item reaches, by the blast radius of its changes.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Footprint {
+pub(crate) struct Footprint {
     pub(super) tickets: BTreeSet<String>,
     pub(super) repositories: BTreeSet<String>,
     pub(super) files: BTreeSet<String>,
@@ -209,7 +209,7 @@ pub(super) struct Footprint {
 
 impl Footprint {
     /// What the changes of `id` reach: the change itself, or the members of a batch.
-    pub(super) fn of(plan: &Plan, id: &str) -> Self {
+    pub(crate) fn of(plan: &Plan, id: &str) -> Self {
         let tickets = if plan.change(id).is_some() {
             vec![id.to_owned()]
         } else {
@@ -230,7 +230,7 @@ impl Footprint {
 
     /// The files both change in a repository both change; none for items that share a change,
     /// which are one piece of work.
-    pub(super) fn shared(&self, other: &Self) -> Vec<String> {
+    pub(crate) fn shared(&self, other: &Self) -> Vec<String> {
         if !self.tickets.is_disjoint(&other.tickets)
             || self.repositories.is_disjoint(&other.repositories)
         {

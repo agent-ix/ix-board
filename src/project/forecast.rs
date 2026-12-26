@@ -21,6 +21,11 @@ use super::model::{Inputs, Instant, Projection, Span};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Entry {
+    /// A complete factory forecast. The relay holds the identity and membership only.
+    Issued {
+        /// The immutable record used for scoring.
+        forecast: Box<crate::factory::forecast::Issued>,
+    },
     /// A range as issued.
     Forecast {
         /// Names the forecast: program, subject, revision and cutoff.
@@ -126,7 +131,7 @@ pub fn read(path: &Path) -> Result<Vec<Entry>, ForecastError> {
         .collect()
 }
 
-fn append(path: &Path, entries: &[Entry]) -> Result<(), ForecastError> {
+pub(crate) fn append(path: &Path, entries: &[Entry]) -> Result<(), ForecastError> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -139,7 +144,13 @@ fn append(path: &Path, entries: &[Entry]) -> Result<(), ForecastError> {
     }
     let mut out = String::new();
     for entry in entries {
-        out.push_str(&serde_json::to_string(entry).unwrap_or_default());
+        out.push_str(
+            &serde_json::to_string(entry).map_err(|error| ForecastError::Line {
+                path: path.to_owned(),
+                line: 0,
+                message: error.to_string(),
+            })?,
+        );
         out.push('\n');
     }
     let mut file = std::fs::OpenOptions::new()
@@ -191,6 +202,7 @@ pub fn update(path: &Path, projection: &Projection) -> Result<Update, ForecastEr
     let mut open = Vec::new();
     for entry in &history {
         match entry {
+            Entry::Issued { .. } => continue,
             Entry::Forecast { id, .. } => {
                 known.insert(id.clone());
                 open.push(entry);

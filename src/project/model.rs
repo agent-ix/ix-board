@@ -12,6 +12,7 @@ pub const FORMAT: &str = "plan-projection/1";
 
 /// An instant with its range: the median projection, and the early and late ones.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Span {
     /// Projected from the median of each stage.
     pub median_ms: i64,

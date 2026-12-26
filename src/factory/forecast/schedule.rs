@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Serial placement with interval reservations. Later work can fill holes before a
+//! reservation, including holes on a different resource in the same replay.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ix_trace_rs::implements;
+
+use super::durations::{History, missing};
+use super::resources::{Choices, Demand, Resources};
+use super::{Binding, Constraint, Finish, invalid};
+use crate::factory::error::FactoryError;
+use crate::factory::model::ItemId;
+use crate::plan::document::{Batch, Plan};
+use crate::plan::queue::Footprint;
+use crate::project::model::Span;
+
+#[derive(Clone)]
+pub(super) struct Step {
+    pub ms: i64,
+    pub choices: Choices,
+}
+
+#[derive(Clone)]
+pub(super) struct Job {
+    pub id: ItemId,
+    pub after: Vec<(String, Constraint)>,
+    pub landing_after: Option<String>,
+    pub paths: Result<Vec<Vec<Step>>, Finish>,
+    pub members: Vec<String>,
+    pub running: bool,
+}
+
+fn open_members(plan: &Plan, batch: &Batch) -> Vec<String> {
+    batch
+        .members
+        .iter()
+        .filter(|id| plan.change(id).is_some_and(|c| !c.status.ended))
+        .cloned()
+        .collect()
+}
+
+fn predecessors(plan: &Plan, id: &str, batch: Option<&Batch>) -> Vec<(String, Constraint)> {
+    let mut after = Vec::new();
+    if let Some(b) = batch {
+        for wait in &b.waits_on {
+            if !plan.status(wait).is_some_and(|s| s.ended) {
+                after.push((wait.clone(), Constraint::Dependency));
+            }
+        }
+    }
+    if let Some(radius) = plan.change(id).and_then(|c| c.radius.as_ref()) {
+        for ticket in &radius.depends_on {
+            if plan.change(ticket).is_some_and(|c| !c.status.ended) {
+                after.push((ticket.clone(), Constraint::Dependency));
+            }
+        }
+    }
+    for status in [plan.status(id), batch.map(|b| &b.status)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(wait) = &status.wait {
+            after.push((
+                wait.on.clone().unwrap_or_else(|| wait.reason.clone()),
+                Constraint::Hold,
+            ));
+        }
+    }
+    after
+}
+
+fn landing_order(plan: &Plan) -> BTreeMap<String, String> {
+    let mut before = BTreeMap::new();
+    for group in &plan.landing_groups {
+        let mut previous = None;
+        for member in &group.members {
+            if let Some(batch) = plan.batch(&member.batch).filter(|b| !b.status.ended) {
+                for ticket in open_members(plan, batch) {
+                    if let Some(prior) = previous.replace(ticket.clone()) {
+                        before.insert(ticket, prior);
+                    }
+                }
+            }
+        }
+    }
+    before
+}
+
+#[implements("FR-091-AC-1", "FR-091-AC-3", "FR-091-AC-7", "FR-091-AC-12")]
+pub(super) fn jobs(
+    plan: &Plan,
+    history: &History<'_>,
+    pool: &mut Resources,
+    order: &[ItemId],
+) -> Result<Vec<Job>, FactoryError> {
+    let mut priority = BTreeMap::new();
+    for (rank, id) in order.iter().enumerate() {
+        if plan.status(id.as_str()).is_none_or(|s| s.ended)
+            || priority.insert(id.as_str(), rank).is_some()
+        {
+            return Err(invalid(format!("unknown, ended or repeated item {id}")));
+        }
+    }
+    let mut ids = Vec::new();
+    let mut owners = BTreeMap::new();
+    for batch in plan.batches.iter().filter(|b| !b.status.ended) {
+        for member in open_members(plan, batch) {
+            if owners.insert(member.clone(), batch).is_none() {
+                ids.push(member);
+            }
+        }
+        ids.push(batch.name.clone());
+    }
+    ids.extend(
+        plan.changes
+            .iter()
+            .filter(|c| !c.status.ended && !owners.contains_key(&c.ticket))
+            .map(|c| c.ticket.clone()),
+    );
+    let mut landing = landing_order(plan);
+    let mut result = Vec::new();
+    for id in ids {
+        let status = plan
+            .status(&id)
+            .ok_or_else(|| invalid(format!("unknown item {id}")))?;
+        let batch = plan.batch(&id).or_else(|| owners.get(&id).copied());
+        let members = plan
+            .batch(&id)
+            .map(|b| open_members(plan, b))
+            .unwrap_or_default();
+        let repo = plan
+            .change(&id)
+            .map(|c| c.repository.as_str())
+            .or_else(|| batch.map(|b| b.repository.as_str()))
+            .unwrap_or_default();
+        let lane = status.lane.as_deref().or_else(|| {
+            batch.and_then(|b| {
+                b.status
+                    .lane
+                    .as_deref()
+                    .or_else(|| b.dispatch.as_ref().map(|d| d.lane.as_str()))
+            })
+        });
+        let paths = if members.is_empty() {
+            history.samples(&id, status).map(|draws| {
+                draws
+                    .into_iter()
+                    .map(|path| {
+                        path.into_iter()
+                            .map(|stage| Step {
+                                ms: stage.ms,
+                                choices: pool.stage(&stage.name, batch, lane, repo),
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+        } else {
+            Ok(Vec::new())
+        };
+        let mut after = predecessors(plan, &id, batch);
+        after.extend(members.iter().map(|m| (m.clone(), Constraint::Dependency)));
+        result.push(Job {
+            id: ItemId::new(&id)?,
+            after,
+            landing_after: landing.remove(&id),
+            paths,
+            members,
+            running: lane.is_some(),
+        });
+    }
+    result.sort_by_key(|job| {
+        let rank = priority.get(job.id.as_str()).or_else(|| {
+            owners
+                .get(job.id.as_str())
+                .and_then(|b| priority.get(b.name.as_str()))
+        });
+        (!job.running, rank.copied().unwrap_or(usize::MAX))
+    });
+    // Resolve hard precedence before ordering conflicts. A reversed dependency must
+    // not create an artificial cycle between two edits of the same file.
+    let mut placed = Vec::<Job>::new();
+    let mut ready = BTreeSet::new();
+    let mut footprints = Vec::<(String, Footprint)>::new();
+    while !result.is_empty() {
+        let next = result.iter().position(|job| {
+            job.after
+                .iter()
+                .map(|(name, _)| name)
+                .chain(&job.landing_after)
+                .all(|name| ready.contains(name) || !result.iter().any(|j| j.id.as_str() == name))
+        });
+        let Some(index) = next else {
+            for mut cycle in result {
+                cycle.paths = Err(missing("dependency cycle", 0, 1));
+                placed.push(cycle);
+            }
+            break;
+        };
+        let mut job = result.remove(index);
+        if job.members.is_empty() {
+            let footprint = Footprint::of(plan, job.id.as_str());
+            for (other, prior) in &footprints {
+                if !footprint.shared(prior).is_empty() {
+                    job.after.push((other.clone(), Constraint::Dependency));
+                }
+            }
+            footprints.push((job.id.to_string(), footprint));
+        }
+        ready.insert(job.id.to_string());
+        placed.push(job);
+    }
+    Ok(placed)
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct End {
+    at: i64,
+    chain: Vec<Binding>,
+}
+
+struct Booking<'a> {
+    start: i64,
+    end: End,
+    owner: &'a ItemId,
+    amount: u64,
+}
+
+type Calendar<'a> = BTreeMap<usize, Vec<Booking<'a>>>;
+
+fn wait(end: &mut End, item: &ItemId, on: &ItemId, prior: &End, kind: Constraint, name: &str) {
+    if prior.at > end.at {
+        end.at = prior.at;
+        end.chain.clone_from(&prior.chain);
+        end.chain.push(Binding {
+            item: item.clone(),
+            on: on.clone(),
+            kind,
+            name: name.into(),
+            until_ms: prior.at,
+        });
+    }
+}
+
+// Usage can increase only at the requested start or at another reservation's start.
+// On a violation, advance to the first release and recheck every simultaneous demand.
+fn earliest(
+    calendar: &Calendar<'_>,
+    item: &ItemId,
+    ready: &End,
+    ms: i64,
+    demands: &[Demand],
+) -> Option<End> {
+    let mut start = ready.clone();
+    'search: loop {
+        for demand in demands {
+            if demand.amount > demand.capacity {
+                return None;
+            }
+            let Some(slots) = calendar.get(&demand.index) else {
+                continue;
+            };
+            let finish = start.at.checked_add(ms)?;
+            for at in std::iter::once(start.at).chain(
+                slots
+                    .iter()
+                    .map(|b| b.start)
+                    .filter(|t| *t > start.at && *t < finish),
+            ) {
+                let busy = slots.iter().filter(|b| b.start <= at && at < b.end.at);
+                let used = busy
+                    .clone()
+                    .try_fold(demand.amount, |sum, b| sum.checked_add(b.amount))?;
+                if used > demand.capacity {
+                    let first = busy.min_by_key(|b| b.end.at)?;
+                    wait(
+                        &mut start,
+                        item,
+                        first.owner,
+                        &first.end,
+                        demand.kind,
+                        &demand.name,
+                    );
+                    continue 'search;
+                }
+            }
+        }
+        return Some(start);
+    }
+}
+
+type Run<'a> = BTreeMap<&'a str, Result<End, Finish>>;
+
+fn depend(
+    end: &mut End,
+    id: &ItemId,
+    on: &str,
+    kind: Constraint,
+    done: &Run<'_>,
+) -> Result<(), Finish> {
+    let Some((name, prior)) = done.get_key_value(on) else {
+        return Err(missing(format!("{id} waits on {on}"), 0, 1));
+    };
+    let prior = prior.as_ref().map_err(Clone::clone)?;
+    if let Ok(other) = ItemId::new(*name) {
+        wait(end, id, &other, prior, kind, on);
+    }
+    Ok(())
+}
+
+#[implements(
+    "FR-091-AC-1",
+    "FR-091-AC-3",
+    "FR-091-AC-4",
+    "FR-091-AC-5",
+    "FR-091-AC-7"
+)]
+fn place<'a>(
+    job: &'a Job,
+    path: &[Step],
+    now: i64,
+    done: &Run<'_>,
+    calendar: &mut Calendar<'a>,
+) -> Result<End, Finish> {
+    let mut end = End {
+        at: now,
+        chain: Vec::new(),
+    };
+    for (on, kind) in &job.after {
+        depend(&mut end, &job.id, on, *kind, done)?;
+    }
+    let mut landing = job.landing_after.as_deref();
+    for stage in path {
+        if stage
+            .choices
+            .iter()
+            .flatten()
+            .any(|d| d.kind == Constraint::MergeSlot)
+            && let Some(on) = landing.take()
+        {
+            depend(&mut end, &job.id, on, Constraint::Dependency, done)?;
+        }
+        let (mut start, demands) = stage
+            .choices
+            .iter()
+            .filter_map(|choice| {
+                earliest(calendar, &job.id, &end, stage.ms, choice).map(|start| (start, choice))
+            })
+            .min_by_key(|(start, _)| start.at)
+            .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
+        let at = start.at;
+        start.at = at
+            .checked_add(stage.ms)
+            .ok_or_else(|| missing("finish out of range", 0, 1))?;
+        end = start;
+        for demand in demands {
+            calendar.entry(demand.index).or_default().push(Booking {
+                start: at,
+                end: end.clone(),
+                owner: &job.id,
+                amount: demand.amount,
+            });
+        }
+    }
+    if let Some(on) = landing {
+        depend(&mut end, &job.id, on, Constraint::Dependency, done)?;
+    }
+    Ok(end)
+}
+
+// SplitMix64. Fixed integer arithmetic makes bootstrap draws portable across hosts.
+fn draw(seed: &mut u64, count: usize) -> usize {
+    *seed = seed.wrapping_add(0x9e3779b97f4a7c15);
+    let mut x = *seed;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    usize::try_from((x ^ (x >> 31)) % u64::try_from(count).unwrap_or(1)).unwrap_or_default()
+}
+
+fn summary(mut ends: Vec<End>, samples: usize) -> Finish {
+    ends.sort_by_key(|e| e.at);
+    let last = ends.len().saturating_sub(1);
+    let Some(middle) = ends.get(last / 2) else {
+        return missing("no runs", 0, 1);
+    };
+    Finish::Range {
+        range: Span {
+            low_ms: ends[last / 10].at,
+            median_ms: middle.at,
+            high_ms: ends[last * 9 / 10].at,
+        },
+        samples,
+        chain: middle.chain.clone(),
+    }
+}
+
+#[implements("FR-091-AC-6", "FR-091-AC-7")]
+pub(super) fn simulate(
+    jobs: &[Job],
+    now: i64,
+    mut seed: u64,
+    runs: u32,
+) -> (BTreeMap<ItemId, Finish>, Vec<Binding>) {
+    let mut finishes = BTreeMap::<ItemId, Vec<End>>::new();
+    let mut failures = BTreeMap::new();
+    let mut last = Vec::new();
+    for _ in 0..runs {
+        let mut calendar = Calendar::new();
+        let mut done = Run::new();
+        for job in jobs {
+            let result = match &job.paths {
+                Err(reason) => Err(reason.clone()),
+                Ok(paths) => {
+                    let path = if paths.is_empty() {
+                        &[][..]
+                    } else {
+                        &paths[draw(&mut seed, paths.len())][..]
+                    };
+                    place(job, path, now, &done, &mut calendar)
+                }
+            };
+            match &result {
+                Ok(end) => finishes
+                    .entry(job.id.clone())
+                    .or_default()
+                    .push(end.clone()),
+                Err(reason) => {
+                    failures.insert(job.id.clone(), reason.clone());
+                }
+            }
+            done.insert(job.id.as_str(), result);
+        }
+        if let Some(end) = done
+            .values()
+            .filter_map(|r| r.as_ref().ok())
+            .max_by_key(|e| e.at)
+        {
+            last.push(end.clone());
+        }
+    }
+    for job in jobs {
+        if failures.contains_key(&job.id) {
+            continue;
+        }
+        let samples = if job.members.is_empty() {
+            job.paths.as_ref().map_or(0, Vec::len)
+        } else {
+            jobs.iter()
+                .filter(|j| job.members.iter().any(|m| m == j.id.as_str()))
+                .filter_map(|j| j.paths.as_ref().ok())
+                .map(Vec::len)
+                .min()
+                .unwrap_or_default()
+        };
+        failures.insert(
+            job.id.clone(),
+            summary(finishes.remove(&job.id).unwrap_or_default(), samples),
+        );
+    }
+    last.sort_by_key(|e| e.at);
+    let chain = last
+        .get(last.len().saturating_sub(1) / 2)
+        .map(|e| e.chain.clone())
+        .unwrap_or_default();
+    (failures, chain)
+}
