@@ -525,6 +525,7 @@ fn legacy_unversioned_records_are_migrated_for_ticket_reports() {
     object.remove("host");
     object.remove("tickets");
     let records_path = config.state_path.with_extension("records.jsonl");
+    std::fs::create_dir_all(records_path.parent().unwrap()).unwrap();
     std::fs::write(&records_path, value.to_string()).unwrap();
 
     let migrated = read_token_records(&config.state_path).unwrap();

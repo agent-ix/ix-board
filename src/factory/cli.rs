@@ -203,12 +203,16 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
                 events
             }
         });
+    let explicit_build_sources =
+        args.build_events.is_some() || args.build_records.is_some() || args.host_capacity.is_some();
+    let include_build_events = args.build_events.is_some()
+        || (!explicit_build_sources && build_events.as_ref().is_some_and(BuildEvents::exists));
     let needs_build = args.sources.is_empty()
         || args
             .sources
             .iter()
             .any(|name| Source::parse(name) == Some(Source::Build));
-    let canonical_ended = if needs_build {
+    let canonical_ended = if needs_build && include_build_events {
         build_events
             .as_ref()
             .and_then(|adapter| adapter.read(None).ok())
@@ -244,8 +248,6 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
                 capacity
             }
         });
-    let explicit_build_sources =
-        args.build_events.is_some() || args.build_records.is_some() || args.host_capacity.is_some();
     let token_records = args
         .token_state
         .clone()
@@ -290,9 +292,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {
-            if let Some(adapter) = build_events.as_ref().filter(|adapter| {
-                args.build_events.is_some() || (!explicit_build_sources && adapter.exists())
-            }) {
+            if let Some(adapter) = build_events.as_ref().filter(|_| include_build_events) {
                 adapters.push(adapter);
             }
             if let Some(adapter) = build_records

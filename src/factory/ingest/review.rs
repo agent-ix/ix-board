@@ -163,12 +163,9 @@ fn disposition_event(
         })
         .collect();
     let outcomes = record::latest_outcomes(review, &bound, None);
-    let resolved = outcomes.values().all(|outcome| {
-        matches!(
-            outcome,
-            Some(record::Outcome::Fixed | record::Outcome::Rejected)
-        )
-    });
+    let resolved = outcomes
+        .values()
+        .all(|outcome| !matches!(outcome, None | Some(record::Outcome::StillOpen)));
     let mut event = NewEvent::exact(
         &disposition.stamp.comment_id,
         Timestamp::from_millis(disposition.stamp.at_ms)?,

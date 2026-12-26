@@ -190,10 +190,6 @@ impl Adapter for BuildRecords {
         self.required
     }
 
-    fn fallback(&self) -> bool {
-        true
-    }
-
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         let lines = complete_lines(&self.path)?;
         let mut facts = Facts::default();

@@ -55,11 +55,6 @@ pub trait Adapter {
         false
     }
 
-    /// Whether facts are a fallback projection suppressed when their canonical id is held.
-    fn fallback(&self) -> bool {
-        false
-    }
-
     /// The facts the source dates at `since` or later; all of them without it.
     ///
     /// # Errors
@@ -329,20 +324,12 @@ pub fn ingest(
     let mut readable = Vec::new();
     let mut unread = Vec::new();
     let mut required_unread = Vec::new();
-    let held_build_ends = log
-        .read()?
-        .into_iter()
-        .filter(|event| event.source() == Source::Build && event.kind().as_str() == "ended")
-        .map(|event| event.id.as_str().to_owned())
-        .collect::<std::collections::BTreeSet<_>>();
     for adapter in adapters {
         let source = adapter.source();
         match adapter.read(since) {
             Ok(read) => {
                 report.refused.extend(read.refused);
-                facts.extend(read.facts.into_iter().filter(|fact| {
-                    !adapter.fallback() || !held_build_ends.contains(fact.id.as_str())
-                }));
+                facts.extend(read.facts);
                 if !readable.contains(&source) {
                     readable.push(source);
                 }
