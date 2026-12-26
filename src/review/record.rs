@@ -547,6 +547,8 @@ pub(crate) struct LeadRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Invalid {
     pub comment_id: String,
+    /// A review or disposition reached the run check but lacks its provenance.
+    pub missing_run: bool,
     /// The pull request the marker names, when it names one.
     pub pr: Option<String>,
     /// The artifact the marker names, when it names one.
@@ -666,11 +668,12 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 .get("repo")
                 .zip(number)
                 .map(|(r, n)| ((*r).to_owned(), n));
+            let mut missing_run = false;
             let parsed = stamp(comment).and_then(|stamp| {
                 let repo = field(&fields, "repo")?.to_owned();
                 let sr = number.ok_or("marker id is not SR-NNN")?;
                 let head = field(&fields, "head")?.to_owned();
-                field(&fields, "run")?;
+                field(&fields, "run").inspect_err(|_| missing_run = true)?;
                 if kind == "reviewer" {
                     let method = field(&fields, "method")?.to_owned();
                     let pr = pr.clone().ok_or("marker pr is not <repo>#<n>")?;
@@ -714,6 +717,7 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 Ok(Parsed::Dispositions(d)) => records.dispositions.push(d),
                 Err(reason) => records.invalid.push(Invalid {
                     comment_id: comment.id.clone().unwrap_or_default(),
+                    missing_run,
                     pr,
                     artifact,
                     reason,
@@ -762,6 +766,7 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 Ok(record) => records.lead.push(record),
                 Err(reason) => records.invalid.push(Invalid {
                     comment_id: comment.id.clone().unwrap_or_default(),
+                    missing_run: false,
                     pr,
                     artifact: None,
                     reason,

@@ -19,12 +19,15 @@ use super::{Adapter, Facts, Unreadable};
 pub struct ReviewRecords {
     facts: Facts,
     unreadable: Option<String>,
+    gap: Option<String>,
 }
 
 impl ReviewRecords {
     /// Reads and parses each planned ticket's tracker comments.
+    #[implements("FR-088-AC-6")]
     pub fn from_tickets(tickets: &[String], tracker: &dyn Tracker) -> Result<Self, Unreadable> {
         let mut facts = Facts::default();
+        let mut gap = None;
         for ticket in tickets {
             let source_ticket = tracker
                 .ticket(ticket)
@@ -65,6 +68,15 @@ impl ReviewRecords {
                 }
             }
             for invalid in records.invalid {
+                if invalid.missing_run {
+                    gap.get_or_insert_with(|| {
+                        format!(
+                            "{ticket} review comment {}: {}",
+                            invalid.comment_id, invalid.reason
+                        )
+                    });
+                    continue;
+                }
                 facts.refused.push(super::super::log::Refused {
                     line: facts.refused.len() + 1,
                     error: FactoryErrorCode::Payload,
@@ -75,6 +87,7 @@ impl ReviewRecords {
         Ok(Self {
             facts,
             unreadable: None,
+            gap,
         })
     }
 
@@ -84,6 +97,7 @@ impl ReviewRecords {
         Self {
             facts: Facts::default(),
             unreadable: Some(reason.into()),
+            gap: None,
         }
     }
 }
@@ -91,6 +105,10 @@ impl ReviewRecords {
 impl Adapter for ReviewRecords {
     fn source(&self) -> Source {
         Source::Review
+    }
+
+    fn gap(&self) -> Option<&str> {
+        self.gap.as_deref()
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
