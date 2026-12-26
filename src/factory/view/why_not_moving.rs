@@ -211,8 +211,8 @@ pub(crate) fn eligibility(
     holds
 }
 
-/// The holds of work already assigned to `lane`, excluding a contention that can only affect
-/// another item the same lane owns. The plan queue and factory view use the same rule.
+/// The holds of work already assigned to `lane`, excluding same-lane contention while lane
+/// evidence is available. The plan queue and factory view use the same rule.
 #[must_use]
 pub(crate) fn eligibility_for_lane(
     plan: &Plan,
@@ -226,7 +226,15 @@ pub(crate) fn eligibility_for_lane(
         .status(id)
         .and_then(|status| status.lane.as_deref())
         .is_some_and(|owner| owner.eq_ignore_ascii_case(lane));
-    if assigned_here {
+    let lane_source_missing = evidence.holds.values().flatten().any(|hold| {
+        matches!(
+            hold,
+            Hold::SourceMissing {
+                source: Source::Lane
+            }
+        )
+    });
+    if assigned_here && !lane_source_missing {
         holds.retain(|hold| {
             !matches!(hold, Hold::LaneBusy { lane: held_lane, .. } if held_lane.eq_ignore_ascii_case(lane))
         });
