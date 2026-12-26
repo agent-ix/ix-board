@@ -734,6 +734,57 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-088-AC-15")]
+    fn scoped_phase_feed_keeps_all_subjects_of_a_shared_build() {
+        use super::super::super::model::{BatchName, GroupName, Ticket};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("build-events.jsonl");
+        let row = |request, subjects: serde_json::Value| {
+            serde_json::json!({
+                "format": "build-event/1", "event_id": format!("s:{request}:ended"),
+                "store_id": "s", "request_id": request, "phase": "ended", "at_ms": 10,
+                "host": "h", "subjects": subjects, "class": "point", "units": 1,
+                "outcome": "succeeded", "ran": true
+            })
+        };
+        let rows = [
+            row("other", serde_json::json!([{"kind":"ticket","id":"SWM-2"}])),
+            row(
+                "shared",
+                serde_json::json!([{"kind":"ticket","id":"SWM-2"},{"kind":"ticket","id":"SWM-1"}]),
+            ),
+            row("batch", serde_json::json!([{"kind":"batch","id":"B-1"}])),
+            row(
+                "group",
+                serde_json::json!([{"kind":"landing_group","id":"G-1"}]),
+            ),
+            row("unlinked", serde_json::json!([])),
+        ];
+        let text = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        std::fs::write(&path, text).unwrap();
+        let records = super::super::BuildEvents::new(path).for_subjects(BTreeSet::from([
+            Subject::Change(Ticket::new("SWM-1").unwrap()),
+            Subject::Batch(BatchName::new("B-1").unwrap()),
+            Subject::LandingGroup(GroupName::new("G-1").unwrap()),
+        ]));
+        let facts = records.read(None).unwrap();
+        assert!(facts.refused.is_empty());
+        let ids: Vec<_> = facts.facts.iter().map(|event| event.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "build:s:shared:ended",
+                "build:s:batch:ended",
+                "build:s:group:ended"
+            ]
+        );
+        assert_eq!(facts.facts[0].related.len(), 2);
+    }
+
+    #[test]
     #[trace("FR-023-AC-7")]
     fn build_events_accept_the_declared_failure_class_field() {
         let directory = tempfile::tempdir().unwrap();

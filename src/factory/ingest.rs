@@ -212,15 +212,24 @@ fn related(subject: &BuildSubject) -> Result<Subject, FactoryError> {
 /// ix-build's `build-events.jsonl`, read with the contract of ix-build FR-023.
 pub struct BuildEvents {
     path: PathBuf,
+    subjects: Option<std::collections::BTreeSet<Subject>>,
     required: bool,
 }
 
 impl BuildEvents {
+    /// Keep a shared request intact when any of its subjects belongs to this program.
+    #[must_use]
+    pub(crate) fn for_subjects(mut self, subjects: std::collections::BTreeSet<Subject>) -> Self {
+        self.subjects = Some(subjects);
+        self
+    }
+
     /// The record at `path`.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            subjects: None,
             required: false,
         }
     }
@@ -253,6 +262,7 @@ impl Adapter for BuildEvents {
         self.required
     }
 
+    #[implements("FR-088-AC-15")]
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
         let text = std::fs::read_to_string(&self.path)
             .map_err(|error| Unreadable(format!("{}: {error}", self.path.display())))?;
@@ -277,6 +287,13 @@ impl Adapter for BuildEvents {
                 })
                 .and_then(BuildLine::into_event);
             match parsed {
+                Ok(event)
+                    if self.subjects.as_ref().is_some_and(|subjects| {
+                        !event
+                            .related
+                            .iter()
+                            .any(|subject| subjects.contains(subject))
+                    }) => {}
                 Ok(event) if since.is_none_or(|since| event.event_time >= Some(since)) => {
                     read.facts.push(event);
                 }

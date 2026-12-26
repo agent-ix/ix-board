@@ -18,7 +18,9 @@ use super::ingest::{
     ReviewRecords, TokenRecords, ingest,
 };
 use super::log::FactoryLog;
-use super::model::{ProgramId, Repository, Source, Ticket, Timestamp};
+use super::model::{
+    BatchName, GroupName, ProgramId, Repository, Source, Subject, Ticket, Timestamp,
+};
 use crate::flow::pack::Pack;
 use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{Fsl, KindRules, PackDirs, RuleRunner};
@@ -323,12 +325,45 @@ fn ingest_into(
     store: &mut dyn crate::program_store::ProgramStore,
 ) -> Result<u8, Failure> {
     let definition = program_registry::fetch(store, program.as_str()).map_err(lookup_failure)?;
+    let mut ticket_names = definition
+        .scope()
+        .plan
+        .changes
+        .iter()
+        .map(|change| change.ticket.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(scope) = &definition.scope().scope {
+        ticket_names.extend(
+            scope
+                .refs
+                .iter()
+                .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Ticket)
+                .map(|reference| reference.id.clone()),
+        );
+    }
+    let tickets = ticket_names
+        .iter()
+        .cloned()
+        .map(Ticket::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    let plan = &definition.scope().plan;
+    let mut build_subjects = tickets
+        .iter()
+        .cloned()
+        .map(Subject::Change)
+        .collect::<BTreeSet<_>>();
+    for batch in &plan.batches {
+        build_subjects.insert(Subject::Batch(BatchName::new(&batch.name)?));
+    }
+    for group in &plan.landing_groups {
+        build_subjects.insert(Subject::LandingGroup(GroupName::new(&group.name)?));
+    }
     let build_events = args
         .build_events
         .clone()
         .or_else(BuildEvents::default_path)
         .map(|path| {
-            let events = BuildEvents::new(path);
+            let events = BuildEvents::new(path).for_subjects(build_subjects);
             if args.build_events.is_some() {
                 events.required()
             } else {
@@ -426,22 +461,6 @@ fn ingest_into(
         .into_iter()
         .map(|name| Repository::new(name.to_owned()))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut ticket_names = definition
-        .scope()
-        .plan
-        .changes
-        .iter()
-        .map(|change| change.ticket.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    if let Some(scope) = &definition.scope().scope {
-        ticket_names.extend(
-            scope
-                .refs
-                .iter()
-                .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Ticket)
-                .map(|reference| reference.id.clone()),
-        );
-    }
     let build_records = args
         .build_records
         .clone()
@@ -449,17 +468,13 @@ fn ingest_into(
         .map(|path| {
             let records = BuildRecords::new(path)
                 .excluding_phases(canonical_phases)
-                .for_tickets(ticket_names.clone());
+                .for_tickets(ticket_names);
             if args.build_records.is_some() {
                 records.required()
             } else {
                 records
             }
         });
-    let tickets = ticket_names
-        .into_iter()
-        .map(Ticket::new)
-        .collect::<Result<Vec<_>, _>>()?;
     let scope = definition.scope().scope.clone();
     let needs_repo_issue_candidates = wanted.contains(&Source::Repo)
         && (!tickets.is_empty()
