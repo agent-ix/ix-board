@@ -335,10 +335,29 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         .into_iter()
         .map(Ticket::new)
         .collect::<Result<Vec<_>, _>>()?;
-    let repo_events = RepoEvents::new(repositories, tickets.clone());
-    let tracker_events = wanted
-        .contains(&Source::Tracker)
-        .then(|| TrackerEvents::from_env(tickets, definition.scope().scope.clone()));
+    let scope = definition.scope().scope.clone();
+    let needs_scope_candidates = wanted.contains(&Source::Repo)
+        && scope.as_ref().is_some_and(|scope| {
+            scope.refs.iter().any(|reference| {
+                matches!(
+                    reference.kind,
+                    crate::work_scope::ScopeRefKind::Project
+                        | crate::work_scope::ScopeRefKind::Initiative
+                )
+            })
+        });
+    let tracker_events = (wanted.contains(&Source::Tracker) || needs_scope_candidates)
+        .then(|| TrackerEvents::from_env(tickets.clone(), scope.clone()));
+    let mut repo_tickets = tickets.clone();
+    if needs_scope_candidates {
+        let candidates = tracker_events
+            .as_ref()
+            .ok_or_else(|| Failure::unknown("tracker scope was not resolved"))?
+            .scope_ticket_candidates()
+            .map_err(|error| Failure::from(FactoryError::store(error.0)))?;
+        repo_tickets.extend(candidates);
+    }
+    let repo_events = RepoEvents::new(repositories, repo_tickets);
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {

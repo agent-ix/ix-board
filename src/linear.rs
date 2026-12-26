@@ -1123,6 +1123,7 @@ impl LinearGraphQlSource {
                     }),
                     relations: event
                         .relation_changes
+                        .unwrap_or_default()
                         .into_iter()
                         .map(|change| NamedRelationChange {
                             identifier: change.identifier,
@@ -2952,7 +2953,7 @@ struct RawIssueHistoryEvent {
     from_state: Option<RawState>,
     to_state: Option<RawState>,
     #[serde(default)]
-    relation_changes: Vec<RawRelationChange>,
+    relation_changes: Option<Vec<RawRelationChange>>,
 }
 
 #[derive(Deserialize)]

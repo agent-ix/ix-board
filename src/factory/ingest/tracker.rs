@@ -45,6 +45,31 @@ impl TrackerEvents {
             },
         }
     }
+
+    /// Lists the ticket identifiers selected by project and initiative scope references.
+    pub fn scope_ticket_candidates(&self) -> Result<Vec<Ticket>, Unreadable> {
+        let Some(scope) = self.scope.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let source = self.source.as_ref().ok_or_else(|| {
+            Unreadable(
+                self.unavailable
+                    .clone()
+                    .unwrap_or_else(|| "Linear is unavailable".to_owned()),
+            )
+        })?;
+        let snapshot = source
+            .fetch_workspace()
+            .map_err(|error| Unreadable(error.to_string()))?;
+        snapshot
+            .issues
+            .iter()
+            .filter(|issue| issue_in_scope(issue, &snapshot, scope))
+            .map(|issue| {
+                Ticket::new(issue.identifier.clone()).map_err(|error| Unreadable(error.to_string()))
+            })
+            .collect()
+    }
 }
 
 impl Adapter for TrackerEvents {
@@ -68,45 +93,15 @@ impl Adapter for TrackerEvents {
             .iter()
             .map(|ticket| ticket.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        let selected_projects = self
-            .scope
-            .as_ref()
-            .into_iter()
-            .flat_map(|scope| &scope.refs)
-            .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Project)
-            .map(|reference| reference.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let selected_initiatives = self
-            .scope
-            .as_ref()
-            .into_iter()
-            .flat_map(|scope| &scope.refs)
-            .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Initiative)
-            .map(|reference| reference.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
         let issues = snapshot
             .issues
             .iter()
             .filter(|issue| {
                 wanted.contains(issue.identifier.as_str())
-                    || issue
-                        .project_id
+                    || self
+                        .scope
                         .as_ref()
-                        .is_some_and(|project| selected_projects.contains(project.0.as_str()))
-                    || issue
-                        .project_id
-                        .as_ref()
-                        .and_then(|project| {
-                            snapshot
-                                .projects
-                                .iter()
-                                .find(|candidate| candidate.id == *project)
-                        })
-                        .is_some_and(|project| {
-                            project.initiatives.iter().any(|initiative| {
-                                selected_initiatives.contains(initiative.id.as_str())
-                            })
-                        })
+                        .is_some_and(|scope| issue_in_scope(issue, &snapshot, scope))
             })
             .collect::<Vec<_>>();
         let mut facts = Facts::default();
@@ -176,6 +171,44 @@ impl Adapter for TrackerEvents {
         }
         Ok(facts)
     }
+}
+
+fn issue_in_scope(
+    issue: &crate::Issue,
+    snapshot: &crate::WorkspaceSnapshot,
+    scope: &crate::work_scope::Scope,
+) -> bool {
+    let selected_projects = scope
+        .refs
+        .iter()
+        .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Project)
+        .map(|reference| reference.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let selected_initiatives = scope
+        .refs
+        .iter()
+        .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Initiative)
+        .map(|reference| reference.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    issue
+        .project_id
+        .as_ref()
+        .is_some_and(|project| selected_projects.contains(project.0.as_str()))
+        || issue
+            .project_id
+            .as_ref()
+            .and_then(|project| {
+                snapshot
+                    .projects
+                    .iter()
+                    .find(|candidate| candidate.id == *project)
+            })
+            .is_some_and(|project| {
+                project
+                    .initiatives
+                    .iter()
+                    .any(|initiative| selected_initiatives.contains(initiative.id.as_str()))
+            })
 }
 
 fn emit_blocker(
