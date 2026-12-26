@@ -201,6 +201,7 @@ impl FactoryView {
 
 struct Context<'a> {
     plan: &'a Plan,
+    revision: Option<u64>,
     events: &'a [&'a Event],
     at: Timestamp,
     builds: &'a Builds,
@@ -318,6 +319,16 @@ pub fn derive_with_history(
             _ => None,
         })
         .collect::<Vec<_>>();
+    // Event revisions identify individual writes. The current document's
+    // revision cannot identify a snapshot that excludes one of those writes.
+    let revision = if cut.at.is_some() || cut.known_at.is_some() {
+        events
+            .iter()
+            .filter_map(|e| fold::plan_revision(&e.payload))
+            .max()
+    } else {
+        Some(input.plan_revision)
+    };
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
     let plan = intent.as_ref();
     let projection = Replay { plan, ..*input };
@@ -336,6 +347,7 @@ pub fn derive_with_history(
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
     let cx = Context {
         plan,
+        revision,
         events: &events,
         fold: &fold,
         at,
@@ -357,7 +369,7 @@ pub fn derive_with_history(
     FactoryView {
         format: Format::One,
         program: input.program.to_owned(),
-        revision: Some(input.plan_revision),
+        revision,
         at: Some(at),
         known_at: cut.known_at,
         status: status.into(),

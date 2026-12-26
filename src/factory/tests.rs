@@ -1869,6 +1869,137 @@ mod view_tests {
         assert!(crate::factory::view::Evidence::default().partial_batch(&world.plan, "B-1"));
     }
 
+    #[test]
+    #[trace("FR-090-AC-4")]
+    fn forecast_uses_only_the_revision_in_the_issued_record() {
+        use crate::factory::event::ForecastIssued;
+        use crate::factory::forecast::forecast;
+        use crate::factory::view::derive_with_history;
+        let world = world();
+        let input = Replay {
+            rules: &world.rules,
+            plan: &world.plan,
+            program: "p",
+            plan_revision: 9,
+            runner: &Guards,
+        };
+        let record = forecast(&input, &[], &[], secs(10), 17, 1000, &[]).unwrap();
+        let log = [
+            plan_move("plan:p:1", 1, "T-1", "approve_queue", "Planned", "Ready"),
+            event(
+                "issued",
+                10,
+                Subject::Forecast(record.id.clone()),
+                Payload::FactoryForecastIssued(ForecastIssued {
+                    items: record.items.keys().cloned().collect(),
+                }),
+            ),
+        ];
+        let current = Replay {
+            plan_revision: 10,
+            ..input
+        };
+        let read = |history| {
+            derive_with_history(
+                &current,
+                &log,
+                Cut::default(),
+                &[Section::Timeline, Section::Scoreboard],
+                history,
+            )
+        };
+        let unknown = read(Ok(&[]));
+        assert!(
+            data(&unknown.timeline).batches[0]
+                .forecast
+                .contains("revision not recorded")
+        );
+        let mismatch = read(Ok(std::slice::from_ref(&record)));
+        assert!(
+            data(&mismatch.timeline).batches[0]
+                .forecast
+                .contains("forecast revision 9, plan revision 10")
+        );
+        assert_eq!(
+            data(&mismatch.scoreboard).as_slice(),
+            std::slice::from_ref(&record)
+        );
+        let failed = read(Err("offline"));
+        assert!(
+            data(&failed.timeline).batches[0]
+                .forecast
+                .contains("offline")
+        );
+        assert!(matches!(
+            failed.scoreboard,
+            Some(SectionResult::Unavailable { .. })
+        ));
+    }
+
+    #[test]
+    #[trace("FR-090-AC-12")]
+    fn excluded_release_and_reorder_restore_the_recorded_hold_and_order() {
+        use crate::factory::event::{HoldReleased, HoldSet, OrderSet};
+        let mut world = world();
+        world.plan.batches[0].members.reverse();
+        let batch = |id, at, payload| {
+            event(
+                id,
+                at,
+                Subject::Batch(BatchName::new("B-1").unwrap()),
+                payload,
+            )
+        };
+        let order = |revision, first, second| {
+            Payload::PlanOrderSet(OrderSet {
+                revision,
+                item: ItemId::new("B-1").unwrap(),
+                order: vec![ItemId::new(first).unwrap(), ItemId::new(second).unwrap()],
+            })
+        };
+        let mut log = [
+            batch("first", 1, order(1, "T-1", "T-2")),
+            batch(
+                "held",
+                2,
+                Payload::PlanHoldSet(HoldSet {
+                    revision: 2,
+                    item: ItemId::new("B-1").unwrap(),
+                    reason: "review".into(),
+                    on: Some("lead".into()),
+                }),
+            ),
+            batch(
+                "released",
+                4,
+                Payload::PlanHoldReleased(HoldReleased {
+                    revision: 3,
+                    item: ItemId::new("B-1").unwrap(),
+                }),
+            ),
+            batch("second", 5, order(4, "T-2", "T-1")),
+        ];
+        log[2].observed_time = secs(7);
+        log[3].observed_time = secs(8);
+        for cut in [
+            Cut {
+                at: Some(secs(3)),
+                known_at: None,
+            },
+            Cut {
+                at: None,
+                known_at: Some(secs(6)),
+            },
+        ] {
+            let report = view(&world, &log, cut, &[Section::Timeline]);
+            let row = &data(&report.timeline).batches[0];
+            assert_eq!(report.revision, Some(2));
+            assert_eq!(row.wait_owner.as_deref(), Some("lead"));
+            assert_eq!(row.tickets[0].item, "T-1");
+            assert_eq!(row.tickets[1].item, "T-2");
+        }
+    }
+
     fn view(world: &World, events: &[Event], cut: Cut, sections: &[Section]) -> FactoryView {
         derive(
             &Replay {
@@ -1974,7 +2105,74 @@ mod view_tests {
                 code: FactoryErrorCode::SourceUnreadable,
             }),
         );
-        let report = view(&world, &[gap], Cut::default(), &[]);
+        use crate::factory::event::{CapacitySampled, SourceResumed};
+        use crate::factory::model::HostName;
+        use crate::factory::view::coverage::Freshness;
+        let sample = |id, at| {
+            event(
+                id,
+                at,
+                Subject::Host(HostName::new("worker").unwrap()),
+                Payload::BuildCapacitySampled(CapacitySampled {
+                    units_total: 4,
+                    units_used: 1,
+                    memory_total: Some(1024),
+                    memory_used: Some(512),
+                }),
+            )
+        };
+        let mut log = vec![
+            sample("first", 1),
+            build_queued(
+                "queued",
+                2,
+                "req",
+                vec![subject_of(BuildSubjectKind::Batch, "B-1", None)],
+            ),
+            gap,
+        ];
+        let report = view(&world, &log, Cut::default(), &[]);
+        assert!(
+            data(&report.why_not_moving)["T-1"]
+                .iter()
+                .any(|hold| matches!(hold, Hold::HostCapacity { hosts, .. } if hosts.is_empty()))
+        );
+        log.push(event(
+            "resumed",
+            11,
+            Subject::Program(ProgramId::new("p").unwrap()),
+            Payload::LogSourceResumed(SourceResumed {
+                source: Source::Build,
+            }),
+        ));
+        log.push(sample("second", 12));
+        let sections = [Section::Coverage, Section::Builds];
+        let fresh = view(&world, &log, Cut::default(), &sections);
+        assert!(
+            data(&fresh.coverage).sources[&Source::Build]
+                .gaps
+                .is_empty()
+        );
+        assert_eq!(data(&fresh.builds).hosts.len(), 1);
+        assert!(
+            matches!(&fresh.builds, Some(SectionResult::Available { sources, .. })
+            if !sources.contains_key(&Source::Build))
+        );
+        let stale = view(
+            &world,
+            &log,
+            Cut {
+                at: Some(secs(1_000_000)),
+                known_at: None,
+            },
+            &sections,
+        );
+        assert!(data(&stale.builds).hosts.is_empty());
+        assert!(
+            matches!(&stale.builds, Some(SectionResult::Available { sources, .. })
+            if sources.get(&Source::Build) == Some(&Freshness::Stale))
+        );
+        assert!(stale.timeline.is_none());
         assert_eq!(data(&report.coverage).sources[&Source::Build].gaps.len(), 1);
         assert!(
             data(&report.why_not_moving)["T-1"]
@@ -2103,22 +2301,93 @@ mod view_tests {
             "req",
             vec![subject_of(BuildSubjectKind::LandingGroup, "G-1", None)],
         );
-        let report = view(
+        use crate::factory::event::RadiusSet;
+        use crate::factory::view::reports::Figure;
+        use crate::plan::document::Actuals;
+        let actual = |revision, path: &str| {
+            event(
+                path,
+                revision,
+                Subject::Change(ticket("T-1")),
+                Payload::PlanRadiusSet(Box::new(RadiusSet {
+                    revision: u64::try_from(revision).unwrap(),
+                    ticket: ticket("T-1"),
+                    radius: Radius {
+                        actuals: Some(Actuals {
+                            files: vec![path.into()],
+                            ..Actuals::default()
+                        }),
+                        ..Radius::default()
+                    },
+                })),
+            )
+        };
+        let usage = |id: &str, at, input_tokens| {
+            event(
+                id,
+                at,
+                Subject::Change(ticket("T-1")),
+                Payload::TokenUsageRecorded(crate::factory::event::UsageRecorded {
+                    series: crate::factory::model::TokenSeries::new(id).unwrap(),
+                    role: "code".into(),
+                    model: "test".into(),
+                    input_tokens,
+                    output_tokens: 1,
+                    tickets: vec![ticket("T-1")],
+                }),
+            )
+        };
+        let events = [
+            verify(1, "frozen"),
+            verify(4, "changed"),
+            queue,
+            usage("old-usage", 2, 100),
+            usage("new-usage", 5, 12),
+            build_queued(
+                "old",
+                1,
+                "previous",
+                vec![subject_of(BuildSubjectKind::Batch, "B-1", None)],
+            ),
+            opened("open", 1, 3, "T-1", "h"),
+            reviewed("prior", 2, 3, "h", ReviewVerdict::Findings),
+            reviewed("current", 5, 3, "h", ReviewVerdict::Clean),
+            actual(2, "previous.rs"),
+            actual(6, "current.rs"),
+        ];
+        let early = view(
             &world,
-            &[verify(1, "frozen"), verify(4, "changed"), queue],
-            Cut::default(),
-            &[],
+            &events,
+            Cut {
+                at: Some(secs(4)),
+                known_at: None,
+            },
+            &[Section::Reports],
         );
+        let before = &data(&early.reports)[0];
+        assert!(matches!(before.files, Figure::NotRecorded { .. }));
+        assert!(matches!(before.builds, Figure::NotRecorded { .. }));
+        assert!(matches!(before.reviews, Figure::NotRecorded { .. }));
+        assert!(matches!(before.tokens, Figure::NotRecorded { .. }));
+        let report = view(&world, &events, Cut::default(), &[]);
         let builds = data(&report.builds);
-        assert_eq!(builds.total, 1);
+        assert_eq!(builds.total, 2);
         assert_eq!(builds.by_ticket["T-1"], builds.by_ticket["T-2"]);
-        assert_eq!(builds.by_ticket["T-1"].len(), 1);
+        assert_eq!(builds.by_ticket["T-1"].len(), 2);
         let row = &data(&report.reports)[0];
+        assert!(
+            matches!(&row.builds, Figure::Recorded { value } if value.len() == 1 && value[0].request_id.as_str() == "req")
+        );
+        assert!(
+            matches!(&row.files, Figure::Recorded { value } if value.len() == 1 && value.contains("current.rs"))
+        );
+        assert!(matches!(&row.reviews, Figure::Recorded { value } if value.len() == 1));
+        assert!(matches!(row.findings, Figure::Recorded { value: 0 }));
         assert!(
             matches!(&row.verification,crate::factory::view::reports::Figure::Recorded{value} if value.targets==["frozen"])
         );
         assert!(
-            matches!(&row.tokens,crate::factory::view::reports::Figure::NotRecorded{reason} if !reason.is_empty())
+            matches!(&row.tokens, Figure::Recorded { value } if value.len() == 1 && value[0].input == 12)
         );
     }
 }

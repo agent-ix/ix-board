@@ -5,7 +5,7 @@
 use super::Context;
 use crate::factory::event::Payload;
 use crate::factory::fold::Stay;
-use crate::factory::model::{BuildRef, ReviewMethod};
+use crate::factory::model::{BuildRef, ReviewMethod, Subject, Timestamp};
 use crate::plan::document::{Dispatch, Radius, Verification};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,7 @@ pub struct Comparison {
 #[implements("FR-090-AC-11", "FR-090-AC-9")]
 fn compare(
     cx: &Context<'_>,
+    first_seen: &BTreeMap<&BuildRef, Timestamp>,
     id: &str,
     dispatch: Option<&Dispatch>,
     batch: Option<&str>,
@@ -180,9 +181,9 @@ fn compare(
         .filter(|b| {
             (b.serves(id) || members.iter().any(|t| b.serves(t)))
                 && dispatch.is_none_or(|d| {
-                    b.started
-                        .or(b.ended)
-                        .is_none_or(|at| at.millis() >= d.assignment_ms)
+                    first_seen
+                        .get(&b.request)
+                        .is_some_and(|at| at.millis() >= d.assignment_ms)
                 })
         })
         .collect::<Vec<_>>();
@@ -225,9 +226,23 @@ fn compare(
 }
 
 pub(super) fn reports(cx: &Context<'_>) -> Vec<Comparison> {
+    // A request already queued before assignment belongs to the previous work,
+    // even if its first run starts later or it never gets a slot.
+    let mut first_seen = BTreeMap::new();
+    for event in cx.events {
+        if let Subject::Build(request) = &event.subject {
+            first_seen.entry(request).or_insert(super::time(event));
+        }
+    }
     let mut rows = Vec::new();
     for b in &cx.plan.batches {
-        rows.push(compare(cx, &b.name, b.dispatch.as_ref(), Some(&b.name)));
+        rows.push(compare(
+            cx,
+            &first_seen,
+            &b.name,
+            b.dispatch.as_ref(),
+            Some(&b.name),
+        ));
     }
     for change in &cx.plan.changes {
         let batch = cx
@@ -239,9 +254,10 @@ pub(super) fn reports(cx: &Context<'_>) -> Vec<Comparison> {
                     .as_ref()
                     .is_some_and(|d| d.members.contains(&change.ticket))
             })
-            .min_by_key(|b| b.dispatch.as_ref().map(|d| d.assignment_ms));
+            .max_by_key(|b| b.dispatch.as_ref().map(|d| d.assignment_ms));
         rows.push(compare(
             cx,
+            &first_seen,
             &change.ticket,
             batch.and_then(|b| b.dispatch.as_ref()),
             batch.map(|b| b.name.as_str()),

@@ -271,10 +271,13 @@ impl Context<'_> {
                         return "no estimate: issued forecast range and revision not recorded"
                             .into();
                     };
-                    if issued.plan_revision != self.fold.revision {
+                    let Some(revision) = self.revision else {
+                        return "no estimate: historical plan revision unknown".into();
+                    };
+                    if issued.plan_revision != revision {
                         return format!(
                             "no estimate: forecast revision {}, plan revision {}",
-                            issued.plan_revision, self.fold.revision
+                            issued.plan_revision, revision
                         );
                     }
                     if let Some((_, finish)) =

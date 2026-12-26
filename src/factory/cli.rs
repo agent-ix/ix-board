@@ -414,7 +414,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
             }
             if let Some(adapter) = build_records
                 .as_ref()
-                .filter(|adapter| args.build_records.is_some() || !explicit_build_sources)
+                .filter(|_| args.build_records.is_some() || !explicit_build_sources)
             {
                 adapters.push(adapter);
             }
@@ -550,7 +550,7 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks, required: bool) -> Result<Fol
 fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     use super::forecast::{forecast, issue};
     use super::model::ItemId;
-    let rules = rules_of(&args.packs, &args.more)?;
+    let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
