@@ -392,6 +392,28 @@ fn flow_round_two_carries_stalls_and_round_trips_without_unknown_fields() {
     assert!(serde_json::from_value::<Round>(unknown).is_err());
 }
 
+#[test]
+#[trace("FR-092-AC-7")]
+fn flow_round_two_preserves_live_stall_details_in_the_store() {
+    let mut round = round(&slow(), &[], 1_000);
+    round.stalls.push(crate::factory::view::stalls::Stall {
+        item: crate::factory::fold::ItemKey {
+            kind: crate::factory::fold::FoldKind::Change,
+            id: "T-1".to_owned(),
+        },
+        state: "Building".to_owned(),
+        cause: crate::logjam::Cause::NotRecorded,
+        evidence: Vec::new(),
+        owner: "not recorded".to_owned(),
+        action: "not recorded".to_owned(),
+        quiet_seconds: 301,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    store::append(&path, &round).unwrap();
+    assert_eq!(store::read(&path, "p").unwrap(), vec![round]);
+}
+
 fn times(first: u64, rest: &[u64]) -> Plan {
     let mut entries = vec![("T-1".to_owned(), first)];
     entries.extend(
@@ -856,9 +878,16 @@ fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evid
 #[trace("FR-092-AC-5")]
 fn recorded_interventions_append_application_and_judgement_events() {
     use crate::factory::event::{InterventionVerdict, Payload};
+    use crate::factory::log::FactoryLog;
+    use crate::factory::model::ProgramId;
 
     let first = with_intervention(200.0);
-    let (_, _, applied) = intervention_events("p", &first, None).unwrap();
+    let mut store = crate::program_store::MemoryStore::default();
+    append_intervention_events_to(&mut store, "p", &first, None).unwrap();
+    // A recovery retry after the round store was written is an idempotent duplicate.
+    append_intervention_events_to(&mut store, "p", &first, None).unwrap();
+    let program = ProgramId::new("p").unwrap();
+    let applied = FactoryLog::new(&mut store, &program).read().unwrap();
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].id.as_str(), "factory:r1-intervention-1:applied");
     assert!(matches!(
@@ -874,17 +903,52 @@ fn recorded_interventions_append_application_and_judgement_events() {
         std::slice::from_ref(&first),
         2_000,
     );
-    let (_, _, outcome) = intervention_events("p", &later, Some(&first)).unwrap();
-    assert_eq!(outcome.len(), 1);
+    append_intervention_events_to(&mut store, "p", &later, Some(&first)).unwrap();
+    let mut not_yet = later.clone();
+    not_yet.number = 3;
+    not_yet.at = "1970-01-01T00:33:20Z".to_owned();
+    not_yet
+        .effects
+        .iter_mut()
+        .find(|effect| effect.kind == ItemKind::Intervention)
+        .unwrap()
+        .verdict = Verdict::NotYetMeasurable;
+    append_intervention_events_to(&mut store, "p", &not_yet, Some(&first)).unwrap();
+    let mut did_not = later.clone();
+    did_not.number = 4;
+    did_not.at = "1970-01-01T00:50:00Z".to_owned();
+    did_not
+        .effects
+        .iter_mut()
+        .find(|effect| effect.kind == ItemKind::Intervention)
+        .unwrap()
+        .verdict = Verdict::DidNot;
+    append_intervention_events_to(&mut store, "p", &did_not, Some(&first)).unwrap();
+    let outcome = FactoryLog::new(&mut store, &program).read().unwrap();
+    assert_eq!(outcome.len(), 4);
     assert_eq!(
-        outcome[0].id.as_str(),
+        outcome[1].id.as_str(),
         "factory:r1-intervention-1:outcome:r2"
     );
     assert!(matches!(
-        &outcome[0].payload,
+        &outcome[1].payload,
         Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
             round: 2,
             verdict: InterventionVerdict::Helped
+        })
+    ));
+    assert!(matches!(
+        &outcome[2].payload,
+        Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
+            round: 3,
+            verdict: InterventionVerdict::NotYetMeasurable
+        })
+    ));
+    assert!(matches!(
+        &outcome[3].payload,
+        Payload::FactoryInterventionOutcome(crate::factory::event::InterventionOutcome {
+            round: 4,
+            verdict: InterventionVerdict::DidNot
         })
     ));
 

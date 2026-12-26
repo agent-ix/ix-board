@@ -1185,10 +1185,16 @@ fn add_host_files(
 /// The program is unknown, a batch figure's source is malformed, or the store cannot be read or
 /// written.
 #[implements("FR-084-AC-7")]
+#[implements("FR-092-AC-5", "FR-092-AC-7")]
 pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
     let plan = &program.scope().plan;
     let history = store::read(&args.store, &args.program)?;
+    if args.record
+        && let Some(last) = history.last()
+    {
+        append_intervention_events(&args.program, last, history.iter().rev().nth(1))?;
+    }
     // A round reads the tracker always: the pull requests of a ticket and its review records are
     // what its risk figures are made of.
     let config = super::declared_config()?;
@@ -1209,6 +1215,7 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
         home.as_deref(),
         &super::hosts::ssh_cat,
     )?;
+    let change_pack = sources.change_pack.clone();
     let report = batch_report::report_of(
         &BatchReportArgs {
             program: args.program.clone(),
@@ -1220,11 +1227,20 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let now = crate::work_scope::now_ms().div_euclid(1000);
     let mut round = compute(&args.program, plan, &report, &history, now)?;
     round.intervene(&args.intervention)?;
-    print(&round, round.render_text(), json);
+    round.stalls = crate::factory::cli::round_stalls(
+        &args.program,
+        plan,
+        change_pack,
+        now.saturating_mul(1000),
+    )
+    .map_err(|error| FlowError::new(FlowCode::Pack, error))?;
     if args.record {
+        save(&args.store, true, &round)?;
         append_intervention_events(&args.program, &round, history.last())?;
+    } else {
+        save(&args.store, false, &round)?;
     }
-    save(&args.store, args.record, &round)?;
+    print(&round, round.render_text(), json);
     Ok(round.unavailable.is_empty())
 }
 
@@ -1308,15 +1324,24 @@ fn append_intervention_events(
     round: &Round,
     previous: Option<&Round>,
 ) -> Result<(), FlowError> {
-    let (program_id, at, events) = intervention_events(program, round, previous)?;
-    if events.is_empty() {
-        return Ok(());
-    }
     let mut store = crate::program_registry::connect()
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     crate::program_registry::fetch(&mut store, program)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-    let appended = FactoryLog::new(&mut store, &program_id)
+    append_intervention_events_to(&mut store, program, round, previous)
+}
+
+fn append_intervention_events_to(
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &str,
+    round: &Round,
+    previous: Option<&Round>,
+) -> Result<(), FlowError> {
+    let (program_id, at, events) = intervention_events(program, round, previous)?;
+    if events.is_empty() {
+        return Ok(());
+    }
+    let appended = FactoryLog::new(store, &program_id)
         .append(events, at)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     if !appended.conflicts.is_empty() || !appended.refused.is_empty() {

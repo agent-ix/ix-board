@@ -507,6 +507,97 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
     }
 }
 
+/// Live stalls for a `flow round` wake, using the plan packs and event stream that define its
+/// current fold. Causes unavailable from the inputs are reported by the stall derivation as
+/// `not_recorded`.
+pub(crate) fn round_stalls(
+    program_name: &str,
+    plan: &crate::plan::document::Plan,
+    change_pack: Option<PathBuf>,
+    now_ms: i64,
+) -> Result<Vec<super::view::stalls::Stall>, String> {
+    let env_path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let packs = PackDirs {
+        change_pack,
+        batch_pack: env_path("IX_BOARD_PLAN_BATCH_PACK"),
+        landing_pack: env_path("IX_BOARD_PLAN_LANDING_PACK"),
+        fsl: env_path("IX_BOARD_FSL").unwrap_or_else(|| PathBuf::from("fsl")),
+    };
+    if packs.change_pack.is_none() && packs.batch_pack.is_none() && packs.landing_pack.is_none() {
+        return Ok(Vec::new());
+    }
+    let more = FactoryPacks {
+        build_pack: env_path("IX_BOARD_FACTORY_BUILD_PACK"),
+        review_pack: env_path("IX_BOARD_FACTORY_REVIEW_PACK"),
+        forecast_pack: env_path("IX_BOARD_FACTORY_FORECAST_PACK"),
+        intervention_pack: env_path("IX_BOARD_FACTORY_INTERVENTION_PACK"),
+    };
+    let rules = rules_of(&packs, &more).map_err(|failure| failure.error.to_string())?;
+    let mut timers = Vec::new();
+    for (kind, dir) in [
+        (FoldKind::Change, &packs.change_pack),
+        (FoldKind::Batch, &packs.batch_pack),
+        (FoldKind::LandingGroup, &packs.landing_pack),
+    ] {
+        if let Some(dir) = dir {
+            let pack = Pack::load(dir).map_err(|error| error.to_string())?;
+            timers.extend(
+                super::view::stalls::StateTimer::from_pack(kind, &pack)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+    }
+    let program = ProgramId::new(program_name).map_err(|error| error.to_string())?;
+    let mut store = relay().map_err(|failure| failure.error.to_string())?;
+    let definition =
+        program_registry::fetch(&mut store, program_name).map_err(|error| error.to_string())?;
+    let events = FactoryLog::new(&mut store, &program)
+        .read()
+        .map_err(|error| error.to_string())?;
+    let at = Timestamp::from_millis(now_ms).map_err(|error| error.to_string())?;
+    let runner = Fsl(packs.fsl.clone());
+    let report = replay(
+        &Replay {
+            rules: &rules,
+            plan: &definition.scope().plan,
+            program: definition.name(),
+            plan_revision: definition.revision(),
+            runner: &runner,
+        },
+        &events,
+        Cut {
+            at: Some(at),
+            known_at: None,
+        },
+    );
+    let snapshot = crate::model::WorkspaceSnapshot {
+        projects: Vec::new(),
+        issues: Vec::new(),
+        fetched_at: now_ms.div_euclid(1000),
+    };
+    let members = plan
+        .changes
+        .iter()
+        .map(|change| change.ticket.as_str().to_ascii_uppercase())
+        .collect();
+    let facts = crate::logjam_facts::WaitFacts {
+        owner_holds: crate::logjam_facts::owner_holds(plan),
+        ..crate::logjam_facts::WaitFacts::default()
+    };
+    let logjam = crate::logjam::LogjamInput {
+        program: program_name,
+        snapshot: &snapshot,
+        members: &members,
+        now: now_ms.div_euclid(1000),
+        stuck_after_seconds: crate::logjam::DEFAULT_STUCK_AFTER_SECONDS,
+        api_limit_until: None,
+        facts: &facts,
+    };
+    Ok(super::view::stalls::derive(
+        plan, &report, &events, &timers, &logjam, now_ms,
+    ))
+}
+
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
