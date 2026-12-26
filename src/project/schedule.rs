@@ -58,7 +58,42 @@ struct Slot {
 }
 
 type Run = BTreeMap<String, Result<Slot, String>>;
-pub(super) type FileHolders<'a> = BTreeMap<&'a str, BTreeSet<String>>;
+pub(super) type FileHolders = BTreeMap<String, BTreeSet<String>>;
+
+/// Every member of an offer holds its files until all of the members have finished work.
+#[derive(Default)]
+pub(super) struct Offers {
+    pub occupied: FileHolders,
+    pub owners: BTreeMap<String, String>,
+    pub members: BTreeMap<String, Vec<String>>,
+    pub conflicts: BTreeMap<String, Vec<String>>,
+    pub rank: BTreeMap<String, usize>,
+}
+
+impl Offers {
+    /// Only an offer that actually started can hold up later work. Point every conflict
+    /// at the earlier offer, never back at a queued prerequisite.
+    #[implements("FR-081-AC-4", "FR-083-AC-3")]
+    fn reserve(&self, ticket: &str, reserved: &mut BTreeSet<String>, holders: &mut FileHolders) {
+        let Some(owner) = self.owners.get(ticket) else {
+            return;
+        };
+        if !reserved.insert(owner.clone()) {
+            return;
+        }
+        for other in self.conflicts.get(owner).into_iter().flatten() {
+            if reserved.contains(other) {
+                continue;
+            }
+            for member in &self.members[other] {
+                holders
+                    .entry(member.clone())
+                    .or_default()
+                    .extend(self.members[owner].iter().cloned());
+            }
+        }
+    }
+}
 
 fn pick(variant: usize, remaining: Remaining) -> i64 {
     [remaining.low, remaining.median, remaining.high][variant]
@@ -66,13 +101,9 @@ fn pick(variant: usize, remaining: Remaining) -> i64 {
 
 /// One run of the variant: 0 low, 1 median, 2 high.
 #[implements("FR-083-AC-3", "FR-081-AC-4")]
-fn run(
-    tasks: &[Task],
-    lanes: usize,
-    now_ms: i64,
-    variant: usize,
-    holders: &FileHolders<'_>,
-) -> Run {
+fn run(tasks: &[Task], lanes: usize, now_ms: i64, variant: usize, offers: &Offers) -> Run {
+    let mut holders = offers.occupied.clone();
+    let mut reserved = BTreeSet::new();
     let mut done = Run::new();
     for task in tasks {
         if let Some(at) = task.done_ms {
@@ -94,9 +125,9 @@ fn run(
     // Each lane: when it is free, and the ticket that last held it.
     let mut free: Vec<(i64, Option<String>)> = vec![(now_ms, None); lanes.max(running).max(1)];
     let mut pending: Vec<&Task> = tasks.iter().filter(|task| task.done_ms.is_none()).collect();
-    pending.sort_by_key(|task| task.running_since_ms.is_none());
+    pending.sort_by_key(|task| offers.rank.get(&task.id).copied().unwrap_or(usize::MAX));
     while !pending.is_empty() {
-        let next = pending.iter().position(|task| {
+        let ready = pending.iter().enumerate().filter(|(_, task)| {
             task.merges_after.iter().all(|id| done.contains_key(id))
                 && (task.running_since_ms.is_some()
                     || task
@@ -105,7 +136,19 @@ fn run(
                         .chain(holders.get(task.id.as_str()).into_iter().flatten())
                         .all(|id| done.contains_key(id)))
         });
-        let Some(index) = next else {
+        // A future start cannot claim a free lane while another offer could use it now.
+        // The stable minimum keeps running tickets first, then dispatch order on ties.
+        let next = ready
+            .map(|(index, task)| {
+                let result = place(task, &done, &free, now_ms, variant, holders.get(&task.id));
+                let priority = (
+                    task.running_since_ms.is_none(),
+                    result.as_ref().map_or(i64::MAX, |(_, slot)| slot.start),
+                );
+                (priority, index, result)
+            })
+            .min_by_key(|(priority, ..)| *priority);
+        let Some((_, index, result)) = next else {
             for task in pending.drain(..) {
                 done.insert(
                     task.id.clone(),
@@ -115,14 +158,11 @@ fn run(
             break;
         };
         let task = pending.remove(index);
-        let result = place(
-            task,
-            &done,
-            &mut free,
-            now_ms,
-            variant,
-            holders.get(task.id.as_str()),
-        );
+        let result = result.map(|(lane, slot)| {
+            free[lane] = (slot.work_done, Some(task.id.clone()));
+            offers.reserve(&task.id, &mut reserved, &mut holders);
+            slot
+        });
         done.insert(task.id.clone(), result);
     }
     done
@@ -132,11 +172,11 @@ fn run(
 fn place(
     task: &Task,
     done: &Run,
-    free: &mut [(i64, Option<String>)],
+    free: &[(i64, Option<String>)],
     now_ms: i64,
     variant: usize,
     holders: Option<&BTreeSet<String>>,
-) -> Result<Slot, String> {
+) -> Result<(usize, Slot), String> {
     let blocked_by = |id: &String| match done.get(id) {
         Some(Err(reason)) => Some(format!("it waits on {id}, which has no estimate: {reason}")),
         _ => None,
@@ -204,13 +244,15 @@ fn place(
         finish = finish_of(previous);
         bound = Some((previous.clone(), "merge_order"));
     }
-    free[lane] = (own, Some(task.id.clone()));
-    Ok(Slot {
-        start,
-        work_done: own,
-        finish,
-        bound,
-    })
+    Ok((
+        lane,
+        Slot {
+            start,
+            work_done: own,
+            finish,
+            bound,
+        },
+    ))
 }
 
 /// Schedules `tasks` for the median and the two ranges.
@@ -220,7 +262,7 @@ pub fn schedule(
     lanes: usize,
     now_ms: i64,
 ) -> BTreeMap<String, Result<Scheduled, String>> {
-    schedule_with_files(tasks, lanes, now_ms, &FileHolders::new())
+    schedule_with_files(tasks, lanes, now_ms, &Offers::default())
 }
 
 #[implements("FR-081-AC-4", "FR-083-AC-3")]
@@ -228,9 +270,9 @@ pub(super) fn schedule_with_files(
     tasks: &[Task],
     lanes: usize,
     now_ms: i64,
-    holders: &FileHolders<'_>,
+    offers: &Offers,
 ) -> BTreeMap<String, Result<Scheduled, String>> {
-    let [low, median, high] = [0, 1, 2].map(|variant| run(tasks, lanes, now_ms, variant, holders));
+    let [low, median, high] = [0, 1, 2].map(|variant| run(tasks, lanes, now_ms, variant, offers));
     median
         .into_iter()
         .map(|(id, slot)| {
@@ -352,7 +394,10 @@ mod tests {
     fn a_file_reservation_ends_with_work_even_when_merge_is_delayed() {
         let mut quick = task("B", 10);
         quick.merges_after = Some("A".to_owned());
-        let holders = FileHolders::from([("C", BTreeSet::from(["B".to_owned()]))]);
+        let holders = Offers {
+            occupied: FileHolders::from([("C".to_owned(), BTreeSet::from(["B".to_owned()]))]),
+            ..Offers::default()
+        };
         let scheduled =
             schedule_with_files(&[task("A", 100), quick, task("C", 20)], 3, 0, &holders);
         let holder = scheduled["B"].as_ref().unwrap();

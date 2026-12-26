@@ -369,30 +369,14 @@ pub(crate) fn explain(
     rules: &crate::factory::fold::FoldRules,
 ) -> Holds {
     use crate::factory::fold::FoldKind;
-    dispatch_holds(plan, evidence, Reservations::Current, |id| {
+    let lifecycle = |id: &str| {
         let kind = match plan.kind(id)? {
             Kind::Batch => FoldKind::Batch,
             Kind::Change => FoldKind::Change,
             Kind::LandingGroup => FoldKind::LandingGroup,
         };
         rules.of(kind).map(|r| &r.lifecycle)
-    })
-}
-
-/// The view reads one queue. A forecast also needs the next holder after each release.
-pub(crate) enum Reservations {
-    Current,
-    Projected,
-}
-
-/// Reserve files in dispatch order, including offers made during this pass.
-#[implements("FR-081-AC-4", "FR-090-AC-5", "FR-090-AC-6")]
-pub(crate) fn dispatch_holds<'a>(
-    plan: &Plan,
-    evidence: &Evidence,
-    reservations: Reservations,
-    lifecycle: impl Fn(&str) -> Option<&'a crate::plan::lifecycle::Lifecycle>,
-) -> Holds {
+    };
     let ids = plan
         .ids(Kind::Batch)
         .into_iter()
@@ -400,7 +384,6 @@ pub(crate) fn dispatch_holds<'a>(
         .filter(|id| plan.status(id).is_some_and(|s| !s.ended))
         .collect::<Vec<_>>();
     let mut busy = recorded_busy(plan);
-    let mut deferred = Vec::new();
     let mut result = Holds::new();
     let mut candidates = ids;
     candidates.sort_by_key(|id| {
@@ -433,34 +416,11 @@ pub(crate) fn dispatch_holds<'a>(
                 && crate::plan::queue::can_assign(l, &status.state)
         });
         let holds = eligibility(plan, id, &busy, evidence);
-        let candidate = !contained && assignable && status.lane.is_none();
-        if holds.is_empty() && candidate {
-            busy.push((id.to_owned(), Footprint::of(plan, id)));
-        } else if !holds.is_empty() {
-            if matches!(reservations, Reservations::Projected)
-                && candidate
-                && holds.iter().all(|h| matches!(h, Hold::FileConflict { .. }))
-            {
-                deferred.push(id);
-            }
+        if !holds.is_empty() {
             result.insert(id.to_owned(), holds);
+        } else if !contained && assignable && status.lane.is_none() {
+            busy.push((id.to_owned(), Footprint::of(plan, id)));
         }
-    }
-    // Repeat only for work that would be offered once its files become free. Each pass
-    // reserves at least its first item. No reservation spans a dependency or a manual hold.
-    while !deferred.is_empty() {
-        let mut next = Vec::new();
-        let mut offers = Vec::new();
-        for id in deferred {
-            let conflicts = eligibility(plan, id, &offers, evidence);
-            if conflicts.is_empty() {
-                offers.push((id.to_owned(), Footprint::of(plan, id)));
-            } else {
-                result.entry(id.to_owned()).or_default().extend(conflicts);
-                next.push(id);
-            }
-        }
-        deferred = next;
     }
     result
 }

@@ -478,6 +478,19 @@ fn projected_starts_reserve_shared_files_like_dispatch() {
         separate.batches[1].tickets[0].start.span(),
         first.start.span()
     );
+
+    plan.changes[1].repository = plan.changes[0].repository.clone();
+    plan.batches[1].repository = plan.batches[0].repository.clone();
+    plan.batches[0].status.wait = Some(Wait {
+        reason: "needs a decision".to_owned(),
+        on: Some("owner".to_owned()),
+        since_ms: NOW_MS,
+        by: "me".to_owned(),
+        resumes_to: "Named".to_owned(),
+    });
+    let held = project(&plan, four_finished(), 2);
+    assert!(held.batches[0].tickets[0].start.reason().is_some());
+    assert_eq!(held.batches[1].tickets[0].start.span(), first.start.span());
 }
 
 #[test]

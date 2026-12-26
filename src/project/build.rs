@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use crate::factory::view::why_not_moving::Reservations;
-use crate::factory::view::{Evidence, Hold, dispatch_holds, eligibility};
+use crate::factory::view::{Evidence, Hold, eligibility, recorded_busy};
 use crate::fleet::github::ChangePullRequest;
-use crate::plan::document::{Batch, Change, Plan, Wait};
+use crate::plan::document::{Batch, Change, Kind, Plan, Wait};
 use crate::plan::lifecycle::Lifecycle;
+use crate::plan::queue::{Footprint, dispatch_rank};
 
 use super::backtest;
 use super::estimate::{self, Stay};
@@ -357,6 +357,66 @@ fn all_of(instants: &[(&str, &Instant)], latest: bool) -> Instant {
     }
 }
 
+/// Record competing offers without deciding which one acquires a file. That depends on
+/// which prerequisites have cleared when a projected lane opens.
+#[implements("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn file_offers(input: &Input<'_>, layout: &Layout<'_>, evidence: &Evidence) -> schedule::Offers {
+    let plan = input.plan;
+    let mut offers = schedule::Offers::default();
+    for change in &plan.changes {
+        if change.status.ended || change.status.lane.is_some() {
+            continue;
+        }
+        let ticket = &change.ticket;
+        let owner = layout.places[ticket.as_str()]
+            .batch
+            .filter(|batch| !batch.status.ended && !evidence.partial_batch(plan, &batch.name))
+            .map_or(ticket, |batch| &batch.name);
+        offers.owners.insert(ticket.clone(), owner.clone());
+        offers
+            .members
+            .entry(owner.clone())
+            .or_default()
+            .push(ticket.clone());
+    }
+    let mut units = plan.ids(Kind::Batch);
+    units.extend(plan.ids(Kind::Change));
+    units.retain(|item| offers.members.contains_key(*item));
+    units.sort_by_key(|item| {
+        let stage = plan.change(item).and_then(|change| {
+            input
+                .lifecycle
+                .states
+                .iter()
+                .position(|s| *s == change.status.state)
+        });
+        dispatch_rank(
+            plan.status(item).is_some_and(|s| s.lane.is_some()),
+            plan.kind(item).unwrap_or(Kind::Change),
+            stage,
+        )
+    });
+    let possible = units
+        .iter()
+        .map(|id| ((*id).to_owned(), Footprint::of(plan, id)))
+        .collect::<Vec<_>>();
+    for (rank, id) in units.into_iter().enumerate() {
+        for ticket in &offers.members[id] {
+            offers.rank.insert(ticket.clone(), rank);
+        }
+        for hold in eligibility(plan, id, &possible, evidence) {
+            if let Hold::FileConflict { with, .. } = hold {
+                offers
+                    .conflicts
+                    .entry(id.to_owned())
+                    .or_default()
+                    .push(with);
+            }
+        }
+    }
+    offers
+}
+
 /// The projection of `input`.
 #[must_use]
 pub fn build(input: &Input<'_>) -> Projection {
@@ -378,9 +438,8 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         .as_deref()
         .and_then(|end| estimate::rework(input.lifecycle, &all, end, None));
     let layout = layout(input.plan);
-    let mut holds = dispatch_holds(input.plan, evidence, Reservations::Projected, |id| {
-        input.plan.change(id).map(|_| input.lifecycle)
-    });
+    let busy = recorded_busy(input.plan);
+    let mut offers = file_offers(input, &layout, evidence);
     let order = layout
         .batches
         .iter()
@@ -400,7 +459,6 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         .collect::<Vec<_>>();
 
     let mut tasks = Vec::new();
-    let mut file_holders = schedule::FileHolders::new();
     let mut stages_of = BTreeMap::<&str, Vec<StageEstimate>>::new();
     let mut waits = BTreeMap::<&str, Vec<WaitsFor>>::new();
     for ticket in &order {
@@ -415,18 +473,17 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         stages_of.insert(ticket, stages);
         let mut after = BTreeSet::new();
         let mut entries = Vec::new();
-        let mut reasons = holds.remove(*ticket).unwrap_or_default();
+        let mut reasons = eligibility(input.plan, ticket, &busy, evidence);
         // Dispatch offers a whole batch unless a dependency exposes its individual tickets.
         // A file conflict on that offer also delays members whose own files are disjoint.
         if let Some(batch) = place.batch
             && !batch.status.ended
             && lane.is_none()
             && !evidence.partial_batch(input.plan, &batch.name)
-            && let Some(batch_holds) = holds.get(&batch.name)
         {
-            for hold in batch_holds {
-                if matches!(hold, Hold::FileConflict { .. }) && !reasons.contains(hold) {
-                    reasons.push(hold.clone());
+            for hold in eligibility(input.plan, &batch.name, &busy, evidence) {
+                if matches!(hold, Hold::FileConflict { .. }) && !reasons.contains(&hold) {
+                    reasons.push(hold);
                 }
             }
         }
@@ -474,7 +531,11 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
                 Some(ids) => {
                     for id in ids.into_iter().filter(|id| id != *ticket) {
                         if kind == "file_conflict" {
-                            file_holders.entry(*ticket).or_default().insert(id);
+                            offers
+                                .occupied
+                                .entry((*ticket).to_owned())
+                                .or_default()
+                                .insert(id);
                             continue;
                         }
                         if kind == "hold" && on.as_deref() == Some(id.as_str()) {
@@ -530,7 +591,7 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         });
     }
     let lanes = usize::try_from(input.lanes).unwrap_or(usize::MAX);
-    let scheduled = schedule::schedule_with_files(&tasks, lanes, input.now_ms, &file_holders);
+    let scheduled = schedule::schedule_with_files(&tasks, lanes, input.now_ms, &offers);
     let open_ids = tasks
         .iter()
         .filter(|task| task.done_ms.is_none())
@@ -554,6 +615,21 @@ pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Pro
         let change = place.change;
         let slot = &scheduled[&task.id];
         let mut waits_for = waits.remove(task.id.as_str()).unwrap_or_default();
+        if let Ok(Scheduled {
+            bound: Some((holder, "file_conflict")),
+            ..
+        }) = slot
+            && let Some(owner) = offers.owners.get(holder)
+            && !waits_for
+                .iter()
+                .any(|entry| entry.kind == "file_conflict" && entry.on.as_ref() == Some(owner))
+        {
+            waits_for.push(WaitsFor {
+                kind: "file_conflict".to_owned(),
+                on: Some(owner.clone()),
+                reason: format!("{owner} is changing shared files"),
+            });
+        }
         if let Ok(Scheduled {
             bound: Some((holder, "lane")),
             ..
