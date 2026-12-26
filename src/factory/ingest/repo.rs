@@ -449,6 +449,10 @@ mod tests {
                 at: Timestamp::parse("2026-01-01T00:10:00Z").unwrap().millis() / 1000,
                 head: "new-head".to_owned(),
             },
+            Push {
+                at: Timestamp::parse("2026-01-04T00:00:00Z").unwrap().millis() / 1000,
+                head: "after-close".to_owned(),
+            },
         ];
         let first = pull
             .into_events(
@@ -494,6 +498,9 @@ mod tests {
         assert!(
             matches!(&pushed.payload, Payload::RepoPushed(Pushed { head }) if head.as_str() == "new-head")
         );
+        assert!(!first.iter().any(|event| {
+            matches!(&event.payload, Payload::RepoPushed(Pushed { head }) if head.as_str() == "after-close")
+        }));
         assert!(first.iter().any(|event| {
             event.kind().as_str() == "draft_changed"
                 && matches!(
