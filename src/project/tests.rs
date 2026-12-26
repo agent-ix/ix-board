@@ -397,6 +397,80 @@ fn dispatch_file_conflict_delays_the_forecast_despite_free_lanes() {
 }
 
 #[test]
+#[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn projected_starts_reserve_shared_files_like_dispatch() {
+    use crate::plan::queue::{Withheld, Withhold, next};
+    use crate::plan::rules::{Fsl, PackDirs, Rules};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
+    let dirs = PackDirs {
+        change_pack: Some(root.join("change")),
+        batch_pack: Some(root.join("batch")),
+        landing_pack: None,
+        fsl: "fsl".into(),
+    };
+    let rules = Rules::load(&dirs, Box::new(Fsl(dirs.fsl.clone()))).unwrap();
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Listed", NOW_MS, None),
+        ],
+        batches: vec![batch("first", &["X-1"]), batch("second", &["X-2"])],
+        ..Plan::default()
+    };
+    for batch in &mut plan.batches {
+        batch.status.lifecycle = "EXAMPLE-CRATE".to_owned();
+        batch.status.state = "Named".to_owned();
+    }
+    for change in &mut plan.changes {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let dispatch = next(&plan, &rules, "lane-a").unwrap();
+    assert_eq!(dispatch.queue.len(), 1);
+    assert_eq!(dispatch.queue[0].item, "first");
+    assert_eq!(
+        dispatch.withheld,
+        [Withheld {
+            item: "second".to_owned(),
+            why: Withhold::SharedFiles {
+                with: "first".to_owned(),
+                files: vec!["src/lib.rs".to_owned()],
+            }
+        }]
+    );
+    let projection = project(&plan, four_finished(), 2);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[1].tickets[0];
+    assert_eq!(first.start.span().unwrap().median_ms, NOW_MS);
+    assert_eq!(
+        second.start.span(),
+        first.finish.span(),
+        "the second batch must wait for the first to release src/lib.rs"
+    );
+    assert!(
+        second
+            .waits_for
+            .iter()
+            .any(|wait| wait.kind == "file_conflict" && wait.on.as_deref() == Some("first"))
+    );
+
+    plan.changes[1].radius.as_mut().unwrap().files = vec!["src/other.rs".to_owned()];
+    assert_eq!(next(&plan, &rules, "lane-a").unwrap().queue.len(), 2);
+    let parallel = project(&plan, four_finished(), 2);
+    assert_eq!(
+        parallel.batches[1].tickets[0]
+            .start
+            .span()
+            .unwrap()
+            .median_ms,
+        NOW_MS
+    );
+}
+
+#[test]
 #[implements("FR-083-AC-3")]
 fn a_batch_lane_does_not_make_every_member_run() {
     let mut plan = Plan {
