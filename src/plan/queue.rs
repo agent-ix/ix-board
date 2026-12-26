@@ -280,6 +280,7 @@ pub(super) fn in_progress(
 #[implements("FR-081-AC-4")]
 fn withhold(
     plan: &Plan,
+    lane: &str,
     evidence: &Evidence,
     rules: &Rules,
     found: Vec<Takeable>,
@@ -428,6 +429,7 @@ pub(crate) fn next_with_factory_events(
     found.sort_by_key(|(key, _)| *key);
     let (queue, withheld) = withhold(
         plan,
+        lane,
         evidence,
         rules,
         found.into_iter().map(|(_, takeable)| takeable).collect(),
