@@ -13,7 +13,7 @@ use super::super::event::{
     ChecksChanged, ChecksState, DraftChanged, Empty, EventId, Payload, PullMerged, Pushed,
 };
 use super::super::model::{
-    CommitId, PullRequestRef, Repository, Source, Subject, Ticket, Timestamp,
+    CommitId, PullRequestRef, Repository, Source, Subject, Ticket, TimeQuality, Timestamp,
 };
 use super::{Adapter, Facts, Unreadable};
 use crate::fleet::github::{PullRequestReads, Push};
@@ -57,7 +57,7 @@ impl Adapter for RepoEvents {
         let mut facts = Facts::default();
         for repository in &self.repositories {
             let output = Command::new("gh")
-                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref,repo:(if .head.repo == null then null else {full_name:.head.repo.full_name} end)}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
+                .args(["api", "--paginate", "--jq", ".[] | {number,state,draft,created_at,updated_at,mergeable,title,closed_at,merged_at,merge_commit_sha,head:{sha:.head.sha,ref:.head.ref,repo:(if .head.repo == null then null else {full_name:.head.repo.full_name} end)}}", &format!("repos/{}/pulls?state=all&per_page=100", repository.as_str())])
                 .stdin(Stdio::null())
                 .output()
                 .map_err(|error| Unreadable(format!("gh pull requests for {repository}: {error}")))?;
@@ -80,7 +80,7 @@ impl Adapter for RepoEvents {
                         index + 1
                     ))
                 })?;
-                let pushes = match pull.head.repository.as_deref() {
+                let pushes = match pull.head.repo.as_ref().map(|repo| repo.full_name.as_str()) {
                     Some(head_repository) => github
                         .pushes(head_repository, &pull.head.r#ref)
                         .map_err(|error| {
@@ -95,9 +95,19 @@ impl Adapter for RepoEvents {
                 let head = CommitId::new(pull.head.sha.clone())
                     .map_err(|error| Unreadable(error.to_string()))?;
                 let checks = read_checks(repository, pull.number, &head)?;
+                let observed_at = Timestamp::from_millis(crate::work_scope::now_ms())
+                    .map_err(|error| Unreadable(error.to_string()))?;
                 facts.facts.extend(
-                    pull.into_events(repository, &self.tickets, pushes, events, checks, since)
-                        .map_err(|error| Unreadable(error.to_string()))?,
+                    pull.into_events(
+                        repository,
+                        &self.tickets,
+                        pushes,
+                        events,
+                        checks,
+                        since,
+                        observed_at,
+                    )
+                    .map_err(|error| Unreadable(error.to_string()))?,
                 );
             }
         }
@@ -112,6 +122,8 @@ struct GitHubPull {
     state: String,
     draft: bool,
     created_at: String,
+    updated_at: String,
+    mergeable: Option<bool>,
     closed_at: Option<String>,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
@@ -243,6 +255,7 @@ impl GitHubPull {
         mut source_events: Vec<GitHubPullEvent>,
         checks: Option<(ChecksState, Timestamp, &'static str)>,
         since: Option<Timestamp>,
+        observed_at: Timestamp,
     ) -> Result<Vec<super::super::event::NewEvent>, FactoryError> {
         let pull_request = PullRequestRef {
             repository: repository.clone(),
@@ -345,6 +358,23 @@ impl GitHubPull {
                 _ => {}
             }
         }
+        if let Some(conflicting) = self.mergeable.map(|mergeable| !mergeable)
+            && since.is_none_or(|cut| observed_at >= cut)
+        {
+            let mut event = super::super::event::NewEvent::exact(
+                &format!(
+                    "{}#{}:conflict_changed:{conflicting}:{}",
+                    repository.as_str(),
+                    self.number,
+                    self.updated_at
+                ),
+                observed_at,
+                Subject::PullRequest(pull_request.clone()),
+                Payload::RepoConflictChanged(super::super::event::ConflictChanged { conflicting }),
+            )?;
+            event.time_quality = TimeQuality::ObservedAfter;
+            events.push(event);
+        }
         if let Some(merged_at) = self.merged_at {
             let at = Timestamp::parse(&merged_at)?;
             if since.is_none_or(|cut| at >= cut) {
@@ -422,6 +452,8 @@ mod tests {
             state: "closed".to_owned(),
             draft: false,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-03T00:00:00Z".to_owned(),
+            mergeable: Some(false),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -462,6 +494,7 @@ mod tests {
                 source_events.clone(),
                 None,
                 None,
+                Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
             )
             .unwrap();
         assert!(
@@ -477,6 +510,10 @@ mod tests {
             matches!(&opened.payload, Payload::RepoPullOpened(super::super::super::event::PullOpened { head, draft: true, .. }) if head.as_str() == "initial-head")
         );
         assert!(first.iter().all(|event| event.event_time.is_some()));
+        assert!(first.iter().any(|event| {
+            event.kind().as_str() == "conflict_changed"
+                && event.time_quality == TimeQuality::ObservedAfter
+        }));
         assert!(
             first
                 .iter()
@@ -514,6 +551,8 @@ mod tests {
             state: "closed".to_owned(),
             draft: false,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-03T00:00:00Z".to_owned(),
+            mergeable: Some(false),
             closed_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merged_at: Some("2026-01-03T00:00:00Z".to_owned()),
             merge_commit_sha: Some("merge".to_owned()),
@@ -524,7 +563,15 @@ mod tests {
             },
             title: "add factory".to_owned(),
         }
-        .into_events(&repo, &tickets, pushes, source_events, None, None)
+        .into_events(
+            &repo,
+            &tickets,
+            pushes,
+            source_events,
+            None,
+            None,
+            Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
+        )
         .unwrap();
         assert_eq!(first, again);
     }
