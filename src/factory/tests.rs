@@ -2126,6 +2126,50 @@ mod view_tests {
     }
 
     #[test]
+    #[trace("FR-090-AC-2", "FR-090-AC-4", "FR-090-AC-13")]
+    fn planning_evidence_counts_linked_turns_once_and_never_infers_activity_from_ownership() {
+        use crate::factory::event::{LaneAssigned, TurnEnded};
+        use crate::factory::model::LaneName;
+        use crate::factory::view::lane_turns;
+        let lane = Subject::Lane(LaneName::new("worker").unwrap());
+        let assignment = event(
+            "assigned",
+            1,
+            lane.clone(),
+            Payload::LaneAssigned(LaneAssigned {
+                item: ItemId::new("T-1").unwrap(),
+            }),
+        );
+        let hook = |id: &str, at| {
+            event(
+                id,
+                at,
+                lane.clone(),
+                Payload::LaneTurnEnded(TurnEnded { branch: None }),
+            )
+        };
+        let mut log = vec![assignment];
+        assert!(lane_turns(&[], 10, 1_000).is_err());
+        assert!(lane_turns(&log, 10, 1_000).unwrap().is_empty());
+        log.extend([hook("early", 2), hook("later", 4)]);
+        let turns = lane_turns(&log, 10, 4_000).unwrap();
+        assert_eq!(turns["T-1"]["worker"], 4000);
+        assert_eq!(turns["T-1"].len(), 1);
+        assert!(lane_turns(&log, 10, 9_000_000_000).is_err());
+        log.push(event(
+            "gap",
+            5,
+            Subject::Program(ProgramId::new("p").unwrap()),
+            Payload::LogSourceGap(SourceGap {
+                source: Source::Lane,
+                since: secs(5),
+                code: FactoryErrorCode::SourceUnreadable,
+            }),
+        ));
+        assert!(lane_turns(&log, 10, 5_000).is_err());
+    }
+
+    #[test]
     #[trace("FR-090-AC-2", "FR-090-AC-12")]
     fn linked_lane_turns_respect_takeover_membership_and_recorded_release() {
         use crate::factory::event::{Assigned, LaneAssigned, TurnEnded};

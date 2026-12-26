@@ -359,6 +359,22 @@ fn once_each<T: Copy>(
 
 #[derive(Debug, Subcommand)]
 pub(super) enum BatchAction {
+    /// Record what a planning pass found, including a hold or incomplete work.
+    Analysis(super::analysis::AnalysisArgs),
+    /// Record the number of lanes requested, independently of assignments.
+    Demand {
+        /// Batch name.
+        name: String,
+        /// Number requested. Zero is an explicit request for no lanes.
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        lanes: Option<u16>,
+        /// Return to unknown demand.
+        #[arg(long)]
+        clear: bool,
+        /// Why the request changed.
+        #[arg(long)]
+        reason: String,
+    },
     /// Create a batch of changes, in the order given.
     Create {
         /// Its name.
@@ -585,6 +601,8 @@ pub struct ShowReport {
     pub plan: Plan,
     /// The plan's events, read from the factory log and filtered with `plan`.
     pub events: Vec<super::document::Event>,
+    /// Batch planning evidence, with a separate group for open tickets outside batches.
+    pub planning: super::analysis::PlanningReport,
     /// The changes shown that are not finished and have no blast radius.
     pub radius_not_recorded: Vec<Unrecorded>,
     /// The waves of the batches that are not over, derived from what each waits on; empty when
@@ -676,6 +694,8 @@ impl Action {
             Self::Next { .. } => "next",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
+                BatchAction::Analysis(_) => "batch analysis",
+                BatchAction::Demand { .. } => "batch demand",
                 BatchAction::Create { .. } => "batch create",
                 BatchAction::Add { .. } => "batch add",
                 BatchAction::Remove { .. } => "batch remove",
@@ -723,6 +743,13 @@ impl Action {
                 repository,
             } => editor.add(&ids(tickets), repository),
             Self::Batch { action } => match action {
+                BatchAction::Analysis(input) => editor.batch_analysis(input),
+                BatchAction::Demand {
+                    name,
+                    lanes,
+                    reason,
+                    ..
+                } => editor.batch_demand(name, *lanes, reason),
                 BatchAction::Create {
                     name,
                     tickets,
@@ -1089,6 +1116,13 @@ fn show_with_history(
         } else {
             waves(&plan)
         },
+        planning: super::analysis::report(
+            &program.scope().plan,
+            item,
+            Err("lane log not read"),
+            None,
+            now_ms(),
+        ),
         plan,
         radius_not_recorded,
     })
@@ -1240,7 +1274,13 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         .read()
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     if let Action::Show { item } = &command.action {
-        let report = show_with_events(&program, item.as_deref(), &events)?;
+        let mut report = show_with_events(&program, item.as_deref(), &events)?;
+        report.planning = super::analysis::live(
+            &program,
+            item.as_deref(),
+            Ok(&events),
+            item.is_none().then(|| super::unplanned::read(&program)),
+        );
         print(&report, &render::show(&report), json);
         return Ok(());
     }
