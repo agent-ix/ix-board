@@ -144,23 +144,20 @@ pub(super) fn jobs(
                     .or_else(|| b.dispatch.as_ref().map(|d| d.lane.as_str()))
             })
         });
-        let paths = if members.is_empty() {
-            history.samples(&id, status).map(|draws| {
-                draws
-                    .into_iter()
-                    .map(|path| {
-                        path.into_iter()
-                            .map(|stage| Step {
-                                ms: stage.ms,
-                                choices: pool.stage(&stage.name, batch, lane, repo),
-                            })
-                            .collect()
-                    })
-                    .collect()
-            })
-        } else {
-            Ok(Vec::new())
-        };
+        // A batch reserves its own remaining stages after its open members.
+        let paths = history.samples(&id, status).map(|draws| {
+            draws
+                .into_iter()
+                .map(|path| {
+                    path.into_iter()
+                        .map(|stage| Step {
+                            ms: stage.ms,
+                            choices: pool.stage(&stage.name, batch, lane, repo),
+                        })
+                        .collect()
+                })
+                .collect()
+        });
         let mut after = predecessors(plan, &id, batch);
         after.extend(members.iter().map(|m| (m.clone(), Constraint::Dependency)));
         result.push(Job {
@@ -445,16 +442,7 @@ pub(super) fn simulate(
         if failures.contains_key(&job.id) {
             continue;
         }
-        let samples = if job.members.is_empty() {
-            job.paths.as_ref().map_or(0, Vec::len)
-        } else {
-            jobs.iter()
-                .filter(|j| job.members.iter().any(|m| m == j.id.as_str()))
-                .filter_map(|j| j.paths.as_ref().ok())
-                .map(Vec::len)
-                .min()
-                .unwrap_or_default()
-        };
+        let samples = job.paths.as_ref().map_or(0, Vec::len);
         failures.insert(
             job.id.clone(),
             summary(finishes.remove(&job.id).unwrap_or_default(), samples),

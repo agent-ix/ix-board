@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::{collections::BTreeSet, path::PathBuf};
 
 use clap::{Args, Subcommand};
+use ix_trace_rs::implements;
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
@@ -449,7 +450,7 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
     }
 }
 
-#[ix_trace_rs::implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
+#[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     use super::forecast::{forecast, issue};
     use super::model::ItemId;
@@ -467,6 +468,12 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     };
     let mut log = FactoryLog::new(&mut store, &program_id);
     let events = log.read()?;
+    let as_of = events
+        .iter()
+        .filter(|event| event.source() != Source::Factory)
+        .map(|event| event.observed_time)
+        .max()
+        .unwrap_or(Timestamp::EPOCH);
     let now = Timestamp::from_millis(now_ms())?;
     let mut orders = Vec::new();
     for path in &args.order {
@@ -485,7 +492,7 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
             &input,
             &program.scope().lanes,
             &events,
-            now,
+            as_of,
             args.seed,
             args.runs,
             &order,

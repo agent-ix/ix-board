@@ -160,6 +160,20 @@ pub(super) fn forecast(
     if runs < RUNS {
         return Err(invalid(format!("at least {RUNS} runs are required")));
     }
+    // The read model and capacity evidence must see precisely the same prefix.
+    // Factory annotations are outputs and cannot change the observation identity.
+    let mut seen = std::collections::BTreeSet::new();
+    let observations: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            e.source() != crate::factory::model::Source::Factory
+                && e.observed_time <= as_of
+                && e.event_time.is_none_or(|at| at <= as_of)
+                && seen.insert(&e.id)
+        })
+        .cloned()
+        .collect();
+    let events = observations.as_slice();
     let report = replay(
         input,
         events,

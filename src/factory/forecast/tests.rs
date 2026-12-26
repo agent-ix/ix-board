@@ -118,39 +118,61 @@ fn two_runs_fit_the_units_but_wait_for_host_memory() {
         .unwrap(),
         observed_time: Timestamp::EPOCH,
     };
-    let mut resources = Resources::new(&Plan::default(), &[], &[event]);
-    let jobs = ["a", "b"].map(|name| {
-        work(
-            name,
-            vec![vec![
-                Demand {
-                    index: 0,
-                    amount: 1,
-                    capacity: 4,
-                    kind: Constraint::Host,
-                    name: "terra".into(),
-                },
-                Demand {
-                    index: 1,
-                    amount: 50,
-                    capacity: 90,
-                    kind: Constraint::Host,
-                    name: "terra".into(),
-                },
-            ]],
-        )
-    });
-    let (items, chain) = simulate(&jobs, 0, 7, 10);
-    assert_eq!(median(&items[&id("b")]), 20);
-    assert_eq!(chain[0].name, "terra");
-    assert_eq!(chain[0].kind, Constraint::Host);
-    resources.stage("Test", None, None, "o/r");
-    assert!(
-        resources
-            .report
+    use crate::factory::event::{Queued, build_subject};
+    let status = json!({"lifecycle":"T","state":"Testing","since_ms":0});
+    let plan: Plan = serde_json::from_value(json!({"batches":[
+        {"name":"a","repository":"o/r","members":[],"status":status,
+         "builds":[{"purpose":"test","targets":["cargo test"],"request":"r1"}]},
+        {"name":"b","repository":"o/r","members":[],"status":status,
+         "verification":{"targets":["cargo test"]}}
+    ]}))
+    .unwrap();
+    let mut queued = NewEvent::exact(
+        "request",
+        Timestamp::EPOCH,
+        build_subject("s", "r1").unwrap(),
+        Payload::BuildQueued(Queued {
+            subjects: vec![],
+            class: None,
+            units: 1,
+            memory_bytes: 50,
+            queue_position: 0,
+        }),
+    )
+    .unwrap();
+    queued.host = Some(HostName::new("terra").unwrap());
+    let mut events = vec![
+        event,
+        Event {
+            fact: queued,
+            observed_time: Timestamp::EPOCH,
+        },
+    ];
+    for hosts in 1..=2 {
+        let mut resources = Resources::new(&plan, &[], &events);
+        let jobs = plan
+            .batches
             .iter()
-            .any(|r| r.resource == Resource::HostMemory && r.coverage == Coverage::Unknown)
-    );
+            .map(|b| work(&b.name, resources.stage("Test", Some(b), None, "o/r")))
+            .collect::<Vec<_>>();
+        let (items, chain) = simulate(&jobs, 0, 7, 10);
+        assert_eq!(median(&items[&id("b")]), if hosts == 1 { 20 } else { 10 });
+        if hosts == 1 {
+            assert_eq!(chain[0].name, "terra");
+            assert_eq!(chain[0].kind, Constraint::Host);
+            assert!(
+                resources.report.iter().any(
+                    |r| r.resource == Resource::HostMemory && r.coverage == Coverage::Known(90)
+                )
+            );
+            let mut second = events[0].clone();
+            second.fact.subject = Subject::Host(HostName::new("second").unwrap());
+            second.fact.id =
+                crate::factory::event::EventId::new(crate::factory::model::Source::Build, "second")
+                    .unwrap();
+            events.push(second);
+        }
+    }
 }
 
 #[test]
@@ -196,6 +218,25 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
         runner: &runner,
     };
     let issued = forecast(&input, &[], &[], Timestamp::EPOCH, 7, 1000, &[]).unwrap();
+    let unseen = Event {
+        fact: NewEvent::exact(
+            "later",
+            Timestamp::EPOCH,
+            Subject::Host(HostName::new("late").unwrap()),
+            Payload::BuildCapacitySampled(CapacitySampled {
+                units_total: 55,
+                units_used: 0,
+                memory_total: None,
+                memory_used: None,
+            }),
+        )
+        .unwrap(),
+        observed_time: Timestamp::from_millis(10).unwrap(),
+    };
+    assert_eq!(
+        issued,
+        forecast(&input, &[], &[unseen], Timestamp::EPOCH, 7, 1000, &[]).unwrap()
+    );
     assert_eq!(issued.seed, 7);
     assert_eq!(issued.runs, 1000);
     assert_eq!(
@@ -244,4 +285,42 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
     assert_ne!(new.id, issued.id);
     assert_eq!(std::fs::read(path).unwrap(), before);
     assert_eq!(plan.changes.len(), 2);
+    let mut independent = plan.clone();
+    independent.changes[1].radius = None;
+    let free = Replay {
+        plan: &independent,
+        ..later
+    };
+    let reverse = forecast(
+        &free,
+        &[],
+        &[],
+        Timestamp::EPOCH,
+        7,
+        1000,
+        &[id("B"), id("A")],
+    )
+    .unwrap();
+    assert_eq!(reverse.order, vec![id("B"), id("A")]);
+    assert_eq!(log.read().unwrap().len(), 1);
+}
+
+#[test]
+#[trace("FR-091-AC-6")]
+fn distinct_journeys_give_a_repeatable_distribution() {
+    let mut job = work("draw", vec![vec![]]);
+    job.paths = Ok([5, 10, 30]
+        .map(|ms| {
+            vec![Step {
+                ms,
+                choices: vec![vec![]],
+            }]
+        })
+        .to_vec());
+    let replay = simulate(&[job.clone()], 0, 7, 1000);
+    assert_eq!(replay, simulate(&[job], 0, 7, 1000));
+    let Finish::Range { range, .. } = &replay.0[&id("draw")] else {
+        panic!("expected bootstrap quantiles")
+    };
+    assert_eq!((range.low_ms, range.median_ms, range.high_ms), (5, 10, 30));
 }

@@ -83,6 +83,13 @@ impl<'a> History<'a> {
             .map(|e| &e.id)
             .collect();
         let mut journeys = BTreeMap::new();
+        let mut by_item = BTreeMap::new();
+        for movement in &report.moves {
+            by_item
+                .entry((movement.item.kind, movement.item.id.as_str()))
+                .or_insert_with(Vec::new)
+                .push(movement);
+        }
         for item in &report.items {
             if !matches!(item.kind, FoldKind::Change | FoldKind::Batch)
                 || !input
@@ -92,14 +99,18 @@ impl<'a> History<'a> {
             {
                 continue;
             }
-            let moves = report
-                .moves
-                .iter()
-                .filter(|m| m.item.kind == item.kind && m.item.id == item.id);
+            let Some(moves) = by_item.get(&(item.kind, item.id.as_str())) else {
+                continue;
+            };
             let mut seen = BTreeSet::new();
             let mut path = Vec::new();
-            for (pair, movement) in item.stays.windows(2).zip(moves) {
+            for (pair, endpoints) in item.stays.windows(2).skip(1).zip(moves.windows(2)) {
+                let [entry, movement] = endpoints else {
+                    continue;
+                };
                 if !seen.insert(&movement.event)
+                    || !exact.contains(&entry.event)
+                    || entry.observed_after
                     || !exact.contains(&movement.event)
                     || movement.observed_after
                 {

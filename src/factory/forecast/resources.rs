@@ -27,7 +27,6 @@ pub(super) type Choices = Vec<Vec<Demand>>;
 
 #[derive(Clone, Default)]
 struct Build {
-    host: String,
     units: u64,
     memory: u64,
 }
@@ -97,9 +96,6 @@ impl Resources {
                         .flat_map(|b| &b.targets);
                     for target in targets {
                         let demand = result.targets.entry(target.clone()).or_default();
-                        if let Some(host) = &event.host {
-                            demand.host = host.to_string();
-                        }
                         demand.units = demand.units.max(u64::from(request.units));
                         demand.memory = demand.memory.max(request.memory_bytes);
                     }
@@ -179,14 +175,7 @@ impl Resources {
         let observed = !history.is_empty() && history.len() == targets.len();
         let units = history.iter().map(|d| d.units).max().unwrap_or_default();
         let memory = history.iter().map(|d| d.memory).max().unwrap_or_default();
-        let preferred = history
-            .iter()
-            .find(|d| self.hosts.contains_key(&d.host))
-            .map(|d| d.host.clone());
         let mut hosts = self.hosts.clone();
-        if let Some(host) = preferred {
-            hosts.retain(|name, _| name == &host);
-        }
         if hosts.is_empty() {
             hosts.insert("unobserved host".into(), (0, None));
         }
@@ -274,7 +263,13 @@ impl Resources {
                 )];
             }
             if self.lanes.is_empty() {
-                return vec![self.demand(Resource::Lane, "unassigned", None, "no coding roster", 1)];
+                return vec![self.demand(
+                    Resource::Lane,
+                    "unassigned",
+                    None,
+                    "no coding roster",
+                    1,
+                )];
             }
             return self
                 .lanes
