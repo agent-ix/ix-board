@@ -420,6 +420,7 @@ impl<'a> Editor<'a> {
     }
 
     /// Commit one checked move, including its wait, final status and recorded facts.
+    #[implements("FR-075-AC-2", "FR-075-AC-5", "FR-075-AC-6", "FR-076-AC-26")]
     fn apply_move(
         &mut self,
         event: Event,
@@ -770,6 +771,7 @@ impl<'a> Editor<'a> {
     /// yes-or-no facts and `base` the main head its test was asked for. A fact an operation of
     /// the pack sets is false until one sets it. `base_is_main` is the comparison of `base` with
     /// the main branch now; it is missing when the main branch cannot be read.
+    #[implements("FR-076-AC-26")]
     pub(super) fn group_facts(
         &self,
         id: &str,
@@ -1396,6 +1398,7 @@ impl<'a> Editor<'a> {
     }
 
     /// Check conditions on the sources before applying any facts the discovery sets.
+    #[implements("FR-076-AC-26")]
     fn discovery_facts(
         &self,
         id: &str,
@@ -1899,6 +1902,7 @@ impl<'a> Editor<'a> {
 
     /// Refuses an operation that also changes the plan's data, or that its landing group makes,
     /// for a move made by name.
+    #[implements("FR-075-AC-8", "FR-076-AC-19", "FR-076-AC-26")]
     fn refuse_structural(&self, id: &str, operation: &str) -> Result<(), PlanError> {
         let (kind, status) = item(&self.plan, id)?;
         let lifecycle = self.rules.lifecycle(kind, id, status)?;
