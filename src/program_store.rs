@@ -150,7 +150,8 @@ pub trait ProgramStore {
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError>;
 
     /// Appends events to the program's factory stream, answering for each id whether it was new,
-    /// a duplicate or a conflict.
+    /// a duplicate or a conflict. When supplied, the number of lines the caller read must
+    /// still match so an ingest never commits a stale gap or resume marker.
     ///
     /// # Errors
     ///
@@ -159,6 +160,7 @@ pub trait ProgramStore {
         &mut self,
         program: &str,
         events: &[Candidate],
+        read_len: Option<usize>,
     ) -> Result<Vec<Answer>, StoreError>;
 
     /// Removes the document at revision `expected`; `false` when the program has none.
@@ -343,10 +345,9 @@ impl ProgramStore for RelayStore {
         &mut self,
         program: &str,
         events: &[Candidate],
+        read_len: Option<usize>,
     ) -> Result<Vec<Answer>, StoreError> {
-        self.stream
-            .append(program, events)
-            .map_err(StoreError::Relay)
+        self.stream.append(program, events, read_len)
     }
 
     #[implements("FR-055-AC-21")]
@@ -476,7 +477,11 @@ impl ProgramStore for MemoryStore {
         &mut self,
         program: &str,
         events: &[Candidate],
+        read_len: Option<usize>,
     ) -> Result<Vec<Answer>, StoreError> {
+        if read_len.is_some_and(|len| self.stream.len_of(program) != len) {
+            return Err(StoreError::StreamChanged);
+        }
         let mut staged = self.stream.clone();
         let answers = staged.append(program, events);
         let conflicts = crate::factory::log::conflicts_for(events, &answers)
@@ -568,8 +573,9 @@ impl ProgramStore for SharedMemoryStore {
         &mut self,
         program: &str,
         events: &[Candidate],
+        read_len: Option<usize>,
     ) -> Result<Vec<Answer>, StoreError> {
-        self.with(|store| store.append_events(program, events))
+        self.with(|store| store.append_events(program, events, read_len))
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {

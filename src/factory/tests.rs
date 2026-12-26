@@ -1722,3 +1722,57 @@ fn an_operation_with_triggers_and_several_targets_must_return_to_the_previous_st
     ))
     .unwrap();
 }
+
+#[test]
+#[trace("FR-088-AC-6", "FR-088-AC-13")]
+fn simultaneous_ingests_recompute_the_gap_and_resume_after_another_host_writes() {
+    use super::ingest::source_changes;
+    use std::sync::{Arc, Barrier};
+
+    let mut relay = crate::program_store::SharedMemoryStore::default();
+    let program = ProgramId::new("p").unwrap();
+    for (down, at) in [(true, 100), (false, 200)] {
+        let barrier = Arc::new(Barrier::new(2));
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|host| {
+                    let mut store = relay.clone();
+                    let program = &program;
+                    let barrier = Arc::clone(&barrier);
+                    scope.spawn(move || {
+                        let mut first = true;
+                        let now = secs(at + host);
+                        FactoryLog::new(&mut store, program)
+                            .append_derived(&[], now, |held| {
+                                let source = &[Source::Build];
+                                let (unread, read) = if down {
+                                    (&source[..], &[][..])
+                                } else {
+                                    (&[][..], &source[..])
+                                };
+                                let changes = source_changes(held, program, now, unread, read)?;
+                                // Both hosts have decided on a marker from the same snapshot.
+                                if first {
+                                    first = false;
+                                    barrier.wait();
+                                }
+                                Ok(changes)
+                            })
+                            .unwrap()
+                            .appended
+                            .len()
+                    })
+                })
+                .collect();
+            let count = handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .sum::<usize>();
+            assert_eq!(count, 1);
+        });
+    }
+    let events = FactoryLog::new(&mut relay, &program).read().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(events[0].payload, Payload::LogSourceGap(_)));
+    assert!(matches!(events[1].payload, Payload::LogSourceResumed(_)));
+}

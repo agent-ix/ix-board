@@ -924,7 +924,9 @@ relay or a rule run failed.
 
 ## ix-board factory
 
-One append-only log of typed `factory-event/1` events for each program, and a replay that folds it. The log is one stream in the relay, the Redis that holds the program documents, so the events of every host are in it. The relay appends an event only when its id is new and answers `new`, `duplicate` or `conflict`. A plan command, `fleet assign`'s recording, dispatch and taking back of an assignment, and ingest write to it; a plan command writes the program document and its events in one atomic step (a Redis script run by ix-board; no ix-relay change), so a refused or failed command leaves neither. Every other write of a program document is the same step with no events. An event over 64 KiB, with a time RFC 3339 cannot spell, or with an id the stream already holds refuses the whole plan step. `program delete` takes the stream out with the program. With the relay down every `factory` command exits 4.
+Every host reads and appends to one `factory-event/1` stream per program in the relay. Each event id retains its first payload. The relay reports a new fact, a duplicate or a conflict.
+
+Plan commands and `fleet assign` commit the document revision and its events together. ix-board watches the program and stream keys, checks the revision and event ids, then commits with Redis MULTI/EXEC. A refusal leaves both unchanged. If the reply is lost, read the revision and log to see whether the step committed. An event over 64 KiB, a time outside RFC 3339 or an id already present refuses the entire step. Document-only edits use the relay's revision check. `program delete` removes the stream and document together. When the relay is down, factory commands exit 4.
 
 ```bash
 ix-board factory ingest --program P [--source build] [--since 24h] [--build-events FILE]

@@ -1173,8 +1173,9 @@ impl ProgramStore for Contended {
         &mut self,
         program: &str,
         events: &[crate::factory::stream::Candidate],
+        read_len: Option<usize>,
     ) -> Result<Vec<crate::factory::stream::Answer>, StoreError> {
-        self.0.append_events(program, events)
+        self.0.append_events(program, events, read_len)
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
@@ -4694,8 +4695,9 @@ impl ProgramStore for LostReply {
         &mut self,
         program: &str,
         events: &[crate::factory::stream::Candidate],
+        read_len: Option<usize>,
     ) -> Result<Vec<crate::factory::stream::Answer>, StoreError> {
-        self.0.append_events(program, events)
+        self.0.append_events(program, events, read_len)
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
@@ -4752,7 +4754,7 @@ fn a_plan_event_id_already_in_the_stream_refuses_the_whole_step() {
     .unwrap();
     let candidate =
         crate::factory::log::candidate(&stale, Timestamp::from_millis(2).unwrap()).unwrap();
-    store.append_events(PROGRAM, &[candidate]).unwrap();
+    store.append_events(PROGRAM, &[candidate], None).unwrap();
     let before = (stored(&mut store), plan_ids(&mut store));
     let error = write_plan(&mut store, &rules(), &with_events("add", None), |e| {
         e.add(&tickets([1]), REPO)
@@ -4883,7 +4885,7 @@ fn a_plan_command_that_cancels_an_item_voids_each_open_forecast_naming_it_once()
         .unwrap();
         let candidate =
             crate::factory::log::candidate(&fact, Timestamp::from_millis(2).unwrap()).unwrap();
-        store.append_events(PROGRAM, &[candidate]).unwrap();
+        store.append_events(PROGRAM, &[candidate], None).unwrap();
     }
     write_plan(&mut store, &rules, &with_events("move", None), |e| {
         e.move_item("EX-1", "clear", None)

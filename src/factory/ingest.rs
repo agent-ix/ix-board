@@ -292,7 +292,6 @@ pub fn ingest(
     let mut report = IngestReport::default();
     let mut facts = Vec::new();
     let mut readable = Vec::new();
-    let mut unreadable = Vec::new();
     for adapter in adapters {
         let source = adapter.source();
         match adapter.read(since) {
@@ -303,51 +302,62 @@ pub fn ingest(
             }
             Err(Unreadable(reason)) => {
                 eprintln!("factory ingest: {source} was not read: {reason}");
-                unreadable.push(source);
                 report.unread.push(source);
             }
         }
     }
-    let held = log.read()?;
+    let written = log.append_derived(&facts, now, |held| {
+        source_changes(held, program, now, &report.unread, &readable)
+    })?;
+    let Appended {
+        appended,
+        duplicates,
+        conflicts,
+        refused,
+    } = written;
+    report.appended = appended.len();
+    report.duplicates = duplicates;
+    report.conflicts = conflicts;
+    report.refused.extend(refused);
+    Ok(report)
+}
+
+/// Mark only the source transitions since the last committed read.
+pub(super) fn source_changes(
+    held: &[super::event::Event],
+    program: &ProgramId,
+    now: Timestamp,
+    unreadable: &[Source],
+    readable: &[Source],
+) -> Result<Vec<NewEvent>, FactoryError> {
     let mut extra = Vec::new();
-    for source in &unreadable {
-        if !gap_open(&held, *source) {
+    for &source in unreadable {
+        if !gap_open(held, source) {
             extra.push(log_event(
                 program,
                 now,
-                *source,
+                source,
                 "source_gap",
                 Payload::LogSourceGap(SourceGap {
-                    source: *source,
+                    source,
                     since: now,
                     code: FactoryErrorCode::SourceUnreadable,
                 }),
             )?);
         }
     }
-    for source in &readable {
-        if gap_open(&held, *source) {
+    for &source in readable {
+        if gap_open(held, source) {
             extra.push(log_event(
                 program,
                 now,
-                *source,
+                source,
                 "source_resumed",
-                Payload::LogSourceResumed(SourceResumed { source: *source }),
+                Payload::LogSourceResumed(SourceResumed { source }),
             )?);
         }
     }
-    facts.extend(extra);
-    let Appended {
-        appended,
-        duplicates,
-        conflicts,
-        refused,
-    } = log.append(facts, now)?;
-    report.appended = appended.len();
-    report.duplicates = duplicates;
-    report.conflicts = conflicts;
-    report.refused.extend(refused);
-    Ok(report)
+    Ok(extra)
 }
 
 /// Whether the newest gap or resume of `source` in the log is a gap.

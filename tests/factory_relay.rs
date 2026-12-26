@@ -265,7 +265,7 @@ fn a_plan_command_and_an_ingest_write_one_stream_and_the_step_is_atomic() {
         line: "x".to_owned(),
     };
     store
-        .append_events("DEMO", std::slice::from_ref(&taken))
+        .append_events("DEMO", std::slice::from_ref(&taken), None)
         .unwrap();
     let mut other = taken.clone();
     other.payload = "{\"other\":1}".to_owned();
@@ -335,7 +335,7 @@ fn two_hosts_append_to_one_stream_and_each_event_is_in_it_once() {
                         payload: "{\"head\":\"a\"}".to_owned(),
                         line: format!("line {host} {n}"),
                     };
-                    store.append_events("DEMO", &[candidate]).unwrap();
+                    store.append_events("DEMO", &[candidate], None).unwrap();
                 }
             })
         })

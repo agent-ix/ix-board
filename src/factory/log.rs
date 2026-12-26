@@ -121,7 +121,8 @@ impl<'a> FactoryLog<'a> {
                 }),
             }
         }
-        self.write(pending, observed)
+        self.write(pending, observed, None)
+            .map_err(|error| store_failure(&error))
     }
 
     /// Appends facts. See [`FactoryLog::append_lines`] for what is refused.
@@ -142,13 +143,51 @@ impl<'a> FactoryLog<'a> {
                 .collect(),
             refused: Vec::new(),
         };
-        self.write(pending, observed)
+        self.write(pending, observed, None)
+            .map_err(|error| store_failure(&error))
+    }
+
+    /// Derive gap markers from the exact log prefix this batch follows. A competing writer
+    /// invalidates only the derived part, so a retry never reads an adapter twice.
+    #[implements("FR-088-AC-6", "FR-088-AC-13")]
+    pub(super) fn append_derived(
+        &mut self,
+        facts: &[NewEvent],
+        observed: Timestamp,
+        mut derive: impl FnMut(&[Event]) -> Result<Vec<NewEvent>, FactoryError>,
+    ) -> Result<Appended, FactoryError> {
+        for _ in 0..8 {
+            let held = self.read()?;
+            let extra = derive(&held)?;
+            let pending = Pending {
+                facts: facts
+                    .iter()
+                    .cloned()
+                    .chain(extra)
+                    .enumerate()
+                    .map(|(at, event)| (at + 1, event))
+                    .collect(),
+                refused: Vec::new(),
+            };
+            match self.write(pending, observed, Some(held.len())) {
+                Err(crate::program_store::StoreError::StreamChanged) => continue,
+                result => return result.map_err(|error| store_failure(&error)),
+            }
+        }
+        Err(FactoryError::store(
+            "the log kept changing during ingest; run ingest again",
+        ))
     }
 
     /// Asks the stream to append, answers a conflict with a `source_conflict` event and counts
     /// the duplicates. `observed_time` is set here and nowhere else.
     #[implements("FR-088-AC-2", "FR-088-AC-3", "FR-088-AC-13")]
-    fn write(&mut self, pending: Pending, observed: Timestamp) -> Result<Appended, FactoryError> {
+    fn write(
+        &mut self,
+        pending: Pending,
+        observed: Timestamp,
+        read_len: Option<usize>,
+    ) -> Result<Appended, crate::program_store::StoreError> {
         let mut report = Appended {
             refused: pending.refused,
             ..Appended::default()
@@ -170,15 +209,18 @@ impl<'a> FactoryLog<'a> {
             .collect();
         let answers = self
             .store
-            .append_events(self.program.as_str(), &batch)
-            .map_err(|error| store_failure(&error))?;
+            .append_events(self.program.as_str(), &batch, read_len)?;
         for ((fact, _), answer) in sent.iter().zip(answers) {
             match answer {
                 Answer::New => report.appended.push(fact.id.clone()),
                 Answer::Duplicate => report.duplicates += 1,
                 Answer::Conflict { nth, .. } => {
                     report.conflicts.push(fact.id.clone());
-                    report.appended.push(conflict_id(&fact.id, nth)?);
+                    report
+                        .appended
+                        .push(conflict_id(&fact.id, nth).map_err(|error| {
+                            crate::program_store::StoreError::Relay(error.to_string())
+                        })?);
                 }
             }
         }

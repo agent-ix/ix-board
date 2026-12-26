@@ -17,6 +17,8 @@ use std::time::Duration;
 use ix_trace_rs::implements;
 use redis::{Commands, Connection, Pipeline, RedisResult};
 
+use crate::program_store::StoreError;
+
 /// An event ready to append: its id, its payload as canonical JSON text, and its whole line.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Candidate {
@@ -303,20 +305,35 @@ impl RelayStream {
     /// # Errors
     /// The program disappeared or the relay cannot be read or written.
     #[implements("FR-088-AC-2", "FR-088-AC-13", "FR-088-AC-22")]
-    pub fn append(&self, program: &str, batch: &[Candidate]) -> Result<Vec<Answer>, String> {
-        if batch.is_empty() {
+    pub fn append(
+        &self,
+        program: &str,
+        batch: &[Candidate],
+        read_len: Option<usize>,
+    ) -> Result<Vec<Answer>, StoreError> {
+        if batch.is_empty() && read_len.is_none() {
             return Ok(Vec::new());
         }
         let keys = self.keys(program);
         let doc = format!("{}program:{program}", self.prefix);
         let mut watched = keys.to_vec();
         watched.push(doc.clone());
-        let mut conn = self.connection().map_err(|error| error.to_string())?;
+        let relay = |error: redis::RedisError| StoreError::Relay(error.to_string());
+        let mut conn = self.connection().map_err(relay)?;
         redis::transaction(&mut conn, &watched, |conn, pipe| {
             if !conn.hexists::<_, _, bool>(&doc, "revision")? {
-                return Ok(Some(None));
+                return Ok(Some(Err(StoreError::NotFound)));
             }
-            let answers = stage(conn, pipe, &keys, batch)?;
+            if let Some(expected) = read_len
+                && conn.llen::<_, usize>(&keys[0])? != expected
+            {
+                return Ok(Some(Err(StoreError::StreamChanged)));
+            }
+            let answers = if batch.is_empty() {
+                Vec::new()
+            } else {
+                stage(conn, pipe, &keys, batch)?
+            };
             let conflicts = super::log::conflicts_for(batch, &answers).map_err(|error| {
                 redis::RedisError::from(std::io::Error::other(error.to_string()))
             })?;
@@ -328,10 +345,9 @@ impl RelayStream {
             }
             // Even a batch of duplicates needs EXEC to validate its snapshot.
             pipe.llen(&keys[0]).ignore();
-            Ok(pipe.query::<Option<()>>(conn)?.map(|()| Some(answers)))
+            Ok(pipe.query::<Option<()>>(conn)?.map(|()| Ok(answers)))
         })
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("program {program} no longer exists"))
+        .map_err(relay)?
     }
 
     /// Writes the document and appends all its events at the expected revision.
@@ -449,12 +465,7 @@ impl RelayStream {
     /// # Errors
     /// The record changed, the deletion mode does not match it, or the relay failed.
     #[implements("FR-055-AC-21")]
-    pub fn delete(
-        &self,
-        program: &str,
-        expected: Option<u64>,
-    ) -> Result<bool, crate::program_store::StoreError> {
-        use crate::program_store::StoreError;
+    pub fn delete(&self, program: &str, expected: Option<u64>) -> Result<bool, StoreError> {
         if !relay_core::program::is_program_name(program) {
             return Err(StoreError::InvalidName);
         }
