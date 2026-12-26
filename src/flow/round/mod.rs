@@ -1235,10 +1235,27 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     )
     .map_err(|error| FlowError::new(FlowCode::Pack, error))?;
     if args.record {
-        save(&args.store, true, &round)?;
-        append_intervention_events(&args.program, &round, history.last())?;
+        let mut event_store = crate::program_registry::connect()
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+        crate::program_registry::fetch(&mut event_store, &args.program)
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+        save_and_append_intervention_events(
+            &args.store,
+            true,
+            &args.program,
+            &round,
+            history.last(),
+            Some(&mut *event_store),
+        )?;
     } else {
-        save(&args.store, false, &round)?;
+        save_and_append_intervention_events(
+            &args.store,
+            false,
+            &args.program,
+            &round,
+            history.last(),
+            None,
+        )?;
     }
     print(&round, round.render_text(), json);
     Ok(round.unavailable.is_empty())
@@ -1329,6 +1346,26 @@ fn append_intervention_events(
     crate::program_registry::fetch(&mut store, program)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     append_intervention_events_to(&mut store, program, round, previous)
+}
+
+/// Persist a round before publishing its intervention events. A retry uses the saved round and
+/// the event store's idempotency key, so a failed append can safely be retried from history.
+fn save_and_append_intervention_events(
+    path: &Path,
+    record: bool,
+    program: &str,
+    round: &Round,
+    previous: Option<&Round>,
+    event_store: Option<&mut dyn crate::program_store::ProgramStore>,
+) -> Result<(), FlowError> {
+    save(path, record, round)?;
+    if record {
+        let event_store = event_store.ok_or_else(|| {
+            FlowError::new(FlowCode::Log, "recording intervention events needs a store")
+        })?;
+        append_intervention_events_to(event_store, program, round, previous)?;
+    }
+    Ok(())
 }
 
 fn append_intervention_events_to(

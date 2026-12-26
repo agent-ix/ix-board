@@ -883,9 +883,53 @@ fn recorded_interventions_append_application_and_judgement_events() {
 
     let first = with_intervention(200.0);
     let mut store = crate::program_store::MemoryStore::default();
-    append_intervention_events_to(&mut store, "p", &first, None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    let preview_path = dir.path().join("preview.jsonl");
+    let mut preview_store = crate::program_store::MemoryStore::default();
+    save_and_append_intervention_events(
+        &preview_path,
+        false,
+        "p",
+        &first,
+        None,
+        Some(&mut preview_store),
+    )
+    .unwrap();
+    assert!(!preview_path.exists());
+    assert!(
+        FactoryLog::new(&mut preview_store, &ProgramId::new("p").unwrap())
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+
+    // A failed round write publishes no event; retrying the saved round records it once.
+    let blocked_parent = dir.path().join("not-a-directory");
+    std::fs::write(&blocked_parent, "file").unwrap();
+    let failed_path = blocked_parent.join("rounds.jsonl");
+    assert!(
+        save_and_append_intervention_events(
+            &failed_path,
+            true,
+            "p",
+            &first,
+            None,
+            Some(&mut store),
+        )
+        .is_err()
+    );
+    assert!(
+        FactoryLog::new(&mut store, &ProgramId::new("p").unwrap())
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+
+    save_and_append_intervention_events(&path, true, "p", &first, None, Some(&mut store)).unwrap();
     // A recovery retry after the round store was written is an idempotent duplicate.
     append_intervention_events_to(&mut store, "p", &first, None).unwrap();
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first.clone()]);
     let program = ProgramId::new("p").unwrap();
     let applied = FactoryLog::new(&mut store, &program).read().unwrap();
     assert_eq!(applied.len(), 1);
