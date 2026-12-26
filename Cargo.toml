@@ -55,6 +55,8 @@ test-support = []
 
 [dev-dependencies]
 ix-board = { path = ".", features = ["test-support"] }
+# The module manifest contract, at the revision the packager of `ix` uses.
+ix-module = { git = "https://github.com/agent-ix/ix-module", rev = "bd0bf8202d2719db278810f4610bef95c3a28b5f" }
 assert_cmd = "2"
 plist = "1.10.5"
 predicates = "3"
