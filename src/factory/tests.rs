@@ -353,6 +353,72 @@ fn world() -> World {
     world_with(true)
 }
 
+#[test]
+#[trace("FR-091-AC-1", "FR-091-AC-2", "FR-091-AC-6")]
+fn forecast_duplicate_hosts_do_not_turn_two_journeys_into_three() {
+    use super::forecast::{Finish, forecast};
+    use super::model::HostName;
+
+    let mut fixture = world();
+    fixture.plan.batches.clear();
+    fixture.plan.landing_groups.clear();
+    let mut target = fixture.plan.changes[0].clone();
+    target.ticket = "T-4".into();
+    target.status.state = "Ready".into();
+    fixture.plan.changes.push(target);
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let mut facts = Vec::new();
+    for i in 1..=3 {
+        let ticket = format!("T-{i}");
+        for (n, (op, from, to)) in [
+            ("approve_queue", "Planned", "Ready"),
+            ("start_build", "Ready", "Building"),
+            ("freeze_for_review", "Building", "InReview"),
+            ("merge", "InReview", "Merged"),
+            ("close", "Merged", "Closed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let step = i64::try_from(n).unwrap();
+            let mut fact = plan_move(
+                &format!("plan:P:{i}:{n}"),
+                1 + i * step,
+                &ticket,
+                op,
+                from,
+                to,
+            );
+            facts.push(fact.clone());
+            fact.fact.host = Some(HostName::new("other").unwrap());
+            facts.push(fact);
+        }
+        let output = forecast(&input, &[], &facts, secs(20), 17, 1000, &[]).unwrap();
+        let finish = &output.items[&ItemId::new("T-4").unwrap()];
+        if i < 3 {
+            assert!(
+                matches!(finish,Finish::NoEstimate{found,needed:3,..} if *found==usize::try_from(i).unwrap()),
+                "{finish:?}"
+            );
+        } else {
+            let Finish::Range { range, samples, .. } = finish else {
+                panic!("{finish:?}")
+            };
+            assert_eq!(*samples, 3);
+            assert_eq!(
+                (range.low_ms, range.median_ms, range.high_ms),
+                (24000, 28000, 32000)
+            );
+        }
+    }
+}
+
 impl World {
     fn replay(&self, events: &[Event]) -> ReplayReport {
         self.replay_cut(events, Cut::default())

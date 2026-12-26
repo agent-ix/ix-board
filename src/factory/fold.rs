@@ -80,7 +80,7 @@ impl FoldRules {
         self
     }
 
-    fn of(&self, kind: FoldKind) -> Option<&KindRules> {
+    pub(super) fn of(&self, kind: FoldKind) -> Option<&KindRules> {
         self.kinds.get(&kind)
     }
 }
