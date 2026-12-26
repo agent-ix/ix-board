@@ -4,6 +4,7 @@
 //! Read-only factory projections and the shared factory-view/1 contract (FR-089, FR-090).
 pub mod builds;
 pub mod coverage;
+pub mod gantt;
 mod intent;
 pub mod merge_queue;
 mod readings;
@@ -125,6 +126,9 @@ pub struct FactoryView {
     /// Recorded and derived state in plan order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline: Option<SectionResult<timeline::Timeline>>,
+    /// Live Gantt metadata, requested explicitly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gantt: Option<gantt::Details>,
     /// Potential and observed concurrency.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waves: Option<SectionResult<waves::Schedule>>,
@@ -182,6 +186,7 @@ impl FactoryView {
                 .then(|| SectionResult::missing(error.code, &error.message)),
             timeline: selected(Section::Timeline)
                 .then(|| SectionResult::missing(error.code, &error.message)),
+            gantt: None,
             waves: selected(Section::Waves)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             why_not_moving: selected(Section::WhyNotMoving)
@@ -396,6 +401,7 @@ pub fn derive_with_history(
         coverage: selected(Section::Coverage).then(|| section(coverage.clone(), &coverage, &[])),
         timeline: selected(Section::Timeline)
             .then(|| section(timeline::timeline(&cx), &coverage, &Source::ALL)),
+        gantt: None,
         waves: selected(Section::Waves).then(|| {
             section(
                 waves::schedule(plan, &events, &builds, &holds),

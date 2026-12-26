@@ -9,15 +9,31 @@ use ix_trace_rs::implements;
 
 use super::controller::{ALL_MEMBERS_MERGED, Request, Skipped};
 use super::document::{
-    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan, Radius, Risk,
-    Status, Verification, Wait,
+    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan,
+    RELEASE_ACTIVITY, Radius, ReleaseActivity, Risk, Status, Verification, Wait,
 };
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
 use super::rules::{Rules, Untold};
 use super::{PlanCode, PlanError};
+use crate::factory::model::Timestamp;
 use crate::flow::fsl::Verdict;
 use crate::flow::pack::{FactValue, Pack};
+
+fn merge_activity_time(
+    first: Option<Timestamp>,
+    second: Option<Timestamp>,
+) -> Result<Option<Timestamp>, PlanError> {
+    if first
+        .zip(second)
+        .is_some_and(|(first, second)| first != second)
+    {
+        return Err(PlanError::refused(
+            "the batches record different times for the same release activity",
+        ));
+    }
+    Ok(first.or(second))
+}
 
 /// The operations a command makes together with its change of the plan's data. They are matched
 /// with the lifecycle's by name; a lifecycle that declares none of them loses nothing but the
@@ -1247,6 +1263,59 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
+    /// Records a tag or release. Reusing its kind and reference updates the supplied clocks.
+    ///
+    /// # Errors
+    /// The batch is absent, the reference is blank, or an observed time is in the future.
+    pub fn batch_release_activity(
+        &mut self,
+        name: &str,
+        mut activity: ReleaseActivity,
+    ) -> Result<(), PlanError> {
+        if activity.reference.trim().is_empty() {
+            return Err(PlanError::refused("a tag or release needs a reference"));
+        }
+        if activity
+            .observed
+            .is_some_and(|at| at.millis() > self.base.at_ms)
+        {
+            return Err(PlanError::refused(
+                "an observed time cannot be in the future",
+            ));
+        }
+        self.batch_mut(name)?;
+        let mut activities = self.plan.release_activities(name);
+        if let Some(prior) = activities
+            .iter_mut()
+            .find(|prior| prior.kind == activity.kind && prior.reference == activity.reference)
+        {
+            activity.planned = activity.planned.or(prior.planned);
+            activity.observed = activity.observed.or(prior.observed);
+            if *prior == activity {
+                return Ok(());
+            }
+            *prior = activity;
+        } else {
+            activities.push(activity);
+        }
+        self.record_release_activities(name, &activities)
+    }
+
+    fn record_release_activities(
+        &mut self,
+        name: &str,
+        activities: &[ReleaseActivity],
+    ) -> Result<(), PlanError> {
+        let reason = serde_json::to_string(activities)
+            .map_err(|error| PlanError::refused(error.to_string()))?;
+        self.plan.history.push(Event {
+            command: RELEASE_ACTIVITY.into(),
+            reason: Some(reason),
+            ..self.event(name)
+        });
+        Ok(())
+    }
+
     /// Records how the batch `name` is to be tested and reviewed, replacing what was recorded.
     ///
     /// # Errors
@@ -1661,6 +1730,22 @@ impl<'a> Editor<'a> {
             .batch(from)
             .map(|batch| batch.waits_on.clone())
             .unwrap_or_default();
+        let activities = self.plan.release_activities(from);
+        if !activities.is_empty() {
+            let mut combined = self.plan.release_activities(into);
+            for activity in activities {
+                if let Some(existing) = combined.iter_mut().find(|existing| {
+                    existing.kind == activity.kind && existing.reference == activity.reference
+                }) {
+                    existing.planned = merge_activity_time(existing.planned, activity.planned)?;
+                    existing.observed = merge_activity_time(existing.observed, activity.observed)?;
+                } else {
+                    combined.push(activity);
+                }
+            }
+            self.record_release_activities(into, &combined)?;
+            self.record_release_activities(from, &[])?;
+        }
         self.plan.batches.retain(|batch| batch.name != from);
         // What waited on the removed batch waits on the one that took its members.
         for batch in &mut self.plan.batches {

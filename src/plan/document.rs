@@ -220,6 +220,30 @@ pub struct BatchBuild {
     pub failed: Option<String>,
 }
 
+/// Release work recorded explicitly against a batch.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseActivityKind {
+    /// Create a repository tag.
+    Tag,
+    /// Publish a release.
+    Release,
+}
+
+/// A tag or release in the plan, with independent planned and observed times.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseActivity {
+    /// The activity type.
+    pub kind: ReleaseActivityKind,
+    /// Repository-qualified tag or release reference.
+    pub reference: String,
+    /// Scheduled time, when given.
+    pub planned: Option<crate::factory::model::Timestamp>,
+    /// Actual time, when explicitly recorded.
+    pub observed: Option<crate::factory::model::Timestamp>,
+}
+
 /// The assignment that gave a batch to a lane, kept so the plan it was made from can be compared
 /// with what came of it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -385,6 +409,19 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Tags and releases recorded for the batch. The activity snapshot is stored
+    /// with its edit so older program readers can still open the document.
+    #[must_use]
+    pub fn release_activities(&self, batch: &str) -> Vec<ReleaseActivity> {
+        self.history
+            .iter()
+            .rev()
+            .find(|event| event.item == batch && event.command == RELEASE_ACTIVITY)
+            .and_then(|event| event.reason.as_deref())
+            .and_then(|snapshot| serde_json::from_str(snapshot).ok())
+            .unwrap_or_default()
+    }
+
     /// Whether nothing was ever planned; the program document then leaves the plan out.
     #[must_use]
     #[implements("FR-075-AC-1")]
@@ -462,3 +499,5 @@ impl Plan {
         }
     }
 }
+
+pub(super) const RELEASE_ACTIVITY: &str = "batch release-activity";
