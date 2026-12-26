@@ -1704,3 +1704,23 @@ fn a_pack_with_a_rule_needs_its_model_and_the_limits_a_rule_names() {
         assert!(error.message.contains(expected), "{expected}: {error}");
     }
 }
+
+#[test]
+#[trace("FR-071-AC-1")]
+fn a_pack_with_a_rule_that_names_no_limit_needs_no_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["model.fsl", "rules.fsl"] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    std::fs::write(
+        dir.path().join("pack.json"),
+        r#"{"format": "flow-rule-pack/2", "lifecycle": "L", "process": "P", "domain": "d/l",
+            "model": "model.fsl", "rules_file": "rules.fsl",
+            "rules": [{"clause": "Within", "title": "t", "type": "WithinFacts",
+                       "population": "within", "facts": {"items": "integer"}}]}"#,
+    )
+    .unwrap();
+    let pack = Pack::load(dir.path()).unwrap();
+    assert_eq!(pack.rules.len(), 1);
+    assert!(pack.limits.is_empty() && pack.limit(&pack.rules[0]).is_none());
+}

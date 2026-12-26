@@ -4419,7 +4419,7 @@ fn rules_due_when_all_members_merged(sources: &Sources) -> (tempfile::TempDir, R
 }
 
 #[test]
-#[trace("FR-076-AC-6")]
+#[trace("FR-076-AC-24")]
 fn a_batch_and_a_group_supply_all_members_merged_only_when_every_member_has_merged() {
     let sources = Sources::at("aaa");
     let (_dir, rules) = rules_due_when_all_members_merged(&sources);
@@ -4450,4 +4450,77 @@ fn a_batch_and_a_group_supply_all_members_merged_only_when_every_member_has_merg
     assert_eq!(all_merged(&mut desk), (no, no));
     sources.say("EX-2", "merged", true);
     assert_eq!(all_merged(&mut desk), (yes, yes));
+}
+
+#[test]
+#[trace("FR-076-AC-24")]
+fn a_group_is_not_all_merged_while_one_of_its_batches_is_open() {
+    let sources = Sources::at("aaa");
+    let (_dir, rules) = rules_due_when_all_members_merged(&sources);
+    let mut desk = sealed(rules);
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    desk.done("landing add", |e| e.landing_add("L1", "B2"));
+    for (ticket, merged) in [("EX-1", true), ("EX-2", true), ("EX-3", false)] {
+        sources.say(ticket, "merged", merged);
+    }
+    let mut seen = None;
+    desk.done("read", |e| {
+        seen = Some((
+            e.batch_facts("B1")
+                .unwrap()
+                .get("all_members_merged")
+                .copied(),
+            e.group_facts("L1", "Forming", &BTreeMap::new(), None)
+                .unwrap()
+                .get("all_members_merged")
+                .copied(),
+        ));
+        Ok(())
+    });
+    assert_eq!(
+        seen,
+        Some((
+            Some(FactValue::Boolean(true)),
+            Some(FactValue::Boolean(false))
+        ))
+    );
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn the_asked_build_names_each_open_ticket_at_its_own_head_and_skips_a_merged_one() {
+    let sources = Sources::at("aaa");
+    let mut desk = due_to_close(&sources);
+    sources.push("EX-2", "h2");
+    sources.merged_prs.borrow_mut().push("EX-1".to_owned());
+    desk.done("controller", |e| e.controller());
+    let submitted = sources.submitted.borrow();
+    assert_eq!(
+        submitted[0][7..],
+        ["--ticket", "EX-2", "--head", "EX-2=h2"].map(str::to_owned)
+    );
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn a_group_with_no_open_pull_request_asks_for_no_build_and_says_why() {
+    let sources = Sources::at("aaa");
+    let mut desk = due_to_close(&sources);
+    sources
+        .merged_prs
+        .borrow_mut()
+        .extend(["EX-1".to_owned(), "EX-2".to_owned()]);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped.clone_from(&e.skipped);
+        Ok(())
+    });
+    assert!(sources.submitted.borrow().is_empty());
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.reason.contains("no open pull request")),
+        "{skipped:?}"
+    );
 }
