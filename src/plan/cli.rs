@@ -1224,6 +1224,11 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         program.scope().plan.clone(),
         i64::try_from(merged_within).unwrap_or(i64::MAX),
     );
+    let live = if matches!(command.action, Action::Controller { .. }) {
+        live.for_controller()
+    } else {
+        live
+    };
     let rules = rules.with_observations(Box::new(live));
     if let Action::Next { lane } = &command.action {
         let lane = match lane {

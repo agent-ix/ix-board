@@ -21,13 +21,17 @@ use super::model::{
 };
 
 pub mod build;
+pub mod controller;
+pub mod lane;
+pub mod repo;
 pub mod review;
 pub mod token;
-pub mod repo;
 pub mod tracker;
 
 pub use build::BuildRecords;
 pub use build::HostCapacity;
+pub use controller::ControllerRecords;
+pub use lane::LaneRecords;
 pub use review::ReviewRecords;
 pub use token::TokenRecords;
 

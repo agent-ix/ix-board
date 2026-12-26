@@ -14,8 +14,8 @@ use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
 use super::ingest::repo::RepoEvents;
 use super::ingest::tracker::TrackerEvents;
 use super::ingest::{
-    Adapter, BuildEvents, BuildRecords, HostCapacity, IngestReport, ReviewRecords, TokenRecords,
-    ingest,
+    Adapter, BuildEvents, BuildRecords, ControllerRecords, HostCapacity, IngestReport, LaneRecords,
+    ReviewRecords, TokenRecords, ingest,
 };
 use super::log::FactoryLog;
 use super::model::{ProgramId, Repository, Source, Ticket, Timestamp};
@@ -104,6 +104,12 @@ struct IngestArgs {
     /// Session-cost state file; its adjacent finalized records file is read.
     #[arg(long, value_name = "FILE")]
     token_state: Option<PathBuf>,
+    /// This host's fleet assignment ledger. Defaults to IX_BOARD_LEDGER_PATH or the fleet ledger.
+    #[arg(long, value_name = "FILE")]
+    lane_ledger: Option<PathBuf>,
+    /// Shared controller observation records. Defaults to IX_BOARD_FACTORY_CONTROLLER_RECORDS.
+    #[arg(long, value_name = "FILE")]
+    controller_records: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -267,10 +273,56 @@ fn source_named(name: &str) -> Result<Source, Failure> {
     Source::parse(name).ok_or_else(|| Failure::unknown(format!("{name:?} is not a source")))
 }
 
+#[implements("FR-088-AC-6", "FR-088-AC-23")]
+fn ingest_sources(
+    names: &[String],
+    local_lanes: bool,
+    controller_records: bool,
+) -> Result<Vec<Source>, Failure> {
+    let mut wanted = vec![
+        Source::Build,
+        Source::Review,
+        Source::Token,
+        Source::Repo,
+        Source::Tracker,
+    ];
+    if names.is_empty() {
+        if local_lanes {
+            wanted.push(Source::Lane);
+        }
+        if controller_records {
+            wanted.push(Source::Controller);
+        }
+        return Ok(wanted);
+    }
+    wanted.clear();
+    for name in names {
+        let source = source_named(name)?;
+        if matches!(source, Source::Plan | Source::Factory | Source::Log) {
+            return Err(Failure::unknown(format!(
+                "source {source} has no ingest adapter; available sources are build, review, token, repo, tracker, lane and controller"
+            )));
+        }
+        if !wanted.contains(&source) {
+            wanted.push(source);
+        }
+    }
+    Ok(wanted)
+}
+
 fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     let program = ProgramId::new(args.program.as_str())?;
-    let mut store = relay()?;
-    let definition = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
+    ingest_into(args, json, &program, &mut relay()?)
+}
+
+#[implements("FR-088-AC-6", "FR-088-AC-23")]
+fn ingest_into(
+    args: &IngestArgs,
+    json: bool,
+    program: &ProgramId,
+    store: &mut dyn crate::program_store::ProgramStore,
+) -> Result<u8, Failure> {
+    let definition = program_registry::fetch(store, program.as_str()).map_err(lookup_failure)?;
     let build_events = args
         .build_events
         .clone()
@@ -333,28 +385,18 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         .clone()
         .or_else(TokenRecords::default_state_path)
         .map(TokenRecords::new);
-    let mut wanted = Vec::new();
-    for name in &args.sources {
-        let source = source_named(name)?;
-        if !matches!(
-            source,
-            Source::Build | Source::Token | Source::Review | Source::Repo | Source::Tracker
-        ) {
-            return Err(Failure::unknown(format!(
-                "source {source} has no adapter yet; available sources are build, review, token, repo and tracker"
-            )));
-        }
-        wanted.push(source);
-    }
-    if wanted.is_empty() {
-        wanted.extend([
-            Source::Build,
-            Source::Review,
-            Source::Token,
-            Source::Repo,
-            Source::Tracker,
-        ]);
-    }
+    let lanes = LaneRecords::new(definition.scope(), args.lane_ledger.clone());
+    let records = args.controller_records.clone().or_else(|| {
+        std::env::var_os(super::ingest::controller::RECORDS_ENV)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    });
+    let wanted = ingest_sources(
+        &args.sources,
+        args.lane_ledger.is_some() || lanes.configured(),
+        records.is_some(),
+    )?;
+    let controller = ControllerRecords::new(records, program.clone());
     let review_records = if wanted.contains(&Source::Review) {
         let tickets: Vec<String> = definition
             .scope()
@@ -472,6 +514,10 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
             adapters.push(adapter);
         } else if *source == Source::Repo {
             adapters.push(&repo_events);
+        } else if *source == Source::Lane {
+            adapters.push(&lanes);
+        } else if *source == Source::Controller {
+            adapters.push(&controller);
         } else if *source == Source::Tracker {
             if let Some(adapter) = tracker_events.as_ref() {
                 adapters.push(adapter);
@@ -491,8 +537,8 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         })
         .transpose()?;
     let report = ingest(
-        &mut FactoryLog::new(&mut store, &program),
-        &program,
+        &mut FactoryLog::new(store, program),
+        program,
         &adapters,
         since,
         now,
@@ -505,6 +551,94 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
     } else {
         0
     })
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::{Source, ingest_sources};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-23", "FR-089-AC-1")]
+    fn controller_cli_records_a_single_gap_and_recovers_in_the_program_log() {
+        use super::{Action, FactoryLog, ProgramId, ingest_into};
+        use crate::factory::event::Payload;
+        use crate::program_review::ProgramScope;
+        use crate::program_store::MemoryStore;
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controller.jsonl");
+        let cli = Factory::try_parse_from([
+            "factory",
+            "ingest",
+            "--program",
+            "DEMO",
+            "--source",
+            "controller",
+            "--controller-records",
+            path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Action::Ingest(args) = cli.action else {
+            panic!("expected ingest");
+        };
+        let program = ProgramId::new("DEMO").unwrap();
+        let mut store = MemoryStore::default();
+        crate::program_registry::create(&mut store, &ProgramScope::new("DEMO"), "test").unwrap();
+        for _ in 0..2 {
+            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 1);
+        }
+        std::fs::write(
+            &path,
+            r#"{"format":"controller-observation/1","program":"DEMO","ticket":"T-1","at":"2026-01-01T00:00:00Z","fact":{"kind":"close_observed"}}"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 0);
+        }
+        let events = FactoryLog::new(&mut store, &program).read().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(
+            matches!(&events[0].payload, Payload::LogSourceGap(g) if g.source == Source::Controller)
+        );
+        assert!(
+            matches!(&events[1].payload, Payload::ControllerCloseObserved(c) if c.ticket.as_str() == "T-1")
+        );
+        assert!(
+            matches!(&events[2].payload, Payload::LogSourceResumed(r) if r.source == Source::Controller)
+        );
+    }
+
+    #[trace("FR-088-AC-23", "FR-088-AC-6")]
+    #[test]
+    fn optional_sources_are_selected_when_configured_or_explicitly_requested() {
+        let defaults = ingest_sources(&[], false, false).ok().unwrap();
+        assert!(!defaults.contains(&Source::Lane));
+        assert!(!defaults.contains(&Source::Controller));
+        let configured = ingest_sources(&[], true, true).ok().unwrap();
+        assert!(configured.contains(&Source::Lane));
+        assert!(configured.contains(&Source::Controller));
+        assert_eq!(
+            ingest_sources(
+                &["lane".into(), "controller".into(), "lane".into()],
+                false,
+                false
+            )
+            .ok(),
+            Some(vec![Source::Lane, Source::Controller])
+        );
+        assert_eq!(
+            ingest_sources(&["build".into()], true, true).ok(),
+            Some(vec![Source::Build])
+        );
+        assert!(ingest_sources(&["plan".into()], true, true).is_err());
+    }
 }
 
 fn print_report(report: &IngestReport, json: bool) {

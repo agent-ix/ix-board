@@ -405,12 +405,12 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
 
 const COMPLETE_STATES: &str = r#"
 query CompleteStates($id: String!) {
-  issue(id: $id) { id state { type } team { states(first: 50) { nodes { id name type position } } } }
+  issue(id: $id) { id completedAt state { type } team { states(first: 50) { nodes { id name type position } } } }
 }"#;
 
 const COMPLETE_UPDATE: &str = r#"
 mutation CompleteIssue($id: String!, $stateId: String!) {
-  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success issue { completedAt } }
 }"#;
 
 #[derive(Deserialize)]
@@ -432,6 +432,8 @@ struct StateKind {
 }
 #[derive(Deserialize)]
 struct StatesIssue {
+    #[serde(rename = "completedAt")]
+    completed_at: Option<String>,
     id: String,
     state: StateKind,
     team: StatesTeam,
@@ -443,7 +445,19 @@ struct StatesData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateData {
-    issue_update: Success,
+    issue_update: CompletedUpdate,
+}
+
+#[derive(Deserialize)]
+struct CompletedUpdate {
+    success: bool,
+    issue: Option<CompletionDate>,
+}
+
+#[derive(Deserialize)]
+struct CompletionDate {
+    #[serde(rename = "completedAt")]
+    at: Option<String>,
 }
 
 impl<G: GraphQl> LinearTracker<G> {
@@ -454,12 +468,21 @@ impl<G: GraphQl> LinearTracker<G> {
     ///
     /// The ticket or its states cannot be read, or the tracker refuses the update.
     pub fn complete(&self, key: &str) -> Result<Completion, String> {
+        self.complete_with_date(key).map(|(result, _)| result)
+    }
+
+    /// The tracker's own completion date, if supplied, from the same read or mutation.
+    #[implements("FR-088-AC-3")]
+    pub(crate) fn complete_with_date(
+        &self,
+        key: &str,
+    ) -> Result<(Completion, Option<String>), String> {
         let data: StatesData = self.call(COMPLETE_STATES, json!({"id": key}))?;
         let issue = data
             .issue
             .ok_or_else(|| format!("ticket {key} not found"))?;
         match issue.state.kind.as_str() {
-            "completed" => return Ok(Completion::Already),
+            "completed" => return Ok((Completion::Already, issue.completed_at)),
             "canceled" | "duplicate" => {
                 return Err(format!(
                     "{key} was cancelled or is a duplicate, and is left as it is"
@@ -485,7 +508,10 @@ impl<G: GraphQl> LinearTracker<G> {
             json!({"id": issue.id, "stateId": state.id}),
         )?;
         if updated.issue_update.success {
-            Ok(Completion::Now)
+            Ok((
+                Completion::Now,
+                updated.issue_update.issue.and_then(|issue| issue.at),
+            ))
         } else {
             Err(format!("tracker did not complete {key}"))
         }
@@ -536,6 +562,29 @@ mod complete_tests {
             {"id": "s-1", "name": "Done", "type": "completed", "position": 3.0},
             {"id": "s-0", "name": "Todo", "type": "unstarted", "position": 0.0}
         ])
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17", "FR-088-AC-3")]
+    fn completion_returns_the_same_tracker_date_on_mutation_and_re_read() {
+        let date = "2026-01-02T14:13:01.123Z";
+        let mut issue = states("completed", done_states());
+        issue["issue"]["completedAt"] = json!(date);
+        let replies = Replies::new(vec![
+            Ok(states("started", done_states())),
+            Ok(json!({"issueUpdate":{"success":true,"issue":{"completedAt":date}}})),
+            Ok(issue),
+        ]);
+        let tracker = LinearTracker(&replies);
+        assert_eq!(
+            tracker.complete_with_date("EX-1").unwrap(),
+            (Completion::Now, Some(date.to_owned()))
+        );
+        assert_eq!(
+            tracker.complete_with_date("EX-1").unwrap(),
+            (Completion::Already, Some(date.to_owned()))
+        );
+        assert_eq!(replies.asked.borrow().len(), 3);
     }
 
     #[test]

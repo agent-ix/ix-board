@@ -97,6 +97,7 @@ pub trait Observations {
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
 pub struct Live {
+    journal: Option<crate::factory::ingest::controller::Journal>,
     program: String,
     repositories: Vec<String>,
     pack: Option<Pack>,
@@ -124,6 +125,7 @@ impl Live {
         merged_within: i64,
     ) -> Self {
         Self {
+            journal: None,
             program,
             repositories,
             pack,
@@ -135,6 +137,12 @@ impl Live {
             closed: RefCell::new(BTreeMap::new()),
             submitted: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Capture only facts this live controller reads, never plan previews or other commands.
+    pub(super) fn for_controller(mut self) -> Self {
+        self.journal = crate::factory::ingest::controller::Journal::configured();
+        self
     }
 
     /// `command` with `{program}` replaced by the program the controller runs for.
@@ -206,6 +214,9 @@ impl Observations for Live {
                 }
             }
         }
+        if let Some(journal) = &self.journal {
+            journal.observe(&self.program, ticket, observed);
+        }
         Ok(facts)
     }
 
@@ -259,7 +270,12 @@ impl Observations for Live {
             .or_insert_with(|| {
                 let source =
                     crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-                crate::tracker::LinearTracker(source).complete(ticket)
+                let (result, completed_at) =
+                    crate::tracker::LinearTracker(source).complete_with_date(ticket)?;
+                if let Some(journal) = &self.journal {
+                    journal.closed(&self.program, ticket, completed_at.as_deref());
+                }
+                Ok(result)
             })
             .clone()
     }
@@ -373,6 +389,7 @@ mod tests {
                 .unwrap();
         let live = Live::new("FPC".to_owned(), Vec::new(), Some(pack), Plan::default(), 0);
         let observed = crate::flow::ObservedChanges {
+            completed: Ok(Default::default()),
             subjects: vec![
                 subject("o/r#276", &["SWM-1061"], true),
                 subject("o/r#278", &["SWM-1024", "SWM-1061"], false),
@@ -405,6 +422,7 @@ mod tests {
     ) -> Live {
         let live = Live::new("FPC".to_owned(), Vec::new(), pack, Plan::default(), 0);
         let observed = crate::flow::ObservedChanges {
+            completed: Ok(Default::default()),
             subjects,
             heads: Default::default(),
             bodies: bodies
@@ -415,6 +433,41 @@ mod tests {
         };
         live.observed.set(Ok(observed)).ok().unwrap();
         live
+    }
+
+    #[trace("FR-088-AC-2", "FR-088-AC-3", "FR-088-AC-11")]
+    #[test]
+    fn live_controller_uses_each_tickets_own_date_when_a_pull_closes_several() {
+        use crate::factory::ingest::{Adapter, ControllerRecords, controller::Journal};
+        use crate::factory::model::{ProgramId, Subject, Ticket, Timestamp};
+        use crate::flow::pack::FactValue;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("observations.jsonl");
+        let tickets = ["EX-1", "EX-2", "EX-3"];
+        let mut pull = subject("o/r#41", &tickets, true);
+        // The pack sees the latest completion of non-cancelled tickets on this PR.
+        pull.observe("closed_at", FactValue::Time(Some(99)), "tracker", 100);
+        let mut live = live_with(None, vec![pull], &[]);
+        live.journal = Some(Journal::for_test(path.clone()));
+        let changes = live.observed.get_mut().unwrap().as_mut().unwrap();
+        // Cancelled EX-3 is absent from the tracker's completed tickets.
+        changes.completed = Ok([
+            ("EX-1".into(), Some("1970-01-01T00:00:00.123Z".into())),
+            ("EX-2".into(), Some("1970-01-01T00:01:39Z".into())),
+        ]
+        .into());
+        for ticket in tickets {
+            let facts = live.change_facts(ticket).unwrap();
+            assert_eq!(facts["closed_at"], FactValue::Time(Some(99)));
+        }
+        let records = ControllerRecords::new(Some(path), ProgramId::new("FPC").unwrap());
+        let facts = records.read(None).unwrap().facts;
+        assert_eq!(facts.len(), 2);
+        for (event, (ticket, ms)) in facts.iter().zip([("EX-1", 123), ("EX-2", 99_000)]) {
+            assert_eq!(event.subject, Subject::Change(Ticket::new(ticket).unwrap()));
+            assert_eq!(event.event_time, Some(Timestamp::from_millis(ms).unwrap()));
+        }
     }
 
     fn change_pack() -> crate::flow::pack::Pack {
