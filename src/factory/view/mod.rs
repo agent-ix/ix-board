@@ -24,7 +24,7 @@ use coverage::{CoverageReport, Freshness};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub(crate) use why_not_moving::{Evidence, eligibility};
+pub(crate) use why_not_moving::{Evidence, eligibility, recorded_busy};
 pub use why_not_moving::{Hold, Holds};
 
 /// The name on the wire.

@@ -6,9 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ix_trace_rs::implements;
+
+use crate::factory::view::{Evidence, Hold, eligibility, recorded_busy};
 use crate::fleet::github::ChangePullRequest;
-use crate::plan::document::{Batch, Change, Plan, Wait};
+use crate::plan::document::{Batch, Change, Kind, Plan, Wait};
 use crate::plan::lifecycle::Lifecycle;
+use crate::plan::queue::{Footprint, dispatch_rank};
 
 use super::backtest;
 use super::estimate::{self, Stay};
@@ -50,8 +54,7 @@ pub struct Input<'a> {
 /// The name the allowance for time off the shortest run of moves goes by.
 const REWORK: &str = "rework";
 
-const NOT_MODELLED: &str =
-    "dependencies are the plan's holds and merge order: tracker blocks edges are not read";
+const NOT_MODELLED: &str = "start prerequisites use dispatch holds; merge order constrains finish";
 
 /// One ticket as the plan lays it out.
 struct Place<'a> {
@@ -201,7 +204,10 @@ fn pull_requests_of(change: &Change, all: &[ChangePullRequest]) -> Vec<PullReque
 /// What a held item waits on, as tickets that are not done; `None` when it waits on something
 /// the plan does not hold.
 fn held_on(plan: &Plan, wait: &Wait) -> Option<Vec<String>> {
-    let on = wait.on.as_deref()?;
+    open_work(plan, wait.on.as_deref()?)
+}
+
+fn open_work(plan: &Plan, on: &str) -> Option<Vec<String>> {
     let open = |ticket: &str| {
         plan.change(ticket)
             .is_some_and(|change| !change.status.ended)
@@ -351,9 +357,74 @@ fn all_of(instants: &[(&str, &Instant)], latest: bool) -> Instant {
     }
 }
 
+/// Record competing offers without deciding which one acquires a file. That depends on
+/// which prerequisites have cleared when a projected lane opens.
+#[implements("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn file_offers(input: &Input<'_>, layout: &Layout<'_>, evidence: &Evidence) -> schedule::Offers {
+    let plan = input.plan;
+    let mut offers = schedule::Offers::default();
+    for change in &plan.changes {
+        if change.status.ended || change.status.lane.is_some() {
+            continue;
+        }
+        let ticket = &change.ticket;
+        let owner = layout.places[ticket.as_str()]
+            .batch
+            .filter(|batch| !batch.status.ended && !evidence.partial_batch(plan, &batch.name))
+            .map_or(ticket, |batch| &batch.name);
+        offers.owners.insert(ticket.clone(), owner.clone());
+        offers
+            .members
+            .entry(owner.clone())
+            .or_default()
+            .push(ticket.clone());
+    }
+    let mut units = plan.ids(Kind::Batch);
+    units.extend(plan.ids(Kind::Change));
+    units.retain(|item| offers.members.contains_key(*item));
+    units.sort_by_key(|item| {
+        let stage = plan.change(item).and_then(|change| {
+            input
+                .lifecycle
+                .states
+                .iter()
+                .position(|s| *s == change.status.state)
+        });
+        dispatch_rank(
+            plan.status(item).is_some_and(|s| s.lane.is_some()),
+            plan.kind(item).unwrap_or(Kind::Change),
+            stage,
+        )
+    });
+    let possible = units
+        .iter()
+        .map(|id| ((*id).to_owned(), Footprint::of(plan, id)))
+        .collect::<Vec<_>>();
+    for (rank, id) in units.into_iter().enumerate() {
+        for ticket in &offers.members[id] {
+            offers.rank.insert(ticket.clone(), rank);
+        }
+        for hold in eligibility(plan, id, &possible, evidence) {
+            if let Hold::FileConflict { with, .. } = hold {
+                offers
+                    .conflicts
+                    .entry(id.to_owned())
+                    .or_default()
+                    .push(with);
+            }
+        }
+    }
+    offers
+}
+
 /// The projection of `input`.
 #[must_use]
 pub fn build(input: &Input<'_>) -> Projection {
+    build_with_evidence(input, &Evidence::default())
+}
+
+#[implements("FR-081-AC-4", "FR-083-AC-3", "FR-083-AC-4", "FR-090-AC-5")]
+pub(super) fn build_with_evidence(input: &Input<'_>, evidence: &Evidence) -> Projection {
     let all = input
         .plan_journeys
         .iter()
@@ -367,6 +438,8 @@ pub fn build(input: &Input<'_>) -> Projection {
         .as_deref()
         .and_then(|end| estimate::rework(input.lifecycle, &all, end, None));
     let layout = layout(input.plan);
+    let busy = recorded_busy(input.plan);
+    let mut offers = file_offers(input, &layout, evidence);
     let order = layout
         .batches
         .iter()
@@ -395,30 +468,92 @@ pub fn build(input: &Input<'_>) -> Projection {
         // own states, so a member only waits on what the batch waits on and keeps its own state.
         // A lane belongs to the ticket that holds it, never to the batch.
         let own_wait = change.status.wait.as_ref();
-        let batch_wait = place
-            .batch
-            .and_then(|batch| batch.status.wait.as_ref())
-            .filter(|_| own_wait.is_none());
-        let wait = own_wait.or(batch_wait);
         let lane = change.status.lane.as_ref();
         let (stages, mut left) = remaining(input, &known, end.as_deref(), change, own_wait, rework);
-        if let Some(batch_wait) = batch_wait
-            && left.is_ok()
-            && held_on(input.plan, batch_wait).is_none()
-        {
-            left = Err(hold_text(batch_wait));
-        }
         stages_of.insert(ticket, stages);
-        let mut after = wait
-            .and_then(|wait| held_on(input.plan, wait))
-            .unwrap_or_default();
-        after.retain(|id| id != *ticket);
+        let mut after = BTreeSet::new();
         let mut entries = Vec::new();
-        if let Some(wait) = wait {
+        let mut reasons = eligibility(input.plan, ticket, &busy, evidence);
+        // Dispatch offers a whole batch unless a dependency exposes its individual tickets.
+        // A file conflict on that offer also delays members whose own files are disjoint.
+        if let Some(batch) = place.batch
+            && !batch.status.ended
+            && lane.is_none()
+            && !evidence.partial_batch(input.plan, &batch.name)
+        {
+            for hold in eligibility(input.plan, &batch.name, &busy, evidence) {
+                if matches!(hold, Hold::FileConflict { .. }) && !reasons.contains(&hold) {
+                    reasons.push(hold);
+                }
+            }
+        }
+        for hold in reasons {
+            let (kind, on, reason, targets) = match hold {
+                Hold::DependencyOpen { ticket, .. } => {
+                    let targets = layout
+                        .places
+                        .contains_key(ticket.as_str())
+                        .then(|| vec![ticket.clone()]);
+                    (
+                        "dependency",
+                        Some(ticket.clone()),
+                        format!("depends on {ticket}"),
+                        targets,
+                    )
+                }
+                Hold::WaitsOnBatch { batch } => (
+                    "dependency",
+                    Some(batch.clone()),
+                    format!("waits for batch {batch}"),
+                    open_work(input.plan, &batch).filter(|ids| !ids.is_empty()),
+                ),
+                Hold::FileConflict { with, files } => (
+                    "file_conflict",
+                    Some(with.clone()),
+                    format!("{with} is changing {}", files.join(", ")),
+                    open_work(input.plan, &with),
+                ),
+                Hold::LaneBusy { lane, with } => (
+                    "lane",
+                    Some(with.clone()),
+                    format!("{with} occupies {lane}"),
+                    open_work(input.plan, &with),
+                ),
+                Hold::ManualHold { wait } => (
+                    "hold",
+                    wait.on.clone(),
+                    hold_text(&wait),
+                    held_on(input.plan, &wait),
+                ),
+                _ => continue,
+            };
+            match targets {
+                Some(ids) => {
+                    for id in ids.into_iter().filter(|id| id != *ticket) {
+                        if kind == "file_conflict" {
+                            offers
+                                .occupied
+                                .entry((*ticket).to_owned())
+                                .or_default()
+                                .insert(id);
+                            continue;
+                        }
+                        if kind == "hold" && on.as_deref() == Some(id.as_str()) {
+                            entries.push(WaitsFor {
+                                kind: "dependency".to_owned(),
+                                on: Some(id.clone()),
+                                reason: format!("held until {id} is done"),
+                            });
+                        }
+                        after.insert(id);
+                    }
+                }
+                None => left = Err(reason.clone()),
+            }
             entries.push(WaitsFor {
-                kind: "hold".to_owned(),
-                on: wait.on.clone(),
-                reason: wait.reason.clone(),
+                kind: kind.to_owned(),
+                on,
+                reason,
             });
         }
         let open = |id: &str| {
@@ -435,15 +570,20 @@ pub fn build(input: &Input<'_>) -> Projection {
                 reason: format!("merges after {previous}"),
             });
         }
+        let entries_have_no_manual_hold = entries.iter().all(|wait| wait.kind != "hold");
+        let holds_start = entries.iter().any(|wait| wait.kind != "merge_order");
         waits.insert(ticket, entries);
         let ended = change.status.ended;
         tasks.push(Task {
             id: (*ticket).to_owned(),
             done_ms: ended.then_some(change.status.since_ms),
-            running_since_ms: (lane.is_some() && wait.is_none() && !ended)
-                .then_some(change.status.since_ms),
+            running_since_ms: (lane.is_some()
+                && entries_have_no_manual_hold
+                && !ended
+                && (!holds_start || input.lifecycle.states.first() != Some(&change.status.state)))
+            .then_some(change.status.since_ms),
             remaining: left,
-            after,
+            after: after.into_iter().collect(),
             merges_after: place
                 .merges_after
                 .map(str::to_owned)
@@ -451,7 +591,7 @@ pub fn build(input: &Input<'_>) -> Projection {
         });
     }
     let lanes = usize::try_from(input.lanes).unwrap_or(usize::MAX);
-    let scheduled = schedule::schedule(&tasks, lanes, input.now_ms);
+    let scheduled = schedule::schedule_with_files(&tasks, lanes, input.now_ms, &offers);
     let open_ids = tasks
         .iter()
         .filter(|task| task.done_ms.is_none())
@@ -475,11 +615,19 @@ pub fn build(input: &Input<'_>) -> Projection {
         let change = place.change;
         let slot = &scheduled[&task.id];
         let mut waits_for = waits.remove(task.id.as_str()).unwrap_or_default();
-        for id in &task.after {
+        if let Ok(Scheduled {
+            bound: Some((holder, "file_conflict")),
+            ..
+        }) = slot
+            && let Some(owner) = offers.owners.get(holder)
+            && !waits_for
+                .iter()
+                .any(|entry| entry.kind == "file_conflict" && entry.on.as_ref() == Some(owner))
+        {
             waits_for.push(WaitsFor {
-                kind: "dependency".to_owned(),
-                on: Some(id.clone()),
-                reason: format!("held until {id} is done"),
+                kind: "file_conflict".to_owned(),
+                on: Some(owner.clone()),
+                reason: format!("{owner} is changing shared files"),
             });
         }
         if let Ok(Scheduled {
@@ -550,6 +698,15 @@ pub fn build(input: &Input<'_>) -> Projection {
             .map(|t| (t.ticket.as_str(), &t.finish))
             .collect::<Vec<_>>();
         let mut waits_for = Vec::new();
+        for hold in eligibility(input.plan, &batch.name, &[], evidence) {
+            if let Hold::WaitsOnBatch { batch } = hold {
+                waits_for.push(WaitsFor {
+                    kind: "dependency".to_owned(),
+                    on: Some(batch.clone()),
+                    reason: format!("waits for batch {batch}"),
+                });
+            }
+        }
         if let Some(wait) = &batch.status.wait {
             waits_for.push(WaitsFor {
                 kind: "hold".to_owned(),

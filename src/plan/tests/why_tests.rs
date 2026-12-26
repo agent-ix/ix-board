@@ -132,7 +132,8 @@ fn measured_overlap_blocks_and_possible_overlap_is_shown_apart() {
 }
 
 #[test]
-fn a_dependency_dispatch_holds_on_and_the_projection_does_not_is_a_disagreement() {
+#[trace("FR-090-AC-5")]
+fn a_dependency_used_by_dispatch_is_also_used_by_the_projection() {
     let desk = desk_with(&[("EX-1", &["EX-3"], &[])]);
     let pack = Pack::load(&packs().join("change")).unwrap();
     let lifecycle = Lifecycle::load(&pack).unwrap();
@@ -157,13 +158,16 @@ fn a_dependency_dispatch_holds_on_and_the_projection_does_not_is_a_disagreement(
     let report = why(&desk, &observed);
     assert_eq!(report.lanes, Some(2));
     assert!(
-        report
-            .disagreements
-            .iter()
-            .any(|d| d.item == "EX-1" && d.text.contains("dispatch holds it on EX-3")),
+        report.disagreements.is_empty(),
         "{:?}",
         report.disagreements
     );
+    let ex1 = report
+        .items
+        .iter()
+        .find(|item| item.item == "EX-1")
+        .unwrap();
+    assert!(!ex1.eligible_now);
 }
 
 fn projected(desk: &Desk, lanes: u32, source: &'static str) -> crate::project::Projection {
@@ -182,6 +186,42 @@ fn projected(desk: &Desk, lanes: u32, source: &'static str) -> crate::project::P
         notes: Vec::new(),
         now_ms: desk.now_ms,
     })
+}
+
+#[test]
+#[trace("FR-083-AC-4", "FR-090-AC-5")]
+fn manual_batch_hold_compares_the_batch_with_dispatch() {
+    let mut desk = desk_with(&[]);
+    for (name, job) in [("B1", 1), ("B2", 2)] {
+        desk.done("batch create", |e| {
+            e.batch_create(name, &tickets([job]), None)
+        });
+    }
+    desk.plan.batches[1].status.wait = Some(crate::plan::document::Wait {
+        reason: "needs B1".to_owned(),
+        on: Some("B1".to_owned()),
+        since_ms: desk.now_ms,
+        by: "me".to_owned(),
+        resumes_to: "Named".to_owned(),
+    });
+    let projection = projected(&desk, 2, "flag");
+    let held = &projection.batches[1].tickets[0];
+    assert!(
+        held.waits_for
+            .iter()
+            .any(|wait| wait.kind == "hold" && wait.on.as_deref() == Some("B1"))
+    );
+    let observed = Observed {
+        now_ms: desk.now_ms,
+        builds: Ok(BTreeMap::new()),
+        projection: Ok(projection),
+    };
+    let report = why(&desk, &observed);
+    assert!(
+        report.disagreements.is_empty(),
+        "{:?}",
+        report.disagreements
+    );
 }
 
 #[test]

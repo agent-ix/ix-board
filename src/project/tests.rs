@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use ix_trace_rs::implements;
+use ix_trace_rs::{implements, trace};
 
 use crate::flow::pack::Pack;
 use crate::plan::document::{Batch, Change, Landing, LandingGroup, Plan, Status, Wait};
@@ -342,6 +342,272 @@ fn a_batch_hold_makes_members_wait_on_it_without_routing_through_the_batch_state
     assert_eq!(
         second.finish.span().unwrap().median_ms,
         NOW_MS + 125_000 + 210_000
+    );
+}
+
+#[test]
+#[trace("FR-083-AC-4", "FR-090-AC-5")]
+fn an_explicit_batch_wait_delays_start_even_when_a_lane_is_free() {
+    let mut plan = plan_of_two();
+    plan.batches = vec![batch("first", &["X-1"]), batch("second", &["X-2"])];
+    plan.batches[1].waits_on = vec!["first".to_owned()];
+    let projection = project(&plan, four_finished(), 4);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[1].tickets[0];
+    assert_eq!(second.start.span(), first.finish.span());
+    assert!(
+        second
+            .waits_for
+            .iter()
+            .any(|wait| wait.on.as_deref() == Some("first"))
+    );
+
+    plan.batches[0].status.ended = true;
+    let projection = project(&plan, four_finished(), 4);
+    assert_eq!(
+        projection.batches[1].tickets[0]
+            .start
+            .span()
+            .unwrap()
+            .median_ms,
+        NOW_MS
+    );
+}
+
+#[test]
+#[trace("FR-090-AC-5")]
+fn dispatch_file_conflict_delays_the_forecast_despite_free_lanes() {
+    let mut plan = plan_of_two();
+    for change in &mut plan.changes {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 4);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[0].tickets[1];
+    assert_eq!(second.start.span(), first.finish.span());
+    assert!(
+        second
+            .waits_for
+            .iter()
+            .any(|wait| wait.kind == "file_conflict")
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn projected_starts_reserve_shared_files_like_dispatch() {
+    use crate::plan::queue::{Withheld, Withhold, next};
+    use crate::plan::rules::{Fsl, PackDirs, Rules};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
+    let dirs = PackDirs {
+        change_pack: Some(root.join("change")),
+        batch_pack: Some(root.join("batch")),
+        landing_pack: None,
+        fsl: "fsl".into(),
+    };
+    let rules = Rules::load(&dirs, Box::new(Fsl(dirs.fsl.clone()))).unwrap();
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Listed", NOW_MS, None),
+        ],
+        batches: vec![batch("first", &["X-1"]), batch("second", &["X-2"])],
+        ..Plan::default()
+    };
+    for batch in &mut plan.batches {
+        batch.status.lifecycle = "EXAMPLE-CRATE".to_owned();
+        batch.status.state = "Named".to_owned();
+    }
+    for change in &mut plan.changes {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let dispatch = next(&plan, &rules, "lane-a").unwrap();
+    assert_eq!(dispatch.queue.len(), 1);
+    assert_eq!(dispatch.queue[0].item, "first");
+    assert_eq!(
+        dispatch.withheld,
+        [Withheld {
+            item: "second".to_owned(),
+            why: Withhold::SharedFiles {
+                with: "first".to_owned(),
+                files: vec!["src/lib.rs".to_owned()],
+            }
+        }]
+    );
+    let projection = project(&plan, four_finished(), 2);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[1].tickets[0];
+    assert_eq!(first.start.span().unwrap().median_ms, NOW_MS);
+    assert_eq!(
+        second.start.span(),
+        first.finish.span(),
+        "the second batch must wait for the first to release src/lib.rs"
+    );
+    assert!(
+        second
+            .waits_for
+            .iter()
+            .any(|wait| wait.kind == "file_conflict" && wait.on.as_deref() == Some("first"))
+    );
+
+    plan.changes[1].radius.as_mut().unwrap().files = vec!["src/other.rs".to_owned()];
+    assert_eq!(next(&plan, &rules, "lane-a").unwrap().queue.len(), 2);
+    let parallel = project(&plan, four_finished(), 2);
+    assert_eq!(
+        parallel.batches[1].tickets[0]
+            .start
+            .span()
+            .unwrap()
+            .median_ms,
+        NOW_MS
+    );
+
+    plan.changes[1].radius = plan.changes[0].radius.clone();
+    plan.changes[1].repository = "o/other".to_owned();
+    plan.batches[1].repository = "o/other".to_owned();
+    assert_eq!(next(&plan, &rules, "lane-a").unwrap().queue.len(), 2);
+    let separate = project(&plan, four_finished(), 2);
+    assert_eq!(
+        separate.batches[1].tickets[0].start.span(),
+        first.start.span()
+    );
+
+    plan.changes[1].repository = plan.changes[0].repository.clone();
+    plan.batches[1].repository = plan.batches[0].repository.clone();
+    plan.batches[0].status.wait = Some(Wait {
+        reason: "needs a decision".to_owned(),
+        on: Some("owner".to_owned()),
+        since_ms: NOW_MS,
+        by: "me".to_owned(),
+        resumes_to: "Named".to_owned(),
+    });
+    let held = project(&plan, four_finished(), 2);
+    assert!(held.batches[0].tickets[0].start.reason().is_some());
+    assert_eq!(held.batches[1].tickets[0].start.span(), first.start.span());
+}
+
+#[test]
+#[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn a_file_wait_leaves_the_second_lane_free_for_a_disjoint_offer() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Listed", NOW_MS, None),
+            change("X-3", "Listed", NOW_MS, None),
+        ],
+        batches: vec![
+            batch("A", &["X-1"]),
+            batch("B", &["X-2"]),
+            batch("C", &["X-3"]),
+        ],
+        ..Plan::default()
+    };
+    for (change, file) in plan
+        .changes
+        .iter_mut()
+        .zip(["lib.rs", "lib.rs", "other.rs"])
+    {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec![file.to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 2);
+    let first = &projection.batches[0].tickets[0];
+    let held = &projection.batches[1].tickets[0];
+    let independent = &projection.batches[2].tickets[0];
+    assert_eq!(first.start.span().unwrap().median_ms, NOW_MS);
+    assert_eq!(held.start.span(), first.finish.span());
+    assert_eq!(
+        independent.start.span(),
+        first.start.span(),
+        "the offer for other.rs must fill the free lane while B waits for lib.rs"
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-4", "FR-083-AC-4", "FR-090-AC-5")]
+fn a_shared_batch_prerequisite_releases_two_competing_offers() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Listed", NOW_MS, None),
+            change("X-3", "Listed", NOW_MS, None),
+        ],
+        batches: vec![
+            batch("A", &["X-1"]),
+            batch("B", &["X-2"]),
+            batch("C", &["X-3"]),
+        ],
+        ..Plan::default()
+    };
+    for batch in &mut plan.batches[1..] {
+        batch.waits_on.push("A".to_owned());
+    }
+    for change in &mut plan.changes[1..] {
+        change.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 2);
+    let first = &projection.batches[0].tickets[0];
+    let second = &projection.batches[1].tickets[0];
+    let third = &projection.batches[2].tickets[0];
+    assert_eq!(second.start.span(), first.finish.span());
+    assert_eq!(
+        third.start.span(),
+        second.finish.span(),
+        "the offers must reserve files when A releases them"
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn projected_offers_release_a_batch_together_and_reserve_again() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Making", NOW_MS, None),
+            change("X-3", "Listed", NOW_MS, None),
+            change("X-4", "Listed", NOW_MS, None),
+        ],
+        batches: vec![
+            batch("first", &["X-1", "X-2"]),
+            batch("second", &["X-3"]),
+            batch("third", &["X-4"]),
+        ],
+        ..Plan::default()
+    };
+    for ticket in &mut plan.changes[1..] {
+        ticket.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 4);
+    let first = &projection.batches[0].tickets;
+    let second = &projection.batches[1].tickets[0];
+    let third = &projection.batches[2].tickets[0];
+    assert_eq!(first[0].start.span(), first[1].start.span());
+    assert_eq!(second.start.span(), first[0].finish.span());
+    assert_eq!(third.start.span(), second.finish.span());
+
+    // A dependency reverses the order of offers without creating a file wait in both directions.
+    plan.batches[0].waits_on.push("second".to_owned());
+    let reversed = project(&plan, four_finished(), 4);
+    let holder = &reversed.batches[1].tickets[0];
+    assert_eq!(holder.start.span().unwrap().median_ms, NOW_MS);
+    assert_eq!(
+        reversed.batches[0].tickets[0].start.span(),
+        holder.finish.span()
     );
 }
 
