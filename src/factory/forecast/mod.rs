@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::Event;
-use super::fold::{Cut, Replay, replay};
+use super::fold::{Cut, FoldKind, Replay, project};
 use super::model::{Coverage, ForecastId, ItemId, ProgramId, Resource, Timestamp};
 use crate::program_review::LaneRef;
 use crate::project::model::Span;
@@ -180,7 +180,7 @@ pub(super) fn forecast(
         .cloned()
         .collect();
     let events = observations.as_slice();
-    let report = replay(
+    let report = project(
         input,
         events,
         Cut {
@@ -189,8 +189,22 @@ pub(super) fn forecast(
         },
     );
     let history = durations::History::new(input, &report, events);
-    let mut resources = resources::Resources::new(input.plan, lanes, events);
-    let jobs = schedule::jobs(input.plan, &history, &mut resources, order)?;
+    // An observed landing can precede plan write-back. Use the same terminal
+    // evidence for open work, dependencies and reservations at this cutoff.
+    let mut remaining = input.plan.clone();
+    for item in &report.items {
+        if matches!(item.kind, FoldKind::Change | FoldKind::Batch)
+            && input
+                .rules
+                .of(item.kind)
+                .is_some_and(|rules| rules.lifecycle.is_final(&item.state))
+            && let Some(status) = remaining.status_mut(&item.id)
+        {
+            status.ended = true;
+        }
+    }
+    let mut resources = resources::Resources::new(&remaining, lanes, events);
+    let jobs = schedule::jobs(&remaining, &history, &mut resources, order)?;
     let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
     let mut record = Issued {
         format: FORMAT.into(),

@@ -929,7 +929,7 @@ Every host reads and appends to one `factory-event/1` stream per program in the 
 Plan commands and `fleet assign` commit the document revision and its events together. ix-board watches the program and stream keys, checks the revision and event ids, then commits with Redis MULTI/EXEC. A refusal leaves both unchanged. If the reply is lost, read the revision and log to see whether the step committed. An event over 64 KiB, a time outside RFC 3339 or an id already present refuses the entire step. Document-only edits use the relay's revision check. `program delete` removes the stream and document together. When the relay is down, factory commands exit 4.
 
 ```bash
-ix-board factory ingest --program P [--source build|review|token|repo|tracker|lane|controller] [--since 24h] [--build-events FILE] [--build-records FILE] [--host-capacity FILE] [--token-state FILE] [--lane-ledger FILE] [--controller-records FILE]
+ix-board factory ingest --program P [--source build|review|token|repo|tracker|lane|controller] [--since 7d] [--build-events FILE] [--build-records FILE] [--host-capacity FILE] [--token-state FILE] [--lane-ledger FILE] [--controller-records FILE]
 ix-board factory log --program P [--source NAME]
 ix-board factory advance --program P [--change-pack DIR] [--batch-pack DIR] [--landing-pack DIR]
 ix-board factory replay --program P [--at TIME] [--known-at TIME] --change-pack DIR --batch-pack DIR --landing-pack DIR [--build-pack DIR] [--review-pack DIR] [--forecast-pack DIR] [--intervention-pack DIR]
@@ -944,6 +944,12 @@ Set `IX_BOARD_FACTORY_CONTROLLER_RECORDS` to the same shared append-only JSONL p
 `advance` is off by default. It requires the program document’s `[factory]` setting `advance = true` and a pack for every kind in the plan. It accepts the same pack flags as `replay`. It checks the packs’ cases before recording missing moves in one revision. A second run with the same evidence writes nothing. Exit 2 indicates a disabled program, a failed case or a refused move.
 
 Exit status is 0 when done, 1 when a source was not read, 3 for an unknown program, source, pack or lifecycle, and 4 when the log or a source file cannot be read or written or a line was refused. FR-088 and FR-089 state every rule.
+
+### Timing and rotation
+
+Time a normal view and record its program revision, event count and selected sections. If three consecutive warm views take over five seconds, rotate the host's append-only build and token input files at the next weekly boundary using the producer's own rollover. Keep the current file and at least seven full days of inputs available for backfill. Preserve older segments with their original ids and timestamps. Check that the same replay cut gives identical bytes before retiring a segment from the input directory.
+
+The relay program stream is the replay history. Keep it intact across input rotations. A slow view reads that stream even after host file rotation. Use a fixed `--at` and `--known-at` to compare timings and output across builds.
 
 ## ix-board problem report
 

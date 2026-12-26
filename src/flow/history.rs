@@ -31,7 +31,7 @@ Exit status:
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Parses a duration flag: a number followed by `s`, `m`, `h` or `d`.
-fn parse_duration(text: &str) -> Result<u64, String> {
+pub(crate) fn parse_duration(text: &str) -> Result<u64, String> {
     match text.trim().strip_suffix('d') {
         Some(days) => days
             .parse::<u64>()

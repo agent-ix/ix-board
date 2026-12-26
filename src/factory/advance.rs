@@ -10,7 +10,7 @@ use ix_trace_rs::implements;
 use super::cli::{AdvanceArgs, Failure, lookup_failure, rules_of};
 use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{Event, Origin, Payload};
-use super::fold::{Cut, FoldKind, FoldRules, MoveRecord, Replay, replay};
+use super::fold::{Cut, FoldKind, FoldRules, MoveRecord, Replay, project};
 use super::log::FactoryLog;
 use super::model::ProgramId;
 use crate::flow::replay::run_cases;
@@ -83,7 +83,7 @@ pub(super) fn run_with(
         plan_revision: program.revision(),
         runner,
     };
-    let report = replay(&input, &events, Cut::default());
+    let report = project(&input, &events, Cut::default());
     if let Some(event) = report.unapplied.first() {
         return Err(Failure::refused(format!(
             "unapplied plan event {}",

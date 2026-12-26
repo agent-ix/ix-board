@@ -27,6 +27,7 @@ use crate::plan::lifecycle::Lifecycle;
 use crate::plan::rules::{KindRules, RuleRunner};
 
 mod advance_tests;
+mod fold_perf;
 
 type Move<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
@@ -353,6 +354,32 @@ fn world_with(with_late: bool) -> World {
 
 fn world() -> World {
     world_with(true)
+}
+
+#[test]
+#[trace("FR-091-AC-13")]
+fn forecast_excludes_a_batch_only_after_its_landing_is_known() {
+    let fixture = world();
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let facts = [
+        opened("repo:o1", 1, 1, "T-1", "h1"),
+        opened("repo:o2", 2, 2, "T-2", "h2"),
+        merged("repo:m1", 3, 1),
+        merged("repo:m2", 4, 2),
+    ];
+    let batch = ItemId::new("B-1").unwrap();
+    let at = |t| super::forecast::forecast(&input, &[], &facts, secs(t), 17, 1000, &[]).unwrap();
+    assert!(at(3).items.contains_key(&batch));
+    let issued = at(4);
+    assert!(!issued.items.contains_key(&batch));
+    assert!(issued.items.contains_key(&ItemId::new("T-1").unwrap()));
+    assert!(!fixture.plan.status("B-1").unwrap().ended);
 }
 
 #[test]
@@ -925,6 +952,19 @@ fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
     ];
     let report = world.replay(&events);
     assert_eq!(state(&report, FoldKind::Change, "T-1"), "Building");
+    let mut projected = report.clone();
+    projected.late_events.clear();
+    let input = Replay {
+        rules: &world.rules,
+        plan: &world.plan,
+        program: "p",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    assert_eq!(
+        super::fold::project(&input, &events, Cut::default()),
+        projected
+    );
     assert_eq!(
         report
             .late_events
@@ -1197,6 +1237,73 @@ fn a_merge_seen_while_planned_makes_the_one_late_discovery_or_is_listed_as_a_dis
             .iter()
             .any(|d| d.item.id == "T-3" && d.state == "Planned")
     );
+}
+
+#[trace("FR-088-AC-8", "FR-088-AC-18")]
+#[test]
+fn a_recorded_discovery_replays_only_the_declared_outcome_from_its_actual_state() {
+    let world = world();
+    let merged = plan_move(
+        "plan:p:1:0",
+        30,
+        "T-3",
+        "observe_merge",
+        "Planned",
+        "Merged",
+    );
+    let close = plan_move("plan:p:2:0", 40, "T-3", "close", "Merged", "Closed");
+    let report = world.replay(&[merged.clone(), close]);
+    assert_eq!(state(&report, FoldKind::Change, "T-3"), "Closed");
+    assert_eq!(report.moves.len(), 2);
+    assert_eq!(report.moves[0].event, merged.id);
+    assert!(report.moves[0].observed_after);
+    assert!(report.findings.iter().any(|f| f.rule == "MergeNeedsReview"));
+
+    let mut wrong_from = merged.clone();
+    let Payload::PlanMoved(moved) = &mut wrong_from.fact.payload else {
+        unreachable!()
+    };
+    moved.from = "Building".into();
+    let mut wrong_to = merged.clone();
+    let Payload::PlanMoved(moved) = &mut wrong_to.fact.payload else {
+        unreachable!()
+    };
+    moved.to = "Closed".into();
+    let mut echo = merged.clone();
+    let Payload::PlanMoved(moved) = &mut echo.fact.payload else {
+        unreachable!()
+    };
+    moved.origin = Origin::Advance;
+    for invalid in [wrong_from, wrong_to, echo] {
+        assert!(world.replay(&[invalid]).moves.is_empty());
+    }
+    assert!(world_with(false).replay(&[merged]).moves.is_empty());
+}
+
+#[test]
+#[trace("FR-088-AC-16")]
+fn a_recorded_merge_and_a_repo_merge_together_cover_the_members_once() {
+    let fixture = world();
+    let mut events = vec![
+        plan_move(
+            "plan:p:1:0",
+            10,
+            "T-1",
+            "observe_merge",
+            "Planned",
+            "Merged",
+        ),
+        opened("repo:o2", 20, 2, "T-2", "h2"),
+    ];
+    let before = fixture.replay(&events);
+    assert_eq!(state(&before, FoldKind::Batch, "B-1"), "Planned");
+    assert_eq!(state(&before, FoldKind::LandingGroup, "G-1"), "Forming");
+    events.push(merged("repo:m2", 30, 2));
+    let after = fixture.replay(&events);
+    for (kind, id) in [(FoldKind::Batch, "B-1"), (FoldKind::LandingGroup, "G-1")] {
+        assert_eq!(state(&after, kind, id), "Landed");
+        assert_eq!(after.moves.iter().filter(|m| m.item.id == id).count(), 1);
+    }
 }
 
 /// T-3 is in no batch; its pull request is opened while it is Planned.
