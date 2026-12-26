@@ -1437,6 +1437,25 @@ impl ProgramStore for Contended {
         self.0.event_lines(program)
     }
 
+    fn put_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        self.0.put_flow_round(program, number, at, body)
+    }
+
+    fn get_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.0.get_flow_round(program, number, at)
+    }
+
     fn append_events(
         &mut self,
         program: &str,
@@ -5067,6 +5086,25 @@ impl ProgramStore for LostReply {
 
     fn event_lines(&mut self, program: &str) -> Result<Vec<String>, StoreError> {
         self.0.event_lines(program)
+    }
+
+    fn put_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+        body: &str,
+    ) -> Result<(), StoreError> {
+        self.0.put_flow_round(program, number, at, body)
+    }
+
+    fn get_flow_round(
+        &mut self,
+        program: &str,
+        number: u64,
+        at: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.0.get_flow_round(program, number, at)
     }
 
     fn append_events(

@@ -1273,7 +1273,19 @@ fn intervention_events(
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     let round_number = u32::try_from(round.number)
         .map_err(|_| FlowError::new(FlowCode::Log, "round number exceeds event range"))?;
-    let mut events = Vec::new();
+    let round_id = format!("{program}:r{}", round.number);
+    let mut events = vec![NewEvent {
+        id: EventId::round_recorded(&round_id)
+            .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?,
+        host: None,
+        subject: Subject::Program(program_id.clone()),
+        related: Vec::new(),
+        event_time: Some(at),
+        time_quality: TimeQuality::Exact,
+        payload: Payload::FactoryRoundRecorded(crate::factory::event::RoundRecorded {
+            round: round_number,
+        }),
+    }];
     for intervention in &round.interventions {
         let id = InterventionId::new(intervention.id.clone())
             .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
@@ -1374,12 +1386,16 @@ fn append_intervention_events_to(
     round: &Round,
     previous: Option<&Round>,
 ) -> Result<(), FlowError> {
-    let (program_id, at, events) = intervention_events(program, round, previous)?;
-    if events.is_empty() {
-        return Ok(());
-    }
+    let (program_id, _, events) = intervention_events(program, round, previous)?;
+    let body = serde_json::to_string(round)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    store
+        .put_flow_round(program, round.number, &round.at, &body)
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
+    let observed = Timestamp::from_millis(crate::work_scope::now_ms())
+        .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     let appended = FactoryLog::new(store, &program_id)
-        .append(events, at)
+        .append(events, observed)
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     if !appended.conflicts.is_empty() || !appended.refused.is_empty() {
         return Err(FlowError::new(

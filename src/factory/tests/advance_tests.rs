@@ -293,6 +293,25 @@ mod race {
             Ok(snapshot)
         }
 
+        fn put_flow_round(
+            &mut self,
+            program: &str,
+            number: u64,
+            at: &str,
+            body: &str,
+        ) -> Result<(), StoreError> {
+            self.relay.put_flow_round(program, number, at, body)
+        }
+
+        fn get_flow_round(
+            &mut self,
+            program: &str,
+            number: u64,
+            at: &str,
+        ) -> Result<Option<String>, StoreError> {
+            self.relay.get_flow_round(program, number, at)
+        }
+
         fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
             self.relay.get(name)
         }
