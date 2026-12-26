@@ -75,6 +75,19 @@ pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
         .iter()
         .filter(|b| {
             !b.status.ended
+                && !b.members.is_empty()
+                && b.other_repositories.is_empty()
+                && b.members.iter().all(|id| cx.plan.change(id).is_some())
+                && cx
+                    .rules
+                    .of(crate::factory::fold::FoldKind::Batch)
+                    .is_some_and(|rules| {
+                        rules
+                            .lifecycle
+                            .moves(&b.status.state, crate::plan::edit::JOIN)
+                            .next()
+                            .is_some()
+                    })
                 && !cx.holds.contains_key(&b.name)
                 && !groups.iter().any(|g| g.batches.contains(&b.name))
         })
@@ -86,6 +99,12 @@ pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
         .iter()
         .filter(|c| {
             !c.status.ended
+                && cx
+                    .rules
+                    .of(crate::factory::fold::FoldKind::Change)
+                    .is_some_and(|rules| {
+                        crate::plan::queue::can_assign(&rules.lifecycle, &c.status.state)
+                    })
                 && !cx.holds.contains_key(&c.ticket)
                 && !cx
                     .plan

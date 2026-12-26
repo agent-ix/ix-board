@@ -345,7 +345,20 @@ pub(super) fn evidence(
     result
 }
 
-pub(super) fn explain(plan: &Plan, evidence: &Evidence) -> Holds {
+pub(crate) fn explain(
+    plan: &Plan,
+    evidence: &Evidence,
+    rules: &crate::factory::fold::FoldRules,
+) -> Holds {
+    use crate::factory::fold::FoldKind;
+    let lifecycle = |id: &str| {
+        let kind = match plan.kind(id)? {
+            Kind::Batch => FoldKind::Batch,
+            Kind::Change => FoldKind::Change,
+            Kind::LandingGroup => FoldKind::LandingGroup,
+        };
+        rules.of(kind).map(|r| &r.lifecycle)
+    };
     let ids = plan
         .ids(Kind::Batch)
         .into_iter()
@@ -363,15 +376,38 @@ pub(super) fn explain(plan: &Plan, evidence: &Evidence) -> Holds {
             .map(|id| (id.to_string(), Footprint::of(plan, id)))
             .collect::<Vec<_>>();
     let mut result = Holds::new();
-    for id in ids {
+    let mut candidates = ids;
+    candidates.sort_by_key(|id| {
+        let status = plan.status(id);
+        let stage = lifecycle(id).and_then(|l| {
+            l.states
+                .iter()
+                .position(|s| status.is_some_and(|st| st.state == *s))
+        });
+        crate::plan::queue::dispatch_rank(
+            status.is_some_and(|s| s.lane.is_some()),
+            plan.kind(id).unwrap_or(Kind::Change),
+            stage,
+        )
+    });
+    for id in candidates {
+        let Some(status) = plan.status(id) else {
+            continue;
+        };
+        if lifecycle(id).is_some_and(|l| l.is_final(&status.state)) {
+            continue;
+        }
+        let contained = plan.batches.iter().any(|b| {
+            !b.status.ended
+                && b.members.iter().any(|m| m == id)
+                && !evidence.partial_batch(plan, &b.name)
+        });
+        let assignable =
+            lifecycle(id).is_none_or(|l| crate::plan::queue::can_assign(l, &status.state));
         let holds = eligibility(plan, id, &busy, evidence);
         if !holds.is_empty() {
             result.insert(id.to_owned(), holds);
-        } else if !plan
-            .batches
-            .iter()
-            .any(|b| !b.status.ended && b.members.iter().any(|m| m == id))
-        {
+        } else if !contained && assignable && status.lane.is_none() {
             busy.push((id.to_owned(), Footprint::of(plan, id)));
         }
     }

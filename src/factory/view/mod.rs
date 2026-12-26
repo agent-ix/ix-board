@@ -205,6 +205,7 @@ struct Context<'a> {
     builds: &'a Builds,
     evidence: &'a Evidence,
     holds: &'a Holds,
+    rules: &'a super::fold::FoldRules,
     fold: &'a ReplayReport,
     late: &'a [LateRecord],
 }
@@ -266,7 +267,11 @@ pub(crate) fn dispatch_evidence(plan: &Plan, events: &[Event], revision: u64) ->
         .max()
         .unwrap_or(Timestamp::EPOCH);
     let coverage = coverage::coverage(&events, &late, at);
-    why_not_moving::evidence(plan, &events, &builds::builds(plan, &events), &coverage)
+    let mut builds = builds::builds(plan, &events);
+    if coverage.sources[&Source::Build].freshness != Freshness::Fresh {
+        builds.hosts.clear();
+    }
+    why_not_moving::evidence(plan, &events, &builds, &coverage)
 }
 
 /// Derive a deterministic view. There is no write port or ambient clock.
@@ -291,9 +296,12 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
         .or_else(|| events.iter().map(|e| time(e).max(e.observed_time)).max())
         .unwrap_or(Timestamp::EPOCH);
     let coverage = coverage::coverage(&events, &late, at);
-    let builds = builds::builds(plan, &events);
+    let mut builds = builds::builds(plan, &events);
+    if coverage.sources[&Source::Build].freshness != Freshness::Fresh {
+        builds.hosts.clear();
+    }
     let evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
-    let holds = why_not_moving::explain(plan, &evidence);
+    let holds = why_not_moving::explain(plan, &evidence, input.rules);
     let cx = Context {
         plan,
         events: &events,
@@ -302,6 +310,7 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
         builds: &builds,
         evidence: &evidence,
         holds: &holds,
+        rules: input.rules,
         late: &late,
     };
     use Source::{Build, Controller, Factory, Lane, Plan as Intent, Repo, Review, Token, Tracker};

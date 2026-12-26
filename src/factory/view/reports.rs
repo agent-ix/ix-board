@@ -86,12 +86,15 @@ fn compare(
     batch: Option<&str>,
 ) -> Comparison {
     let revision = dispatch.map(|d| d.plan_revision);
+    let after_dispatch = |event: &crate::factory::event::Event| {
+        dispatch.is_none_or(|d| super::time(event).millis() >= d.assignment_ms)
+    };
     let members = dispatch
         .filter(|_| batch == Some(id))
         .map_or_else(|| vec![id.to_owned()], |d| d.members.clone());
     let mut planned = BTreeMap::new();
     let mut files = BTreeSet::new();
-    let mut verification = None;
+    let mut verification: Option<(u64, Verification)> = None;
     for ticket in &members {
         let baseline = cx
             .events
@@ -115,19 +118,27 @@ fn compare(
             ticket.clone(),
             Figure::of(baseline, "no radius recorded by dispatch"),
         );
-        if let Some(actuals) = cx
-            .plan
-            .change(ticket)
-            .and_then(|c| c.radius.as_ref())
-            .and_then(|r| r.actuals.as_ref())
-        {
+        let actuals = cx
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match &event.payload {
+                Payload::PlanRadiusSet(r)
+                    if r.ticket.as_str() == ticket && after_dispatch(event) =>
+                {
+                    r.radius.actuals.as_ref()
+                }
+                _ => None,
+            });
+        if let Some(actuals) = actuals {
             files.extend(actuals.files.iter().cloned());
         }
     }
     let mut reviews = Vec::new();
+    let mut review_heads = BTreeSet::new();
     let mut findings = 0u64;
     let mut tokens = BTreeMap::new();
-    for event in &cx.events {
+    for event in cx.events {
         match &event.payload {
             Payload::PlanVerifySet(v)
                 if Some(v.item.as_str()) == batch
@@ -137,14 +148,18 @@ fn compare(
                     verification = Some((v.revision, v.verification.clone()));
                 }
             }
-            Payload::ReviewRecorded(r) if members.iter().any(|t| cx.touches(event, t)) => {
+            Payload::ReviewRecorded(r)
+                if after_dispatch(event) && members.iter().any(|t| cx.touches(event, t)) =>
+            {
+                review_heads.insert((&r.pull_request, &r.head));
                 reviews.push(r.method.clone());
                 findings = findings.saturating_add(u64::from(r.findings));
             }
             Payload::TokenUsageRecorded(u)
-                if u.tickets
-                    .iter()
-                    .any(|t| members.iter().any(|member| t.as_str() == member)) =>
+                if after_dispatch(event)
+                    && u.tickets
+                        .iter()
+                        .any(|t| members.iter().any(|member| t.as_str() == member)) =>
             {
                 let entry = tokens.entry((&u.role, &u.model)).or_insert_with(|| Tokens {
                     role: u.role.clone(),
@@ -162,7 +177,14 @@ fn compare(
         .builds
         .requests
         .iter()
-        .filter(|b| b.serves(id) || members.iter().any(|t| b.serves(t)))
+        .filter(|b| {
+            (b.serves(id) || members.iter().any(|t| b.serves(t)))
+                && dispatch.is_none_or(|d| {
+                    b.started
+                        .or(b.ended)
+                        .is_none_or(|at| at.millis() >= d.assignment_ms)
+                })
+        })
         .collect::<Vec<_>>();
     let runs = requests
         .iter()
@@ -187,7 +209,7 @@ fn compare(
             "no complete run interval",
         ),
         reviews: Figure::of(count.map(|_| reviews), review_gap),
-        rounds: Figure::of(count, review_gap),
+        rounds: Figure::of(count.map(|_| review_heads.len()), review_gap),
         findings: Figure::of(count.map(|_| findings), review_gap),
         tokens: Figure::of(
             (!tokens.is_empty()).then(|| tokens.into_values().collect()),

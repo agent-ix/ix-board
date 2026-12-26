@@ -259,19 +259,7 @@ impl Context<'_> {
                 Payload::FactoryForecastIssued(f)
                     if f.items.iter().any(|item| item.as_str() == id) =>
                 {
-                    let revision = self
-                        .events
-                        .iter()
-                        .filter(|e| super::time(e) <= super::time(event))
-                        .filter_map(|e| crate::factory::fold::plan_revision(&e.payload))
-                        .max();
-                    if let Some(revision) = revision.filter(|r| *r != self.fold.revision) {
-                        return format!(
-                            "no estimate: forecast revision {revision}, plan revision {}",
-                            self.fold.revision
-                        );
-                    }
-                    return "no estimate: issued range not recorded".into();
+                    return "no estimate: issued forecast range and revision not recorded".into();
                 }
                 _ => {}
             }

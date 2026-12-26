@@ -1975,6 +1975,19 @@ mod view_tests {
         let schedule = data(&view.waves);
         assert_eq!(schedule.plan.waves[0].batches[..2], ["B-1", "B-3"]);
         assert!(schedule.plan.cyclic.contains(&"B-6".into()));
+        assert!(schedule.plan.cyclic.contains(&"B-5".into()));
+        assert!(
+            schedule
+                .overlap
+                .iter()
+                .any(|pair| pair.left == "B-2" && pair.right == "B-3")
+        );
+        assert!(
+            !schedule
+                .overlap
+                .iter()
+                .any(|pair| pair.left == "B-1" && pair.right == "B-2")
+        );
         assert!(!schedule.plan.external.is_empty());
         assert!(
             schedule
@@ -1989,7 +2002,7 @@ mod view_tests {
         let queue = data(&view.merge_queue);
         assert_eq!(queue.groups[0].position, 1);
         assert_eq!(queue.groups[0].batches, ["B-1"]);
-        assert!(queue.eligible.contains(&"B-3".into()));
+        assert!(!queue.eligible.contains(&"B-3".into()));
         assert!(!queue.eligible.contains(&"B-1".into()));
     }
 

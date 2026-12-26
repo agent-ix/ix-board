@@ -340,6 +340,20 @@ fn withhold(
     Ok((offered, withheld))
 }
 
+/// Stable precedence before file reservations are made.
+pub(crate) fn dispatch_rank(
+    assigned: bool,
+    kind: Kind,
+    stage: Option<usize>,
+) -> (bool, Kind, Reverse<Option<usize>>) {
+    (!assigned, kind, Reverse(stage))
+}
+
+/// Whether a free lane may take the item in this lifecycle state.
+pub(crate) fn can_assign(lifecycle: &super::lifecycle::Lifecycle, state: &str) -> bool {
+    lifecycle.declared_from(ASSIGN).is_empty() || lifecycle.moves(state, ASSIGN).next().is_some()
+}
+
 /// The items `lane` may take, in order.
 ///
 /// # Errors
@@ -394,8 +408,7 @@ pub(crate) fn next_with_evidence(
                 });
                 continue;
             }
-            let assignable = lifecycle.declared_from(ASSIGN).is_empty()
-                || lifecycle.moves(state, ASSIGN).next().is_some();
+            let assignable = can_assign(lifecycle, state);
             if !assigned && !assignable {
                 continue;
             }
@@ -413,7 +426,7 @@ pub(crate) fn next_with_evidence(
                     .map(str::to_owned)
                     .collect(),
             };
-            found.push(((!assigned, kind, Reverse(stage)), takeable));
+            found.push((dispatch_rank(assigned, kind, stage), takeable));
         }
     }
     // The sort is stable, so items equal in all three stay in plan order.

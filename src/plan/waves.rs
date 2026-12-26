@@ -60,9 +60,8 @@ pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str
         })
         .map(|other| &other.name);
     named
-        .chain(depended)
+        .chain(depended.filter(|other| **other != batch.name))
         .map(String::as_str)
-        .filter(|other| *other != batch.name)
         .collect()
 }
 

@@ -66,10 +66,10 @@ pub struct Interval {
 #[implements("FR-090-AC-8", "FR-089-AC-5")]
 pub(super) fn schedule(plan: &Plan, events: &[&Event], builds: &Builds, holds: &Holds) -> Schedule {
     let mut levels = waves::waves(plan);
-    let mut prerequisites = BTreeMap::new();
+    let mut prerequisites: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut overlap = Vec::new();
     for batch in plan.batches.iter().filter(|b| !b.status.ended) {
-        let waits = waves::waits_of(plan, batch)
+        let waits: BTreeSet<String> = waves::waits_of(plan, batch)
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -82,33 +82,75 @@ pub(super) fn schedule(plan: &Plan, events: &[&Event], builds: &Builds, holds: &
             }
         }
     }
-    for wave in &levels.waves {
-        for (i, left) in wave.batches.iter().enumerate() {
-            let first = Footprint::of(plan, left);
-            for right in wave.batches.iter().skip(i + 1) {
-                let second = Footprint::of(plan, right);
-                let conflicts = first.shared(&second);
-                let mut unknown = Vec::new();
-                for ticket in first.tickets.union(&second.tickets) {
-                    match plan.change(ticket).and_then(|c| c.radius.as_ref()) {
-                        None => unknown.push(format!("{ticket}: missing radius")),
-                        Some(r) if r.files.is_empty() => {
-                            unknown.push(format!("{ticket}: missing file list"))
-                        }
-                        Some(_) => {}
-                    }
-                }
-                if builds.hosts.is_empty() {
-                    unknown.push("host capacity unknown".into());
-                }
-                overlap.push(Overlap {
-                    left: left.clone(),
-                    right: right.clone(),
-                    could_overlap: conflicts.is_empty(),
-                    unknown,
-                    conflicts,
-                });
+    for batch in plan.batches.iter().filter(|batch| !batch.status.ended) {
+        for dep in batch
+            .members
+            .iter()
+            .filter_map(|id| plan.change(id)?.radius.as_ref())
+            .flat_map(|r| &r.depends_on)
+        {
+            if plan.change(dep).is_some_and(|c| !c.status.ended)
+                && !plan
+                    .batches
+                    .iter()
+                    .any(|b| !b.status.ended && b.members.contains(dep))
+            {
+                levels
+                    .external
+                    .push(format!("{} waits on {dep}", batch.name));
             }
+        }
+    }
+    let mut ancestors: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for wave in &levels.waves {
+        for batch in &wave.batches {
+            let mut prior = BTreeSet::new();
+            for dep in &prerequisites[batch] {
+                prior.insert(dep.as_str());
+                if let Some(inherited) = ancestors.get(dep.as_str()) {
+                    prior.extend(inherited.iter().copied());
+                }
+            }
+            ancestors.insert(batch, prior);
+        }
+    }
+    let open = plan
+        .batches
+        .iter()
+        .filter(|b| ancestors.contains_key(b.name.as_str()))
+        .map(|b| &b.name)
+        .collect::<Vec<_>>();
+
+    for (i, &left) in open.iter().enumerate() {
+        let first = Footprint::of(plan, left);
+        for &right in open.iter().skip(i + 1) {
+            if ancestors[right.as_str()].contains(left.as_str())
+                || ancestors[left.as_str()].contains(right.as_str())
+            {
+                continue;
+            }
+            let second = Footprint::of(plan, right);
+            let conflicts = first.shared(&second);
+            let mut unknown = Vec::new();
+            for ticket in first.tickets.union(&second.tickets) {
+                match plan.change(ticket).and_then(|c| c.radius.as_ref()) {
+                    None => unknown.push(format!("{ticket}: missing radius")),
+                    Some(r) if r.files.is_empty() => {
+                        unknown.push(format!("{ticket}: missing file list"))
+                    }
+                    Some(_) => {}
+                }
+            }
+            if builds.hosts.is_empty() {
+                unknown.push("host capacity unknown".into());
+            }
+            overlap.push(Overlap {
+                left: left.clone(),
+                right: right.clone(),
+                could_overlap: conflicts.is_empty(),
+                unknown,
+                conflicts,
+            });
         }
     }
     let mut assigned = Vec::new();

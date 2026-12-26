@@ -24,6 +24,11 @@ pub(super) fn intent<'a>(
         return Cow::Borrowed(current);
     }
     let mut plan = current.clone();
+    for change in &mut plan.changes {
+        if let Some(radius) = &mut change.radius {
+            radius.actuals = None;
+        }
+    }
     let mut changes = log
         .iter()
         .filter(|e| fold::plan_revision(&e.payload).is_some_and(|rev| rev <= revision))
@@ -71,16 +76,39 @@ pub(super) fn intent<'a>(
                     b.dispatch = None;
                 }
             }
+            Payload::PlanOrderSet(p) => {
+                if let Some(b) = plan.batches.iter_mut().find(|b| b.name == p.item.as_str()) {
+                    b.members.clear();
+                }
+                if let Some(g) = plan
+                    .landing_groups
+                    .iter_mut()
+                    .find(|g| g.name == p.item.as_str())
+                {
+                    g.members.clear();
+                }
+            }
             Payload::PlanMoved(p) => {
                 if let Some(s) = plan.status_mut(p.item.as_str()) {
                     s.state.clone_from(&p.from);
                     s.ended = false;
-                    s.since_ms = 0;
+                    s.since_ms = super::time(event).millis().min(s.since_ms);
                 }
             }
             Payload::PlanAssigned(p) => {
                 if let Some(s) = plan.status_mut(p.item.as_str()) {
                     s.lane = None;
+                }
+            }
+            Payload::PlanHoldReleased(p) => {
+                if let Some(status) = plan.status_mut(p.item.as_str()) {
+                    status.wait = Some(Wait {
+                        reason: "hold predates recorded history".into(),
+                        on: None,
+                        since_ms: status.since_ms,
+                        by: "unknown".into(),
+                        resumes_to: status.state.clone(),
+                    });
                 }
             }
             Payload::PlanHoldSet(p) => {
@@ -141,20 +169,26 @@ pub(super) fn intent<'a>(
                 }
             }
             Payload::PlanOrderSet(p) => {
-                let rank = |id: &str| {
-                    p.order
-                        .iter()
-                        .position(|other| other.as_str() == id)
-                        .unwrap_or(usize::MAX)
-                };
                 if let Some(b) = plan.batches.iter_mut().find(|b| b.name == p.item.as_str()) {
-                    b.members.sort_by_key(|m| rank(m));
+                    b.members = p
+                        .order
+                        .iter()
+                        .filter(|id| current.change(id.as_str()).is_some())
+                        .map(ToString::to_string)
+                        .collect();
                 } else if let Some(g) = plan
                     .landing_groups
                     .iter_mut()
                     .find(|g| g.name == p.item.as_str())
                 {
-                    g.members.sort_by_key(|m| rank(&m.batch));
+                    g.members = p
+                        .order
+                        .iter()
+                        .map(|id| crate::plan::document::Landing {
+                            batch: id.to_string(),
+                            joined_ms: super::time(event).millis(),
+                        })
+                        .collect();
                 }
             }
             _ => {}
