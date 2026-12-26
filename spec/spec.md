@@ -79,6 +79,8 @@ waiting, times a batch and sets planned against actual figures side by side.
 [FR-087](./functional/FR-087-flow-round.md) produces a recurring improvement round
 of a program, stores it, and judges the earlier round's proposals and re-plans.
 
+[FR-093](./functional/FR-093-ix-module.md) ships ix-board as the `ix board` module.
+
 [FR-079](./functional/FR-079-review-schedule.md) reports which scheduled
 reviews are due or overdue from the declared review plans and results, and
 whether a role's declared obligations are done.
@@ -146,6 +148,7 @@ with the last successful report for that scope.
 - A log of the factory's events (FR-088), the model and contracts (FR-089), the
   views derived from it (FR-090), forecasts and their scoring (FR-091), live
   stalls and interventions (FR-092).
+- Packaging ix-board as the `ix board` module, one package per platform (FR-093).
 - A stored plan per program: changes, batches and landing groups with their order,
   lanes, waits and history, changed by commands along declared moves (FR-075).
 - Guards of landing group moves checked on declared facts, and a controller that makes
