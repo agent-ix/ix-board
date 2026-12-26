@@ -178,7 +178,7 @@ fn refresh(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     let (config, name, entry) = super::load(program)?;
     let attempt = std::env::var("IX_BOARD_COORDINATOR_ATTEMPT")
         .map_err(|_| GuardError::Source("check worker has no refresh generation".into()))?;
-    let observation = super::live::collect(&name, &entry, timeout)?;
+    let observation = super::live::collect(&name, &entry, worker_budget(timeout))?;
     Store::open(&config.state_path)?.observe_attempt(&name, &entry, observation, &attempt)
 }
 
@@ -521,9 +521,8 @@ fn worker_args(program: &str, timeout: Duration) -> Vec<String> {
     .to_vec()
 }
 
-/// The collection budget of the check worker: the supervisor's deadline less a reserve of a sixth
-/// (at most five seconds) in which the worker writes its report. A worker given the whole
-/// deadline is killed at the instant it would finish, so a slow program fails every run.
+/// The bounded phase budget leaves a reserve of a sixth (at most five seconds) for the enclosing
+/// worker or supervisor to write and return its report before the outer deadline.
 #[implements("FR-054-AC-8")]
 fn worker_budget(timeout: Duration) -> Duration {
     let reserve = (timeout / 6).min(Duration::from_secs(5));
@@ -654,6 +653,11 @@ mod tests {
         assert_eq!(
             worker_budget(Duration::from_secs(12)),
             Duration::from_secs(10)
+        );
+        let source_budget = worker_budget(Duration::from_secs(25));
+        assert!(
+            source_budget > Duration::from_secs(20) && source_budget < Duration::from_secs(21),
+            "source collection leaves the worker time to report a bounded failure"
         );
         assert_eq!(
             worker_budget(Duration::from_secs(1)),

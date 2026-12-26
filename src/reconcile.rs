@@ -9,9 +9,11 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use thiserror::Error as ThisError;
 
 pub const DEFAULT_STALE_DAYS: u32 = 14;
+const MAX_GITHUB_COMMAND_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, ThisError)]
 pub enum ReconcileError {
@@ -138,6 +140,29 @@ pub fn collect_open_github_evidence(
     })
 }
 
+/// Collects open pull requests and branches before the supplied source deadline.
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
+pub(crate) fn collect_open_github_evidence_within(
+    repositories: impl IntoIterator<Item = String>,
+    timeout: Duration,
+) -> Result<ReconcileEvidence, ReconcileError> {
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        ReconcileError::Invalid("GitHub deadline outside supported clock range".into())
+    })?;
+    let repositories = repositories
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    collect_repository_batches(&repositories, &|repository| {
+        collect_github_evidence_for_until(
+            [repository.to_owned()],
+            PullRequestSelection::Open,
+            Some(deadline),
+        )
+    })
+}
+
 #[implements("FR-054-AC-2", "FR-054-AC-8")]
 fn collect_repository_batches(
     repositories: &[String],
@@ -178,51 +203,45 @@ fn collect_github_evidence_for(
     repositories: impl IntoIterator<Item = String>,
     selection: PullRequestSelection,
 ) -> Result<ReconcileEvidence, ReconcileError> {
+    collect_github_evidence_for_until(repositories, selection, None)
+}
+
+fn collect_github_evidence_for_until(
+    repositories: impl IntoIterator<Item = String>,
+    selection: PullRequestSelection,
+    deadline: Option<Instant>,
+) -> Result<ReconcileEvidence, ReconcileError> {
     let repositories = repositories.into_iter().collect::<BTreeSet<_>>();
     let mut evidence = ReconcileEvidence::default();
     for repository in repositories {
         let arguments = github_pull_request_args(&repository, selection);
-        let prs_output = Command::new("gh")
-            .args(arguments)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| {
-                github_error(&repository, "pull request listing", error.to_string())
-            })?;
-        if !prs_output.status.success() {
-            return Err(github_error(
-                &repository,
-                "pull request listing",
-                String::from_utf8_lossy(&prs_output.stderr)
-                    .trim()
-                    .to_owned(),
-            ));
-        }
-        let pull_requests = decode_paged_pull_requests(&prs_output.stdout).map_err(|error| {
+        let mut prs_command = Command::new("gh");
+        prs_command.args(arguments);
+        let prs_output = github_output(
+            &mut prs_command,
+            deadline,
+            &repository,
+            "pull request listing",
+        )?;
+        let pull_requests = decode_paged_pull_requests(&prs_output).map_err(|error| {
             github_error(&repository, "pull request decoding", error.to_string())
         })?;
 
-        let branches_output = Command::new("gh")
-            .args([
-                "api",
-                "--paginate",
-                &format!("repos/{repository}/branches?per_page=100"),
-                "--jq",
-                ".[].name",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| github_error(&repository, "branch listing", error.to_string()))?;
-        if !branches_output.status.success() {
-            return Err(github_error(
-                &repository,
-                "branch listing",
-                String::from_utf8_lossy(&branches_output.stderr)
-                    .trim()
-                    .to_owned(),
-            ));
-        }
-        let branch_names = String::from_utf8_lossy(&branches_output.stdout)
+        let mut branches_command = Command::new("gh");
+        branches_command.args([
+            "api",
+            "--paginate",
+            &format!("repos/{repository}/branches?per_page=100"),
+            "--jq",
+            ".[].name",
+        ]);
+        let branches_output = github_output(
+            &mut branches_command,
+            deadline,
+            &repository,
+            "branch listing",
+        )?;
+        let branch_names = String::from_utf8_lossy(&branches_output)
             .lines()
             .map(str::to_owned)
             .collect();
@@ -232,6 +251,44 @@ fn collect_github_evidence_for(
         evidence.branches.insert(repository, branch_names);
     }
     Ok(evidence)
+}
+
+fn github_output(
+    command: &mut Command,
+    deadline: Option<Instant>,
+    repository: &str,
+    operation: &'static str,
+) -> Result<Vec<u8>, ReconcileError> {
+    if let Some(deadline) = deadline {
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if timeout.is_zero() {
+            return Err(github_error(
+                repository,
+                operation,
+                "source deadline exceeded".into(),
+            ));
+        }
+        let output = crate::agents::run_with_output_limit(
+            command,
+            None,
+            timeout,
+            MAX_GITHUB_COMMAND_OUTPUT_BYTES,
+        )
+        .map_err(|error| github_error(repository, operation, error.to_string()))?;
+        return Ok(output.into_bytes());
+    }
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| github_error(repository, operation, error.to_string()))?;
+    if !output.status.success() {
+        return Err(github_error(
+            repository,
+            operation,
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(output.stdout)
 }
 
 #[implements("FR-054-AC-2", "FR-054-AC-4")]
@@ -884,6 +941,22 @@ mod bounded_collection_tests {
     use ix_trace_rs::trace;
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-054-AC-8")]
+    fn bounded_github_command_stops_at_the_source_deadline() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let error = github_output(
+            &mut command,
+            Some(Instant::now() + Duration::from_millis(40)),
+            "agent-ix/ix-board",
+            "pull request listing",
+        )
+        .expect_err("a stalled GitHub source is bounded");
+        assert!(error.to_string().contains("timed out"));
+    }
 
     #[test]
     #[trace("FR-054-AC-8", "FR-054-AC-10")]

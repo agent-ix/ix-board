@@ -135,7 +135,11 @@ pub(super) fn collect(
         .activity
         .linear_users
         .retain(|lane, _| lane_names.contains(&lane.to_lowercase()));
-    let relay_snapshot = live::read_relay(remaining_timeout(started, timeout)?);
+    let lane_list: Vec<String> = lane_names.iter().cloned().collect();
+    let relay_snapshot = live::read_relay_selected(
+        source_timeout(started, timeout, config.host_timeout)?,
+        &lane_list,
+    );
     timing("relay", started.elapsed());
     let relay_now = relay_snapshot
         .as_ref()
@@ -147,11 +151,16 @@ pub(super) fn collect(
             "relay/local clock skew exceeds two minutes".into(),
         ));
     }
-    let mut relay = connect(remaining_timeout(started, timeout)?)?;
+    let mut relay = connect(source_timeout(started, timeout, config.host_timeout)?)?;
+    relay
+        .set_timeout(source_timeout(started, timeout, config.host_timeout)?)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
     let agents = relay
         .agents()
         .map_err(|error| GuardError::Source(format!("coordinator binding: {error}")))?;
-    let lane_list: Vec<String> = lane_names.iter().cloned().collect();
+    relay
+        .set_timeout(source_timeout(started, timeout, config.host_timeout)?)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
     let lane_events = crate::fleet::assign::AssignBus::lane_events_for(&mut relay, &lane_list);
     let series: Option<Arc<dyn crate::fleet::SeriesSource>> =
         config.prometheus_url.as_ref().map(|url| {
@@ -229,9 +238,7 @@ pub(super) fn collect(
     let scopes = scopes.unwrap_or_default();
     timing("binding_and_assignments", started.elapsed());
     let independent = Instant::now();
-    config.host_timeout = config
-        .host_timeout
-        .min(remaining_timeout(started, timeout)?);
+    config.host_timeout = source_timeout(started, timeout, config.host_timeout)?;
     // The one fleet engine collects and classifies the scoped lanes while the inventory reads.
     let (mut report, inventory_result) = std::thread::scope(|workers| {
         let inventory_read = workers.spawn(|| {
@@ -239,7 +246,7 @@ pub(super) fn collect(
             let result = inventory(
                 scope,
                 assignments.as_ref(),
-                remaining_timeout(started, timeout)?,
+                source_timeout(started, timeout, config.host_timeout)?,
             );
             timing("inventory", stage.elapsed());
             result
@@ -252,22 +259,25 @@ pub(super) fn collect(
         Ok::<_, GuardError>((report, inventory))
     })?;
     let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
-    // The check refreshes the PR head records its decisions read, before deciding.
-    if let Some(snapshot) = snapshot {
-        crate::lead::prefetch_program(
+    // Source timeouts remain reportable UNKNOWN evidence while the worker uses its reserved time
+    // to finish the report and commit it to the coordinator store.
+    if let Ok(remaining) = remaining_timeout(started, timeout) {
+        if let Some(snapshot) = snapshot {
+            crate::lead::prefetch_program(
+                scope,
+                snapshot,
+                crate::coordinator::now_ms(),
+                started + timeout,
+            );
+        }
+        crate::fleet::signals::annotate(
+            &mut report,
             scope,
             snapshot,
-            crate::coordinator::now_ms(),
-            started + timeout,
+            remaining,
+            crate::lead::Freshness::Decision,
         );
     }
-    crate::fleet::signals::annotate(
-        &mut report,
-        scope,
-        snapshot,
-        remaining_timeout(started, timeout)?,
-        crate::lead::Freshness::Decision,
-    );
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
     let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
@@ -303,7 +313,6 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
-    remaining_timeout(started, timeout)?;
     timing("total", started.elapsed());
     Ok(Observation {
         observed_ms: super::now_ms(),
@@ -322,6 +331,14 @@ fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, Gu
         .checked_sub(started.elapsed())
         .filter(|remaining| !remaining.is_zero())
         .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
+}
+
+fn source_timeout(
+    started: Instant,
+    timeout: Duration,
+    host_timeout: Duration,
+) -> Result<Duration, GuardError> {
+    Ok(host_timeout.min(remaining_timeout(started, timeout)?))
 }
 
 /// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
@@ -476,8 +493,9 @@ fn inventory(
     let started = Instant::now();
     let (snapshot, github) = std::thread::scope(|workers| {
         let github_read = workers.spawn(|| {
-            let result = crate::reconcile::collect_open_github_evidence(
+            let result = crate::reconcile::collect_open_github_evidence_within(
                 scope.repos.iter().map(|repo| repo.name.clone()),
+                timeout,
             )
             .map_err(|error| error.to_string());
             timing("github", started.elapsed());
@@ -737,6 +755,13 @@ mod tests {
         let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
             .expect("fresh source check has remaining time");
         assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
+        let host_cap = source_timeout(
+            Instant::now(),
+            Duration::from_secs(30),
+            Duration::from_secs(2),
+        )
+        .expect("configured host cap applies");
+        assert!(host_cap > Duration::ZERO && host_cap <= Duration::from_secs(2));
     }
 
     struct EventBus(Vec<crate::fleet::observed::ObservedEvent>);
@@ -965,6 +990,24 @@ mod tests {
         .expect("complete inventory");
         assert!(inventory.evidence_complete);
         assert_eq!(inventory.ready, ["SWM-101"]);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-8")]
+    fn timed_out_github_evidence_keeps_the_source_reason_in_unknown_inventory() {
+        let (scope, snapshot, assignments) = fixture();
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Err("GitHub pull request listing failed for agent-ix/reconcile-demo: gh timed out"),
+            1_000_000,
+        )
+        .expect("a source timeout remains reportable inventory");
+        assert!(!inventory.evidence_complete);
+        assert!(inventory.unavailable.iter().any(|reason| {
+            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+        }));
     }
 
     #[test]
