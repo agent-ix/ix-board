@@ -653,6 +653,34 @@ mod tests {
 
     #[trace("FR-088-AC-11")]
     #[test]
+    fn an_older_open_head_can_have_recent_checks_and_a_new_conflict() {
+        let repo = Repository::new("owner/repo").unwrap();
+        let since = Some(Timestamp::parse("2026-12-01T00:00:00Z").unwrap());
+        let check_at = Timestamp::parse("2026-12-02T00:00:00Z").unwrap();
+        let observed = Timestamp::parse("2026-12-03T00:00:00Z").unwrap();
+        let mut facts = Vec::new();
+        visit_recent_pulls(
+            &repo,
+            since,
+            |_, _| Ok(vec![pull(7, "2026-11-01T00:00:00Z")]),
+            |pr| {
+                facts.extend(pr.into_events(
+                    &repo, &[], vec![], vec![],
+                    Some((ChecksState::Passing, check_at, "success")),
+                    Some((false, CommitId::new("new-base").unwrap(), CommitId::new("head").unwrap())),
+                    since, observed,
+                ).unwrap());
+                Ok(())
+            },
+        ).unwrap();
+        assert!(facts.iter().any(|event| matches!(&event.payload, Payload::RepoChecksChanged(checks)
+            if checks.completed_at == Some(check_at))));
+        assert!(facts.iter().any(|event| matches!(&event.payload, Payload::RepoConflictChanged(conflict)
+            if conflict.conflicting && event.event_time == Some(observed))));
+    }
+
+    #[trace("FR-088-AC-11")]
+    #[test]
     fn without_a_cutoff_the_reader_keeps_the_original_order_and_full_history() {
         let repo = Repository::new("owner/repo").unwrap();
         let mut reads = 0;
