@@ -2065,7 +2065,8 @@ mod view_tests {
     fn a_lane_gap_only_holds_assigned_work_and_a_lane_conflict_names_its_owner() {
         use crate::factory::event::{LaneAssigned, SourceResumed};
         use crate::factory::model::LaneName;
-        use crate::factory::view::{dispatch_evidence, eligibility};
+        use crate::factory::view::dispatch_evidence;
+        use crate::factory::view::why_not_moving::eligibility;
         let mut world = world();
         world.plan.changes[0].status.lane = Some("worker".into());
         let gap = event(
@@ -2249,7 +2250,8 @@ mod view_tests {
     #[test]
     #[trace("FR-090-AC-5", "FR-090-AC-7")]
     fn never_seen_sources_only_hold_work_that_needs_the_observation() {
-        use crate::factory::view::{dispatch_evidence, eligibility};
+        use crate::factory::view::dispatch_evidence;
+        use crate::factory::view::why_not_moving::eligibility;
         use crate::plan::document::BatchBuild;
         let mut world = world();
         world.plan.batches[0].builds.push(BatchBuild {
