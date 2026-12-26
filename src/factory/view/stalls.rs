@@ -444,6 +444,9 @@ fn update_build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
     use crate::factory::event::{EventId, LaneAssigned, NewEvent, Started, TurnEnded};
     use crate::factory::model::{
         BuildRef, ItemId, LaneName, RequestId, StoreId, TimeQuality, Timestamp,
