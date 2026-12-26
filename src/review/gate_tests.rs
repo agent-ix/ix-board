@@ -719,6 +719,42 @@ fn the_gate_and_flow_check_agree_on_the_same_records() {
 }
 
 #[test]
+#[trace("FR-072-AC-8")]
+fn the_hook_example_is_report_only_and_requires_an_explicit_owner_install() {
+    let example: serde_json::Value =
+        serde_json::from_str(include_str!("../../plugin/hooks/merge-gate.example.json")).unwrap();
+    let root = example.as_object().unwrap();
+    assert_eq!(root.len(), 1, "the example must not edit permissions");
+    let hooks = root["hooks"].as_object().unwrap();
+    assert_eq!(hooks.len(), 1, "the example must not install other hooks");
+    let pre_tool_use = hooks["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre_tool_use.len(), 1);
+    let entry = &pre_tool_use[0];
+    assert_eq!(entry["matcher"], "Bash");
+    let commands = entry["hooks"].as_array().unwrap();
+    assert_eq!(commands.len(), 1);
+    let command = &commands[0];
+    assert_eq!(command["type"], "command");
+    let command_line = command["command"].as_str().unwrap();
+    assert_eq!(
+        command_line,
+        concat!(
+            "IX_BOARD_MERGE_GATE=report-only ix-board review gate ",
+            "--pack /absolute/path/to/pack --timeout 45s"
+        )
+    );
+    let gate_timeout_secs = command_line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|words| words[0] == "--timeout")
+        .and_then(|words| words[1].strip_suffix('s'))
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .unwrap();
+    assert!(command["timeout"].as_u64().unwrap() > gate_timeout_secs);
+}
+
+#[test]
 #[trace("FR-081-AC-6")]
 fn the_gate_requires_the_methods_of_the_level_the_plan_records_for_the_pull_request() {
     let dir = risk_pack(&two_levels());
