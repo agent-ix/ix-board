@@ -18,7 +18,7 @@ provenance:
 
 ## Description
 
-`ix-board factory view --program <P> [--at <time>] [--known-at <time>] [--section <name>]… [--json]` SHALL print the program's read models, each a pure function of the log ([FR-088](./FR-088-factory-event-log.md)) and the plan's intent ([FR-075](./FR-075-stored-plan.md)), as one `factory-view/1` document. It writes nothing. A section that cannot be derived is `unavailable` with its code; the other sections are still given.
+`ix-board factory view --program <P> [--at <time>] [--known-at <time>] [--section <name>]… [--json]` SHALL print the program's read models, each a pure function of the log ([FR-088](./FR-088-factory-event-log.md)) and the plan's intent ([FR-075](./FR-075-stored-plan.md)), as one `factory-view/1` document. It reads the program's stream in the relay directly, from any host, and writes nothing. A section that cannot be derived is `unavailable` with its code; the other sections are still given.
 
 ## Behavior
 
