@@ -509,6 +509,7 @@ fn inventory(
     })
 }
 
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
 fn inventory_with_sources(
     scope: &ProgramScope,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
