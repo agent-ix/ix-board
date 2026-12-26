@@ -888,7 +888,9 @@ pub(crate) fn write_plan_checked(
             Vec::new()
         };
         if write.events && expected_len.is_some_and(|len| len != log.len()) {
-            return Err(PlanError::refused("the factory log changed during replay").to_string());
+            let error = PlanError::refused("the factory log changed during replay");
+            outcome = Err(error.clone());
+            return Err(error.to_string());
         }
         outcome = applied(scope, rules, write, &log, &change).and_then(|applied| {
             if write.events {

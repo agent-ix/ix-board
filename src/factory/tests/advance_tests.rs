@@ -262,7 +262,7 @@ mod race {
     use crate::factory::stream::{Answer, Candidate, EventBatch};
     use crate::program_store::{Listing, ProgramRecord, ProgramStore, StoreError};
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum Winner {
         Ingest,
         ProgramEdit,
@@ -347,7 +347,7 @@ mod race {
                 winner: Some(winner),
             };
             let error = run_with(&mut store, &args, &Guards).unwrap_err();
-            assert_eq!(error.exit, 2);
+            assert_eq!(error.exit, 2, "{winner:?}: {}", error.error.message);
             let after = program_registry::fetch(&mut store.relay, "p").unwrap();
             assert_eq!(after.scope().plan, before.scope().plan);
             match winner {
