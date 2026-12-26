@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The factory log in the relay (FR-088): one append-only stream for each program that every
+//! host reads and appends to. An append answers, for each event id, `new`, `duplicate` (the same
+//! payload) or `conflict` (another payload). A plan command writes the program document and its
+//! events in one atomic step: the relay checks the document's revision and that every event id
+//! is new, then writes both, or writes nothing.
+//!
+//! Redis WATCH guards the reads that decide a write. MULTI/EXEC commits the document and stream
+//! together. Redis does not roll back runtime errors in EXEC, so we read each destination with
+//! its expected type before queuing writes. The document keys mirror relay-core's store/program.rs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use ix_trace_rs::implements;
+use redis::{Commands, Connection, Pipeline, RedisResult};
+
+use crate::program_store::StoreError;
+
+/// An event ready to append: its id, its payload as canonical JSON text, and its whole line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Candidate {
+    /// The event id.
+    pub id: String,
+    /// The payload, as the text the first writer of the id is compared with.
+    pub payload: String,
+    /// The line to append, with its `observed_time`.
+    pub line: String,
+}
+
+/// A document edit's events and the position of the stream used to derive them.
+/// Only edits that consult the stream need to guard its length.
+#[derive(Default, Debug)]
+pub struct EventBatch {
+    /// The new events, in order.
+    pub events: Vec<Candidate>,
+    /// Length observed when computing open forecasts, if consulted.
+    pub read_len: Option<usize>,
+}
+
+impl From<Vec<Candidate>> for EventBatch {
+    fn from(events: Vec<Candidate>) -> Self {
+        Self {
+            events,
+            read_len: None,
+        }
+    }
+}
+
+/// What an append did with one event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Answer {
+    /// The id was not in the stream; the event was appended.
+    New,
+    /// The id was in the stream with the same payload (or a conflict already answered).
+    Duplicate,
+    /// The id was in the stream with another payload, which stayed. `nth` counts the conflicts
+    /// answered for the id.
+    Conflict {
+        /// The payload the stream holds under the id.
+        first: String,
+        /// Which conflict of the id this is, from 1.
+        nth: u64,
+    },
+}
+
+/// The stream of a program held in memory, with the relay's rules.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Debug, Default)]
+pub struct MemoryStream {
+    lines: BTreeMap<String, Vec<String>>,
+    ids: BTreeMap<String, BTreeMap<String, String>>,
+    conflicts: BTreeMap<String, BTreeMap<String, u64>>,
+    counts: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl MemoryStream {
+    /// Every line of the program's stream.
+    #[must_use]
+    pub fn lines(&self, program: &str) -> Vec<String> {
+        self.lines.get(program).cloned().unwrap_or_default()
+    }
+
+    /// Number of lines, for a write derived from an earlier read.
+    #[must_use]
+    pub fn len_of(&self, program: &str) -> usize {
+        self.lines.get(program).map_or(0, Vec::len)
+    }
+
+    /// Whether `id` is in the program's stream.
+    #[must_use]
+    pub fn has(&self, program: &str, id: &str) -> bool {
+        self.ids
+            .get(program)
+            .is_some_and(|ids| ids.contains_key(id))
+    }
+
+    /// Answers and appends `batch`.
+    pub fn append(&mut self, program: &str, batch: &[Candidate]) -> Vec<Answer> {
+        batch
+            .iter()
+            .map(|event| self.append_one(program, event))
+            .collect()
+    }
+
+    fn append_one(&mut self, program: &str, event: &Candidate) -> Answer {
+        let ids = self.ids.entry(program.to_owned()).or_default();
+        match ids.get(&event.id) {
+            None => {
+                ids.insert(event.id.clone(), event.payload.clone());
+                self.lines
+                    .entry(program.to_owned())
+                    .or_default()
+                    .push(event.line.clone());
+                Answer::New
+            }
+            Some(first) if *first == event.payload => Answer::Duplicate,
+            Some(first) => {
+                let first = first.clone();
+                let key = format!("{}\n{}", event.id, event.payload);
+                let conflicts = self.conflicts.entry(program.to_owned()).or_default();
+                if conflicts.contains_key(&key) {
+                    return Answer::Duplicate;
+                }
+                let count = self
+                    .counts
+                    .entry(program.to_owned())
+                    .or_default()
+                    .entry(event.id.clone())
+                    .or_default();
+                *count += 1;
+                conflicts.insert(key, *count);
+                Answer::Conflict { first, nth: *count }
+            }
+        }
+    }
+
+    /// Whether every id of `batch` is new, and the first that is not.
+    #[must_use]
+    pub fn first_taken(&self, program: &str, batch: &[Candidate]) -> Option<(usize, bool)> {
+        let mut seen = BTreeMap::new();
+        batch.iter().enumerate().find_map(|(at, event)| {
+            let prior = seen.insert(&event.id, &event.payload);
+            self.ids
+                .get(program)
+                .and_then(|ids| ids.get(&event.id))
+                .or(prior)
+                .map(|first| (at, *first != event.payload))
+        })
+    }
+
+    /// Takes the stream of `program` out.
+    pub fn drop_program(&mut self, program: &str) {
+        self.lines.remove(program);
+        self.ids.remove(program);
+        self.conflicts.remove(program);
+        self.counts.remove(program);
+    }
+}
+
+/// Redis connection settings for a program document and its event stream.
+pub struct RelayStream {
+    client: redis::Client,
+    prefix: String,
+    timeout: Duration,
+}
+
+/// What the atomic step answered.
+#[derive(Debug)]
+pub enum Put {
+    /// Written at this revision and time.
+    Written {
+        /// The new revision.
+        revision: u64,
+        /// The relay's time, Unix milliseconds.
+        at_ms: i64,
+    },
+    /// A create of a program that exists.
+    Exists,
+    /// A replace of a program that has no document.
+    NotFound,
+    /// An ingest changed the forecast snapshot.
+    StreamChanged,
+    /// The revision is not the one expected.
+    Revision(u64),
+    /// An event id is already in the stream; nothing was written.
+    Taken {
+        /// Which event of the batch.
+        at: usize,
+        /// Whether the stream holds another payload under it.
+        conflict: bool,
+    },
+}
+
+/// Load only the fields touched by this batch. Stage the updates locally so a repeated id
+/// within the batch sees the first occurrence, just as a second host would.
+fn stage(
+    conn: &mut Connection,
+    pipe: &mut Pipeline,
+    keys: &[String; 4],
+    batch: &[Candidate],
+) -> RedisResult<Vec<Answer>> {
+    let [log, ids, conflicts, counts] = keys;
+    let _: usize = conn.llen(log)?;
+    let ids_in_batch: Vec<_> = batch.iter().map(|event| &event.id).collect();
+    let fields: Vec<_> = batch
+        .iter()
+        .map(|event| format!("{}\n{}", event.id, event.payload))
+        .collect();
+    type Payloads = Vec<Option<String>>;
+    type Numbers = Vec<Option<u64>>;
+    let (originals, known, counts_at_read): (Payloads, Numbers, Numbers) = redis::pipe()
+        .hmget(ids, &ids_in_batch)
+        .hmget(conflicts, &fields)
+        .hmget(counts, &ids_in_batch)
+        .query(conn)?;
+    let mut first = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut counters = BTreeMap::new();
+    let mut answers = Vec::with_capacity(batch.len());
+    for (((event, original), known), count) in
+        batch.iter().zip(originals).zip(known).zip(counts_at_read)
+    {
+        let stored = first.entry(&event.id).or_insert(original);
+        let answer = match stored {
+            None => {
+                *stored = Some(event.payload.clone());
+                pipe.hset(ids, &event.id, &event.payload).ignore();
+                pipe.rpush(log, &event.line).ignore();
+                Answer::New
+            }
+            Some(payload) if *payload == event.payload => Answer::Duplicate,
+            Some(payload) => {
+                let field = format!("{}\n{}", event.id, event.payload);
+                if known.is_some() || !seen.insert(field.clone()) {
+                    Answer::Duplicate
+                } else {
+                    let nth = counters.entry(&event.id).or_insert(count.unwrap_or(0));
+                    *nth += 1;
+                    pipe.hset(counts, &event.id, *nth).ignore();
+                    pipe.hset(conflicts, field, *nth).ignore();
+                    Answer::Conflict {
+                        first: payload.clone(),
+                        nth: *nth,
+                    }
+                }
+            }
+        };
+        answers.push(answer);
+    }
+    Ok(answers)
+}
+
+impl RelayStream {
+    /// The stream on the Redis at `url`, in the key space `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// The URL is not one Redis accepts.
+    pub fn open(url: &str, prefix: &str, timeout: Duration) -> Result<Self, String> {
+        let client = redis::Client::open(url).map_err(|error| error.to_string())?;
+        Ok(Self {
+            client,
+            prefix: prefix.to_owned(),
+            timeout,
+        })
+    }
+
+    // Each transaction owns its socket so a refused write or a read error cannot leave
+    // a WATCH active on a connection used by a later command.
+    fn connection(&self) -> RedisResult<Connection> {
+        let conn = self.client.get_connection_with_timeout(self.timeout)?;
+        conn.set_read_timeout(Some(self.timeout))?;
+        conn.set_write_timeout(Some(self.timeout))?;
+        Ok(conn)
+    }
+
+    fn keys(&self, program: &str) -> [String; 4] {
+        let base = format!("{}factory:{program}", self.prefix);
+        [
+            format!("{base}:log"),
+            format!("{base}:ids"),
+            format!("{base}:conflicts"),
+            format!("{base}:counts"),
+        ]
+    }
+
+    /// Every line of the program's stream.
+    ///
+    /// # Errors
+    ///
+    /// The relay cannot be read.
+    pub fn lines(&mut self, program: &str) -> Result<Vec<String>, String> {
+        let key = self.keys(program)[0].clone();
+        self.connection()
+            .and_then(|mut conn| conn.lrange(key, 0, -1))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Appends the new ids and records each conflicting payload once.
+    ///
+    /// # Errors
+    /// The program disappeared or the relay cannot be read or written.
+    #[implements("FR-088-AC-2", "FR-088-AC-13", "FR-088-AC-22")]
+    pub fn append(
+        &self,
+        program: &str,
+        batch: &[Candidate],
+        read_len: Option<usize>,
+    ) -> Result<Vec<Answer>, StoreError> {
+        if batch.is_empty() && read_len.is_none() {
+            return Ok(Vec::new());
+        }
+        let keys = self.keys(program);
+        let doc = format!("{}program:{program}", self.prefix);
+        let mut watched = keys.to_vec();
+        watched.push(doc.clone());
+        let relay = |error: redis::RedisError| StoreError::Relay(error.to_string());
+        let mut conn = self.connection().map_err(relay)?;
+        redis::transaction(&mut conn, &watched, |conn, pipe| {
+            if !conn.hexists::<_, _, bool>(&doc, "revision")? {
+                return Ok(Some(Err(StoreError::NotFound)));
+            }
+            if let Some(expected) = read_len
+                && conn.llen::<_, usize>(&keys[0])? != expected
+            {
+                return Ok(Some(Err(StoreError::StreamChanged)));
+            }
+            let answers = if batch.is_empty() {
+                Vec::new()
+            } else {
+                stage(conn, pipe, &keys, batch)?
+            };
+            let conflicts = super::log::conflicts_for(batch, &answers).map_err(|error| {
+                redis::RedisError::from(std::io::Error::other(error.to_string()))
+            })?;
+            if !conflicts.is_empty() {
+                let markers = stage(conn, pipe, &keys, &conflicts)?;
+                if markers.iter().any(|answer| *answer != Answer::New) {
+                    return Err(std::io::Error::other("source conflict id already in use").into());
+                }
+            }
+            // Even a batch of duplicates needs EXEC to validate its snapshot.
+            pipe.llen(&keys[0]).ignore();
+            Ok(pipe.query::<Option<()>>(conn)?.map(|()| Ok(answers)))
+        })
+        .map_err(relay)?
+    }
+
+    /// Writes the document and appends all its events at the expected revision.
+    ///
+    /// # Errors
+    /// A relay failure can lose the reply. A subsequent read sees both writes or neither.
+    #[implements("FR-088-AC-20", "FR-088-AC-22")]
+    pub fn put(
+        &self,
+        program: &str,
+        expected: Option<u64>,
+        text: &str,
+        updated_by: &str,
+        keep: &BTreeSet<String>,
+        batch: &EventBatch,
+    ) -> Result<Put, String> {
+        let keys = self.keys(program);
+        let doc = format!("{}program:{program}", self.prefix);
+        let index = format!("{}programs", self.prefix);
+        let mut watched = keys.to_vec();
+        watched.extend([doc.clone(), index.clone()]);
+        let mut conn = self.connection().map_err(|error| error.to_string())?;
+        let result = redis::transaction(&mut conn, &watched, |conn, pipe| {
+            let current: Option<u64> = conn.hget(&doc, "revision")?;
+            let revision = match (expected, current) {
+                (None, Some(_)) => return Ok(Some(Put::Exists)),
+                (Some(_), None) => return Ok(Some(Put::NotFound)),
+                (Some(want), Some(have)) if want != have => return Ok(Some(Put::Revision(have))),
+                (_, current) => current.unwrap_or(0) + 1,
+            };
+            if let Some(expected_len) = batch.read_len
+                && conn.llen::<_, usize>(&keys[0])? != expected_len
+            {
+                // A new forecast can change which voids this command must append.
+                return Ok(Some(Put::StreamChanged));
+            }
+            let answers = stage(conn, pipe, &keys, &batch.events)?;
+            for (at, answer) in answers.iter().enumerate() {
+                if *answer != Answer::New {
+                    return Ok(Some(Put::Taken {
+                        at,
+                        conflict: matches!(answer, Answer::Conflict { .. }),
+                    }));
+                }
+            }
+            let _: bool = conn.sismember(&index, program)?;
+            let fields: Vec<String> = conn.hkeys(&doc)?;
+            let at_ms = relay_time(conn)?;
+            pipe.cmd("HSET")
+                .arg(&doc)
+                .arg("body")
+                .arg(text)
+                .arg("revision")
+                .arg(revision)
+                .arg("updated_by")
+                .arg(updated_by)
+                .arg("updated_at_ms")
+                .arg(at_ms)
+                .ignore();
+            pipe.sadd(&index, program).ignore();
+            for field in fields {
+                if field.starts_with("spent:") && !keep.contains(&field) {
+                    pipe.hdel(&doc, field).ignore();
+                }
+            }
+            Ok(pipe
+                .query::<Option<()>>(conn)?
+                .map(|()| Put::Written { revision, at_ms }))
+        })
+        .map_err(|error| error.to_string())?;
+        if let Put::Written { revision, at_ms } = result {
+            self.invalidate(&mut conn, program, "set", revision, at_ms);
+        }
+        Ok(result)
+    }
+
+    // relay-core's coordination hints are best effort. A broken optional stream must never
+    // turn a committed plan change into a failed command.
+    fn invalidate(
+        &self,
+        conn: &mut Connection,
+        program: &str,
+        action: &str,
+        revision: u64,
+        at_ms: i64,
+    ) {
+        let key = format!("{}coord-events", self.prefix);
+        let mut hints = redis::pipe();
+        hints
+            .cmd("XADD")
+            .arg(&key)
+            .arg(&[
+                "MAXLEN", "=", "4096", "*", "v", "1", "source", "ix-relay", "kind", "program",
+                "lane", "", "program", program, "subject", action, "revision",
+            ])
+            .arg(revision)
+            .arg("at_ms")
+            .arg(at_ms)
+            .arg("observed_ms")
+            .arg(at_ms)
+            .ignore();
+        hints
+            .cmd("XTRIM")
+            .arg(&key)
+            .arg("MINID")
+            .arg((at_ms - 86_400_000).max(0))
+            .ignore();
+        hints.expire(&key, 86400).ignore();
+        let _ = hints.exec(conn);
+    }
+
+    /// Deletes the record and stream in one revision-checked transaction. With no revision
+    /// only an undecodable document can be deleted.
+    ///
+    /// # Errors
+    /// The record changed, the deletion mode does not match it, or the relay failed.
+    #[implements("FR-055-AC-21")]
+    pub fn delete(&self, program: &str, expected: Option<u64>) -> Result<bool, StoreError> {
+        if !relay_core::program::is_program_name(program) {
+            return Err(StoreError::InvalidName);
+        }
+        let doc = format!("{}program:{program}", self.prefix);
+        let index = format!("{}programs", self.prefix);
+        let keys = self.keys(program);
+        let relay = |error: redis::RedisError| StoreError::Relay(error.to_string());
+        let mut conn = self.connection().map_err(relay)?;
+        redis::transaction(&mut conn, &[&doc, &index], |conn, pipe| {
+            let fields: BTreeMap<Vec<u8>, Vec<u8>> = conn.hgetall(&doc)?;
+            let _: bool = conn.sismember(&index, program)?;
+            if fields.is_empty() {
+                pipe.srem(&index, program).ignore();
+                return Ok(pipe.query::<Option<()>>(conn)?.map(|()| Ok(false)));
+            }
+            match (
+                expected,
+                relay_core::program::decode_program_record(program, &fields),
+            ) {
+                (None, Ok(_)) => return Ok(Some(Err(StoreError::Decodable))),
+                (Some(revision), Ok(record)) if record.revision != revision => {
+                    return Ok(Some(Err(StoreError::RevisionMismatch {
+                        current: record.revision,
+                    })));
+                }
+                (Some(_), Err(_)) => {
+                    return Ok(Some(Err(StoreError::RevisionMismatch { current: 0 })));
+                }
+                (Some(_), Ok(_)) | (None, Err(_)) => {}
+            }
+            let at_ms = relay_time(conn)?;
+            pipe.del(&doc)
+                .ignore()
+                .srem(&index, program)
+                .ignore()
+                .del(&keys[..])
+                .ignore();
+            let committed = pipe.query::<Option<()>>(conn)?;
+            if committed.is_some()
+                && let Some(revision) = expected
+            {
+                self.invalidate(conn, program, "delete", revision, at_ms);
+            }
+            Ok(committed.map(|()| Ok(true)))
+        })
+        .map_err(relay)?
+    }
+}
+
+fn relay_time(conn: &mut Connection) -> RedisResult<i64> {
+    let (seconds, micros): (i64, i64) = redis::cmd("TIME").query(conn)?;
+    Ok(seconds * 1000 + micros / 1000)
+}

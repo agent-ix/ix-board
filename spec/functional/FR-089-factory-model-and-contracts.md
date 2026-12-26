@@ -62,8 +62,9 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
-| `factory-event` | 1 | ix-board ingest (source events), the plan commands (plan events), `plan project` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
+| `factory-event` | 1 | ix-board ingest (source events), the plan commands and `fleet assign` (plan events, written in the same atomic step as the program document), `plan project` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
 | `plan-show` | 1 | ix-board | agents | unknown field, format |
+| `factory-replay` | 1 | ix-board `factory replay` (`factory::fold::ReplayReport`) | ix-board folds, `factory-view` ([FR-090](./FR-090-factory-read-models.md)) | unknown field, format |
 | `factory-view` | 1 | ix-board | ix-display | unknown field, format |
 | `forecast-issued`, `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
 | `flow-round` | 2 | ix-board | ix-board, ix-display | unknown field, format |
@@ -88,8 +89,7 @@ An error crossing a contract is a `FactoryErrorCode` (a `Copy` enum) in an envel
 | `FE_SOURCE_UNREADABLE` | a source could not be read |
 | `FE_NO_MOVE` | no declared move from the state for the event |
 | `FE_GUARD` | the move's guard did not hold |
-| `FE_LOG_UNREACHABLE` | the relay's stream could not be read or written |
-| `FE_STORE` | a store could not be read or written |
+| `FE_STORE` | a store, the relay's program documents or its factory stream, could not be read or written |
 | `FE_NO_ESTIMATE` | a figure is not given, with its reason in the envelope |
 
 ### What is kept, replaced and deleted

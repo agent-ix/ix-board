@@ -15,6 +15,7 @@ pub mod cadence;
 pub mod chain;
 pub mod coordinator;
 mod drift;
+pub mod factory;
 pub mod failure_clusters;
 pub mod fleet;
 pub mod flow;

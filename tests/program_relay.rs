@@ -39,7 +39,7 @@ fn json(output: &std::process::Output) -> Value {
 )]
 #[test]
 fn program_commands_create_and_edit_the_relay_document_and_list_reports_invalid_ones() {
-    let relay = TestRelay::with_programs([]);
+    let relay = TestRelay::isolated([]);
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "").unwrap();
@@ -152,7 +152,7 @@ fn program_commands_create_and_edit_the_relay_document_and_list_reports_invalid_
 fn concurrent_edits_through_the_relay_revision_check_all_land() {
     let mut program = ProgramScope::new("DEMO");
     program.coordinator = Some("host-a:demo:lead".to_owned());
-    let relay = TestRelay::with_programs([program]);
+    let relay = TestRelay::isolated([program]);
     std::thread::scope(|threads| {
         for writer in 0..4 {
             let relay = &relay;
@@ -183,7 +183,7 @@ fn corrupt(relay: &TestRelay, name: &str) {
         .unwrap()
         .get_connection()
         .unwrap();
-    let key = format!("{}program:{name}", relay_support::PREFIX);
+    let key = format!("{}program:{name}", relay.prefix);
     let _: () = redis::cmd("HSET")
         .arg(&key)
         .arg("revision")
@@ -193,7 +193,7 @@ fn corrupt(relay: &TestRelay, name: &str) {
         .query(&mut connection)
         .unwrap();
     let _: () = redis::cmd("SADD")
-        .arg(format!("{}programs", relay_support::PREFIX))
+        .arg(format!("{}programs", relay.prefix))
         .arg(name)
         .query(&mut connection)
         .unwrap();
@@ -208,7 +208,7 @@ fn corrupt(relay: &TestRelay, name: &str) {
 )]
 #[test]
 fn names_are_case_sensitive_and_a_program_is_replaced_by_delete_and_create() {
-    let relay = TestRelay::with_programs([]);
+    let relay = TestRelay::isolated([]);
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "").unwrap();
@@ -280,7 +280,7 @@ fn names_are_case_sensitive_and_a_program_is_replaced_by_delete_and_create() {
 fn a_record_that_does_not_decode_is_listed_and_deleted_and_the_other_programs_keep_working() {
     let mut program = ProgramScope::new("DEMO");
     program.coordinator = Some("host-a:demo:lead".to_owned());
-    let relay = TestRelay::with_programs([program]);
+    let relay = TestRelay::isolated([program]);
     corrupt(&relay, "ZZZ");
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -342,7 +342,7 @@ fn automation_grants_survive_program_edits_and_only_planner_can_revoke() {
         }),
     )
     .unwrap();
-    let relay = TestRelay::with_programs([program]);
+    let relay = TestRelay::isolated([program]);
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "").unwrap();
@@ -409,7 +409,7 @@ fn a_session_with_no_identity_has_no_program_of_its_own() {
     let mut program = ProgramScope::new("DEMO");
     program.coordinator = Some("host-a:demo:lead".to_owned());
     program.herdr_workspace = Some("demo".to_owned());
-    let relay = TestRelay::with_programs([program]);
+    let relay = TestRelay::isolated([program]);
     corrupt(&relay, "ZZZ");
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -481,7 +481,7 @@ fn a_session_with_no_identity_has_no_program_of_its_own() {
 #[trace("FR-055-AC-16")]
 #[test]
 fn fleet_commands_refuse_the_callers_unreadable_program_and_only_status_runs_without_a_relay() {
-    let relay = TestRelay::with_programs([]);
+    let relay = TestRelay::isolated([]);
     relay
         .connect()
         .put_program_doc(

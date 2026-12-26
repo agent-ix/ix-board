@@ -239,6 +239,9 @@ pub struct LateDiscovery {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Operation {
+    /// Whether the operation ends the item for good, so that the forecasts naming it are void.
+    #[serde(default)]
+    pub cancels: bool,
     /// The facts the operation sets or clears; every other fact stays as it was. Naming an
     /// operation here is also what makes its guard checked: a guard is a rule of the pack on the
     /// facts as they are after the move.

@@ -12,6 +12,7 @@ use ix_trace_rs::implements;
 use super::cli::{DEFAULT_MERGED_WITHIN_SECONDS, Write, write_plan};
 use super::document::{Kind, Plan, Risk};
 use super::edit::{Editor, RadiusEdit};
+use super::events::taken_back;
 use super::observe::Live;
 use super::queue::container;
 use super::rules::{Fsl, PackDirs, Rules};
@@ -54,6 +55,9 @@ pub struct Recorded {
     pub notes: Vec<String>,
     before: Plan,
     after: Plan,
+    /// Whether the recording appended plan events, which its taking back and its dispatch
+    /// append as well.
+    events: bool,
 }
 
 /// Whether the program has a plan or packs, so that an assignment must be recorded in it.
@@ -98,7 +102,7 @@ pub fn record(
         i64::try_from(DEFAULT_MERGED_WITHIN_SECONDS).unwrap_or(i64::MAX),
     );
     let rules = rules.with_observations(Box::new(live));
-    record_with(store, program.name(), &rules, by, wanted)
+    record_with(store, program.name(), &rules, by, wanted, true)
 }
 
 /// [`record`] with the rules already loaded.
@@ -112,12 +116,14 @@ pub(super) fn record_with(
     rules: &Rules,
     by: &str,
     wanted: &Wanted,
+    events: bool,
 ) -> Result<Recorded, PlanError> {
     let write = Write {
         program,
         command: COMMAND,
         by,
         revision: None,
+        events,
     };
     let seen = RefCell::new(None);
     let changed = write_plan(store, rules, &write, |editor| {
@@ -137,6 +143,7 @@ pub(super) fn record_with(
         notes,
         before,
         after,
+        events,
     })
 }
 
@@ -268,15 +275,20 @@ fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErro
 /// The plan changed since, or the program store failed.
 #[implements("FR-075-AC-22")]
 pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Result<(), PlanError> {
-    program_registry::edit(store, &recorded.program, by, |scope| {
-        if scope.plan == recorded.after {
-            scope.plan = recorded.before.clone();
-            Ok(())
-        } else {
-            Err(
+    program_registry::edit_events(store, &recorded.program, by, |_, scope, revision| {
+        if scope.plan != recorded.after {
+            return Err(
                 "the plan changed after the assignment was recorded, so it was left as it is"
                     .to_owned(),
-            )
+            );
+        }
+        scope.plan = recorded.before.clone();
+        if recorded.events {
+            taken_back(&recorded.program, revision, &recorded.batch, &recorded.lane)
+                .map(Into::into)
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(Default::default())
         }
     })
     .map(|_| ())
@@ -331,6 +343,7 @@ pub(super) fn dispatched_with(
         command: COMMAND,
         by,
         revision: None,
+        events: recorded.events,
     };
     write_plan(store, rules, &write, |editor| {
         editor.batch_dispatched(&recorded.batch, lane, assignment_ms, recorded.revision)

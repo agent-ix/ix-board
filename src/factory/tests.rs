@@ -1,0 +1,1778 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::path::Path;
+
+use ix_trace_rs::trace;
+use serde_json::{Value, json};
+
+use super::error::FactoryErrorCode;
+use super::event::{
+    BuildOutcome, BuildSubject, BuildSubjectKind, Ended, Event, EventId, InterventionOutcome,
+    InterventionVerdict, Moved, NewEvent, Origin, Payload, PullMerged, PullOpened, Pushed, Queued,
+    ReviewRecorded, ReviewVerdict,
+};
+use super::fold::{Cut, FoldKind, FoldRules, Replay, ReplayReport, replay};
+use super::ingest::{Adapter, Facts, Unreadable, ingest};
+use super::log::FactoryLog;
+use super::model::{
+    CommitId, InterventionId, ItemId, ProgramId, PullRequestRef, Repository, ReviewMethod, Source,
+    Subject, Ticket, Timestamp,
+};
+use crate::flow::FlowError;
+use crate::flow::fsl::{Evaluation, Job, Verdict};
+use crate::flow::pack::{FactValue, Pack};
+use crate::plan::document::Plan;
+use crate::plan::lifecycle::Lifecycle;
+use crate::plan::rules::{KindRules, RuleRunner};
+
+type Move<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+
+/// Writes a pack and its lifecycle into `dir`, and loads them.
+fn pack(
+    dir: &Path,
+    id: &str,
+    states: &[&str],
+    moves: &[Move<'_>],
+    operations: &Value,
+    late: &Value,
+) -> KindRules {
+    std::fs::create_dir_all(dir).unwrap();
+    let write = |name: &str, value: &Value| {
+        std::fs::write(dir.join(name), serde_json::to_string_pretty(value).unwrap()).unwrap();
+    };
+    write(
+        "lifecycle.json",
+        &json!({
+            "format": "lifecycle/1",
+            "id": id,
+            "title": id,
+            "states": states,
+            "moves": moves.iter().map(|(from, to, operation, guard)| json!({
+                "from": from, "to": to, "operation": operation, "guard": guard,
+            })).collect::<Vec<_>>(),
+        }),
+    );
+    write("limits.json", &json!({"source": "test", "values": {}}));
+    std::fs::write(dir.join("model.fsl"), "").unwrap();
+    std::fs::write(dir.join("rules.fsl"), "").unwrap();
+    write(
+        "pack.json",
+        &json!({
+            "format": "flow-rule-pack/2",
+            "lifecycle": id,
+            "lifecycle_file": "lifecycle.json",
+            "process": "PROC",
+            "domain": "test/domain",
+            "model": "model.fsl",
+            "rules_file": "rules.fsl",
+            "limits_file": "limits.json",
+            "limit_type": "Limit",
+            "limit_population": "limits",
+            "limit_field": "amount",
+            "fact_types": {"boolean": "true or false"},
+            "rules": [{
+                "clause": "MergeNeedsReview",
+                "title": "A merged change has a review with its findings resolved",
+                "type": "MergeNeedsReviewFacts",
+                "population": "mergeNeedsReview",
+                "facts": {
+                    "merged": "boolean",
+                    "review_recorded": "boolean",
+                    "findings_resolved": "boolean"
+                }
+            }],
+            "operations": operations,
+            "late_discovery": late,
+        }),
+    );
+    let pack = Pack::load(dir).unwrap();
+    let lifecycle = Lifecycle::load(&pack).unwrap();
+    KindRules { pack, lifecycle }
+}
+
+fn change_rules(dir: &Path, with_late: bool) -> KindRules {
+    let late = if with_late {
+        json!([{
+            "operation": "observe_merge",
+            "from": ["Planned", "Ready", "Building", "InReview", "Fixing", "Blocked"],
+            "to": "Merged",
+            "on": ["repo.pull_merged", "controller.merge_observed"],
+            "sets": {"merged": true}
+        }])
+    } else {
+        json!([])
+    };
+    pack(
+        dir,
+        "T-CHANGE",
+        &[
+            "Planned", "Ready", "Building", "InReview", "Fixing", "Merged", "Closed", "Blocked",
+        ],
+        &[
+            ("Planned", "Ready", "approve_queue", None),
+            ("Ready", "Building", "start_build", None),
+            ("Building", "InReview", "freeze_for_review", None),
+            ("InReview", "Fixing", "record_findings", None),
+            ("Fixing", "InReview", "refreeze", None),
+            ("InReview", "Merged", "merge", Some("MergeNeedsReview")),
+            ("Merged", "Closed", "close", None),
+            ("Building", "Blocked", "block", None),
+            ("InReview", "Blocked", "block", None),
+            ("Blocked", "Building", "unblock", None),
+            ("Blocked", "InReview", "unblock", None),
+        ],
+        &json!({
+            "start_build": {"on": ["repo.pull_opened"]},
+            "freeze_for_review": {"on": [{"event": "repo.draft_changed", "payload": {"draft": false}}]},
+            "record_findings": {"on": [{"event": "review.review_recorded", "payload": {"verdict": "findings"}}]},
+            "refreeze": {"on": ["repo.pushed"]},
+            "merge": {"sets": {"merged": true}, "when": {"merged": true}, "on": ["repo.pull_merged"]},
+            "close": {"when": {"merged": true, "closed": true}, "on": ["tracker.ticket_closed"]},
+            "block": {"on": ["tracker.blocker_added"]},
+            "unblock": {"returns_to_previous": true, "on": ["tracker.blocker_removed"]},
+        }),
+        &late,
+    )
+}
+
+fn batch_rules(dir: &Path) -> KindRules {
+    pack(
+        dir,
+        "T-BATCH",
+        &["Planned", "Testing", "Landing", "Landed"],
+        &[
+            ("Planned", "Testing", "start_test", None),
+            ("Testing", "Landing", "pass_test", None),
+            ("Landing", "Landed", "land", None),
+        ],
+        &json!({
+            "start_test": {"on": ["build.queued"]},
+            "pass_test": {"on": [{"event": "build.ended", "payload": {"outcome": "succeeded"}}]},
+            "land": {"when": {"all_members_merged": true}, "on": ["repo.pull_merged"]},
+        }),
+        &json!([{
+            "operation": "observe_land",
+            "from": ["Planned", "Testing", "Landing"],
+            "to": "Landed",
+            "when": {"all_members_merged": true},
+            "on": ["repo.pull_merged"],
+            "sets": {"landed": true}
+        }]),
+    )
+}
+
+fn group_rules(dir: &Path) -> KindRules {
+    pack(
+        dir,
+        "T-GROUP",
+        &["Forming", "Passed", "Landed"],
+        &[
+            ("Forming", "Passed", "pass_test", None),
+            ("Passed", "Landed", "land", None),
+        ],
+        &json!({
+            "pass_test": {"on": [{"event": "build.ended", "payload": {"outcome": "succeeded"}}]},
+            "land": {"when": {"all_members_merged": true}, "on": ["repo.pull_merged"]},
+        }),
+        &json!([{
+            "operation": "observe_land",
+            "from": ["Forming", "Passed"],
+            "to": "Landed",
+            "when": {"all_members_merged": true},
+            "on": ["repo.pull_merged"]
+        }]),
+    )
+}
+
+fn build_rules(dir: &Path) -> KindRules {
+    pack(
+        dir,
+        "T-BUILD",
+        &[
+            "Queued",
+            "Admitted",
+            "Running",
+            "Succeeded",
+            "Failed",
+            "TimedOut",
+            "Abandoned",
+            "Cancelled",
+        ],
+        &[
+            ("Queued", "Admitted", "admit", None),
+            ("Admitted", "Running", "start", None),
+            ("Running", "Succeeded", "finish_success", None),
+            ("Running", "Failed", "finish_failure", None),
+            ("Running", "TimedOut", "finish_timeout", None),
+            ("Queued", "Abandoned", "abandon", None),
+            ("Admitted", "Abandoned", "abandon", None),
+            ("Queued", "Cancelled", "cancel", None),
+            ("Admitted", "Cancelled", "cancel", None),
+            ("Running", "Cancelled", "cancel", None),
+        ],
+        &json!({
+            "admit": {"on": ["build.admitted"]},
+            "start": {"on": ["build.started"]},
+            "finish_success": {"on": [{"event": "build.ended", "payload": {"outcome": "succeeded"}}]},
+            "finish_failure": {"on": [{"event": "build.ended", "payload": {"outcome": "failed", "ran": true}}]},
+            "finish_timeout": {"on": [{"event": "build.ended", "payload": {"outcome": "timed_out"}}]},
+            "abandon": {"on": [{"event": "build.ended", "payload": {"outcome": "failed", "ran": false}}]},
+            "cancel": {"on": [{"event": "build.ended", "payload": {"outcome": "cancelled"}}]},
+        }),
+        &json!([]),
+    )
+}
+
+fn review_rules(dir: &Path) -> KindRules {
+    pack(
+        dir,
+        "T-REVIEW",
+        &[
+            "Requested",
+            "WithFindings",
+            "Clean",
+            "Disposed",
+            "Superseded",
+        ],
+        &[
+            ("Requested", "WithFindings", "record_with_findings", None),
+            ("Requested", "Clean", "record_clean", None),
+            ("WithFindings", "Disposed", "dispose", None),
+            ("WithFindings", "Superseded", "supersede", None),
+            ("Clean", "Superseded", "supersede", None),
+        ],
+        &json!({
+            "record_with_findings": {"on": [{"event": "review.review_recorded", "payload": {"verdict": "findings"}}]},
+            "record_clean": {"on": [{"event": "review.review_recorded", "payload": {"verdict": "clean"}}]},
+            "dispose": {"on": ["review.disposition_recorded"]},
+            "supersede": {"on": ["repo.pushed"]},
+        }),
+        &json!([]),
+    )
+}
+
+fn intervention_rules(dir: &Path) -> KindRules {
+    pack(
+        dir,
+        "T-INTERVENTION",
+        &["Applied", "Helped", "DidNot", "NotYet"],
+        &[
+            ("Applied", "Helped", "judge_helped", None),
+            ("Applied", "DidNot", "judge_not_helped", None),
+            ("Applied", "NotYet", "judge_not_yet", None),
+        ],
+        &json!({
+            "judge_helped": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "helped"}}]},
+            "judge_not_helped": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "did_not"}}]},
+            "judge_not_yet": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "not_yet_measurable"}}]},
+        }),
+        &json!([]),
+    )
+}
+
+/// Answers the one rule the fixture packs have the way the real rule reads: a merged change has a
+/// review with its findings resolved.
+struct Guards;
+
+impl RuleRunner for Guards {
+    fn run(&self, _: &Pack, jobs: &[Job<'_>]) -> Result<Vec<Evaluation>, FlowError> {
+        let flag = |job: &Job<'_>, name: &str| {
+            matches!(job.facts.get(name), Some(FactValue::Boolean(true)))
+        };
+        Ok(jobs
+            .iter()
+            .map(|job| {
+                let holds = !flag(job, "merged")
+                    || (flag(job, "review_recorded") && flag(job, "findings_resolved"));
+                Evaluation {
+                    verdict: if holds {
+                        Verdict::Holds
+                    } else {
+                        Verdict::Broken
+                    },
+                    witness: Vec::new(),
+                    cause: None,
+                }
+            })
+            .collect())
+    }
+}
+
+/// A plan: changes T-1 and T-2 in batch B-1, which is the only member of group G-1; and T-3
+/// alone.
+fn plan() -> Plan {
+    let status = |lifecycle: &str, state: &str| json!({"lifecycle": lifecycle, "state": state, "since_ms": 0});
+    serde_json::from_value(json!({
+        "changes": [
+            {"ticket": "T-1", "repository": "o/r", "status": status("T-CHANGE", "Planned")},
+            {"ticket": "T-2", "repository": "o/r", "status": status("T-CHANGE", "Planned")},
+            {"ticket": "T-3", "repository": "o/r", "status": status("T-CHANGE", "Planned")},
+        ],
+        "batches": [
+            {"name": "B-1", "repository": "o/r", "members": ["T-1", "T-2"], "status": status("T-BATCH", "Planned")},
+        ],
+        "landing_groups": [
+            {"name": "G-1", "repository": "o/r", "members": [{"batch": "B-1", "joined_ms": 0}],
+             "status": status("T-GROUP", "Forming")},
+        ],
+    }))
+    .unwrap()
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    rules: FoldRules,
+    plan: Plan,
+}
+
+fn world_with(with_late: bool) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let rules = FoldRules::new()
+        .with(
+            FoldKind::Change,
+            change_rules(&root.join("change"), with_late),
+        )
+        .with(FoldKind::Batch, batch_rules(&root.join("batch")))
+        .with(FoldKind::LandingGroup, group_rules(&root.join("group")))
+        .with(FoldKind::Build, build_rules(&root.join("build")))
+        .with(FoldKind::Review, review_rules(&root.join("review")))
+        .with(
+            FoldKind::Intervention,
+            intervention_rules(&root.join("intervention")),
+        );
+    World {
+        _dir: dir,
+        rules,
+        plan: plan(),
+    }
+}
+
+fn world() -> World {
+    world_with(true)
+}
+
+impl World {
+    fn replay(&self, events: &[Event]) -> ReplayReport {
+        self.replay_cut(events, Cut::default())
+    }
+
+    fn replay_cut(&self, events: &[Event], cut: Cut) -> ReplayReport {
+        replay(
+            &Replay {
+                rules: &self.rules,
+                plan: &self.plan,
+                program: "p",
+                plan_revision: 10,
+                runner: &Guards,
+            },
+            events,
+            cut,
+        )
+    }
+}
+
+fn secs(seconds: i64) -> Timestamp {
+    Timestamp::from_millis(seconds * 1000).unwrap()
+}
+
+fn event(id: &str, at: i64, subject: Subject, payload: Payload) -> Event {
+    let source = payload.kind().source();
+    let id = id.strip_prefix(&format!("{source}:")).unwrap_or(id);
+    Event {
+        fact: NewEvent::exact(id, secs(at), subject, payload).unwrap(),
+        observed_time: secs(at),
+    }
+}
+
+fn pr(number: u64) -> PullRequestRef {
+    PullRequestRef {
+        repository: Repository::new("o/r").unwrap(),
+        number,
+    }
+}
+
+fn head(text: &str) -> CommitId {
+    CommitId::new(text).unwrap()
+}
+
+fn ticket(text: &str) -> Ticket {
+    Ticket::new(text).unwrap()
+}
+
+fn opened(id: &str, at: i64, number: u64, owner: &str, commit: &str) -> Event {
+    event(
+        id,
+        at,
+        Subject::PullRequest(pr(number)),
+        Payload::RepoPullOpened(PullOpened {
+            ticket: Some(ticket(owner)),
+            head: head(commit),
+            draft: true,
+        }),
+    )
+}
+
+fn pushed(id: &str, at: i64, number: u64, commit: &str) -> Event {
+    event(
+        id,
+        at,
+        Subject::PullRequest(pr(number)),
+        Payload::RepoPushed(Pushed { head: head(commit) }),
+    )
+}
+
+fn merged(id: &str, at: i64, number: u64) -> Event {
+    event(
+        id,
+        at,
+        Subject::PullRequest(pr(number)),
+        Payload::RepoPullMerged(PullMerged {
+            merge_commit: head("m"),
+            head: head("h"),
+        }),
+    )
+}
+
+fn reviewed(id: &str, at: i64, number: u64, commit: &str, verdict: ReviewVerdict) -> Event {
+    event(
+        id,
+        at,
+        Subject::PullRequest(pr(number)),
+        Payload::ReviewRecorded(ReviewRecorded {
+            pull_request: pr(number),
+            head: head(commit),
+            method: ReviewMethod::new("code-review").unwrap(),
+            verdict,
+            findings: u32::from(verdict == ReviewVerdict::Findings),
+        }),
+    )
+}
+
+fn plan_move(id: &str, at: i64, item: &str, operation: &str, from: &str, to: &str) -> Event {
+    event(
+        id,
+        at,
+        Subject::Change(ticket(item)),
+        Payload::PlanMoved(Moved {
+            revision: 1,
+            item: ItemId::new(item).unwrap(),
+            operation: operation.to_owned(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            guard_not_checked: None,
+            r#final: false,
+            origin: Origin::Command,
+        }),
+    )
+}
+
+fn subject_of(kind: BuildSubjectKind, id: &str, commit: Option<&str>) -> BuildSubject {
+    BuildSubject {
+        kind,
+        id: ItemId::new(id).unwrap(),
+        head: commit.map(head),
+        base: None,
+    }
+}
+
+fn build_ended(
+    id: &str,
+    at: i64,
+    request: &str,
+    subjects: Vec<BuildSubject>,
+    outcome: BuildOutcome,
+    ran: bool,
+) -> Event {
+    event(
+        id,
+        at,
+        super::event::build_subject("store", request).unwrap(),
+        Payload::BuildEnded(Ended {
+            subjects,
+            outcome,
+            ran,
+            failure_code: None,
+        }),
+    )
+}
+
+fn build_queued(id: &str, at: i64, request: &str, subjects: Vec<BuildSubject>) -> Event {
+    event(
+        id,
+        at,
+        super::event::build_subject("store", request).unwrap(),
+        Payload::BuildQueued(Queued {
+            subjects,
+            class: None,
+            units: 1,
+            memory_bytes: 1,
+            queue_position: 0,
+        }),
+    )
+}
+
+fn item<'a>(report: &'a ReplayReport, kind: FoldKind, id: &str) -> &'a super::fold::ItemReport {
+    report
+        .items
+        .iter()
+        .find(|item| item.kind == kind && item.id == id)
+        .unwrap_or_else(|| panic!("no {kind:?} {id}"))
+}
+
+fn state(report: &ReplayReport, kind: FoldKind, id: &str) -> String {
+    item(report, kind, id).state.clone()
+}
+
+/// The log of program `p` in a relay held in memory.
+struct TestLog(std::cell::RefCell<crate::program_store::MemoryStore>);
+
+/// A writer of [`TestLog`].
+struct TestWriter<'a>(&'a TestLog);
+
+impl TestLog {
+    fn read(&self) -> Result<Vec<Event>, super::error::FactoryError> {
+        FactoryLog::new(&mut *self.0.borrow_mut(), &ProgramId::new("p").unwrap()).read()
+    }
+
+    fn lock(&self) -> Result<TestWriter<'_>, super::error::FactoryError> {
+        Ok(TestWriter(self))
+    }
+}
+
+impl TestWriter<'_> {
+    fn append(
+        &mut self,
+        facts: Vec<NewEvent>,
+        observed: Timestamp,
+    ) -> Result<super::log::Appended, super::error::FactoryError> {
+        FactoryLog::new(&mut *self.0.0.borrow_mut(), &ProgramId::new("p").unwrap())
+            .append(facts, observed)
+    }
+
+    fn append_lines(
+        &mut self,
+        lines: &[&str],
+        observed: Timestamp,
+    ) -> Result<super::log::Appended, super::error::FactoryError> {
+        FactoryLog::new(&mut *self.0.0.borrow_mut(), &ProgramId::new("p").unwrap())
+            .append_lines(lines, observed)
+    }
+}
+
+fn log_in(_dir: &Path) -> TestLog {
+    TestLog(std::cell::RefCell::new(
+        crate::program_store::MemoryStore::default(),
+    ))
+}
+
+fn run_ingest(
+    log: &TestLog,
+    program: &ProgramId,
+    adapters: &[&dyn Adapter],
+    since: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<super::ingest::IngestReport, super::error::FactoryError> {
+    ingest(
+        &mut FactoryLog::new(&mut *log.0.borrow_mut(), program),
+        program,
+        adapters,
+        since,
+        now,
+    )
+}
+
+fn valid_line(id: &str, at: &str) -> Value {
+    json!({
+        "format": "factory-event/1",
+        "id": id,
+        "source": "repo",
+        "kind": "pushed",
+        "subject": {"kind": "pull_request", "id": {"repository": "o/r", "number": 1}},
+        "related": [],
+        "event_time": at,
+        "time_quality": "exact",
+        "payload": {"head": "abc"}
+    })
+}
+
+#[trace("FR-088-AC-1", "FR-089-AC-1", "FR-089-AC-4")]
+#[test]
+fn an_event_with_an_unknown_field_kind_format_or_payload_is_refused_with_its_code_and_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let mut unknown_field = valid_line("repo:a", "2026-01-01T00:00:00Z");
+    unknown_field["extra"] = json!(1);
+    let mut unknown_kind = valid_line("repo:b", "2026-01-01T00:00:00Z");
+    unknown_kind["kind"] = json!("exploded");
+    let mut unknown_source = valid_line("widget:c", "2026-01-01T00:00:00Z");
+    unknown_source["source"] = json!("widget");
+    let mut other_format = valid_line("repo:d", "2026-01-01T00:00:00Z");
+    other_format["format"] = json!("factory-event/2");
+    let mut other_payload = valid_line("repo:e", "2026-01-01T00:00:00Z");
+    other_payload["payload"] = json!({"draft": true});
+    let mut wrong_type = valid_line("repo:f", "2026-01-01T00:00:00Z");
+    wrong_type["payload"] = json!({"head": 5});
+    let mut observed = valid_line("repo:g", "2026-01-01T00:00:00Z");
+    observed["observed_time"] = json!("2026-01-01T00:00:00Z");
+    let mut unknown_subject = valid_line("repo:h", "2026-01-01T00:00:00Z");
+    unknown_subject["subject"] = json!({"kind": "widget", "id": "x"});
+    let mut too_large = valid_line("repo:i", "2026-01-01T00:00:00Z");
+    too_large["payload"] = json!({"head": "x".repeat(70_000)});
+    let good = valid_line("repo:ok", "2026-01-01T00:00:00Z");
+    let lines: Vec<String> = [
+        unknown_field,
+        unknown_kind,
+        unknown_source,
+        other_format,
+        other_payload,
+        wrong_type,
+        observed,
+        unknown_subject,
+        too_large,
+        good,
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let mut writer = log.lock().unwrap();
+    let report = writer.append_lines(&refs, secs(5)).unwrap();
+    let got: Vec<(usize, FactoryErrorCode)> =
+        report.refused.iter().map(|r| (r.line, r.error)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (1, FactoryErrorCode::UnknownField),
+            (2, FactoryErrorCode::UnknownKind),
+            (3, FactoryErrorCode::UnknownKind),
+            (4, FactoryErrorCode::Format),
+            (5, FactoryErrorCode::UnknownField),
+            (6, FactoryErrorCode::Payload),
+            (7, FactoryErrorCode::UnknownField),
+            (8, FactoryErrorCode::UnknownKind),
+            (9, FactoryErrorCode::TooLarge),
+        ]
+    );
+    assert_eq!(report.appended.len(), 1, "only the good line is appended");
+    let stored = log.read().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id.as_str(), "repo:ok");
+}
+
+#[trace("FR-088-AC-2")]
+#[test]
+fn a_fact_read_twice_is_one_event_and_the_same_id_with_another_payload_is_a_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let push = |id: &str, commit: &str, host: Option<&str>| {
+        let mut fact = NewEvent::exact(
+            id,
+            secs(1),
+            Subject::PullRequest(pr(1)),
+            Payload::RepoPushed(Pushed { head: head(commit) }),
+        )
+        .unwrap();
+        fact.host = host.map(|host| super::model::HostName::new(host).unwrap());
+        fact
+    };
+    let mut writer = log.lock().unwrap();
+    let first = writer
+        .append(vec![push("o/r#1:pushed:a", "a", Some("titan"))], secs(2))
+        .unwrap();
+    assert_eq!(first.appended.len(), 1);
+    // The same fact from another host and another run is a duplicate.
+    let again = writer
+        .append(
+            vec![
+                push("o/r#1:pushed:a", "a", Some("terra")),
+                push("o/r#1:pushed:a", "a", None),
+            ],
+            secs(3),
+        )
+        .unwrap();
+    assert_eq!((again.appended.len(), again.duplicates), (0, 2));
+    // Two facts of one record that differ have two ids and are no conflict.
+    let changed = writer
+        .append(vec![push("o/r#1:pushed:b", "b", None)], secs(4))
+        .unwrap();
+    assert_eq!((changed.appended.len(), changed.conflicts.len()), (1, 0));
+    // The same id with another payload leaves the first and names both.
+    let conflict = writer
+        .append(vec![push("o/r#1:pushed:a", "zzz", None)], secs(5))
+        .unwrap();
+    assert_eq!(conflict.conflicts.len(), 1);
+    let repeated = writer
+        .append(vec![push("o/r#1:pushed:a", "zzz", None)], secs(6))
+        .unwrap();
+    assert_eq!((repeated.appended.len(), repeated.duplicates), (0, 1));
+    let events = log.read().unwrap();
+    assert_eq!(events.len(), 3);
+    let kept = events
+        .iter()
+        .find(|e| e.id.as_str() == "repo:o/r#1:pushed:a")
+        .unwrap();
+    assert_eq!(
+        kept.payload,
+        Payload::RepoPushed(Pushed { head: head("a") })
+    );
+    let Payload::LogSourceConflict(conflict) = &events[2].payload else {
+        panic!("the third event is the conflict");
+    };
+    assert_eq!(conflict.first["head"], "a");
+    assert_eq!(conflict.other["head"], "zzz");
+}
+
+#[trace("FR-088-AC-3")]
+#[test]
+fn observed_time_is_set_by_the_log_and_a_source_cannot_set_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let mut writer = log.lock().unwrap();
+    let fact = NewEvent::exact(
+        "a",
+        secs(100),
+        Subject::PullRequest(pr(1)),
+        Payload::RepoPushed(Pushed { head: head("a") }),
+    )
+    .unwrap();
+    writer.append(vec![fact], secs(500)).unwrap();
+    let events = log.read().unwrap();
+    assert_eq!(events[0].event_time, Some(secs(100)));
+    assert_eq!(events[0].observed_time, secs(500));
+    let mut line = valid_line("repo:x", "2026-01-01T00:00:00Z");
+    line["observed_time"] = json!("2020-01-01T00:00:00Z");
+    let error = NewEvent::parse(&line.to_string()).unwrap_err();
+    assert_eq!(error.code, FactoryErrorCode::UnknownField);
+}
+
+/// The scenario most replay tests build on: T-1 opened, a clean review, and then a push.
+fn story() -> Vec<Event> {
+    vec![
+        plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready"),
+        opened("repo:o1", 20, 1, "T-1", "h1"),
+        event(
+            "repo:d1",
+            30,
+            Subject::PullRequest(pr(1)),
+            Payload::RepoDraftChanged(super::event::DraftChanged { draft: false }),
+        ),
+        reviewed("review:r1", 40, 1, "h1", ReviewVerdict::Clean),
+    ]
+}
+
+#[trace("FR-088-AC-4", "FR-089-AC-8")]
+#[test]
+fn the_same_log_gives_the_same_bytes_and_at_and_known_at_give_the_state_as_known_then() {
+    let world = world();
+    let mut events = story();
+    events.push(merged("repo:m1", 50, 1));
+    let one = serde_json::to_string(&world.replay(&events)).unwrap();
+    let two = serde_json::to_string(&world.replay(&events)).unwrap();
+    assert_eq!(one, two, "the same log gives the same bytes");
+    // Events are folded by their times, not by their place in the file.
+    let mut reversed = events.clone();
+    reversed.reverse();
+    let (first, second) = (world.replay(&events), world.replay(&reversed));
+    assert_eq!(first.items.len(), second.items.len());
+    for (a, b) in first.items.iter().zip(&second.items) {
+        assert_eq!((&a.state, &a.facts), (&b.state, &b.facts));
+    }
+    assert_eq!(first.moves, second.moves);
+    let all = world.replay(&events);
+    assert_eq!(state(&all, FoldKind::Change, "T-1"), "Merged");
+    // As it was at second 35: reviewed not yet, merged not yet.
+    let early = world.replay_cut(
+        &events,
+        Cut {
+            at: Some(secs(35)),
+            known_at: None,
+        },
+    );
+    assert_eq!(state(&early, FoldKind::Change, "T-1"), "InReview");
+    assert_eq!(
+        item(&early, FoldKind::Change, "T-1").facts["review_recorded"],
+        false
+    );
+    // The merge was dated 50 but appended at 90: known at 60 it did not exist yet.
+    let mut late = events.clone();
+    let last = late.last_mut().unwrap();
+    last.observed_time = secs(90);
+    let known = world.replay_cut(
+        &late,
+        Cut {
+            at: None,
+            known_at: Some(secs(60)),
+        },
+    );
+    assert_eq!(state(&known, FoldKind::Change, "T-1"), "InReview");
+    let now = world.replay(&late);
+    assert_eq!(state(&now, FoldKind::Change, "T-1"), "Merged");
+    // A replay writes and caches nothing: the log directory holds what it held.
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    log.lock()
+        .unwrap()
+        .append(vec![events[1].fact.clone()], secs(1))
+        .unwrap();
+    let before = std::fs::read_dir(dir.path()).unwrap().count();
+    let _ = world.replay(&log.read().unwrap());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+}
+
+#[trace("FR-088-AC-5")]
+#[test]
+fn a_late_event_changes_the_replay_and_is_listed_with_its_delay() {
+    let world = world();
+    // Appended after the push at 60, though it happened at 40: the review of h1.
+    let events = vec![
+        opened("repo:o1", 20, 1, "T-1", "h1"),
+        pushed("repo:p2", 60, 1, "h2"),
+        reviewed("review:r1", 40, 1, "h1", ReviewVerdict::Clean),
+    ];
+    let report = world.replay(&events);
+    // The review is a fact of h1, and h2 is the head: it covers nothing now.
+    assert_eq!(
+        item(&report, FoldKind::Change, "T-1").facts["review_recorded"],
+        false
+    );
+    let ordinary = world.replay(&events[..2]);
+    assert_eq!(
+        item(&ordinary, FoldKind::Change, "T-1").facts["review_recorded"],
+        false
+    );
+    let late_ids: Vec<(&str, i64)> = report
+        .late_events
+        .iter()
+        .map(|late| (late.event.as_str(), late.delay_seconds))
+        .collect();
+    // The review changed no result, so it is not listed; a late event that does change one is.
+    assert!(late_ids.is_empty(), "{late_ids:?}");
+    let events = vec![
+        plan_move("plan:p:1:0", 30, "T-1", "start_build", "Ready", "Building"),
+        // Dated 20, appended after the move dated 30 of the same change: it takes T-1 to
+        // Ready, which the move at 30 then leaves.
+        plan_move("plan:p:1:1", 20, "T-1", "approve_queue", "Planned", "Ready"),
+    ];
+    let report = world.replay(&events);
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "Building");
+    assert_eq!(
+        report
+            .late_events
+            .iter()
+            .map(|l| (l.event.as_str(), l.delay_seconds))
+            .collect::<Vec<_>>(),
+        vec![("plan:p:1:1", 10)]
+    );
+    // Without the late event the move at 30 finds no move from Planned.
+    let without = world.replay(&events[..1]);
+    assert_eq!(state(&without, FoldKind::Change, "T-1"), "Planned");
+}
+
+/// An adapter that cannot be read until it is told it can.
+struct Flaky {
+    readable: std::cell::Cell<bool>,
+}
+
+impl Adapter for Flaky {
+    fn source(&self) -> Source {
+        Source::Build
+    }
+
+    fn read(&self, _: Option<Timestamp>) -> Result<Facts, Unreadable> {
+        if self.readable.get() {
+            Ok(Facts::default())
+        } else {
+            Err(Unreadable("down".to_owned()))
+        }
+    }
+}
+
+#[trace("FR-088-AC-6")]
+#[test]
+fn an_unreadable_source_gives_one_gap_and_one_resume_and_a_stay_over_the_gap_is_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let flaky = Flaky {
+        readable: std::cell::Cell::new(false),
+    };
+    let adapters: [&dyn Adapter; 1] = [&flaky];
+    let first = run_ingest(&log, &program, &adapters, None, secs(100)).unwrap();
+    assert_eq!(first.unread, vec![Source::Build]);
+    run_ingest(&log, &program, &adapters, None, secs(110)).unwrap();
+    flaky.readable.set(true);
+    run_ingest(&log, &program, &adapters, None, secs(200)).unwrap();
+    run_ingest(&log, &program, &adapters, None, secs(210)).unwrap();
+    let events = log.read().unwrap();
+    let gaps = events
+        .iter()
+        .filter(|e| matches!(e.payload, Payload::LogSourceGap(_)))
+        .count();
+    let resumes = events
+        .iter()
+        .filter(|e| matches!(e.payload, Payload::LogSourceResumed(_)))
+        .count();
+    assert_eq!((gaps, resumes), (1, 1));
+    // A build queued at 50 and ended at 300: it overlaps the gap [100, 200) of the source that
+    // could end it, so its running stay is incomplete and counts in no duration.
+    let world = world();
+    let mut all = events;
+    let subjects = vec![subject_of(BuildSubjectKind::Ticket, "T-1", Some("h1"))];
+    all.push(opened("repo:o1", 1, 1, "T-1", "h1"));
+    all.push(build_queued("build:q", 50, "r1", subjects.clone()));
+    all.push(event(
+        "build:a",
+        60,
+        super::event::build_subject("store", "r1").unwrap(),
+        Payload::BuildAdmitted(super::event::Admitted {
+            subjects: subjects.clone(),
+            wait_cause: None,
+        }),
+    ));
+    all.push(event(
+        "build:s",
+        70,
+        super::event::build_subject("store", "r1").unwrap(),
+        Payload::BuildStarted(super::event::Started {
+            subjects: subjects.clone(),
+        }),
+    ));
+    all.push(build_ended(
+        "build:e",
+        300,
+        "r1",
+        subjects,
+        BuildOutcome::Succeeded,
+        true,
+    ));
+    let report = world.replay(&all);
+    let build = item(&report, FoldKind::Build, "store/r1");
+    assert_eq!(build.state, "Succeeded");
+    let stay = |name: &str| build.stays.iter().find(|stay| stay.state == name).unwrap();
+    assert!(stay("Running").incomplete);
+    assert_eq!(stay("Running").seconds, None);
+    // The wait before the gap began is a complete sample.
+    assert!(!stay("Queued").incomplete);
+    assert_eq!(stay("Queued").seconds, Some(10));
+}
+
+#[trace("FR-088-AC-7")]
+#[test]
+fn a_move_needs_a_declared_move_from_the_state_and_its_guard_or_the_reason_is_listed() {
+    let world = world_with(false);
+    // A draft change is not taken to review by a review record: nothing declared.
+    let events = vec![
+        plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready"),
+        reviewed("review:r0", 15, 1, "h1", ReviewVerdict::Findings),
+        opened("repo:o1", 20, 1, "T-1", "h1"),
+    ];
+    let report = world.replay(&events);
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "Building");
+    // Reached through the pull request only once it is known; before it, no subject.
+    assert!(
+        report
+            .no_moves
+            .iter()
+            .any(|n| n.event.as_str() == "review:r0"
+                && n.code == FactoryErrorCode::NoMove
+                && n.reason == "no subject"),
+        "{:?}",
+        report.no_moves
+    );
+    // In review, a merge without a review: the guard does not hold, so the state stays.
+    let mut guarded = vec![
+        plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready"),
+        opened("repo:o1", 20, 1, "T-1", "h1"),
+        event(
+            "repo:d1",
+            30,
+            Subject::PullRequest(pr(1)),
+            Payload::RepoDraftChanged(super::event::DraftChanged { draft: false }),
+        ),
+    ];
+    guarded.push(merged("repo:m1", 40, 1));
+    let report = world.replay(&guarded);
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "InReview");
+    let refused = report
+        .no_moves
+        .iter()
+        .find(|n| n.event.as_str() == "repo:m1" && n.item.as_ref().is_some_and(|i| i.id == "T-1"))
+        .unwrap();
+    assert_eq!(refused.code, FactoryErrorCode::Guard);
+    // With a clean review at the head it merges.
+    guarded.insert(3, reviewed("review:r1", 35, 1, "h1", ReviewVerdict::Clean));
+    let report = world.replay(&guarded);
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "Merged");
+}
+
+#[trace("FR-088-AC-8")]
+#[test]
+fn a_merge_seen_while_planned_makes_the_one_late_discovery_or_is_listed_as_a_disagreement() {
+    let world = world();
+    let events = vec![opened_planned("repo:o1", 20), merged("repo:m1", 30, 1)];
+    let report = world.replay(&events);
+    assert_eq!(state(&report, FoldKind::Change, "T-3"), "Merged");
+    let moves: Vec<_> = report.moves.iter().filter(|m| m.item.id == "T-3").collect();
+    assert_eq!(moves.len(), 1, "no intermediate move: {moves:?}");
+    assert_eq!(moves[0].operation, "observe_merge");
+    assert!(moves[0].observed_after);
+    assert_eq!(moves[0].from, "Planned");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.item.id == "T-3" && f.rule == "MergeNeedsReview")
+    );
+    let bare = world_with(false);
+    let report = bare.replay(&events);
+    assert_eq!(state(&report, FoldKind::Change, "T-3"), "Planned");
+    assert!(
+        report
+            .disagreements
+            .iter()
+            .any(|d| d.item.id == "T-3" && d.state == "Planned")
+    );
+}
+
+/// T-3 is in no batch; its pull request is opened while it is Planned.
+fn opened_planned(id: &str, at: i64) -> Event {
+    opened(id, at, 1, "T-3", "h1")
+}
+
+#[trace("FR-088-AC-9")]
+#[test]
+fn a_push_at_another_head_clears_the_review_before_a_later_merge_is_judged() {
+    let world = world();
+    let named = |h1: &str| {
+        vec![
+            subject_of(BuildSubjectKind::Batch, "B-1", None),
+            subject_of(BuildSubjectKind::Ticket, "T-1", Some(h1)),
+            subject_of(BuildSubjectKind::Ticket, "T-2", Some("h2")),
+        ]
+    };
+    let mut before = vec![
+        plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready"),
+        opened("repo:o1", 20, 1, "T-1", "h1"),
+        opened("repo:o2", 21, 2, "T-2", "h2"),
+        event(
+            "repo:d1",
+            30,
+            Subject::PullRequest(pr(1)),
+            Payload::RepoDraftChanged(super::event::DraftChanged { draft: false }),
+        ),
+        reviewed("review:r1", 40, 1, "h1", ReviewVerdict::Clean),
+        reviewed("review:r2", 41, 2, "h2", ReviewVerdict::Clean),
+        build_queued("build:q", 42, "r1", named("h1")),
+        build_ended(
+            "build:e",
+            43,
+            "r1",
+            named("h1"),
+            BuildOutcome::Succeeded,
+            true,
+        ),
+    ];
+    // Both members reviewed and tested at the heads they hold: the facts of the change and the
+    // batch hold.
+    let report = world.replay(&before);
+    let change = item(&report, FoldKind::Change, "T-1");
+    assert_eq!(change.facts["review_recorded"], true);
+    let batch = item(&report, FoldKind::Batch, "B-1");
+    assert_eq!(batch.facts["review_recorded"], true);
+    assert_eq!(batch.facts["tested_head"], true);
+    // A push of one member at another head clears the review and the test of the change and the
+    // batch.
+    let events = {
+        before.push(pushed("repo:p2", 50, 1, "h1b"));
+        before
+    };
+    let report = world.replay(&events);
+    let change = item(&report, FoldKind::Change, "T-1");
+    assert_eq!(change.facts["review_recorded"], false);
+    assert_eq!(change.facts["findings_resolved"], false);
+    let batch = item(&report, FoldKind::Batch, "B-1");
+    assert_eq!(batch.facts["review_recorded"], false);
+    assert_eq!(batch.facts["tested_head"], false);
+    let mut with_merge = events;
+    with_merge.push(merged("repo:m1", 60, 1));
+    let report = world.replay(&with_merge);
+    // The merge is judged on the cleared facts: no approval is inferred, and it is a finding.
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.item.id == "T-1" && f.rule == "MergeNeedsReview")
+    );
+    assert!(report.moves.iter().any(|m| m.operation == "observe_merge"));
+    assert!(!report.moves.iter().any(|m| m.operation == "merge"));
+}
+
+#[trace("FR-088-AC-10")]
+#[test]
+fn an_event_with_no_time_is_used_for_state_and_for_no_duration() {
+    let world = world();
+    let mut untimed = plan_move("plan:p:1:1", 99, "T-1", "start_build", "Ready", "Building");
+    untimed.fact.event_time = None;
+    untimed.fact.time_quality = super::model::TimeQuality::Unknown;
+    let timed = plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready");
+    let events = vec![untimed, timed];
+    let report = world.replay(&events);
+    let change = item(&report, FoldKind::Change, "T-1");
+    assert_eq!(change.state, "Building");
+    let ready = change
+        .stays
+        .iter()
+        .find(|stay| stay.state == "Ready")
+        .unwrap();
+    // The untimed event is folded after the timed one of its subject, so it gives the state; the
+    // stay it ends has no end time and the one it starts no start time.
+    assert_eq!(ready.entered, Some(secs(10)));
+    assert_eq!(ready.left, None);
+    assert_eq!(ready.seconds, None);
+    assert_eq!(change.stays.last().unwrap().entered, None);
+    assert_eq!(change.stays.last().unwrap().seconds, None);
+}
+
+/// An adapter over a fixed set of facts, dated as given.
+struct Fixed(Vec<NewEvent>);
+
+impl Adapter for Fixed {
+    fn source(&self) -> Source {
+        Source::Build
+    }
+
+    fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
+        Ok(Facts {
+            facts: self
+                .0
+                .iter()
+                .filter(|fact| since.is_none_or(|since| fact.event_time >= Some(since)))
+                .cloned()
+                .collect(),
+            refused: Vec::new(),
+        })
+    }
+}
+
+#[trace("FR-088-AC-11")]
+#[test]
+fn ingest_since_writes_dated_exact_facts_and_rebuilds_what_a_live_ingest_wrote() {
+    let facts: Vec<NewEvent> = (1..=4)
+        .map(|n| build_queued(&format!("build:q{n}"), n * 100, &format!("r{n}"), vec![]).fact)
+        .collect();
+    let adapter = Fixed(facts);
+    let program = ProgramId::new("p").unwrap();
+    let adapters: [&dyn Adapter; 1] = [&adapter];
+    let live_dir = tempfile::tempdir().unwrap();
+    let live = log_in(live_dir.path());
+    run_ingest(&live, &program, &adapters, None, secs(1000)).unwrap();
+    let rebuilt_dir = tempfile::tempdir().unwrap();
+    let rebuilt = log_in(rebuilt_dir.path());
+    run_ingest(&rebuilt, &program, &adapters, Some(secs(0)), secs(1000)).unwrap();
+    assert_eq!(live.read().unwrap(), rebuilt.read().unwrap());
+    for event in rebuilt.read().unwrap() {
+        assert_eq!(event.time_quality, super::model::TimeQuality::Exact);
+        assert!(event.event_time.is_some());
+    }
+    // A later live ingest reads the whole source and adds only what is new, by id.
+    let again = run_ingest(&live, &program, &adapters, None, secs(2000)).unwrap();
+    assert_eq!(
+        (again.appended, again.duplicates),
+        (0, 4),
+        "every fact is read again and is a duplicate: {again:?}"
+    );
+}
+
+#[trace("FR-088-AC-13")]
+#[test]
+fn concurrent_writers_append_each_event_once_and_leave_whole_lines() {
+    let relay = crate::program_store::SharedMemoryStore::default();
+    let handles: Vec<_> = (0..4)
+        .map(|writer| {
+            let mut store = relay.clone();
+            std::thread::spawn(move || {
+                let program = ProgramId::new("p").unwrap();
+                for n in 0..25 {
+                    // Every writer also writes the shared facts 0..10.
+                    let id = if n < 10 {
+                        format!("s{n}")
+                    } else {
+                        format!("w{writer}-{n}")
+                    };
+                    let fact = NewEvent::exact(
+                        &id,
+                        secs(i64::from(n)),
+                        Subject::PullRequest(pr(1)),
+                        Payload::RepoPushed(Pushed { head: head("a") }),
+                    )
+                    .unwrap();
+                    FactoryLog::new(&mut store, &program)
+                        .append(vec![fact], secs(1))
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let mut store = relay;
+    let events = FactoryLog::new(&mut store, &ProgramId::new("p").unwrap())
+        .read()
+        .unwrap();
+    let ids: std::collections::BTreeSet<&EventId> = events.iter().map(|e| &e.id).collect();
+    assert_eq!(ids.len(), events.len(), "no event twice");
+    assert_eq!(events.len(), 10 + 4 * 15);
+}
+
+#[trace("FR-088-AC-14")]
+#[test]
+fn an_end_of_a_build_a_review_and_an_outcome_each_make_the_one_move_their_value_names() {
+    let world = world();
+    let run = |outcome: BuildOutcome, ran: bool| {
+        let subjects: Vec<BuildSubject> = Vec::new();
+        let mut events = vec![
+            build_queued("build:q", 1, "r", subjects.clone()),
+            event(
+                "build:a",
+                2,
+                super::event::build_subject("store", "r").unwrap(),
+                Payload::BuildAdmitted(super::event::Admitted {
+                    subjects: subjects.clone(),
+                    wait_cause: None,
+                }),
+            ),
+        ];
+        if ran {
+            events.push(event(
+                "build:s",
+                3,
+                super::event::build_subject("store", "r").unwrap(),
+                Payload::BuildStarted(super::event::Started {
+                    subjects: subjects.clone(),
+                }),
+            ));
+        }
+        events.push(build_ended("build:e", 4, "r", subjects, outcome, ran));
+        state(&world.replay(&events), FoldKind::Build, "store/r")
+    };
+    assert_eq!(run(BuildOutcome::Succeeded, true), "Succeeded");
+    assert_eq!(run(BuildOutcome::Failed, true), "Failed");
+    assert_eq!(run(BuildOutcome::TimedOut, true), "TimedOut");
+    assert_eq!(run(BuildOutcome::Failed, false), "Abandoned");
+    assert_eq!(run(BuildOutcome::Cancelled, true), "Cancelled");
+    let review = |verdict: ReviewVerdict| {
+        let reference = super::model::ReviewRef {
+            repository: Repository::new("o/r").unwrap(),
+            number: 1,
+            head: head("h1"),
+            method: ReviewMethod::new("code-review").unwrap(),
+            record_id: super::model::RecordId::new("rec").unwrap(),
+        };
+        let recorded = event(
+            "review:r",
+            5,
+            Subject::Review(reference),
+            Payload::ReviewRecorded(ReviewRecorded {
+                pull_request: pr(1),
+                head: head("h1"),
+                method: ReviewMethod::new("code-review").unwrap(),
+                verdict,
+                findings: 0,
+            }),
+        );
+        let report = world.replay(&[recorded]);
+        state(&report, FoldKind::Review, "o/r#1@h1:code-review:rec")
+    };
+    assert_eq!(review(ReviewVerdict::Clean), "Clean");
+    assert_eq!(review(ReviewVerdict::Findings), "WithFindings");
+    let intervention = |verdict: InterventionVerdict| {
+        let outcome = event(
+            "factory:i:outcome:1",
+            6,
+            Subject::Intervention(InterventionId::new("i").unwrap()),
+            Payload::FactoryInterventionOutcome(InterventionOutcome { round: 1, verdict }),
+        );
+        state(&world.replay(&[outcome]), FoldKind::Intervention, "i")
+    };
+    assert_eq!(intervention(InterventionVerdict::Helped), "Helped");
+    assert_eq!(intervention(InterventionVerdict::DidNot), "DidNot");
+    assert_eq!(
+        intervention(InterventionVerdict::NotYetMeasurable),
+        "NotYet"
+    );
+}
+
+/// T-1 and T-2 of batch B-1 of group G-1, each with a pull request at a head.
+fn two_open() -> Vec<Event> {
+    vec![
+        opened("repo:o1", 20, 1, "T-1", "h1"),
+        opened("repo:o2", 21, 2, "T-2", "h2"),
+    ]
+}
+
+#[trace("FR-088-AC-15", "FR-088-AC-16")]
+#[test]
+fn a_merge_reaches_its_change_batch_and_group_and_the_second_member_makes_the_move() {
+    let world = world();
+    let mut events = two_open();
+    events.push(merged("repo:m1", 30, 1));
+    let report = world.replay(&events);
+    // One merged pull request of two makes no move of the batch or the group, and no late
+    // discovery.
+    assert_eq!(state(&report, FoldKind::Batch, "B-1"), "Planned");
+    assert_eq!(state(&report, FoldKind::LandingGroup, "G-1"), "Forming");
+    assert!(!report.moves.iter().any(|m| m.item.kind != FoldKind::Change));
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "Merged");
+    events.push(merged("repo:m2", 40, 2));
+    let report = world.replay(&events);
+    for (kind, id) in [
+        (FoldKind::Change, "T-1"),
+        (FoldKind::Change, "T-2"),
+        (FoldKind::Batch, "B-1"),
+        (FoldKind::LandingGroup, "G-1"),
+    ] {
+        assert_eq!(
+            state(&report, kind, id),
+            if kind == FoldKind::Change {
+                "Merged"
+            } else {
+                "Landed"
+            },
+            "{id}"
+        );
+    }
+    let reached: Vec<_> = report
+        .moves
+        .iter()
+        .filter(|m| m.event.as_str() == "repo:m2")
+        .map(|m| m.item.id.as_str())
+        .collect();
+    assert_eq!(reached, vec!["T-2", "B-1", "G-1"]);
+    // An event that reaches no subject is recorded with its reason.
+    events.push(merged("repo:m9", 50, 9));
+    let report = world.replay(&events);
+    assert!(
+        report
+            .no_moves
+            .iter()
+            .any(|n| n.event.as_str() == "repo:m9" && n.item.is_none() && n.reason == "no subject")
+    );
+}
+
+#[trace("FR-088-AC-15", "FR-088-AC-17")]
+#[test]
+fn a_build_reaches_each_subject_it_names_and_passes_a_test_only_at_the_head_now() {
+    let world = world();
+    let named = |h1: Option<&str>, h2: Option<&str>| {
+        vec![
+            subject_of(BuildSubjectKind::LandingGroup, "G-1", Some("g")),
+            subject_of(BuildSubjectKind::Batch, "B-1", Some("g")),
+            subject_of(BuildSubjectKind::Ticket, "T-1", h1),
+            subject_of(BuildSubjectKind::Ticket, "T-2", h2),
+        ]
+    };
+    let queued = |request: &str| {
+        build_queued(
+            &format!("build:q-{request}"),
+            25,
+            request,
+            named(Some("h1"), Some("h2")),
+        )
+    };
+    let mut events = two_open();
+    events.push(queued("r1"));
+    events.push(build_ended(
+        "build:e1",
+        30,
+        "r1",
+        named(Some("h1"), Some("h2")),
+        BuildOutcome::Succeeded,
+        true,
+    ));
+    let report = world.replay(&events);
+    assert_eq!(state(&report, FoldKind::Batch, "B-1"), "Landing");
+    assert_eq!(state(&report, FoldKind::LandingGroup, "G-1"), "Passed");
+    assert_eq!(
+        item(&report, FoldKind::Batch, "B-1").facts["tested_head"],
+        true
+    );
+    // Each subject it names was reached: the changes have no move on a build, and say so.
+    for ticket in ["T-1", "T-2"] {
+        assert!(
+            report
+                .no_moves
+                .iter()
+                .any(|n| n.event.as_str() == "build:e1"
+                    && n.item.as_ref().is_some_and(|i| i.id == ticket))
+        );
+    }
+    // A later push at another head clears the pass.
+    let mut pushed_after = events.clone();
+    pushed_after.push(pushed("repo:p3", 40, 1, "h1b"));
+    let report = world.replay(&pushed_after);
+    assert_eq!(
+        item(&report, FoldKind::Batch, "B-1").facts["tested_head"],
+        false
+    );
+    // A build that names a head that is not the head now, or none, passes no test.
+    for (h1, h2) in [
+        (Some("old"), Some("h2")),
+        (None, Some("h2")),
+        (Some("h1"), None),
+    ] {
+        let mut stale = two_open();
+        stale.push(queued("r1"));
+        stale.push(build_ended(
+            "build:e1",
+            30,
+            "r1",
+            named(h1, h2),
+            BuildOutcome::Succeeded,
+            true,
+        ));
+        let report = world.replay(&stale);
+        assert_eq!(
+            state(&report, FoldKind::Batch, "B-1"),
+            "Testing",
+            "{h1:?} {h2:?}"
+        );
+        assert_eq!(state(&report, FoldKind::LandingGroup, "G-1"), "Forming");
+        assert_eq!(
+            item(&report, FoldKind::Batch, "B-1").facts["tested_head"],
+            false
+        );
+    }
+}
+
+#[test]
+fn a_plan_move_that_advance_made_triggers_no_move() {
+    let world = world();
+    let mut advanced = plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready");
+    if let Payload::PlanMoved(moved) = &mut advanced.fact.payload {
+        moved.origin = Origin::Advance;
+    }
+    let report = world.replay(&[advanced]);
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "Planned");
+    assert!(report.moves.is_empty());
+}
+
+#[test]
+fn a_plan_event_naming_a_revision_the_plan_never_reached_is_unapplied_and_moves_nothing() {
+    let world = world();
+    let mut ahead = plan_move(
+        "plan:p:11:0",
+        10,
+        "T-1",
+        "approve_queue",
+        "Planned",
+        "Ready",
+    );
+    if let Payload::PlanMoved(moved) = &mut ahead.fact.payload {
+        moved.revision = 11;
+    }
+    let report = world.replay(&[ahead]);
+    assert_eq!(report.unapplied.len(), 1);
+    assert_eq!(state(&report, FoldKind::Change, "T-1"), "Planned");
+}
+
+fn build_file(dir: &Path, lines: &[String]) -> super::ingest::BuildEvents {
+    let path = dir.join("build-events.jsonl");
+    std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+    super::ingest::BuildEvents::new(path)
+}
+
+fn build_line(request: &str, at_ms: i64) -> String {
+    format!(
+        r#"{{"format":"build-event/1","event_id":"s:{request}:queued","store_id":"s","request_id":"{request}","phase":"queued","at_ms":{at_ms},"subjects":[{{"kind":"ticket","id":"T-1","head":"h1"}}],"units":1,"memory_bytes":2,"queue_position":0}}"#
+    )
+}
+
+#[trace("FR-088-AC-1")]
+#[test]
+fn a_time_that_cannot_be_written_is_refused_with_its_line_and_the_log_stays_readable() {
+    assert!(Timestamp::from_millis(i64::MAX).is_err());
+    assert!(Timestamp::from_millis(0).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = build_file(
+        dir.path(),
+        &[
+            build_line("r1", 1_000),
+            build_line("r2", 9_000_000_000_000_000_000),
+        ],
+    );
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let adapters: [&dyn Adapter; 1] = [&adapter];
+    let report = run_ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    assert_eq!(report.appended, 1);
+    assert_eq!(
+        report
+            .refused
+            .iter()
+            .map(|r| (r.line, r.error))
+            .collect::<Vec<_>>(),
+        [(2, FactoryErrorCode::Payload)]
+    );
+    // Every later read and ingest still works.
+    assert_eq!(log.read().unwrap().len(), 1);
+    run_ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+}
+
+#[trace("FR-088-AC-5")]
+#[test]
+fn a_live_ingest_appends_a_fact_dated_before_the_newest_one_in_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let first = build_file(dir.path(), &[build_line("r1", 9_000)]);
+    let adapters: [&dyn Adapter; 1] = [&first];
+    run_ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    // Another host's clock dated the next fact earlier than the first.
+    let both = build_file(
+        dir.path(),
+        &[build_line("r1", 9_000), build_line("r2", 5_000)],
+    );
+    let adapters: [&dyn Adapter; 1] = [&both];
+    let report = run_ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+    assert_eq!((report.appended, report.duplicates), (1, 1));
+    let ids: Vec<String> = log
+        .read()
+        .unwrap()
+        .iter()
+        .map(|event| event.id.as_str().to_owned())
+        .collect();
+    assert_eq!(ids, ["build:s:r1:queued", "build:s:r2:queued"]);
+}
+
+#[trace("FR-088-AC-19")]
+#[test]
+fn two_facts_of_one_record_get_two_ids_and_one_fact_read_twice_gets_one() {
+    let pull = pr(1);
+    // A draft changed twice and checks that changed: each is a new fact with a new id.
+    let first = EventId::draft_changed(&pull, false, secs(10)).unwrap();
+    let second = EventId::draft_changed(&pull, true, secs(20)).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        first.as_str(),
+        "repo:o/r#1:draft_changed:false:1970-01-01T00:00:10.000Z"
+    );
+    let red = EventId::checks_changed(&pull, &head("a"), "failure", secs(5)).unwrap();
+    let green = EventId::checks_changed(&pull, &head("a"), "success", secs(9)).unwrap();
+    assert_ne!(red, green);
+    // One fact read twice gets one id.
+    assert_eq!(
+        red,
+        EventId::checks_changed(&pull, &head("a"), "failure", secs(5)).unwrap()
+    );
+    let forecast = super::model::ForecastId::new("f1").unwrap();
+    let intervention = InterventionId::new("i1").unwrap();
+    assert_eq!(
+        EventId::forecast_voided(&forecast, &ItemId::new("T-1").unwrap())
+            .unwrap()
+            .as_str(),
+        "factory:f1:voided:T-1"
+    );
+    assert_ne!(
+        EventId::intervention_outcome(&intervention, "r3").unwrap(),
+        EventId::intervention_outcome(&intervention, "r4").unwrap()
+    );
+    // Written to the log, the two draft changes are two events and no conflict.
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let draft = |id: &EventId, draft: bool, at: i64| {
+        let mut fact = NewEvent::exact(
+            "x",
+            secs(at),
+            Subject::PullRequest(pull.clone()),
+            Payload::RepoDraftChanged(super::event::DraftChanged { draft }),
+        )
+        .unwrap();
+        fact.id = id.clone();
+        fact
+    };
+    let mut writer = log.lock().unwrap();
+    let report = writer
+        .append(
+            vec![
+                draft(&first, false, 10),
+                draft(&second, true, 20),
+                draft(&first, false, 10),
+            ],
+            secs(30),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            report.appended.len(),
+            report.duplicates,
+            report.conflicts.len()
+        ),
+        (2, 1, 0)
+    );
+}
+
+#[trace("FR-088-AC-14", "FR-088-AC-21")]
+#[test]
+fn a_pack_whose_operations_from_one_state_can_match_one_event_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let states = ["Queued", "Failed", "Cancelled"];
+    let moves: [Move<'_>; 2] = [
+        ("Queued", "Failed", "fail", None),
+        ("Queued", "Cancelled", "cancel", None),
+    ];
+    let ambiguous = pack(
+        &dir.path().join("ambiguous"),
+        "T-AMBIGUOUS",
+        &states,
+        &moves,
+        &json!({
+            "fail": {"on": ["build.ended"]},
+            "cancel": {"on": [{"event": "build.ended", "payload": {"outcome": "cancelled"}}]},
+        }),
+        &json!([]),
+    );
+    let error = super::fold::check_unambiguous(&ambiguous).unwrap_err();
+    assert!(
+        error.contains("fail") && error.contains("cancel"),
+        "{error}"
+    );
+    // Told apart by the payload, they are accepted, and so are the packs of the other tests.
+    let apart = pack(
+        &dir.path().join("apart"),
+        "T-APART",
+        &states,
+        &moves,
+        &json!({
+            "fail": {"on": [{"event": "build.ended", "payload": {"outcome": ["failed", "timed_out"]}}]},
+            "cancel": {"on": [{"event": "build.ended", "payload": {"outcome": "cancelled"}}]},
+        }),
+        &json!([]),
+    );
+    super::fold::check_unambiguous(&apart).unwrap();
+    super::fold::check_unambiguous(&build_rules(&dir.path().join("build"))).unwrap();
+    super::fold::check_unambiguous(&change_rules(&dir.path().join("change"), true)).unwrap();
+}
+
+#[trace("FR-089-AC-2")]
+#[test]
+fn the_identities_of_a_build_and_a_review_are_checked_newtypes() {
+    use super::model::{RecordId, RequestId, StoreId};
+    assert!(StoreId::new("").is_err());
+    assert!(RequestId::new("a\nb").is_err());
+    assert!(RecordId::new("x".repeat(100_000)).is_err());
+    assert!(super::event::build_subject("", "r").is_err());
+    let line = build_line("r1", 1_000).replace(r#""store_id":"s""#, r#""store_id":"""#);
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = build_file(dir.path(), &[line]);
+    let read = adapter.read(None).unwrap();
+    assert_eq!(read.facts.len(), 0);
+    assert_eq!(read.refused.len(), 1);
+}
+
+#[trace("FR-089-AC-1")]
+#[test]
+fn the_replay_output_is_one_type_that_refuses_an_unknown_field_or_format() {
+    let report = world().replay(&[]);
+    assert_eq!(report.format, "factory-replay/1");
+    let text = serde_json::to_string(&report).unwrap();
+    assert_eq!(super::fold::ReplayReport::parse(&text).unwrap(), report);
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    value["extra"] = json!(1);
+    let error = super::fold::ReplayReport::parse(&value.to_string()).unwrap_err();
+    assert_eq!(error.code, FactoryErrorCode::UnknownField);
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    value["format"] = json!("factory-replay/2");
+    let error = super::fold::ReplayReport::parse(&value.to_string()).unwrap_err();
+    assert_eq!(error.code, FactoryErrorCode::Format);
+}
+
+#[trace("FR-088-AC-21")]
+#[test]
+fn an_operation_with_triggers_and_several_targets_must_return_to_the_previous_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let states = ["Queued", "Failed", "Cancelled"];
+    let moves: [Move<'_>; 2] = [
+        ("Queued", "Failed", "split", None),
+        ("Queued", "Cancelled", "split", None),
+    ];
+    let make = |name: &str, operation: Value| {
+        pack(
+            &dir.path().join(name),
+            "T-SPLIT",
+            &states,
+            &moves,
+            &json!({ "split": operation }),
+            &json!([]),
+        )
+    };
+    let error = super::fold::check_unambiguous(&make("triggered", json!({"on": ["build.ended"]})))
+        .unwrap_err();
+    assert!(
+        error.contains("split") && error.contains("returns_to_previous"),
+        "{error}"
+    );
+    // Only a command makes an operation with no triggers, so several targets are fine.
+    super::fold::check_unambiguous(&make("commanded", json!({}))).unwrap();
+    super::fold::check_unambiguous(&make(
+        "returning",
+        json!({"on": ["build.ended"], "returns_to_previous": true}),
+    ))
+    .unwrap();
+}
+
+#[test]
+#[trace("FR-088-AC-6", "FR-088-AC-13")]
+fn simultaneous_ingests_recompute_the_gap_and_resume_after_another_host_writes() {
+    use super::ingest::source_changes;
+    use std::sync::{Arc, Barrier};
+
+    let mut relay = crate::program_store::SharedMemoryStore::default();
+    let program = ProgramId::new("p").unwrap();
+    for (down, at) in [(true, 100), (false, 200)] {
+        let barrier = Arc::new(Barrier::new(2));
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|host| {
+                    let mut store = relay.clone();
+                    let program = &program;
+                    let barrier = Arc::clone(&barrier);
+                    scope.spawn(move || {
+                        let mut first = true;
+                        let now = secs(at + host);
+                        FactoryLog::new(&mut store, program)
+                            .append_derived(&[], now, |held| {
+                                let source = &[Source::Build];
+                                let (unread, read) = if down {
+                                    (&source[..], &[][..])
+                                } else {
+                                    (&[][..], &source[..])
+                                };
+                                let changes = source_changes(held, program, now, unread, read)?;
+                                // Both hosts have decided on a marker from the same snapshot.
+                                if first {
+                                    first = false;
+                                    barrier.wait();
+                                }
+                                Ok(changes)
+                            })
+                            .unwrap()
+                            .appended
+                            .len()
+                    })
+                })
+                .collect();
+            let count = handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .sum::<usize>();
+            assert_eq!(count, 1);
+        });
+    }
+    let events = FactoryLog::new(&mut relay, &program).read().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(events[0].payload, Payload::LogSourceGap(_)));
+    assert!(matches!(events[1].payload, Payload::LogSourceResumed(_)));
+}

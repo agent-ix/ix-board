@@ -17,12 +17,31 @@ pub const PREFIX: &str = "t:";
 
 /// A running throwaway relay.
 pub struct TestRelay {
-    container: String,
+    container: Option<String>,
+    /// Private to this test when using an external Redis.
+    pub prefix: String,
     /// `redis://` URL of the relay.
     pub url: String,
 }
 
 impl TestRelay {
+    /// Uses an isolated namespace on IX_RELAY_TEST_URL or starts the usual Docker fixture.
+    pub fn isolated(programs: impl IntoIterator<Item = ProgramScope>) -> Self {
+        let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+            return Self::with_programs(programs);
+        };
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self {
+            container: None,
+            prefix: format!("test:{}:{nonce}:", std::process::id()),
+            url,
+        }
+        .seed(programs)
+    }
+
     /// Starts a relay holding `programs`.
     pub fn with_programs(programs: impl IntoIterator<Item = ProgramScope>) -> Self {
         // The server stops itself after ten minutes, so a fixture that is never dropped (a
@@ -55,17 +74,22 @@ impl TestRelay {
             .and_then(|port| port.trim().parse().ok())
             .expect("mapped port");
         let me = Self {
-            container,
+            container: Some(container),
+            prefix: PREFIX.to_owned(),
             url: format!("redis://127.0.0.1:{port}"),
         };
-        let mut relay = me.connect();
+        me.seed(programs)
+    }
+
+    fn seed(self, programs: impl IntoIterator<Item = ProgramScope>) -> Self {
+        let mut relay = self.connect();
         for program in programs {
             let body = program.to_body().unwrap();
             relay
                 .put_program_doc(&program.program, None, &body, "test")
                 .unwrap();
         }
-        me
+        self
     }
 
     /// One relay per test binary holding `programs`, started on first use.
@@ -80,7 +104,7 @@ impl TestRelay {
             if let Ok(mut relay) = Relay::connect(&self.url, Duration::from_secs(5))
                 && relay.program_docs().is_ok()
             {
-                return relay.with_prefix(PREFIX.to_owned());
+                return relay.with_prefix(self.prefix.clone());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -89,7 +113,7 @@ impl TestRelay {
 
     /// The program store over this relay.
     pub fn store(&self) -> ix_board::program_store::RelayStore {
-        ix_board::program_store::RelayStore::open(&self.url, PREFIX, Duration::from_secs(5))
+        ix_board::program_store::RelayStore::open(&self.url, &self.prefix, Duration::from_secs(5))
             .expect("program store")
     }
 
@@ -97,7 +121,7 @@ impl TestRelay {
     pub fn env<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         command
             .env("IX_RELAY_URL", &self.url)
-            .env("IX_RELAY_PREFIX", PREFIX)
+            .env("IX_RELAY_PREFIX", &self.prefix)
             .env("IX_RELAY_CONFIG", "/nonexistent/ix-relay.toml")
     }
 
@@ -105,7 +129,7 @@ impl TestRelay {
     pub fn vars(&self) -> [(&'static str, String); 3] {
         [
             ("IX_RELAY_URL", self.url.clone()),
-            ("IX_RELAY_PREFIX", PREFIX.to_owned()),
+            ("IX_RELAY_PREFIX", self.prefix.clone()),
             ("IX_RELAY_CONFIG", "/nonexistent/ix-relay.toml".to_owned()),
         ]
     }
@@ -113,8 +137,36 @@ impl TestRelay {
 
 impl Drop for TestRelay {
     fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", &self.container])
-            .output();
+        if let Some(container) = &self.container {
+            let _ = Command::new("docker")
+                .args(["rm", "-f", container])
+                .output();
+            return;
+        }
+        let Ok(mut conn) = redis::Client::open(self.url.as_str())
+            .and_then(|client| client.get_connection_with_timeout(Duration::from_secs(5)))
+        else {
+            return;
+        };
+        let mut cursor = 0_u64;
+        loop {
+            let Ok((next, keys)): Result<(u64, Vec<String>), _> = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(format!("{}*", self.prefix))
+                .arg("COUNT")
+                .arg(1000)
+                .query(&mut conn)
+            else {
+                return;
+            };
+            if !keys.is_empty() {
+                let _ = redis::cmd("DEL").arg(keys).exec(&mut conn);
+            }
+            if next == 0 {
+                return;
+            }
+            cursor = next;
+        }
     }
 }

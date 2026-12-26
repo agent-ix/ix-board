@@ -11,6 +11,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
+use crate::factory::stream::EventBatch;
 use crate::program_review::ProgramScope;
 use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
@@ -911,23 +912,48 @@ pub fn edit(
     updated_by: &str,
     mut change: impl FnMut(&mut ProgramScope) -> Result<(), String>,
 ) -> Result<ProgramDefinition, RegistryError> {
+    edit_at(store, program, updated_by, |scope, _| change(scope))
+}
+
+/// [`edit`] for a change that needs the revision its write will reach, which is the one after the
+/// revision it read.
+///
+/// # Errors
+///
+/// As [`edit`].
+#[implements("FR-055-AC-3", "FR-055-AC-17", "FR-055-AC-19")]
+pub fn edit_at(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    mut change: impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
+) -> Result<ProgramDefinition, RegistryError> {
+    edit_events(store, program, updated_by, |_, scope, revision| {
+        change(scope, revision).map(|()| EventBatch::default())
+    })
+}
+
+/// [`edit_at`] for a change that also gives the factory events it makes, which the relay appends
+/// to the program's stream in the same atomic step as the document write. A write that meets
+/// another writer is applied again to the program as it then is, and its events are made again
+/// naming the revision they will reach; none of a refused attempt is kept.
+///
+/// # Errors
+///
+/// As [`edit`]; an event id the stream already holds refuses the whole step.
+#[implements("FR-088-AC-20")]
+pub fn edit_events(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    mut change: impl FnMut(&mut dyn ProgramStore, &mut ProgramScope, u64) -> Result<EventBatch, String>,
+) -> Result<ProgramDefinition, RegistryError> {
     for attempt in 0..EDIT_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(backoff(attempt));
         }
-        let current = fetch(store, program)?;
-        let name = current.name().to_owned();
-        let entry = |message: String| RegistryError::Entry {
-            program: name.clone(),
-            message,
-        };
-        let mut scope = current.scope().clone();
-        change(&mut scope).map_err(entry)?;
-        let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
-        match store.put(&name, Some(current.revision()), &body, updated_by) {
-            Ok(record) => return Ok(ProgramDefinition::new(record.revision, scope)),
-            Err(StoreError::RevisionMismatch { .. }) => {}
-            Err(error) => return Err(entry(error.to_string())),
+        if let Some(written) = try_edit(store, program, updated_by, &mut change)? {
+            return Ok(written);
         }
     }
     Err(RegistryError::Entry {
@@ -938,6 +964,31 @@ pub fn edit(
         ),
     })
 }
+
+/// One read, change and revision-checked write; `None` when another writer got in between.
+fn try_edit(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    change: &mut impl FnMut(&mut dyn ProgramStore, &mut ProgramScope, u64) -> Result<EventBatch, String>,
+) -> Result<Option<ProgramDefinition>, RegistryError> {
+    let current = fetch(store, program)?;
+    let name = current.name().to_owned();
+    let entry = |message: String| RegistryError::Entry {
+        program: name.clone(),
+        message,
+    };
+    let mut scope = current.scope().clone();
+    let events = change(store, &mut scope, current.revision() + 1).map_err(entry)?;
+    let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
+    match store.put_with_events(&name, Some(current.revision()), &body, updated_by, &events) {
+        Ok(record) => Ok(Some(ProgramDefinition::new(record.revision, scope))),
+        Err(StoreError::RevisionMismatch { .. } | StoreError::StreamChanged) => Ok(None),
+        Err(error @ StoreError::EventTaken { .. }) => Err(entry(format!("FE_CONFLICT: {error}"))),
+        Err(error) => Err(entry(error.to_string())),
+    }
+}
+
 /// How long an edit waits before its `attempt`th retry: 10 ms per attempt plus 0 to 19 ms drawn
 /// at random, so writers that collided stop colliding.
 #[implements("FR-055-AC-19")]

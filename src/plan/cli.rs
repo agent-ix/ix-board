@@ -12,13 +12,17 @@ use serde::Serialize;
 
 use super::controller::{Request, Skipped};
 use super::document::{Event, Kind, Plan, Radius, Risk, Verification};
-use super::edit::{Editor, Hold, Place, RADIUS_SET, RadiusEdit};
+use super::edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit};
+use super::events::{open_forecasts, plan_candidates};
 use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
 use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
+use crate::factory::log::FactoryLog;
+use crate::factory::model::ProgramId;
+use crate::factory::stream::EventBatch;
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
 use crate::program_store::{ProgramStore, StoreError};
@@ -823,6 +827,9 @@ pub(super) struct Write<'a> {
     pub command: &'a str,
     pub by: &'a str,
     pub revision: Option<u64>,
+    /// Whether the command appends its plan events to the program's factory stream, in the same
+    /// atomic step as the program document.
+    pub events: bool,
 }
 
 /// Applies `change` to the program's plan and writes it with the revision check. Without a named
@@ -835,21 +842,35 @@ pub(super) fn write_plan(
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Changed, PlanError> {
     let mut outcome = Err(PlanError::new(PlanCode::Store, "nothing was applied"));
-    let mut edit = |scope: &mut ProgramScope| -> Result<(), String> {
-        outcome = applied(scope, rules, write, &change);
-        outcome.as_ref().map(|_| ()).map_err(ToString::to_string)
+    let mut edit = |store: &mut dyn ProgramStore,
+                    scope: &mut ProgramScope,
+                    revision: u64|
+     -> Result<EventBatch, String> {
+        let mut made = EventBatch::default();
+        outcome = applied(scope, rules, write, &change).and_then(|applied| {
+            if write.events {
+                let program = ProgramId::new(write.program)
+                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+                let log = FactoryLog::new(store, &program)
+                    .read()
+                    .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+                made.read_len = Some(log.len());
+                made.events = plan_candidates(
+                    write.program,
+                    revision,
+                    &scope.plan,
+                    rules,
+                    (&applied.events, &applied.marks),
+                    &open_forecasts(&log),
+                )?;
+            }
+            Ok(applied)
+        });
+        outcome.as_ref().map(|_| made).map_err(ToString::to_string)
     };
     let written = match write.revision {
-        None => {
-            program_registry::edit(store, write.program, write.by, &mut edit).map_err(|error| {
-                match error {
-                    RegistryError::Entry { .. } => {
-                        PlanError::new(PlanCode::Store, error.to_string())
-                    }
-                    other => other.into(),
-                }
-            })
-        }
+        None => program_registry::edit_events(store, write.program, write.by, &mut edit)
+            .map_err(registry_failure),
         Some(revision) => write_at(store, write, revision, &mut edit),
     };
     match (written, outcome) {
@@ -863,6 +884,7 @@ pub(super) fn write_plan(
                 cannot_tell,
                 skipped,
                 requests,
+                ..
             }),
         ) => Ok(Changed {
             format: "plan-change/1",
@@ -876,9 +898,17 @@ pub(super) fn write_plan(
     }
 }
 
+fn registry_failure(error: RegistryError) -> PlanError {
+    match error {
+        RegistryError::Entry { .. } => PlanError::new(PlanCode::Store, error.to_string()),
+        other => other.into(),
+    }
+}
+
 /// What a change did to a plan, before it is written.
 struct Applied {
     events: Vec<Event>,
+    marks: Vec<(usize, Mark)>,
     cannot_tell: Vec<Untold>,
     skipped: Vec<Skipped>,
     requests: Vec<Request>,
@@ -895,6 +925,7 @@ fn applied(
         .for_program(write.program);
     change(&mut editor)?;
     let events = editor.events().to_vec();
+    let marks = editor.marks();
     let mut edited = scope.clone();
     edited.plan = editor.plan;
     let size = serde_json::to_string(&edited)
@@ -909,6 +940,7 @@ fn applied(
     *scope = edited;
     Ok(Applied {
         events,
+        marks,
         cannot_tell: editor.untold,
         skipped: editor.skipped,
         requests: editor.requests,
@@ -921,7 +953,7 @@ fn write_at(
     store: &mut dyn ProgramStore,
     write: &Write<'_>,
     revision: u64,
-    edit: &mut dyn FnMut(&mut ProgramScope) -> Result<(), String>,
+    edit: &mut impl FnMut(&mut dyn ProgramStore, &mut ProgramScope, u64) -> Result<EventBatch, String>,
 ) -> Result<ProgramDefinition, PlanError> {
     let stale = |current: u64| {
         PlanError::new(
@@ -938,11 +970,12 @@ fn write_at(
         return Err(stale(current.revision()));
     }
     let mut scope = current.scope().clone();
-    edit(&mut scope).map_err(failed)?;
+    let events = edit(store, &mut scope, revision + 1).map_err(failed)?;
     let body = scope.to_body().map_err(|error| failed(error.to_string()))?;
-    match store.put(write.program, Some(revision), &body, write.by) {
+    match store.put_with_events(write.program, Some(revision), &body, write.by, &events) {
         Ok(record) => Ok(ProgramDefinition::new(record.revision, scope)),
         Err(StoreError::RevisionMismatch { current }) => Err(stale(current)),
+        Err(error @ StoreError::EventTaken { .. }) => Err(failed(format!("FE_CONFLICT: {error}"))),
         Err(error) => Err(failed(error.to_string())),
     }
 }
@@ -1194,6 +1227,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         command: command.action.name(),
         by: &by,
         revision: command.target.revision,
+        events: true,
     };
     if let Action::Landing {
         action:

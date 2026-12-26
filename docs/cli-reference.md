@@ -922,6 +922,22 @@ item or program, a missing or malformed pack or a missing `fsl`, and 4 when the
 relay or a rule run failed.
 [FR-075](../spec/functional/FR-075-stored-plan.md) states every rule.
 
+## ix-board factory
+
+Every host reads and appends to one `factory-event/1` stream per program in the relay. Each event id retains its first payload. The relay reports a new fact, a duplicate or a conflict.
+
+Plan commands and `fleet assign` commit the document revision and its events together. ix-board watches the program and stream keys, checks the revision and event ids, then commits with Redis MULTI/EXEC. A refusal leaves both unchanged. If the reply is lost, read the revision and log to see whether the step committed. An event over 64 KiB, a time outside RFC 3339 or an id already present refuses the entire step. Document-only edits use the relay's revision check. `program delete` removes the stream and document together. When the relay is down, factory commands exit 4.
+
+```bash
+ix-board factory ingest --program P [--source build] [--since 24h] [--build-events FILE]
+ix-board factory log --program P [--source NAME]
+ix-board factory replay --program P [--at TIME] [--known-at TIME] --change-pack DIR --batch-pack DIR --landing-pack DIR [--build-pack DIR] [--review-pack DIR] [--forecast-pack DIR] [--intervention-pack DIR]
+```
+
+`ingest` reads each source from where it lives. Only the `build` source (ix-build `build-events.jsonl`) has an adapter so far. A fact whose id is in the log with the same payload is dropped; the same id with another payload gives a `source_conflict` event and leaves the first. A source that cannot be read gives one `source_gap` event, and one `source_resumed` when it is read again. `replay` reads the packs of a build, review, forecast and intervention from the flags above or `IX_BOARD_FACTORY_BUILD_PACK`, `IX_BOARD_FACTORY_REVIEW_PACK`, `IX_BOARD_FACTORY_FORECAST_PACK` and `IX_BOARD_FACTORY_INTERVENTION_PACK`. `replay` prints `factory-replay/1` JSON: the state of every change, batch, landing group, build, review, forecast and intervention, the moves made, the events that made none with their codes, late events, unapplied plan events and findings. The states, moves, triggers and guards come from the rule packs; the same log gives the same bytes.
+
+Exit status is 0 when done, 1 when a source was not read, 3 for an unknown program, source, pack or lifecycle, and 4 when the log or a source file cannot be read or written or a line was refused. FR-088 and FR-089 state every rule.
+
 ## ix-board problem report
 
 ```text

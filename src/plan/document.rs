@@ -10,7 +10,9 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 /// The three kinds of item.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, clap::ValueEnum)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Batches that land together. First, because work nearest to landing goes first.

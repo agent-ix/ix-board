@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! `ix-board factory ingest|log|replay` (FR-088).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Subcommand};
+
+use super::error::{FactoryError, FactoryErrorCode};
+use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
+use super::ingest::{Adapter, BuildEvents, IngestReport, ingest};
+use super::log::FactoryLog;
+use super::model::{ProgramId, Source, Timestamp};
+use crate::flow::pack::Pack;
+use crate::plan::lifecycle::Lifecycle;
+use crate::plan::rules::{Fsl, KindRules, PackDirs, RuleRunner};
+use crate::program_registry;
+use crate::program_store::RelayStore;
+use crate::work_scope::now_ms;
+
+const EXIT_HELP: &str = "\
+Exit status:
+  0  done
+  1  done, and a source was not read
+  3  an unknown program, source, pack or lifecycle
+  4  the log or a source file cannot be read or written, or an event was refused";
+
+/// `factory`: the program's event log.
+#[derive(Args, Debug)]
+#[command(after_help = EXIT_HELP)]
+pub struct Command {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(Debug, Subcommand)]
+enum Action {
+    /// Read the sources and append the facts they give to the log.
+    Ingest(IngestArgs),
+    /// Print the log, one event a line.
+    Log(LogArgs),
+    /// Fold the log into the state of every subject, as of a time.
+    Replay(ReplayArgs),
+}
+
+#[derive(Args, Debug)]
+struct IngestArgs {
+    /// The program.
+    #[arg(long)]
+    program: String,
+    /// A source to read; repeat for several. Without it, every source that has an adapter.
+    #[arg(long = "source", value_name = "NAME")]
+    sources: Vec<String>,
+    /// Also read each source's history this far back, such as 24h.
+    #[arg(long, value_name = "DURATION", value_parser = crate::agents::parse_duration)]
+    since: Option<u64>,
+    /// ix-build's `build-events.jsonl`; default `~/.ix/ix-build/state/build-events.jsonl`.
+    #[arg(long, value_name = "FILE")]
+    build_events: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct LogArgs {
+    /// The program.
+    #[arg(long)]
+    program: String,
+    /// Only the events of this source.
+    #[arg(long, value_name = "NAME")]
+    source: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct ReplayArgs {
+    /// The program.
+    #[arg(long)]
+    program: String,
+    /// Only the events that happened by this time, RFC 3339.
+    #[arg(long, value_name = "TIME")]
+    at: Option<String>,
+    /// Only the events the log had by this time, RFC 3339; default now.
+    #[arg(long, value_name = "TIME")]
+    known_at: Option<String>,
+    #[command(flatten)]
+    packs: PackDirs,
+    #[command(flatten)]
+    more: FactoryPacks,
+}
+
+/// The packs of the subjects the plan does not hold.
+#[derive(Args, Debug)]
+struct FactoryPacks {
+    /// Rule pack directory of builds.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_FACTORY_BUILD_PACK")]
+    build_pack: Option<PathBuf>,
+    /// Rule pack directory of reviews.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_FACTORY_REVIEW_PACK")]
+    review_pack: Option<PathBuf>,
+    /// Rule pack directory of forecasts.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_FACTORY_FORECAST_PACK")]
+    forecast_pack: Option<PathBuf>,
+    /// Rule pack directory of interventions.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_FACTORY_INTERVENTION_PACK")]
+    intervention_pack: Option<PathBuf>,
+}
+
+/// A failure with its exit status.
+#[derive(Debug)]
+struct Failure {
+    exit: u8,
+    error: FactoryError,
+}
+
+impl Failure {
+    fn unknown(message: impl Into<String>) -> Self {
+        Self {
+            exit: 3,
+            error: FactoryError::new(FactoryErrorCode::Store, message),
+        }
+    }
+}
+
+impl From<FactoryError> for Failure {
+    fn from(error: FactoryError) -> Self {
+        Self {
+            exit: error.code.exit().max(4),
+            error,
+        }
+    }
+}
+
+/// Runs a `factory` command and prints its result.
+pub fn run(command: &Command, json: bool) -> ExitCode {
+    match execute(command, json) {
+        Ok(status) => ExitCode::from(status),
+        Err(failure) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&failure.error).unwrap_or_default()
+                );
+            }
+            eprintln!("{}", failure.error);
+            ExitCode::from(failure.exit)
+        }
+    }
+}
+
+fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
+    match &command.action {
+        Action::Ingest(args) => ingest_command(args, json),
+        Action::Log(args) => log_command(args),
+        Action::Replay(args) => replay_command(args),
+    }
+}
+
+/// The relay the log is in; when it cannot be reached the command changes nothing and exits 4.
+fn relay() -> Result<RelayStore, Failure> {
+    program_registry::connect().map_err(|error| FactoryError::store(error.to_string()).into())
+}
+
+fn lookup_failure(error: program_registry::RegistryError) -> Failure {
+    match error {
+        program_registry::RegistryError::Store(_) => FactoryError::store(error.to_string()).into(),
+        _ => Failure::unknown(error.to_string()),
+    }
+}
+
+fn known(store: &mut RelayStore, program: &str) -> Result<(), Failure> {
+    program_registry::fetch(store, program)
+        .map(|_| ())
+        .map_err(lookup_failure)
+}
+
+fn source_named(name: &str) -> Result<Source, Failure> {
+    Source::parse(name).ok_or_else(|| Failure::unknown(format!("{name:?} is not a source")))
+}
+
+fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
+    let program = ProgramId::new(args.program.as_str())?;
+    let build_events = args
+        .build_events
+        .clone()
+        .or_else(BuildEvents::default_path)
+        .map(BuildEvents::new);
+    let mut wanted = Vec::new();
+    for name in &args.sources {
+        let source = source_named(name)?;
+        if source != Source::Build {
+            return Err(Failure::unknown(format!(
+                "source {source} has no adapter yet; only build is read"
+            )));
+        }
+        wanted.push(source);
+    }
+    if wanted.is_empty() {
+        wanted.push(Source::Build);
+    }
+    let mut adapters: Vec<&dyn Adapter> = Vec::new();
+    for source in &wanted {
+        if *source == Source::Build {
+            let adapter = build_events
+                .as_ref()
+                .ok_or_else(|| Failure::unknown("HOME is not set; name --build-events"))?;
+            adapters.push(adapter);
+        }
+    }
+    let now = Timestamp::from_millis(now_ms())?;
+    let since = args
+        .since
+        .map(|seconds| {
+            i64::try_from(seconds)
+                .ok()
+                .and_then(|seconds| seconds.checked_mul(1000))
+                .and_then(|ms| now.millis().checked_sub(ms))
+                .ok_or_else(|| Failure::unknown("--since is too long"))
+                .and_then(|ms| Timestamp::from_millis(ms).map_err(Failure::from))
+        })
+        .transpose()?;
+    let mut store = relay()?;
+    known(&mut store, &args.program)?;
+    let report = ingest(
+        &mut FactoryLog::new(&mut store, &program),
+        &program,
+        &adapters,
+        since,
+        now,
+    )?;
+    print_report(&report, json);
+    Ok(if !report.refused.is_empty() {
+        4
+    } else if !report.unread.is_empty() {
+        1
+    } else {
+        0
+    })
+}
+
+fn print_report(report: &IngestReport, json: bool) {
+    if json {
+        println!("{}", serde_json::to_string(report).unwrap_or_default());
+        return;
+    }
+    println!(
+        "appended {}, duplicates {}, conflicts {}, refused {}, unread {}",
+        report.appended,
+        report.duplicates,
+        report.conflicts.len(),
+        report.refused.len(),
+        report.unread.len()
+    );
+    for refused in &report.refused {
+        println!(
+            "  line {}: {}: {}",
+            refused.line, refused.error, refused.message
+        );
+    }
+}
+
+fn log_command(args: &LogArgs) -> Result<u8, Failure> {
+    let source = args.source.as_deref().map(source_named).transpose()?;
+    let program = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    known(&mut store, &args.program)?;
+    for event in FactoryLog::new(&mut store, &program).read()? {
+        if source.is_none_or(|source| event.source() == source) {
+            println!("{}", event.line()?);
+        }
+    }
+    Ok(0)
+}
+
+fn time_arg(text: Option<&String>) -> Result<Option<Timestamp>, Failure> {
+    text.map(|text| Timestamp::parse(text).map_err(Failure::from))
+        .transpose()
+}
+
+fn pack_of(dir: &Option<PathBuf>) -> Result<Option<KindRules>, Failure> {
+    let Some(dir) = dir else { return Ok(None) };
+    let pack = Pack::load(dir).map_err(|error| Failure::unknown(error.message))?;
+    let lifecycle =
+        Lifecycle::load(&pack).map_err(|error| Failure::unknown(error.message.clone()))?;
+    let rules = KindRules { pack, lifecycle };
+    check_unambiguous(&rules).map_err(Failure::unknown)?;
+    Ok(Some(rules))
+}
+
+/// The lifecycles and packs the directories name.
+fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure> {
+    let mut rules = FoldRules::new();
+    let mut any = false;
+    for (kind, dir) in [
+        (FoldKind::Change, &packs.change_pack),
+        (FoldKind::Batch, &packs.batch_pack),
+        (FoldKind::LandingGroup, &packs.landing_pack),
+        (FoldKind::Build, &more.build_pack),
+        (FoldKind::Review, &more.review_pack),
+        (FoldKind::Forecast, &more.forecast_pack),
+        (FoldKind::Intervention, &more.intervention_pack),
+    ] {
+        if let Some(found) = pack_of(dir)? {
+            rules = rules.with(kind, found);
+            any = true;
+        }
+    }
+    if any {
+        Ok(rules)
+    } else {
+        Err(Failure::unknown(
+            "no rule pack is named: use --change-pack and the like",
+        ))
+    }
+}
+
+fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
+    let at = time_arg(args.at.as_ref())?;
+    let known_at = time_arg(args.known_at.as_ref())?;
+    let rules = rules_of(&args.packs, &args.more)?;
+    let program_id = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
+    let runner: Box<dyn RuleRunner> = Box::new(Fsl(args.packs.fsl.clone()));
+    let events = FactoryLog::new(&mut store, &program_id).read()?;
+    let report = replay(
+        &Replay {
+            rules: &rules,
+            plan: &program.scope().plan,
+            program: program.name(),
+            plan_revision: program.revision(),
+            runner: runner.as_ref(),
+        },
+        &events,
+        Cut { at, known_at },
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .map_err(|error| FactoryError::store(error.to_string()))?
+    );
+    Ok(0)
+}
