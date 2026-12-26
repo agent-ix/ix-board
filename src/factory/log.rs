@@ -169,6 +169,24 @@ impl FactoryLog {
         parse_log(&self.path, &text)
     }
 
+    /// Takes the lock for a writer that appends no event, when the log file exists, so it waits for
+    /// the writers that do; a program with no log has none to wait for. The lock is held until the
+    /// returned guard is dropped.
+    ///
+    /// # Errors
+    ///
+    /// As [`FactoryLog::lock`].
+    pub fn hold_if_present(&self) -> Result<Option<LogGuard>, FactoryError> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        self.lock().map(|writer| {
+            Some(LogGuard {
+                _lock: writer._lock,
+            })
+        })
+    }
+
     /// Takes the lock every writer takes.
     ///
     /// # Errors
@@ -221,6 +239,11 @@ fn parse_log(path: &Path, text: &str) -> Result<Vec<Event>, FactoryError> {
         .collect()
 }
 
+/// The lock of the log, held by a writer that appends nothing.
+pub struct LogGuard {
+    _lock: WriterLock,
+}
+
 /// The log, locked: the only way to append.
 pub struct LogWriter<'a> {
     log: &'a FactoryLog,
@@ -249,13 +272,49 @@ impl LogWriter<'_> {
         };
         let kept = text.rfind('\n').map_or(0, |end| end + 1);
         if kept < text.len() {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(path)
-                .and_then(|file| file.set_len(u64::try_from(kept).unwrap_or(0)))
-                .map_err(|error| self.log.io(&error))?;
+            self.truncate(kept)?;
         }
         parse_log(path, &text[..kept])
+    }
+
+    /// The size of the log in bytes, whole lines only: the point [`LogWriter::rollback`] returns
+    /// to.
+    ///
+    /// # Errors
+    ///
+    /// [`FactoryErrorCode::Store`].
+    pub fn mark(&self) -> Result<usize, FactoryError> {
+        self.events()?;
+        match std::fs::metadata(self.log.path()) {
+            Ok(meta) => usize::try_from(meta.len())
+                .map_err(|_| FactoryError::store("the log is larger than memory can address")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(self.log.io(&error)),
+        }
+    }
+
+    /// Cuts the log back to `mark`, taking out what this writer appended since: a command whose
+    /// plan was then not written leaves no event.
+    ///
+    /// # Errors
+    ///
+    /// [`FactoryErrorCode::Store`].
+    pub fn rollback(&self, mark: usize) -> Result<(), FactoryError> {
+        match std::fs::metadata(self.log.path()) {
+            Ok(_) => self.truncate(mark),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(self.log.io(&error)),
+        }
+    }
+
+    fn truncate(&self, length: usize) -> Result<(), FactoryError> {
+        let length = u64::try_from(length)
+            .map_err(|_| FactoryError::store("the log length does not fit a file offset"))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(self.log.path())
+            .and_then(|file| file.set_len(length).and_then(|()| file.sync_data()))
+            .map_err(|error| self.log.io(&error))
     }
 
     /// Appends the lines a source gave, each read as a [`NewEvent`]. A line that is refused is

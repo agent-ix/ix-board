@@ -364,6 +364,7 @@ impl World {
             &Replay {
                 rules: &self.rules,
                 plan: &self.plan,
+                program: "p",
                 plan_revision: 10,
                 runner: &Guards,
             },
@@ -374,7 +375,7 @@ impl World {
 }
 
 fn secs(seconds: i64) -> Timestamp {
-    Timestamp::from_millis(seconds * 1000)
+    Timestamp::from_millis(seconds * 1000).unwrap()
 }
 
 fn event(id: &str, at: i64, subject: Subject, payload: Payload) -> Event {
@@ -488,7 +489,7 @@ fn build_ended(
     event(
         id,
         at,
-        super::event::build_subject("store", request),
+        super::event::build_subject("store", request).unwrap(),
         Payload::BuildEnded(Ended {
             subjects,
             outcome,
@@ -502,7 +503,7 @@ fn build_queued(id: &str, at: i64, request: &str, subjects: Vec<BuildSubject>) -
     event(
         id,
         at,
-        super::event::build_subject("store", request),
+        super::event::build_subject("store", request).unwrap(),
         Payload::BuildQueued(Queued {
             subjects,
             class: None,
@@ -607,7 +608,7 @@ fn an_event_with_an_unknown_field_kind_format_or_payload_is_refused_with_its_cod
     assert_eq!(stored[0].id.as_str(), "repo:ok");
 }
 
-#[trace("FR-088-AC-2", "FR-088-AC-19")]
+#[trace("FR-088-AC-2")]
 #[test]
 fn a_fact_read_twice_is_one_event_and_the_same_id_with_another_payload_is_a_conflict() {
     let dir = tempfile::tempdir().unwrap();
@@ -873,7 +874,7 @@ fn an_unreadable_source_gives_one_gap_and_one_resume_and_a_stay_over_the_gap_is_
     all.push(event(
         "build:a",
         60,
-        super::event::build_subject("store", "r1"),
+        super::event::build_subject("store", "r1").unwrap(),
         Payload::BuildAdmitted(super::event::Admitted {
             subjects: subjects.clone(),
             wait_cause: None,
@@ -882,7 +883,7 @@ fn an_unreadable_source_gives_one_gap_and_one_resume_and_a_stay_over_the_gap_is_
     all.push(event(
         "build:s",
         70,
-        super::event::build_subject("store", "r1"),
+        super::event::build_subject("store", "r1").unwrap(),
         Payload::BuildStarted(super::event::Started {
             subjects: subjects.clone(),
         }),
@@ -993,9 +994,17 @@ fn opened_planned(id: &str, at: i64) -> Event {
 #[test]
 fn a_push_at_another_head_clears_the_review_before_a_later_merge_is_judged() {
     let world = world();
-    let events = vec![
+    let named = |h1: &str| {
+        vec![
+            subject_of(BuildSubjectKind::Batch, "B-1", None),
+            subject_of(BuildSubjectKind::Ticket, "T-1", Some(h1)),
+            subject_of(BuildSubjectKind::Ticket, "T-2", Some("h2")),
+        ]
+    };
+    let mut before = vec![
         plan_move("plan:p:1:0", 10, "T-1", "approve_queue", "Planned", "Ready"),
         opened("repo:o1", 20, 1, "T-1", "h1"),
+        opened("repo:o2", 21, 2, "T-2", "h2"),
         event(
             "repo:d1",
             30,
@@ -1003,14 +1012,38 @@ fn a_push_at_another_head_clears_the_review_before_a_later_merge_is_judged() {
             Payload::RepoDraftChanged(super::event::DraftChanged { draft: false }),
         ),
         reviewed("review:r1", 40, 1, "h1", ReviewVerdict::Clean),
-        pushed("repo:p2", 50, 1, "h2"),
+        reviewed("review:r2", 41, 2, "h2", ReviewVerdict::Clean),
+        build_queued("build:q", 42, "r1", named("h1")),
+        build_ended(
+            "build:e",
+            43,
+            "r1",
+            named("h1"),
+            BuildOutcome::Succeeded,
+            true,
+        ),
     ];
+    // Both members reviewed and tested at the heads they hold: the facts of the change and the
+    // batch hold.
+    let report = world.replay(&before);
+    let change = item(&report, FoldKind::Change, "T-1");
+    assert_eq!(change.facts["review_recorded"], true);
+    let batch = item(&report, FoldKind::Batch, "B-1");
+    assert_eq!(batch.facts["review_recorded"], true);
+    assert_eq!(batch.facts["tested_head"], true);
+    // A push of one member at another head clears the review and the test of the change and the
+    // batch.
+    let events = {
+        before.push(pushed("repo:p2", 50, 1, "h1b"));
+        before
+    };
     let report = world.replay(&events);
     let change = item(&report, FoldKind::Change, "T-1");
     assert_eq!(change.facts["review_recorded"], false);
     assert_eq!(change.facts["findings_resolved"], false);
     let batch = item(&report, FoldKind::Batch, "B-1");
     assert_eq!(batch.facts["review_recorded"], false);
+    assert_eq!(batch.facts["tested_head"], false);
     let mut with_merge = events;
     with_merge.push(merged("repo:m1", 60, 1));
     let report = world.replay(&with_merge);
@@ -1092,12 +1125,12 @@ fn ingest_since_writes_dated_exact_facts_and_rebuilds_what_a_live_ingest_wrote()
         assert_eq!(event.time_quality, super::model::TimeQuality::Exact);
         assert!(event.event_time.is_some());
     }
-    // A later live ingest reads on from the newest event of the source and adds only what is new.
+    // A later live ingest reads the whole source and adds only what is new, by id.
     let again = ingest(&live, &program, &adapters, None, secs(2000)).unwrap();
     assert_eq!(
         (again.appended, again.duplicates),
-        (0, 1),
-        "the newest fact is read again and is a duplicate: {again:?}"
+        (0, 4),
+        "every fact is read again and is a duplicate: {again:?}"
     );
 }
 
@@ -1155,7 +1188,7 @@ fn an_end_of_a_build_a_review_and_an_outcome_each_make_the_one_move_their_value_
             event(
                 "build:a",
                 2,
-                super::event::build_subject("store", "r"),
+                super::event::build_subject("store", "r").unwrap(),
                 Payload::BuildAdmitted(super::event::Admitted {
                     subjects: subjects.clone(),
                     wait_cause: None,
@@ -1166,7 +1199,7 @@ fn an_end_of_a_build_a_review_and_an_outcome_each_make_the_one_move_their_value_
             events.push(event(
                 "build:s",
                 3,
-                super::event::build_subject("store", "r"),
+                super::event::build_subject("store", "r").unwrap(),
                 Payload::BuildStarted(super::event::Started {
                     subjects: subjects.clone(),
                 }),
@@ -1186,7 +1219,7 @@ fn an_end_of_a_build_a_review_and_an_outcome_each_make_the_one_move_their_value_
             number: 1,
             head: head("h1"),
             method: ReviewMethod::new("code-review").unwrap(),
-            record_id: "rec".to_owned(),
+            record_id: super::model::RecordId::new("rec").unwrap(),
         };
         let recorded = event(
             "review:r",
@@ -1393,4 +1426,215 @@ fn a_plan_event_naming_a_revision_the_plan_never_reached_is_unapplied_and_moves_
     let report = world.replay(&[ahead]);
     assert_eq!(report.unapplied.len(), 1);
     assert_eq!(state(&report, FoldKind::Change, "T-1"), "Planned");
+}
+
+fn build_file(dir: &Path, lines: &[String]) -> super::ingest::BuildEvents {
+    let path = dir.join("build-events.jsonl");
+    std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+    super::ingest::BuildEvents::new(path)
+}
+
+fn build_line(request: &str, at_ms: i64) -> String {
+    format!(
+        r#"{{"format":"build-event/1","event_id":"s:{request}:queued","store_id":"s","request_id":"{request}","phase":"queued","at_ms":{at_ms},"subjects":[{{"kind":"ticket","id":"T-1","head":"h1"}}],"units":1,"memory_bytes":2,"queue_position":0}}"#
+    )
+}
+
+#[trace("FR-088-AC-1")]
+#[test]
+fn a_time_that_cannot_be_written_is_refused_with_its_line_and_the_log_stays_readable() {
+    assert!(Timestamp::from_millis(i64::MAX).is_err());
+    assert!(Timestamp::from_millis(0).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = build_file(
+        dir.path(),
+        &[
+            build_line("r1", 1_000),
+            build_line("r2", 9_000_000_000_000_000_000),
+        ],
+    );
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let adapters: [&dyn Adapter; 1] = [&adapter];
+    let report = ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    assert_eq!(report.appended, 1);
+    assert_eq!(
+        report
+            .refused
+            .iter()
+            .map(|r| (r.line, r.error))
+            .collect::<Vec<_>>(),
+        [(2, FactoryErrorCode::Payload)]
+    );
+    // Every later read and ingest still works.
+    assert_eq!(log.read().unwrap().len(), 1);
+    ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+}
+
+#[trace("FR-088-AC-5")]
+#[test]
+fn a_live_ingest_appends_a_fact_dated_before_the_newest_one_in_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let program = ProgramId::new("p").unwrap();
+    let first = build_file(dir.path(), &[build_line("r1", 9_000)]);
+    let adapters: [&dyn Adapter; 1] = [&first];
+    ingest(&log, &program, &adapters, None, secs(10)).unwrap();
+    // Another host's clock dated the next fact earlier than the first.
+    let both = build_file(
+        dir.path(),
+        &[build_line("r1", 9_000), build_line("r2", 5_000)],
+    );
+    let adapters: [&dyn Adapter; 1] = [&both];
+    let report = ingest(&log, &program, &adapters, None, secs(11)).unwrap();
+    assert_eq!((report.appended, report.duplicates), (1, 1));
+    let ids: Vec<String> = log
+        .read()
+        .unwrap()
+        .iter()
+        .map(|event| event.id.as_str().to_owned())
+        .collect();
+    assert_eq!(ids, ["build:s:r1:queued", "build:s:r2:queued"]);
+}
+
+#[trace("FR-088-AC-19")]
+#[test]
+fn two_facts_of_one_record_get_two_ids_and_one_fact_read_twice_gets_one() {
+    let pull = pr(1);
+    // A draft changed twice and checks that changed: each is a new fact with a new id.
+    let first = EventId::draft_changed(&pull, false, secs(10)).unwrap();
+    let second = EventId::draft_changed(&pull, true, secs(20)).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        first.as_str(),
+        "repo:o/r#1:draft_changed:false:1970-01-01T00:00:10.000Z"
+    );
+    let red = EventId::checks_changed(&pull, &head("a"), "failure", secs(5)).unwrap();
+    let green = EventId::checks_changed(&pull, &head("a"), "success", secs(9)).unwrap();
+    assert_ne!(red, green);
+    // One fact read twice gets one id.
+    assert_eq!(
+        red,
+        EventId::checks_changed(&pull, &head("a"), "failure", secs(5)).unwrap()
+    );
+    let forecast = super::model::ForecastId::new("f1").unwrap();
+    let intervention = InterventionId::new("i1").unwrap();
+    assert_eq!(
+        EventId::forecast_voided(&forecast, &ItemId::new("T-1").unwrap())
+            .unwrap()
+            .as_str(),
+        "factory:f1:voided:T-1"
+    );
+    assert_ne!(
+        EventId::intervention_outcome(&intervention, "r3").unwrap(),
+        EventId::intervention_outcome(&intervention, "r4").unwrap()
+    );
+    // Written to the log, the two draft changes are two events and no conflict.
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(dir.path());
+    let draft = |id: &EventId, draft: bool, at: i64| {
+        let mut fact = NewEvent::exact(
+            "x",
+            secs(at),
+            Subject::PullRequest(pull.clone()),
+            Payload::RepoDraftChanged(super::event::DraftChanged { draft }),
+        )
+        .unwrap();
+        fact.id = id.clone();
+        fact
+    };
+    let mut writer = log.lock().unwrap();
+    let report = writer
+        .append(
+            vec![
+                draft(&first, false, 10),
+                draft(&second, true, 20),
+                draft(&first, false, 10),
+            ],
+            secs(30),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            report.appended.len(),
+            report.duplicates,
+            report.conflicts.len()
+        ),
+        (2, 1, 0)
+    );
+}
+
+#[trace("FR-088-AC-14", "FR-088-AC-21")]
+#[test]
+fn a_pack_whose_operations_from_one_state_can_match_one_event_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let states = ["Queued", "Failed", "Cancelled"];
+    let moves: [Move<'_>; 2] = [
+        ("Queued", "Failed", "fail", None),
+        ("Queued", "Cancelled", "cancel", None),
+    ];
+    let ambiguous = pack(
+        &dir.path().join("ambiguous"),
+        "T-AMBIGUOUS",
+        &states,
+        &moves,
+        &json!({
+            "fail": {"on": ["build.ended"]},
+            "cancel": {"on": [{"event": "build.ended", "payload": {"outcome": "cancelled"}}]},
+        }),
+        &json!([]),
+    );
+    let error = super::fold::check_unambiguous(&ambiguous).unwrap_err();
+    assert!(
+        error.contains("fail") && error.contains("cancel"),
+        "{error}"
+    );
+    // Told apart by the payload, they are accepted, and so are the packs of the other tests.
+    let apart = pack(
+        &dir.path().join("apart"),
+        "T-APART",
+        &states,
+        &moves,
+        &json!({
+            "fail": {"on": [{"event": "build.ended", "payload": {"outcome": ["failed", "timed_out"]}}]},
+            "cancel": {"on": [{"event": "build.ended", "payload": {"outcome": "cancelled"}}]},
+        }),
+        &json!([]),
+    );
+    super::fold::check_unambiguous(&apart).unwrap();
+    super::fold::check_unambiguous(&build_rules(&dir.path().join("build"))).unwrap();
+    super::fold::check_unambiguous(&change_rules(&dir.path().join("change"), true)).unwrap();
+}
+
+#[trace("FR-089-AC-2")]
+#[test]
+fn the_identities_of_a_build_and_a_review_are_checked_newtypes() {
+    use super::model::{RecordId, RequestId, StoreId};
+    assert!(StoreId::new("").is_err());
+    assert!(RequestId::new("a\nb").is_err());
+    assert!(RecordId::new("x".repeat(100_000)).is_err());
+    assert!(super::event::build_subject("", "r").is_err());
+    let line = build_line("r1", 1_000).replace(r#""store_id":"s""#, r#""store_id":"""#);
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = build_file(dir.path(), &[line]);
+    let read = adapter.read(None).unwrap();
+    assert_eq!(read.facts.len(), 0);
+    assert_eq!(read.refused.len(), 1);
+}
+
+#[trace("FR-089-AC-1")]
+#[test]
+fn the_replay_output_is_one_type_that_refuses_an_unknown_field_or_format() {
+    let report = world().replay(&[]);
+    assert_eq!(report.format, "factory-replay/1");
+    let text = serde_json::to_string(&report).unwrap();
+    assert_eq!(super::fold::ReplayReport::parse(&text).unwrap(), report);
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    value["extra"] = json!(1);
+    let error = super::fold::ReplayReport::parse(&value.to_string()).unwrap_err();
+    assert_eq!(error.code, FactoryErrorCode::UnknownField);
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    value["format"] = json!("factory-replay/2");
+    let error = super::fold::ReplayReport::parse(&value.to_string()).unwrap_err();
+    assert_eq!(error.code, FactoryErrorCode::Format);
 }

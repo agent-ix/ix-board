@@ -8,13 +8,13 @@ use ix_trace_rs::implements;
 
 use super::cli::Write;
 use super::document::{Event, Kind, Plan};
-use super::edit::RADIUS_SET;
+use super::edit::{Mark, RADIUS_SET};
 use super::rules::Rules;
 use super::{PlanCode, PlanError};
-use crate::factory::error::FactoryError;
+use crate::factory::error::{FactoryError, FactoryErrorCode};
 use crate::factory::event::{
-    Assigned, EventId, HoldReleased, HoldSet, ItemAdded, Moved, NewEvent, OrderSet, Origin,
-    Payload, RadiusSet, Reconciled, VerifySet, WaitsSet,
+    Assigned, DispatchRecorded, EventId, HoldReleased, HoldSet, ItemAdded, Moved, NewEvent,
+    OrderSet, Origin, Payload, RadiusSet, Reconciled, Stage, TakenBack, VerifySet, WaitsSet,
 };
 use crate::factory::log::LogWriter;
 use crate::factory::model::{
@@ -34,17 +34,83 @@ pub(super) fn append_events(
     revision: u64,
     plan: &Plan,
     rules: &Rules,
-    history: &[Event],
+    (history, marks): (&[Event], &[(usize, Mark)]),
 ) -> Result<(), PlanError> {
-    let facts = plan_events(write.program, revision, plan, rules, history)
+    let facts = plan_events(write.program, revision, plan, rules, history, marks)
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    append_facts(log, facts)
+}
+
+/// Appends the events of one plan step to `log`, all or an error.
+///
+/// # Errors
+///
+/// [`PlanCode::Store`] when the log cannot be written, an event is refused (`FE_TOO_LARGE`), or an
+/// event id is already in the log (`FE_CONFLICT`), as after a program was deleted and made again.
+pub(super) fn append_facts(log: &mut LogWriter<'_>, facts: Vec<NewEvent>) -> Result<(), PlanError> {
     if facts.is_empty() {
         return Ok(());
     }
-    let observed = Timestamp::from_millis(crate::work_scope::now_ms());
-    log.append(facts, observed)
-        .map(|_| ())
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))
+    let observed = Timestamp::from_millis(crate::work_scope::now_ms())
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let wanted = facts.len();
+    let report = log
+        .append(facts, observed)
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    // A plan event has one writer and a new id: one the log already holds, or refuses, means the
+    // plan step cannot be recorded, so none of it is written.
+    if let Some(refused) = report.refused.first() {
+        return Err(PlanError::new(
+            PlanCode::Store,
+            format!(
+                "the plan event of line {} was refused ({}): {}",
+                refused.line, refused.error, refused.message
+            ),
+        ));
+    }
+    if report.appended.len() != wanted || report.duplicates != 0 || !report.conflicts.is_empty() {
+        return Err(PlanError::new(
+            PlanCode::Store,
+            format!(
+                "{}: a plan event id is already in the log; the plan is unchanged",
+                FactoryErrorCode::Conflict
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Appends the event that `fleet assign` took back the record of the assignment of `lane` to
+/// `batch`, naming the revision the taking back writes.
+///
+/// # Errors
+///
+/// As [`append_events`].
+#[implements("FR-088-AC-20")]
+pub(super) fn append_taken_back(
+    log: &mut LogWriter<'_>,
+    program: &str,
+    revision: u64,
+    batch: &str,
+    lane: &str,
+) -> Result<(), PlanError> {
+    let fact = || -> Result<NewEvent, FactoryError> {
+        Ok(NewEvent {
+            id: EventId::new(Source::Plan, &format!("{program}:{revision}:0"))?,
+            host: None,
+            subject: Subject::Batch(BatchName::new(batch)?),
+            related: vec![Subject::Program(ProgramId::new(program)?)],
+            event_time: Some(Timestamp::from_millis(crate::work_scope::now_ms())?),
+            time_quality: crate::factory::model::TimeQuality::Exact,
+            payload: Payload::PlanRecordTakenBack(TakenBack {
+                revision,
+                item: ItemId::new(batch)?,
+                lane: LaneName::new(lane)?,
+            }),
+        })
+    };
+    let fact = fact().map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    append_facts(log, vec![fact])
 }
 
 fn subject_of(plan: &Plan, item: &str) -> Result<Subject, FactoryError> {
@@ -64,10 +130,11 @@ fn plan_events(
     plan: &Plan,
     rules: &Rules,
     history: &[Event],
+    marks: &[(usize, Mark)],
 ) -> Result<Vec<NewEvent>, FactoryError> {
     let program = ProgramId::new(program)?;
     let mut out = Vec::new();
-    for entry in history {
+    for (at, entry) in history.iter().enumerate() {
         let Ok(subject) = subject_of(plan, &entry.item) else {
             continue;
         };
@@ -98,20 +165,32 @@ fn plan_events(
                 origin: Origin::Command,
             }));
         }
-        match entry.command.as_str() {
-            "add" | "batch create" | "landing create" if !moved => {
-                payloads.push(Payload::PlanItemAdded(ItemAdded {
+        for (_, mark) in marks.iter().filter(|(marked, _)| *marked == at) {
+            match mark {
+                Mark::Assigned => payloads.push(Payload::PlanAssigned(Assigned {
+                    revision,
+                    item: item.clone(),
+                    lane: entry.other.as_deref().map(LaneName::new).transpose()?,
+                })),
+                Mark::Added => payloads.push(Payload::PlanItemAdded(ItemAdded {
                     revision,
                     item: item.clone(),
                     item_kind: plan.kind(&entry.item).unwrap_or(Kind::Change),
                     repository: None,
-                }));
+                })),
+                Mark::Dispatched => {
+                    if let Some(lane) = entry.other.as_deref() {
+                        payloads.push(Payload::PlanDispatchRecorded(DispatchRecorded {
+                            revision,
+                            item: item.clone(),
+                            stage: Stage::Code,
+                            lane: LaneName::new(lane)?,
+                        }));
+                    }
+                }
             }
-            "assign" => payloads.push(Payload::PlanAssigned(Assigned {
-                revision,
-                item: item.clone(),
-                lane: entry.other.as_deref().map(LaneName::new).transpose()?,
-            })),
+        }
+        match entry.command.as_str() {
             "hold" => payloads.push(Payload::PlanHoldSet(HoldSet {
                 revision,
                 item: item.clone(),
@@ -187,7 +266,7 @@ fn plan_events(
                 host: None,
                 subject: subject.clone(),
                 related: vec![Subject::Program(program.clone())],
-                event_time: Some(Timestamp::from_millis(entry.at_ms)),
+                event_time: Some(Timestamp::from_millis(entry.at_ms)?),
                 time_quality: crate::factory::model::TimeQuality::Exact,
                 payload,
             });

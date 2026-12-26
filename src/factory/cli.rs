@@ -7,10 +7,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use serde::Serialize;
 
 use super::error::{FactoryError, FactoryErrorCode};
-use super::fold::{Cut, FoldKind, FoldRules, Replay, ReplayReport, replay};
+use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
 use super::ingest::{Adapter, BuildEvents, IngestReport, ingest};
 use super::log::FactoryConfig;
 use super::model::{ProgramId, Source, Timestamp};
@@ -189,7 +188,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
             adapters.push(adapter);
         }
     }
-    let now = Timestamp::from_millis(now_ms());
+    let now = Timestamp::from_millis(now_ms())?;
     let since = args
         .since
         .map(|seconds| {
@@ -197,8 +196,8 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
                 .ok()
                 .and_then(|seconds| seconds.checked_mul(1000))
                 .and_then(|ms| now.millis().checked_sub(ms))
-                .map(Timestamp::from_millis)
                 .ok_or_else(|| Failure::unknown("--since is too long"))
+                .and_then(|ms| Timestamp::from_millis(ms).map_err(Failure::from))
         })
         .transpose()?;
     let report = ingest(&config.open(), &program, &adapters, since, now)?;
@@ -254,7 +253,9 @@ fn pack_of(dir: &Option<PathBuf>) -> Result<Option<KindRules>, Failure> {
     let pack = Pack::load(dir).map_err(|error| Failure::unknown(error.message))?;
     let lifecycle =
         Lifecycle::load(&pack).map_err(|error| Failure::unknown(error.message.clone()))?;
-    Ok(Some(KindRules { pack, lifecycle }))
+    let rules = KindRules { pack, lifecycle };
+    check_unambiguous(&rules).map_err(Failure::unknown)?;
+    Ok(Some(rules))
 }
 
 /// The lifecycles and packs the directories name.
@@ -284,15 +285,6 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
     }
 }
 
-/// The output of `factory replay`: the replay of a program's log at its plan's revision.
-#[derive(Serialize)]
-struct Replayed<'a> {
-    program: &'a str,
-    revision: u64,
-    #[serde(flatten)]
-    report: ReplayReport,
-}
-
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
@@ -308,20 +300,16 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
         &Replay {
             rules: &rules,
             plan: &program.scope().plan,
+            program: program.name(),
             plan_revision: program.revision(),
             runner: runner.as_ref(),
         },
         &events,
         Cut { at, known_at },
     );
-    let out = Replayed {
-        program: program.name(),
-        revision: program.revision(),
-        report,
-    };
     println!(
         "{}",
-        serde_json::to_string_pretty(&out)
+        serde_json::to_string_pretty(&report)
             .map_err(|error| FactoryError::store(error.to_string()))?
     );
     Ok(0)

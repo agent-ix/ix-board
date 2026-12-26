@@ -931,19 +931,8 @@ pub fn edit_at(
         if attempt > 0 {
             std::thread::sleep(backoff(attempt));
         }
-        let current = fetch(store, program)?;
-        let name = current.name().to_owned();
-        let entry = |message: String| RegistryError::Entry {
-            program: name.clone(),
-            message,
-        };
-        let mut scope = current.scope().clone();
-        change(&mut scope, current.revision() + 1).map_err(entry)?;
-        let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
-        match store.put(&name, Some(current.revision()), &body, updated_by) {
-            Ok(record) => return Ok(ProgramDefinition::new(record.revision, scope)),
-            Err(StoreError::RevisionMismatch { .. }) => {}
-            Err(error) => return Err(entry(error.to_string())),
+        if let Some(written) = try_edit(store, program, updated_by, &mut change)? {
+            return Ok(written);
         }
     }
     Err(RegistryError::Entry {
@@ -954,6 +943,49 @@ pub fn edit_at(
         ),
     })
 }
+/// [`edit_at`] with one attempt, for a change whose closure must not run twice: a command that
+/// appends to the factory log before it writes. A write that meets another writer is refused.
+///
+/// # Errors
+///
+/// As [`edit`]; another writer changed the program between the read and the write.
+pub fn edit_once(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    mut change: impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
+) -> Result<ProgramDefinition, RegistryError> {
+    try_edit(store, program, updated_by, &mut change)?.ok_or_else(|| RegistryError::Entry {
+        program: program.to_owned(),
+        message: "another writer changed the program while the command ran; nothing was written, \
+                  run the command again"
+            .to_owned(),
+    })
+}
+
+/// One read, change and revision-checked write; `None` when another writer got in between.
+fn try_edit(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    change: &mut impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
+) -> Result<Option<ProgramDefinition>, RegistryError> {
+    let current = fetch(store, program)?;
+    let name = current.name().to_owned();
+    let entry = |message: String| RegistryError::Entry {
+        program: name.clone(),
+        message,
+    };
+    let mut scope = current.scope().clone();
+    change(&mut scope, current.revision() + 1).map_err(entry)?;
+    let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
+    match store.put(&name, Some(current.revision()), &body, updated_by) {
+        Ok(record) => Ok(Some(ProgramDefinition::new(record.revision, scope))),
+        Err(StoreError::RevisionMismatch { .. }) => Ok(None),
+        Err(error) => Err(entry(error.to_string())),
+    }
+}
+
 /// How long an edit waits before its `attempt`th retry: 10 ms per attempt plus 0 to 19 ms drawn
 /// at random, so writers that collided stop colliding.
 #[implements("FR-055-AC-19")]

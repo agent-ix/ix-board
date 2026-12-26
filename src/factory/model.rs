@@ -126,6 +126,21 @@ identity!(
     "review method"
 );
 identity!(
+    /// The store an ix-build request is in.
+    StoreId,
+    "store"
+);
+identity!(
+    /// An ix-build request in its store.
+    RequestId,
+    "request"
+);
+identity!(
+    /// The record of a review.
+    RecordId,
+    "review record"
+);
+identity!(
     /// An item of the plan: a ticket, a batch or a landing group. Convert it to the identity of
     /// its kind with [`ItemId::to_ticket`], [`ItemId::to_batch`] or [`ItemId::to_group`].
     ItemId,
@@ -189,10 +204,24 @@ impl ProgramId {
 pub struct Timestamp(i64);
 
 impl Timestamp {
+    /// The first moment: 1970-01-01T00:00:00Z.
+    pub const EPOCH: Self = Self(0);
+
     /// The moment `ms` Unix milliseconds after the epoch.
-    #[must_use]
-    pub fn from_millis(ms: i64) -> Self {
-        Self(ms)
+    ///
+    /// # Errors
+    ///
+    /// [`FactoryErrorCode::Payload`] when the moment is outside the years RFC 3339 text can
+    /// spell, so a stored time can always be read back.
+    pub fn from_millis(ms: i64) -> Result<Self, FactoryError> {
+        DateTime::<Utc>::from_timestamp_millis(ms)
+            .map(|_| Self(ms))
+            .ok_or_else(|| {
+                FactoryError::new(
+                    FactoryErrorCode::Payload,
+                    format!("{ms} milliseconds is not a time that can be written"),
+                )
+            })
     }
 
     /// Unix milliseconds.
@@ -221,7 +250,7 @@ impl Timestamp {
     #[must_use]
     pub fn text(self) -> String {
         DateTime::<Utc>::from_timestamp_millis(self.0).map_or_else(
-            || self.0.to_string(),
+            || "1970-01-01T00:00:00.000Z".to_owned(),
             |time| time.to_rfc3339_opts(SecondsFormat::Millis, true),
         )
     }
@@ -381,6 +410,7 @@ kinds! {
     PlanReconciled => (Plan, "reconciled"),
     PlanHoldSet => (Plan, "hold_set"),
     PlanHoldReleased => (Plan, "hold_released"),
+    PlanRecordTakenBack => (Plan, "record_taken_back"),
     RepoPullOpened => (Repo, "pull_opened"),
     RepoDraftChanged => (Repo, "draft_changed"),
     RepoPushed => (Repo, "pushed"),
@@ -439,9 +469,9 @@ pub struct PullRequestRef {
 #[serde(deny_unknown_fields)]
 pub struct BuildRef {
     /// The id of the store the request is in.
-    pub store_id: String,
+    pub store_id: StoreId,
     /// The request.
-    pub request_id: String,
+    pub request_id: RequestId,
 }
 
 /// A review of a pull request at a head by one method.
@@ -457,7 +487,7 @@ pub struct ReviewRef {
     /// The method.
     pub method: ReviewMethod,
     /// The id of the review record.
-    pub record_id: String,
+    pub record_id: RecordId,
 }
 
 impl ReviewRef {

@@ -133,6 +133,18 @@ impl From<Radius> for RadiusEdit {
     }
 }
 
+/// What a history entry of a command stands for, besides the move it may record: the plan events
+/// that no state change names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Mark {
+    /// A lane was given to the item or taken from it.
+    Assigned,
+    /// A batch dispatch was linked to the batch.
+    Dispatched,
+    /// The item was added to the plan.
+    Added,
+}
+
 /// One command at work on a copy of the plan. A command that fails leaves the copy half changed:
 /// the caller drops it.
 pub struct Editor<'a> {
@@ -146,6 +158,7 @@ pub struct Editor<'a> {
     pub requests: Vec<Request>,
     rules: &'a Rules,
     first_event: usize,
+    marks: Vec<(usize, Mark)>,
     base: Event,
     /// The program whose plan this is; fills `{program}` of a pack's `asks`.
     pub(super) program: String,
@@ -254,6 +267,7 @@ impl<'a> Editor<'a> {
     pub fn new(plan: Plan, rules: &'a Rules, command: &str, by: &str, at_ms: i64) -> Self {
         Self {
             first_event: plan.history.len(),
+            marks: Vec::new(),
             plan,
             untold: Vec::new(),
             skipped: Vec::new(),
@@ -284,6 +298,20 @@ impl<'a> Editor<'a> {
     #[must_use]
     pub fn events(&self) -> &[Event] {
         &self.plan.history[self.first_event..]
+    }
+
+    /// The history entries of this command that stand for more than a move, by their position in
+    /// [`Editor::events`].
+    pub(super) fn marks(&self) -> Vec<(usize, Mark)> {
+        self.marks
+            .iter()
+            .map(|(at, mark)| (at - self.first_event, *mark))
+            .collect()
+    }
+
+    fn mark_last(&mut self, mark: Mark) {
+        let last = self.plan.history.len().saturating_sub(1);
+        self.marks.push((last, mark));
     }
 
     pub(super) fn event(&self, item: &str) -> Event {
@@ -905,6 +933,7 @@ impl<'a> Editor<'a> {
                 status,
             });
             self.plan.history.push(event);
+            self.mark_last(Mark::Added);
         }
         Ok(())
     }
@@ -1031,6 +1060,7 @@ impl<'a> Editor<'a> {
             status,
         });
         self.plan.history.push(event);
+        self.mark_last(Mark::Added);
         self.follow_repositories(name)?;
         self.check_limits(name)
     }
@@ -1257,6 +1287,7 @@ impl<'a> Editor<'a> {
             ..self.event(name)
         };
         self.plan.history.push(event);
+        self.mark_last(Mark::Dispatched);
         Ok(())
     }
 
@@ -1627,6 +1658,7 @@ impl<'a> Editor<'a> {
             status,
         });
         self.plan.history.push(event);
+        self.mark_last(Mark::Added);
         Ok(())
     }
 
@@ -1751,6 +1783,7 @@ impl<'a> Editor<'a> {
         };
         let operation = if lane.is_some() { ASSIGN } else { UNASSIGN };
         self.own_step(event, operation, None)?;
+        self.mark_last(Mark::Assigned);
         if let Some(status) = self.plan.status_mut(id) {
             status.lane = lane;
         }

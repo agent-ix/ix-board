@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::error::FactoryErrorCode;
+use super::error::{FactoryError, FactoryErrorCode};
 use super::event::{
     BuildOutcome, BuildSubject, BuildSubjectKind, Event, EventId, Origin, Payload, ReviewVerdict,
 };
@@ -18,13 +18,30 @@ use super::model::{
     CommitId, EventKind, PullRequestRef, Source, Subject, Ticket, TimeQuality, Timestamp,
 };
 use crate::flow::fsl::Verdict;
-use crate::flow::pack::{FactValue, Operation};
+use crate::flow::pack::{FactValue, Operation, Trigger};
 use crate::plan::document::Plan;
 use crate::plan::lifecycle::Move;
 use crate::plan::rules::{KindRules, RuleRunner};
 
+/// The fields of [`ReplayReport`], so that an unknown one is told from another mismatch.
+const REPLAY_FIELDS: [&str; 10] = [
+    "format",
+    "program",
+    "revision",
+    "items",
+    "moves",
+    "no_moves",
+    "late_events",
+    "unapplied",
+    "findings",
+    "disagreements",
+];
+
+/// The format of the output of `factory replay`.
+pub const REPLAY_FORMAT: &str = "factory-replay/1";
+
 /// The kinds of subject that have a lifecycle.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FoldKind {
     /// A change.
@@ -75,6 +92,8 @@ pub struct Replay<'a> {
     /// The plan: which tickets a batch holds and which batches a group holds.
     pub plan: &'a Plan,
     /// The revision the plan is at. A plan event naming a later one never moved the plan.
+    /// The program the log belongs to.
+    pub program: &'a str,
     pub plan_revision: u64,
     /// Runs the rules a guard names.
     pub runner: &'a dyn RuleRunner,
@@ -90,7 +109,8 @@ pub struct Cut {
 }
 
 /// The identity of a subject with a lifecycle.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ItemKey {
     /// Its kind.
     pub kind: FoldKind,
@@ -106,7 +126,8 @@ fn key(kind: FoldKind, id: &str) -> ItemKey {
 }
 
 /// One stay in a state.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stay {
     /// The state.
     pub state: String,
@@ -124,7 +145,8 @@ pub struct Stay {
 }
 
 /// A subject at the end of the replay.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ItemReport {
     /// Its kind.
     pub kind: FoldKind,
@@ -139,7 +161,8 @@ pub struct ItemReport {
 }
 
 /// A move the fold made.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveRecord {
     /// The event that made it.
     pub event: EventId,
@@ -158,7 +181,8 @@ pub struct MoveRecord {
 }
 
 /// An event that made no move, and why.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NoMoveRecord {
     /// The event.
     pub event: EventId,
@@ -171,7 +195,8 @@ pub struct NoMoveRecord {
 }
 
 /// A late event that changed a result.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LateRecord {
     /// The event.
     pub event: EventId,
@@ -180,7 +205,8 @@ pub struct LateRecord {
 }
 
 /// A rule the state a late discovery reached breaks.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Finding {
     /// The subject.
     pub item: ItemKey,
@@ -193,7 +219,8 @@ pub struct Finding {
 }
 
 /// A merge the sources show and the lifecycle's moves do not.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Disagreement {
     /// The subject.
     pub item: ItemKey,
@@ -206,10 +233,15 @@ pub struct Disagreement {
 }
 
 /// The result of a replay.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayReport {
     /// `factory-replay/1`.
-    pub format: &'static str,
+    pub format: String,
+    /// The program.
+    pub program: String,
+    /// The revision of the plan the replay ran against.
+    pub revision: u64,
     /// Every subject, by kind then id.
     pub items: Vec<ItemReport>,
     /// The moves, in the order they were made.
@@ -291,7 +323,7 @@ struct Fold<'a> {
 fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) {
     (
         event.event_time.is_none(),
-        event.event_time.unwrap_or(Timestamp::from_millis(0)),
+        event.event_time.unwrap_or(Timestamp::EPOCH),
         event.observed_time,
         &event.id,
     )
@@ -399,7 +431,9 @@ impl<'a> Fold<'a> {
             closed: BTreeSet::new(),
             gaps: Vec::new(),
             report: ReplayReport {
-                format: "factory-replay/1",
+                format: REPLAY_FORMAT.to_owned(),
+                program: input.program.to_owned(),
+                revision: input.plan_revision,
                 items: Vec::new(),
                 moves: Vec::new(),
                 no_moves: Vec::new(),
@@ -921,23 +955,22 @@ impl<'a> Fold<'a> {
                     let members = self.members_of(&target);
                     // A batch or group has no commit of its own: it is covered when the build
                     // names every member ticket at the head the change holds now.
-                    let covered: Option<BTreeMap<String, CommitId>> = (!members.is_empty()
-                        && subject.head.is_some())
-                    .then(|| {
-                        members
-                            .iter()
-                            .map(|member| {
-                                let named = subjects.iter().find(|other| {
-                                    other.kind == BuildSubjectKind::Ticket
-                                        && other.id.as_str() == member
-                                });
-                                let head = named.and_then(|named| named.head.clone())?;
-                                (heads_now(self, member).as_ref() == Some(&head))
-                                    .then(|| (member.clone(), head))
-                            })
-                            .collect()
-                    })
-                    .flatten();
+                    let covered: Option<BTreeMap<String, CommitId>> = (!members.is_empty())
+                        .then(|| {
+                            members
+                                .iter()
+                                .map(|member| {
+                                    let named = subjects.iter().find(|other| {
+                                        other.kind == BuildSubjectKind::Ticket
+                                            && other.id.as_str() == member
+                                    });
+                                    let head = named.and_then(|named| named.head.clone())?;
+                                    (heads_now(self, member).as_ref() == Some(&head))
+                                        .then(|| (member.clone(), head))
+                                })
+                                .collect()
+                        })
+                        .flatten();
                     if let Some(covered) = covered
                         && self.items.contains_key(&target)
                     {
@@ -1300,6 +1333,7 @@ fn plan_revision(payload: &Payload) -> Option<u64> {
         Payload::PlanReconciled(p) => Some(p.revision),
         Payload::PlanHoldSet(p) => Some(p.revision),
         Payload::PlanHoldReleased(p) => Some(p.revision),
+        Payload::PlanRecordTakenBack(p) => Some(p.revision),
         _ => None,
     }
 }
@@ -1371,4 +1405,112 @@ fn ending_sources(rules: &KindRules, state: &str) -> BTreeSet<Source> {
         }
     }
     sources
+}
+
+/// Refuses a pack in which two operations from one state can match one event: the fold would
+/// have to choose between them, and an event makes the one move its value names.
+///
+/// # Errors
+///
+/// The text naming the state, the two operations and the event kind.
+#[implements("FR-088-AC-14", "FR-088-AC-21")]
+pub fn check_unambiguous(rules: &KindRules) -> Result<(), String> {
+    for state in &rules.lifecycle.states {
+        let operations = rules.lifecycle.operations(state);
+        for (index, first) in operations.iter().enumerate() {
+            for second in &operations[index + 1..] {
+                let (Some(a), Some(b)) = (
+                    rules.pack.operations.get(*first),
+                    rules.pack.operations.get(*second),
+                ) else {
+                    continue;
+                };
+                let apart = a
+                    .when
+                    .iter()
+                    .any(|(name, wanted)| b.when.get(name).is_some_and(|other| other != wanted));
+                if apart {
+                    continue;
+                }
+                for left in &a.on {
+                    for right in &b.on {
+                        if triggers_overlap(left, right) {
+                            return Err(format!(
+                                "operations {first} and {second} from {state} can both match one \
+                                 {} event: tell them apart by a payload value or by `when`",
+                                left.event()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn triggers_overlap(left: &Trigger, right: &Trigger) -> bool {
+    if left.event() != right.event() {
+        return false;
+    }
+    let (Some(a), Some(b)) = (trigger_values(left), trigger_values(right)) else {
+        return true;
+    };
+    a.iter().all(|(field, values)| {
+        b.get(field)
+            .is_none_or(|other| values.iter().any(|value| other.contains(value)))
+    })
+}
+
+/// The values each payload field of a trigger may take, or `None` for a trigger of a whole kind.
+fn trigger_values(trigger: &Trigger) -> Option<BTreeMap<&str, Vec<serde_json::Value>>> {
+    match trigger {
+        Trigger::Kind(_) => None,
+        Trigger::Payload(payload) => Some(
+            payload
+                .payload
+                .iter()
+                .map(|(field, value)| {
+                    let values = match value {
+                        serde_json::Value::Array(list) => list.clone(),
+                        single => vec![single.clone()],
+                    };
+                    (field.as_str(), values)
+                })
+                .collect(),
+        ),
+    }
+}
+
+impl ReplayReport {
+    /// Reads the output of `factory replay`.
+    ///
+    /// # Errors
+    ///
+    /// [`FactoryErrorCode::Format`] for another `format`, [`FactoryErrorCode::UnknownField`] for a
+    /// field the contract does not name.
+    pub fn parse(text: &str) -> Result<Self, FactoryError> {
+        let value: serde_json::Value = serde_json::from_str(text)
+            .map_err(|error| FactoryError::new(FactoryErrorCode::Payload, error.to_string()))?;
+        let object = value.as_object().ok_or_else(|| {
+            FactoryError::new(FactoryErrorCode::Payload, "a replay is a JSON object")
+        })?;
+        if object.get("format").and_then(serde_json::Value::as_str) != Some(REPLAY_FORMAT) {
+            return Err(FactoryError::new(
+                FactoryErrorCode::Format,
+                format!("the format is not {REPLAY_FORMAT}"),
+            ));
+        }
+        if let Some(unknown) = object
+            .keys()
+            .find(|key| !REPLAY_FIELDS.contains(&key.as_str()))
+        {
+            return Err(FactoryError::new(
+                FactoryErrorCode::UnknownField,
+                format!("{unknown} is not a field of {REPLAY_FORMAT}"),
+            ));
+        }
+        serde_json::from_value(value)
+            .map_err(|error| FactoryError::new(FactoryErrorCode::Payload, error.to_string()))
+    }
 }

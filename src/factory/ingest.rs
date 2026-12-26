@@ -16,7 +16,8 @@ use super::event::{
 };
 use super::log::{Appended, FactoryLog, Refused};
 use super::model::{
-    BuildRef, HostName, ItemId, ProgramId, Source, Subject, TimeQuality, Timestamp,
+    BuildRef, HostName, ItemId, ProgramId, RequestId, Source, StoreId, Subject, TimeQuality,
+    Timestamp,
 };
 
 /// The format of one line of ix-build's `build-events.jsonl`.
@@ -145,10 +146,10 @@ impl BuildLine {
         };
         let mut event = NewEvent::exact(
             &self.event_id,
-            Timestamp::from_millis(self.at_ms),
+            Timestamp::from_millis(self.at_ms)?,
             Subject::Build(BuildRef {
-                store_id: self.store_id.clone(),
-                request_id: self.request_id.clone(),
+                store_id: StoreId::new(self.store_id.clone())?,
+                request_id: RequestId::new(self.request_id.clone())?,
             }),
             payload,
         )?;
@@ -274,8 +275,8 @@ const BUILD_LINE_FIELDS: [&str; 16] = [
 /// read gives one `source_gap` event while it stays unreadable and one `source_resumed` when it
 /// is read again.
 ///
-/// `since` bounds how far back the adapters read; without it each reads from the time of the
-/// newest event of its source already in the log.
+/// `since` bounds how far back the adapters read; without it each reads the whole source, and the
+/// id of each fact decides whether it is new, so a fact that arrives late is appended.
 ///
 /// # Errors
 ///
@@ -288,21 +289,13 @@ pub fn ingest(
     since: Option<Timestamp>,
     now: Timestamp,
 ) -> Result<IngestReport, FactoryError> {
-    let known = log.read()?;
     let mut report = IngestReport::default();
     let mut facts = Vec::new();
     let mut readable = Vec::new();
     let mut unreadable = Vec::new();
     for adapter in adapters {
         let source = adapter.source();
-        let from = since.or_else(|| {
-            known
-                .iter()
-                .filter(|event| event.source() == source)
-                .filter_map(|event| event.event_time)
-                .max()
-        });
-        match adapter.read(from) {
+        match adapter.read(since) {
             Ok(read) => {
                 report.refused.extend(read.refused);
                 facts.extend(read.facts);

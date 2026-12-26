@@ -9,8 +9,9 @@ use serde_json::{Map, Value};
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::model::{
-    BuildRef, CommitId, EventKind, HostName, ItemId, LaneName, PullRequestRef, Repository,
-    ReviewMethod, Source, Subject, Ticket, TimeQuality, Timestamp, TokenSeries,
+    BuildRef, CommitId, EventKind, ForecastId, HostName, InterventionId, ItemId, LaneName,
+    PullRequestRef, Repository, RequestId, ReviewMethod, Source, StoreId, Subject, Ticket,
+    TimeQuality, Timestamp, TokenSeries,
 };
 use crate::plan::document::{Kind as ItemKind, Radius, Verification};
 
@@ -55,6 +56,172 @@ impl EventId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// The ids FR-088 fixes for the facts of a source that gives none, so that two facts of one record
+/// that differ get two ids and one fact read twice gets one.
+impl EventId {
+    /// `repo:<repository>#<number>:pushed:<head>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn pushed(pull: &PullRequestRef, head: &CommitId) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Repo,
+            &format!("{}:pushed:{}", pull_text(pull), head.as_str()),
+        )
+    }
+
+    /// `repo:<repository>#<number>:draft_changed:<draft>:<updated_at>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn draft_changed(
+        pull: &PullRequestRef,
+        draft: bool,
+        updated_at: Timestamp,
+    ) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Repo,
+            &format!("{}:draft_changed:{draft}:{updated_at}", pull_text(pull)),
+        )
+    }
+
+    /// `repo:<repository>#<number>:checks_changed:<head>:<state>:<completed_at>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn checks_changed(
+        pull: &PullRequestRef,
+        head: &CommitId,
+        state: &str,
+        completed_at: Timestamp,
+    ) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Repo,
+            &format!(
+                "{}:checks_changed:{}:{state}:{completed_at}",
+                pull_text(pull),
+                head.as_str()
+            ),
+        )
+    }
+
+    /// `repo:<repository>#<number>:pull_merged:<merge_commit>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn pull_merged(
+        pull: &PullRequestRef,
+        merge_commit: &CommitId,
+    ) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Repo,
+            &format!("{}:pull_merged:{}", pull_text(pull), merge_commit.as_str()),
+        )
+    }
+
+    /// `tracker:<ticket>:ticket_state_changed:<state>:<at>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn ticket_state_changed(
+        ticket: &Ticket,
+        state: &str,
+        at: Timestamp,
+    ) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Tracker,
+            &format!("{}:ticket_state_changed:{state}:{at}", ticket.as_str()),
+        )
+    }
+
+    /// `tracker:<ticket>:blocker_added:<blocker>:<at>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn blocker_added(
+        ticket: &Ticket,
+        blocker: &Ticket,
+        at: Timestamp,
+    ) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Tracker,
+            &format!(
+                "{}:blocker_added:{}:{at}",
+                ticket.as_str(),
+                blocker.as_str()
+            ),
+        )
+    }
+
+    /// `factory:<forecast_id>:issued`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn forecast_issued(forecast: &ForecastId) -> Result<Self, FactoryError> {
+        Self::new(Source::Factory, &format!("{}:issued", forecast.as_str()))
+    }
+
+    /// `factory:<forecast_id>:voided:<item>`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn forecast_voided(forecast: &ForecastId, item: &ItemId) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Factory,
+            &format!("{}:voided:{}", forecast.as_str(), item.as_str()),
+        )
+    }
+
+    /// `factory:<intervention_id>:applied`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn intervention_applied(intervention: &InterventionId) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Factory,
+            &format!("{}:applied", intervention.as_str()),
+        )
+    }
+
+    /// `factory:<intervention_id>:outcome:<round>`: the round that judged it, so a
+    /// `not_yet_measurable` judged again by a later round is a new event.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn intervention_outcome(
+        intervention: &InterventionId,
+        round: &str,
+    ) -> Result<Self, FactoryError> {
+        Self::new(
+            Source::Factory,
+            &format!("{}:outcome:{round}", intervention.as_str()),
+        )
+    }
+
+    /// `factory:<round_id>:round_recorded`.
+    ///
+    /// # Errors
+    ///
+    /// As [`EventId::new`].
+    pub fn round_recorded(round: &str) -> Result<Self, FactoryError> {
+        Self::new(Source::Factory, &format!("{round}:round_recorded"))
+    }
+}
+
+fn pull_text(pull: &PullRequestRef) -> String {
+    format!("{}#{}", pull.repository.as_str(), pull.number)
 }
 
 impl std::fmt::Display for EventId {
@@ -216,6 +383,9 @@ payloads! {
     HoldSet { revision: u64, item: ItemId, reason: String, on: Option<String> }
     /// `plan.hold_released`.
     HoldReleased { revision: u64, item: ItemId }
+    /// `plan.record_taken_back`: `fleet assign` took back the record of an assignment that was
+    /// refused.
+    TakenBack { revision: u64, item: ItemId, lane: LaneName }
     /// `repo.pull_opened`.
     PullOpened { ticket: Option<Ticket>, head: CommitId, draft: bool }
     /// `repo.draft_changed`.
@@ -231,7 +401,7 @@ payloads! {
     /// `tracker.ticket_state_changed`.
     TicketStateChanged { state: String }
     /// `tracker.blocker_added` and `tracker.blocker_removed`.
-    Blocker { blocker: String }
+    Blocker { blocker: Ticket }
     /// `review.review_requested`.
     ReviewRequested { pull_request: PullRequestRef, head: CommitId, method: ReviewMethod }
     /// `review.review_recorded`.
@@ -331,6 +501,8 @@ pub enum Payload {
     PlanHoldSet(HoldSet),
     /// `plan.hold_released`.
     PlanHoldReleased(HoldReleased),
+    /// `plan.record_taken_back`.
+    PlanRecordTakenBack(TakenBack),
     /// `repo.pull_opened`.
     RepoPullOpened(PullOpened),
     /// `repo.draft_changed`.
@@ -437,6 +609,7 @@ impl Payload {
             Self::PlanReconciled(_) => EventKind::PlanReconciled,
             Self::PlanHoldSet(_) => EventKind::PlanHoldSet,
             Self::PlanHoldReleased(_) => EventKind::PlanHoldReleased,
+            Self::PlanRecordTakenBack(_) => EventKind::PlanRecordTakenBack,
             Self::RepoPullOpened(_) => EventKind::RepoPullOpened,
             Self::RepoDraftChanged(_) => EventKind::RepoDraftChanged,
             Self::RepoPushed(_) => EventKind::RepoPushed,
@@ -499,6 +672,7 @@ impl Payload {
             EventKind::PlanReconciled => Self::PlanReconciled(typed(value)?),
             EventKind::PlanHoldSet => Self::PlanHoldSet(typed(value)?),
             EventKind::PlanHoldReleased => Self::PlanHoldReleased(typed(value)?),
+            EventKind::PlanRecordTakenBack => Self::PlanRecordTakenBack(typed(value)?),
             EventKind::RepoPullOpened => Self::RepoPullOpened(typed(value)?),
             EventKind::RepoDraftChanged => Self::RepoDraftChanged(typed(value)?),
             EventKind::RepoPushed => Self::RepoPushed(typed(value)?),
@@ -717,7 +891,7 @@ impl Event {
     pub fn parse(line: &str) -> Result<Self, FactoryError> {
         parse_line(line, true).map(|(fact, observed)| Self {
             fact,
-            observed_time: observed.unwrap_or(Timestamp::from_millis(0)),
+            observed_time: observed.unwrap_or(Timestamp::EPOCH),
         })
     }
 }
@@ -872,10 +1046,13 @@ impl NewEvent {
 }
 
 /// The build a `build` event is about.
-#[must_use]
-pub fn build_subject(store_id: &str, request_id: &str) -> Subject {
-    Subject::Build(BuildRef {
-        store_id: store_id.to_owned(),
-        request_id: request_id.to_owned(),
-    })
+///
+/// # Errors
+///
+/// [`FactoryErrorCode::Payload`] for an empty or oversized id.
+pub fn build_subject(store_id: &str, request_id: &str) -> Result<Subject, FactoryError> {
+    Ok(Subject::Build(BuildRef {
+        store_id: StoreId::new(store_id)?,
+        request_id: RequestId::new(request_id)?,
+    }))
 }

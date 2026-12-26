@@ -82,7 +82,7 @@ fn ingest_appends_each_build_fact_once_and_log_prints_the_events() {
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         (report["appended"].as_i64(), report["duplicates"].as_i64()),
-        (Some(0), Some(1))
+        (Some(0), Some(2))
     );
 
     let (code, out) = setup.run(&["log", "--program", "demo"]);

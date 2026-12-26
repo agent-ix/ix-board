@@ -1061,7 +1061,7 @@ fn the_plan_is_stored_in_the_program_document_and_kept_by_other_edits() {
 }
 
 #[test]
-#[trace("FR-088-AC-13")]
+#[trace("FR-088-AC-20")]
 fn a_plan_command_appends_its_plan_events_naming_the_revision_it_writes() {
     use crate::factory::event::{Origin, Payload};
     let dir = tempfile::tempdir().unwrap();
@@ -4026,6 +4026,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
         &rules,
         "tester",
         &wanted(&["EX-1"], None),
+        None,
     )
     .unwrap_err();
     assert_eq!(error.code, PlanCode::Refused);
@@ -4035,7 +4036,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
     let mut ask = wanted(&["EX-1", "EX-2"], Some(REPO));
     ask.waits_on = Vec::new();
     ask.risk = None;
-    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     let (revision, plan) = stored(&mut store);
     assert_eq!(recorded.batch, "batch-ex-1");
     assert_eq!(recorded.revision, revision);
@@ -4047,7 +4048,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
     assert_eq!(plan.status("EX-1").unwrap().state, "Listed");
 
     // The same assignment again adds neither tickets nor a batch.
-    let again = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    let again = record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     assert_eq!(again.batch, "batch-ex-1");
     let (_, plan_again) = stored(&mut store);
     assert_eq!((plan_again.changes.len(), plan_again.batches.len()), (2, 1));
@@ -4060,6 +4061,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
         &rules,
         "tester",
         &wanted(&["EX-1", "EX-2"], None),
+        None,
     )
     .unwrap_err();
     assert!(error.message.contains("different batches"), "{error}");
@@ -4122,6 +4124,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
         &rules,
         "tester",
         &wanted(&["EX-7"], Some(REPO)),
+        None,
     )
     .unwrap();
     undo(&mut fresh, "tester", &first).unwrap();
@@ -4132,6 +4135,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
         &rules,
         "tester",
         &wanted(&["EX-8"], Some(REPO)),
+        None,
     )
     .unwrap();
     write_plan(&mut fresh, &rules, &write("add", None), |e| {
@@ -4167,7 +4171,7 @@ fn recording_defaults_leave_what_the_plan_already_holds() {
     let mut store = store();
     let mut ask = wanted(&["EX-1"], Some(REPO));
     ask.waits_on = Vec::new();
-    record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     write_plan(&mut store, &rules, &write("setup", None), |e| {
         e.add(&["EX-5".to_owned()], REPO)?;
         e.batch_create("other", &["EX-5".to_owned()], None)?;
@@ -4177,7 +4181,7 @@ fn recording_defaults_leave_what_the_plan_already_holds() {
     // A later assignment names another wait: the batch keeps the one it has.
     ask.waits_on = vec!["batch-ex-1".to_owned()];
     ask.batch = Some("batch-ex-1".to_owned());
-    record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     assert_eq!(
         stored(&mut store).1.batch("batch-ex-1").unwrap().waits_on,
         ["other"]
@@ -4218,7 +4222,7 @@ fn a_recorded_assignment_carries_its_waits_dependencies_and_risk() {
         level: "wide".to_owned(),
         reason: "a format another tool reads".to_owned(),
     });
-    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     assert!(
         recorded
             .notes
@@ -4265,6 +4269,7 @@ fn an_assignment_that_cannot_be_recorded_warns_or_with_require_plan_refuses() {
         &rules,
         "tester",
         &wanted(&["EX-1"], Some(REPO)),
+        None,
     );
     assert!(matches!(
         observe(recorded.map_err(|e| e.message), true),
@@ -4283,7 +4288,7 @@ fn a_refused_send_takes_the_record_back_a_committed_one_links_it_and_an_unknown_
 
     // Refused: the plan is as it was before the record.
     let mut store = store();
-    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     assert!(!stored(&mut store).1.is_empty());
     let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
     settle(
@@ -4298,7 +4303,7 @@ fn a_refused_send_takes_the_record_back_a_committed_one_links_it_and_an_unknown_
     assert!(stored(&mut store).1.is_empty());
 
     // Refused after the plan was changed by someone else: left, with the reason.
-    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     write_plan(&mut store, &rules, &write("other", None), |e| {
         e.add(&["EX-7".to_owned()], REPO)
     })
@@ -4318,7 +4323,7 @@ fn a_refused_send_takes_the_record_back_a_committed_one_links_it_and_an_unknown_
 
     // Unknown outcome: the record stays and no link is made.
     let mut store = self::store();
-    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask, None).unwrap();
     let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
     settle(
         &mut store,
@@ -4582,5 +4587,253 @@ fn a_group_with_no_open_pull_request_asks_for_no_build_and_says_why() {
             .iter()
             .any(|s| s.reason.contains("no open pull request")),
         "{skipped:?}"
+    );
+}
+
+fn log_at(dir: &std::path::Path) -> crate::factory::log::FactoryLog {
+    crate::factory::log::FactoryLog::new(
+        dir.join("factory.jsonl"),
+        std::time::Duration::from_secs(5),
+    )
+}
+
+#[test]
+#[trace("FR-088-AC-20")]
+fn a_write_that_meets_another_writer_is_refused_and_leaves_no_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_at(dir.path());
+    let mut store = store();
+    let rules = rules();
+    let with_log = Write {
+        log: Some(&log),
+        ..write("add", None)
+    };
+    write_plan(&mut store, &rules, &with_log, |e| {
+        e.add(&tickets([1]), REPO)
+    })
+    .unwrap();
+    let before = (stored(&mut store), log.read().unwrap());
+    // Another writer changes the program between the read and the write. The command is not
+    // applied again over the events it appended: it is refused, and they are taken out.
+    let mut contended = Contended(store);
+    let error = write_plan(&mut contended, &rules, &with_log, |e| {
+        e.add(&tickets([2]), REPO)
+    })
+    .unwrap_err();
+    assert_eq!((error.code, error.code.exit()), (PlanCode::Store, 4));
+    assert!(error.message.contains("run the command again"), "{error}");
+    assert_eq!(log.read().unwrap(), before.1);
+    assert_eq!(
+        stored(&mut contended.0).1.ids(Kind::Change),
+        before.0.1.ids(Kind::Change)
+    );
+}
+
+#[test]
+#[trace("FR-088-AC-20")]
+fn a_plan_event_id_already_in_the_log_refuses_the_whole_step() {
+    use crate::factory::event::{NewEvent, Payload};
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_at(dir.path());
+    // The log of a program that was deleted and made again holds the id of the next write.
+    let stale = NewEvent::exact(
+        &format!("{PROGRAM}:2:0"),
+        crate::factory::model::Timestamp::from_millis(1).unwrap(),
+        crate::factory::model::Subject::Change(crate::factory::model::Ticket::new("EX-9").unwrap()),
+        Payload::PlanHoldReleased(crate::factory::event::HoldReleased {
+            revision: 2,
+            item: crate::factory::model::ItemId::new("EX-9").unwrap(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(stale.id.as_str(), format!("plan:{PROGRAM}:2:0"));
+    log.lock()
+        .unwrap()
+        .append(
+            vec![stale],
+            crate::factory::model::Timestamp::from_millis(2).unwrap(),
+        )
+        .unwrap();
+    let mut store = store();
+    let before = (stored(&mut store), log.read().unwrap());
+    let error = write_plan(
+        &mut store,
+        &rules(),
+        &Write {
+            log: Some(&log),
+            ..write("add", None)
+        },
+        |e| e.add(&tickets([1]), REPO),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, PlanCode::Store);
+    assert!(error.message.contains("FE_CONFLICT"), "{error}");
+    assert_eq!(stored(&mut store), before.0, "the plan is unchanged");
+    assert_eq!(log.read().unwrap(), before.1, "no conflict event is left");
+}
+
+#[test]
+#[trace("FR-088-AC-20")]
+fn an_event_over_the_size_limit_refuses_the_whole_step() {
+    use crate::factory::event::{NewEvent, OrderSet, Payload};
+    use crate::factory::model::{ItemId, Subject, Ticket, Timestamp};
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_at(dir.path());
+    let big = NewEvent::exact(
+        "plan:x",
+        Timestamp::from_millis(1).unwrap(),
+        Subject::Change(Ticket::new("EX-1").unwrap()),
+        Payload::PlanOrderSet(OrderSet {
+            revision: 2,
+            item: ItemId::new("EX-1").unwrap(),
+            order: (0..200)
+                .map(|n| ItemId::new(format!("{n}{}", "x".repeat(500))).unwrap())
+                .collect(),
+        }),
+    )
+    .unwrap();
+    let mut writer = log.lock().unwrap();
+    let error = super::events::append_facts(&mut writer, vec![big]).unwrap_err();
+    assert_eq!((error.code, error.code.exit()), (PlanCode::Store, 4));
+    assert!(error.message.contains("FE_TOO_LARGE"), "{error}");
+    drop(writer);
+    assert!(log.read().unwrap().is_empty());
+}
+
+#[test]
+#[trace("FR-088-AC-13")]
+fn an_ingest_and_a_plan_command_write_at_once_and_each_event_is_once_in_whole_lines() {
+    use crate::factory::event::{NewEvent, Payload, Pushed};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("factory.jsonl");
+    let ingest_path = path.clone();
+    let ingester = std::thread::spawn(move || {
+        let log =
+            crate::factory::log::FactoryLog::new(ingest_path, std::time::Duration::from_secs(30));
+        for n in 0..40 {
+            let mut fact = NewEvent::exact(
+                &format!("o/r#1:pushed:{n}"),
+                crate::factory::model::Timestamp::from_millis(n).unwrap(),
+                crate::factory::model::Subject::PullRequest(
+                    crate::factory::model::PullRequestRef {
+                        repository: crate::factory::model::Repository::new(REPO).unwrap(),
+                        number: 1,
+                    },
+                ),
+                Payload::RepoPushed(Pushed {
+                    head: crate::factory::model::CommitId::new(format!("c{n}")).unwrap(),
+                }),
+            )
+            .unwrap();
+            fact.host = None;
+            log.lock()
+                .unwrap()
+                .append(
+                    vec![fact],
+                    crate::factory::model::Timestamp::from_millis(1).unwrap(),
+                )
+                .unwrap();
+        }
+    });
+    let log =
+        crate::factory::log::FactoryLog::new(path.clone(), std::time::Duration::from_secs(30));
+    let mut store = store();
+    let rules = rules();
+    for number in 1..=20 {
+        write_plan(
+            &mut store,
+            &rules,
+            &Write {
+                log: Some(&log),
+                ..write("add", None)
+            },
+            |e| e.add(&tickets([number]), REPO),
+        )
+        .unwrap();
+    }
+    ingester.join().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.ends_with('\n'));
+    let events = log.read().unwrap();
+    assert_eq!(
+        text.lines().count(),
+        events.len(),
+        "every line is a whole event"
+    );
+    let mut ids: Vec<&str> = events.iter().map(|e| e.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), events.len(), "each event is once");
+    assert_eq!(events.len(), 60);
+}
+
+#[test]
+#[trace("FR-088-AC-20")]
+fn the_assignment_of_a_batch_its_dispatch_and_its_taking_back_are_plan_events() {
+    use super::assign::{dispatched, record_with, undo};
+    use crate::factory::event::Payload;
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_at(dir.path());
+    let sources = Sources::at("aaa");
+    let rules = assign_rules(&sources);
+    let mut store = store();
+    let recorded = record_with(
+        &mut store,
+        PROGRAM,
+        &rules,
+        "tester",
+        &wanted(&["EX-1"], Some(REPO)),
+        Some(&log),
+    )
+    .unwrap();
+    let kinds = |log: &crate::factory::log::FactoryLog| {
+        log.read()
+            .unwrap()
+            .iter()
+            .map(|event| event.kind().as_str())
+            .collect::<Vec<_>>()
+    };
+    let recorded_kinds = kinds(&log);
+    assert!(
+        recorded_kinds.contains(&"assigned"),
+        "the assignment is an event: {recorded_kinds:?}"
+    );
+    let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
+    let dirs = PackDirs {
+        change_pack: Some(packs().join("change-assign")),
+        batch_pack: Some(packs().join("batch-settle")),
+        landing_pack: Some(packs().join("landing")),
+        fsl: "fsl".into(),
+    };
+    dispatched(
+        &mut store, &program, &dirs, "tester", &recorded, LANE, 1_000,
+    )
+    .unwrap();
+    let events = log.read().unwrap();
+    let dispatch = events
+        .iter()
+        .find_map(|event| match &event.payload {
+            Payload::PlanDispatchRecorded(dispatch) => Some(dispatch),
+            _ => None,
+        })
+        .expect("the dispatch is an event");
+    assert_eq!(dispatch.lane.as_str(), LANE);
+    assert_eq!(dispatch.revision, stored(&mut store).0);
+
+    let mut fresh = store_empty();
+    let other = log_at(&dir.path().join("other"));
+    let second = record_with(
+        &mut fresh,
+        PROGRAM,
+        &rules,
+        "tester",
+        &wanted(&["EX-8"], Some(REPO)),
+        Some(&other),
+    )
+    .unwrap();
+    undo(&mut fresh, "tester", &second).unwrap();
+    assert!(
+        kinds(&other).contains(&"record_taken_back"),
+        "the taking back is an event"
     );
 }

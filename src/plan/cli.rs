@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::controller::{Request, Skipped};
 use super::document::{Event, Kind, Plan, Radius, Risk, Verification};
-use super::edit::{Editor, Hold, Place, RADIUS_SET, RadiusEdit};
+use super::edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit};
 use super::events::append_events;
 use super::landing_test;
 use super::observe::Live;
@@ -20,7 +20,7 @@ use super::queue::{Queue, next};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
 use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
-use crate::factory::log::{FactoryConfig, FactoryLog};
+use crate::factory::log::{FactoryConfig, FactoryLog, LogWriter};
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
 use crate::program_store::{ProgramStore, StoreError};
@@ -847,27 +847,43 @@ pub(super) fn write_plan(
         .map(FactoryLog::lock)
         .transpose()
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let logged = log.is_some();
+    let mark = log
+        .as_ref()
+        .map(LogWriter::mark)
+        .transpose()
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     let mut edit = |scope: &mut ProgramScope, revision: u64| -> Result<(), String> {
         outcome = applied(scope, rules, write, &change).and_then(|applied| {
             if let Some(log) = log.as_mut() {
-                append_events(log, write, revision, &scope.plan, rules, &applied.events)?;
+                append_events(
+                    log,
+                    write,
+                    revision,
+                    &scope.plan,
+                    rules,
+                    (&applied.events, &applied.marks),
+                )?;
             }
             Ok(applied)
         });
         outcome.as_ref().map(|_| ()).map_err(ToString::to_string)
     };
-    let written =
-        match write.revision {
-            None => program_registry::edit_at(store, write.program, write.by, &mut edit).map_err(
-                |error| match error {
-                    RegistryError::Entry { .. } => {
-                        PlanError::new(PlanCode::Store, error.to_string())
-                    }
-                    other => other.into(),
-                },
-            ),
-            Some(revision) => write_at(store, write, revision, &mut edit),
-        };
+    let written = match write.revision {
+        // With a log the closure appends events, so it runs once: a write that meets
+        // another writer is refused, never applied again over events already appended.
+        None if logged => program_registry::edit_once(store, write.program, write.by, &mut edit)
+            .map_err(registry_failure),
+        None => program_registry::edit_at(store, write.program, write.by, &mut edit)
+            .map_err(registry_failure),
+        Some(revision) => write_at(store, write, revision, &mut edit),
+    };
+    if written.is_err()
+        && let (Some(log), Some(mark)) = (log.as_ref(), mark)
+    {
+        log.rollback(mark)
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    }
     match (written, outcome) {
         // The command itself was refused: its own error, not the store's.
         (Err(_), Err(refused)) if refused.code != PlanCode::Store => Err(refused),
@@ -879,6 +895,7 @@ pub(super) fn write_plan(
                 cannot_tell,
                 skipped,
                 requests,
+                ..
             }),
         ) => Ok(Changed {
             format: "plan-change/1",
@@ -892,9 +909,17 @@ pub(super) fn write_plan(
     }
 }
 
+fn registry_failure(error: RegistryError) -> PlanError {
+    match error {
+        RegistryError::Entry { .. } => PlanError::new(PlanCode::Store, error.to_string()),
+        other => other.into(),
+    }
+}
+
 /// What a change did to a plan, before it is written.
 struct Applied {
     events: Vec<Event>,
+    marks: Vec<(usize, Mark)>,
     cannot_tell: Vec<Untold>,
     skipped: Vec<Skipped>,
     requests: Vec<Request>,
@@ -911,6 +936,7 @@ fn applied(
         .for_program(write.program);
     change(&mut editor)?;
     let events = editor.events().to_vec();
+    let marks = editor.marks();
     let mut edited = scope.clone();
     edited.plan = editor.plan;
     let size = serde_json::to_string(&edited)
@@ -925,6 +951,7 @@ fn applied(
     *scope = edited;
     Ok(Applied {
         events,
+        marks,
         cannot_tell: editor.untold,
         skipped: editor.skipped,
         requests: editor.requests,
