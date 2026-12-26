@@ -1123,7 +1123,8 @@ mod tests {
         assert_eq!(report.result, ResultKind::Unknown);
         assert!(!report.evidence_complete);
         assert!(report.inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+            reason.contains("GitHub pull request listing")
+                && reason.contains("did not finish within")
         }));
         let cached = store
             .read(&entry.coordinator, "qsl")
