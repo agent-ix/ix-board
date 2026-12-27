@@ -363,7 +363,11 @@ fn hook(
     require_complete: bool,
     timeout: Duration,
 ) -> Result<HookOutput, GuardError> {
-    let input = read_hook_input(std::io::stdin())?;
+    let input = match read_hook_input(std::io::stdin()) {
+        Ok(input) => input,
+        Err(error) if require_complete => return Ok(HookOutput::completion_unverified(error)),
+        Err(error) => return Err(error),
+    };
     if !is_main_stop(&input) || (input.stop_hook_active && !require_complete) {
         return Ok(HookOutput::default());
     }

@@ -11,29 +11,32 @@ use ix_trace_rs::trace;
 #[test]
 #[trace("FR-054-AC-25")]
 fn coordinator_strict_continuation_blocks_if_the_program_cannot_be_read() {
-    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
-    let output = command
-        .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
-        .args([
-            "coordinator",
-            "hook",
-            "--program",
-            "demo",
-            "--refresh",
-            "--require-complete",
-            "--timeout",
-            "2s",
-        ])
-        .write_stdin(
-            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
-        )
-        .timeout(Duration::from_secs(5))
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let decision: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(decision["decision"], "block");
+    for input in [
+        r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
+        "{truncated",
+    ] {
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
+        let output = command
+            .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
+            .args([
+                "coordinator",
+                "hook",
+                "--program",
+                "demo",
+                "--refresh",
+                "--require-complete",
+                "--timeout",
+                "2s",
+            ])
+            .write_stdin(input)
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let decision: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(decision["decision"], "block");
+    }
 }
 
 #[test]
