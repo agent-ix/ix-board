@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::Unavailable;
 use super::evaluate::{Assessment, MissingFact};
 use super::fsl::{Evaluator, witness_text};
+use super::log::Observation;
 use super::pack::Pack;
 
 /// The pack a report was made with.
@@ -60,6 +61,21 @@ pub struct CheckReport {
     pub assessment: Assessment,
     /// Sources that were not read.
     pub unavailable: Vec<Unavailable>,
+}
+
+/// The readings carried alongside a live assessment, with activity source completeness.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViewerReadings {
+    pub(crate) observations: Vec<Observation>,
+    pub(crate) repo_activity_available: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WithViewerReadings<'a> {
+    #[serde(flatten)]
+    pub(crate) report: &'a CheckReport,
+    pub(crate) viewer_readings: ViewerReadings,
 }
 
 impl CheckReport {

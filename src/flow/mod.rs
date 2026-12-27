@@ -239,6 +239,9 @@ pub struct CheckArgs {
     /// Also check changes merged within this time, such as 24h.
     #[arg(long, default_value = "24h", value_parser = crate::agents::parse_duration)]
     pub merged_within: u64,
+    /// Include the process viewer's observations in the JSON assessment.
+    #[arg(long)]
+    pub viewer_readings: bool,
     /// The pack and the evaluator.
     #[command(flatten)]
     pub pack: PackArgs,
@@ -268,21 +271,8 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let events = crate::factory::log::FactoryLog::new(&mut store, &program_id)
         .read()
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-    let report = check_program(&program, &events, &pack, evaluator, args.merged_within)?;
-    print(&report, report.render_text(), json);
-    Ok(report.clean())
-}
-
-/// Assess the pull requests in the program's repositories, including changes outside its plan.
-pub(crate) fn check_program(
-    program: &crate::program_registry::ProgramDefinition,
-    events: &[crate::factory::event::Event],
-    pack: &Pack,
-    evaluator: Evaluator,
-    merged_within: u64,
-) -> Result<check::CheckReport, FlowError> {
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
-    let window = i64::try_from(merged_within).unwrap_or(i64::MAX);
+    let window = i64::try_from(args.merged_within).unwrap_or(i64::MAX);
     let repositories = program.repositories();
     let mut unavailable = Vec::new();
     let github = sources::github();
@@ -293,26 +283,48 @@ pub(crate) fn check_program(
         window,
         &mut unavailable,
     )?;
-    let required = crate::review::ready::declared(pack);
+    let repo_activity_available = evidence
+        .pull_requests
+        .iter()
+        .filter(|read| read.pr.merged_at.is_none() && read.pr.head_repository.is_some())
+        .all(|read| read.last_push.value.is_ok());
+    let required = crate::review::ready::declared(&pack);
     let mut subjects = observe::observe(&evidence, &required);
     crate::plan::facts::supply_with_events(
         &program.scope().plan,
-        events,
-        pack,
+        &events,
+        &pack,
         &mut subjects,
         observed_at,
     );
-    Ok(check::CheckReport {
+    let report = check::CheckReport {
         format: "flow-check/1",
         program: program.name().to_owned(),
         observed_at: pack::time_text(observed_at),
-        merged_within_seconds: merged_within,
+        merged_within_seconds: args.merged_within,
         repositories,
-        pack: pack.into(),
-        assessment: evaluate::evaluate(pack, &evaluator, subjects)?,
+        pack: (&pack).into(),
+        assessment: evaluate::evaluate(&pack, &evaluator, subjects)?,
         evaluator,
         unavailable,
-    })
+    };
+    if json && args.viewer_readings {
+        let snapshot = check::ViewerReadings {
+            observations: log::observations(&pack, &report.assessment, observed_at),
+            repo_activity_available,
+        };
+        print(
+            &check::WithViewerReadings {
+                report: &report,
+                viewer_readings: snapshot,
+            },
+            String::new(),
+            true,
+        );
+    } else {
+        print(&report, report.render_text(), json);
+    }
+    Ok(report.clean())
 }
 
 fn resolve_program(name: &str) -> Result<crate::program_registry::ProgramDefinition, FlowError> {
