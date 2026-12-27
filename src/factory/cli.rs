@@ -1137,6 +1137,15 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         } else {
             Ok(Vec::new())
         };
+        let live_readings = args
+            .program_readings
+            .as_ref()
+            .map(|path| program_readings(path, program.name()))
+            .transpose()?;
+        let cut = live_readings.as_ref().map_or(cut, |(at, _)| Cut {
+            at: Some(*at),
+            known_at: None,
+        });
         let mut view = derive_with_history(
             &input,
             &events,
@@ -1144,9 +1153,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             sections,
             history.as_deref().map_err(String::as_str),
         );
-        if let Some(path) = &args.program_readings {
-            let (at, readings) = program_readings(path, program.name())?;
-            view.at = Some(at);
+        if let Some((_, readings)) = live_readings {
             view.readings = Some(readings);
         }
         if args.gantt_details || args.planning_details {
