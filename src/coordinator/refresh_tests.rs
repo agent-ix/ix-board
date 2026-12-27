@@ -182,6 +182,42 @@ fn strict_completion_requires_terminal_work_or_an_explicit_pause() {
 }
 
 #[test]
+#[trace("FR-054-AC-25")]
+fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let refreshed = Cell::new(false);
+    let refresh = |_: &str, _: Duration| {
+        refreshed.set(true);
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut sample = fault_observation(at, Some(binding(at)));
+        sample.lanes.clear();
+        sample.faults.clear();
+        sample.inventory.unavailable.clear();
+        sample.inventory.evidence_complete = true;
+        Store::open(&config.state_path)?.observe(PROGRAM, &entry, sample)
+    };
+    let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
+    let output = require_completion(
+        PROGRAM,
+        &config,
+        &entry,
+        &caller(),
+        Duration::from_millis(1050),
+        &HookReads {
+            refresh: &refresh,
+            verify: &verify,
+        },
+        &|| at,
+    )
+    .unwrap();
+    assert!(refreshed.get());
+    assert!(matches!(output.decision, Some(HookDecision::Block)));
+    assert!(output.reason.unwrap().contains("deadline"));
+}
+
+#[test]
 #[trace("FR-054-AC-5", "FR-054-AC-7", "FR-054-AC-8")]
 fn a_fresh_matching_report_claims_without_running_refresh() {
     let directory = tempfile::tempdir().expect("scratch directory");

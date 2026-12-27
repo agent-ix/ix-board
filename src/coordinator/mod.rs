@@ -283,7 +283,16 @@ impl Report {
                             && signal.status == "BLOCKED"
                             && signal.gaps.is_empty()
                     });
-            if recorded_pause || recorded_dependency {
+            if recorded_pause {
+                continue;
+            }
+            if lane.pause.is_some() {
+                return Some(format!(
+                    "Verify the current pause for {}. Its blocker record is expired or incomplete.",
+                    lane.lane
+                ));
+            }
+            if recorded_dependency {
                 continue;
             }
             let Some(tickets) = &lane.assignments else {

@@ -143,9 +143,11 @@ It allows the following Stop continuation through `stop_hook_active`.
 It also allows subagent events and mismatched coordinator sessions to stop.
 
 For a factory coordinator that must verify completion before ending the turn,
-add `--require-complete` to its session's `--refresh` hook. The guard verifies
-the coordinator identity and applies the completion rule on every main Stop,
-including continuations. Unknown evidence, elapsed refresh deadlines and open
+add `--require-complete` to its own session's `--program P --refresh` hook.
+Install this mode through the coordinator's launch settings, since missing
+identity or configuration also holds Stop. A verified different session can
+stop. The completion rule applies on every main Stop, including
+continuations. Unknown evidence, elapsed refresh deadlines and open
 assigned work keep the gate closed. An active operator pause with a reason, or
 a verified dependency blocking all work on the lane, is a recorded blocker.
 A source fault retains its durable escalation state after its notification.

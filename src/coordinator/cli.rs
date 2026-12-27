@@ -43,7 +43,7 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
         /// Require verified completion or a recorded blocker on every main Stop.
-        #[arg(long, requires = "refresh")]
+        #[arg(long, requires_all = ["refresh", "program"])]
         require_complete: bool,
         /// Total refresh deadline; the Claude hook timeout must be longer.
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
@@ -122,16 +122,12 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             require_complete,
             timeout,
         } => {
-            let output = match program_name(program)
-                .map_err(|error| GuardError::Configuration(error.to_string()))
-                .and_then(|program| {
-                    hook(
-                        &program,
-                        refresh,
-                        require_complete,
-                        Duration::from_secs(timeout),
-                    )
-                }) {
+            let output = match hook(
+                program,
+                refresh,
+                require_complete,
+                Duration::from_secs(timeout),
+            ) {
                 Ok(output) => output,
                 Err(error) => {
                     eprintln!("{error}");
@@ -320,6 +316,21 @@ struct HookOutput {
     reason: Option<String>,
 }
 
+impl HookOutput {
+    fn block(reason: String) -> Self {
+        Self {
+            decision: Some(HookDecision::Block),
+            reason: Some(reason),
+        }
+    }
+
+    fn completion_unverified(error: GuardError) -> Self {
+        Self::block(format!(
+            "Coordinator completion is unverified. {error}. Resolve the source or wait for its recorded reevaluation. Do not push work using unknown evidence."
+        ))
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum HookDecision {
@@ -347,7 +358,7 @@ fn is_main_stop(input: &HookInput) -> bool {
 
 #[implements("FR-054-AC-5", "FR-054-AC-7")]
 fn hook(
-    program: &str,
+    program: Option<String>,
     refresh: bool,
     require_complete: bool,
     timeout: Duration,
@@ -356,16 +367,41 @@ fn hook(
     if !is_main_stop(&input) || (input.stop_hook_active && !require_complete) {
         return Ok(HookOutput::default());
     }
+    let result = main_stop(program, refresh, require_complete, timeout, &input);
+    if require_complete {
+        return Ok(result.unwrap_or_else(HookOutput::completion_unverified));
+    }
+    result
+}
+
+#[implements("FR-054-AC-7", "FR-054-AC-25")]
+fn main_stop(
+    program: Option<String>,
+    refresh: bool,
+    require_complete: bool,
+    timeout: Duration,
+    input: &HookInput,
+) -> Result<HookOutput, GuardError> {
     // The program read shares the hook's deadline with the refresh.
     let started = Instant::now();
-    let (config, name, entry) = super::load_within(program, timeout)?;
+    if require_complete && input.session_id.trim().is_empty() {
+        return Err(GuardError::Input(
+            "native coordinator session ID unavailable".into(),
+        ));
+    }
+    let program =
+        program_name(program).map_err(|error| GuardError::Configuration(error.to_string()))?;
+    let (config, name, entry) =
+        super::load_within(&program, timeout.saturating_sub(started.elapsed()))?;
     if !entry.enforce {
         return Ok(HookOutput::default());
     }
-    let timeout = timeout.saturating_sub(started.elapsed());
     let local_machine =
         relay_core::machine_name().map_err(|error| GuardError::Configuration(error.to_string()))?;
     if entry.coordinator.split(':').next() != Some(local_machine.as_str()) {
+        if require_complete {
+            return Ok(HookOutput::default());
+        }
         return Err(GuardError::Configuration(
             "coordinator is not on this verified local host".into(),
         ));
@@ -378,6 +414,7 @@ fn hook(
         pane: &pane,
         revision: &revision,
     };
+    let timeout = timeout.saturating_sub(started.elapsed());
     let reads = HookReads {
         refresh: &supervise,
         verify: &super::live::verified_coordinator_binding,
@@ -435,16 +472,14 @@ fn require_completion(
             && binding.pane == caller.pane
             && (0..=super::CACHE_MAX_AGE_MS).contains(&now.saturating_sub(binding.verified_at_ms))
     };
-    let Some(binding) = (reads.verify)(entry, timeout.min(Duration::from_secs(3)))?
-        .filter(|binding| matches(binding, clock()))
-    else {
-        // A project hook may also be loaded by unrelated sessions.
+    let binding = (reads.verify)(entry, timeout.min(Duration::from_secs(3)))?
+        .filter(|binding| {
+            (0..=super::CACHE_MAX_AGE_MS).contains(&clock().saturating_sub(binding.verified_at_ms))
+        })
+        .ok_or_else(|| GuardError::Source("fresh coordinator identity unavailable".into()))?;
+    if !matches(&binding, clock()) {
         return Ok(HookOutput::default());
-    };
-    let block = |reason: String| HookOutput {
-        decision: Some(HookDecision::Block),
-        reason: Some(reason),
-    };
+    }
     let has_current_evidence = |report: &Report, now: i64| {
         report.scope_revision == caller.revision
             && (0..=super::CACHE_MAX_AGE_MS).contains(&now.saturating_sub(report.observed_ms))
@@ -473,6 +508,11 @@ fn require_completion(
             store = Store::open(&config.state_path)?;
             cached = store.read_current(&entry.coordinator, name)?;
         }
+        if started.elapsed() >= timeout {
+            return Err(GuardError::Source(
+                "Stop verification deadline exhausted".into(),
+            ));
+        }
         let now = clock();
         let report = cached
             .filter(|report| has_current_evidence(report, now))
@@ -486,11 +526,9 @@ fn require_completion(
             reason.push('\n');
             reason.push_str(&prompt);
         }
-        Ok(block(reason))
+        Ok(HookOutput::block(reason))
     };
-    Ok(check().unwrap_or_else(|error| {
-        block(format!("Coordinator completion is unverified. {error}. Resolve the source or wait for its recorded reevaluation. Do not push work using unknown evidence."))
-    }))
+    Ok(check().unwrap_or_else(HookOutput::completion_unverified))
 }
 
 #[implements("FR-054-AC-7", "FR-054-AC-8", "FR-054-AC-12")]
@@ -597,10 +635,17 @@ fn capture(reader: impl Read + Send + 'static) -> mpsc::Receiver<Result<Vec<u8>,
 
 #[implements("FR-054-AC-8")]
 fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
-    let (config, name, entry) = super::load(program)?;
+    let started = Instant::now();
+    let (config, name, entry) = super::load_within(program, timeout)?;
     let attempt = Store::begin_refresh(&config.state_path, &entry.coordinator, &name)?;
     let executable =
         std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
+    let timeout = timeout.saturating_sub(started.elapsed());
+    if timeout < Duration::from_secs(1) {
+        return Err(GuardError::Source(
+            "check deadline exhausted before source worker launch".into(),
+        ));
+    }
     let mut command = ProcessCommand::new(executable);
     command.args(worker_args(program, timeout));
     command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
