@@ -27,12 +27,24 @@ use crate::factory::stream::Candidate;
 /// The plan's former document history, read from its durable factory events.
 #[must_use]
 pub(crate) fn activities(events: &[crate::factory::event::Event]) -> Vec<Event> {
-    events
+    let mut activities = events
         .iter()
         .filter_map(|event| match &event.payload {
-            Payload::PlanActivityRecorded(activity) => Some(activity.activity.clone()),
+            Payload::PlanActivityRecorded(activity) => {
+                let legacy_index = event
+                    .id
+                    .as_str()
+                    .rsplit_once(":legacy:")
+                    .and_then(|(_, index)| index.parse::<usize>().ok());
+                Some((legacy_index, &activity.activity))
+            }
             _ => None,
         })
+        .collect::<Vec<_>>();
+    activities.sort_by_key(|(legacy_index, _)| (legacy_index.is_none(), *legacy_index));
+    activities
+        .into_iter()
+        .map(|(_, activity)| activity.clone())
         .collect()
 }
 
@@ -54,6 +66,38 @@ pub(super) fn plan_candidates(
     legacy_history: &[Event],
     recorded_activities: &[Event],
 ) -> Result<Vec<Candidate>, PlanError> {
+    let mut facts = legacy_events(program, revision, plan, legacy_history, recorded_activities)?;
+    facts.extend(
+        plan_events(program, revision, plan, rules, history, marks, open)
+            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?,
+    );
+    candidates_of(&facts)
+}
+
+/// Archived legacy evidence, using the same stable identities as normal migration.
+pub(super) fn recovery_candidates(
+    program: &str,
+    revision: u64,
+    plan: &Plan,
+    legacy_history: &[Event],
+    recorded_activities: &[Event],
+) -> Result<Vec<Candidate>, PlanError> {
+    candidates_of(&legacy_events(
+        program,
+        revision,
+        plan,
+        legacy_history,
+        recorded_activities,
+    )?)
+}
+
+fn legacy_events(
+    program: &str,
+    revision: u64,
+    plan: &Plan,
+    legacy_history: &[Event],
+    recorded_activities: &[Event],
+) -> Result<Vec<NewEvent>, PlanError> {
     let mut facts = Vec::new();
     let program_id = ProgramId::new(program)
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
@@ -80,11 +124,7 @@ pub(super) fn plan_candidates(
             }),
         });
     }
-    facts.extend(
-        plan_events(program, revision, plan, rules, history, marks, open)
-            .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?,
-    );
-    candidates_of(&facts)
+    Ok(facts)
 }
 
 /// The stream's form of `facts`, the log having seen them now.
