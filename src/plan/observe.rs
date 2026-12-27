@@ -9,6 +9,8 @@ use crate::tracker::Completion;
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
+use ix_trace_rs::implements;
+
 use super::document::Plan;
 use crate::fleet::github::PullRequestReads;
 use crate::flow::ObservedChanges;
