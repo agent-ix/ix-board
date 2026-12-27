@@ -235,7 +235,7 @@ pub(super) fn show(report: &ShowReport) -> String {
         report.program, report.revision
     )];
     lines.push(format!(
-        "program document: {} bytes, {} bytes of plan headroom, {} bytes of analysis headroom",
+        "program write encoding: {} bytes, {} bytes of plan headroom, {} bytes of analysis headroom",
         report.storage.bytes,
         report.storage.plan_headroom_bytes,
         report.storage.analysis_headroom_bytes

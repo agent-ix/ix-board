@@ -203,7 +203,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-24 | After a send the batch records the lane, the relay's commit time, the plan revision and its ordered tickets: the first dispatch is the baseline, a retry of the same send changes nothing and another lane cannot replace it. | Test |
 | FR-075-AC-26 | `batch build --target` and `batch verify` record a build's targets and a batch's test targets, review methods, review scope and review rounds; `show` prints them. A `verify` that names nothing is refused. | Test |
 | FR-075-AC-27 | An event-backed plan write stores the latest analysis per kind and preserves superseded records, including pre-existing records, as activities in the same atomic write. A refused write leaves both the records and the log unchanged. | Test |
-| FR-075-AC-28 | `plan show` reports document size and remaining bytes for plan and analysis writes. An analysis write may not use the 8 KiB reserved within the plan allowance for other plan writes. | Test |
+| FR-075-AC-28 | `plan show` reports write-encoded document size and remaining bytes for plan and analysis writes. A plan write migrates legacy inline events to the factory log. An analysis write may not use the 8 KiB reserved within the plan allowance for other plan writes. | Test |
 | FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, including an explicit wait on an unfinished batch. It takes its explanation from `plan next`, makes no move and reads no projection. | Test |
 
 ## Dependencies

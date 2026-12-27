@@ -621,11 +621,12 @@ pub struct ShowReport {
 /// Capacity of the current program document under the plan-write policy.
 #[derive(Debug, Serialize)]
 pub struct Storage {
-    /// Serialized bytes in the program document.
+    /// Bytes of the program's current fields when encoded for a write. Legacy inline events
+    /// are excluded because the write moves them to the factory log.
     pub bytes: usize,
     /// Largest program document a plan write may produce.
     pub plan_limit_bytes: usize,
-    /// Remaining bytes below that limit.
+    /// Remaining bytes below that limit at the encoded size.
     pub plan_headroom_bytes: usize,
     /// Largest program document an analysis write may produce.
     pub analysis_limit_bytes: usize,
@@ -1136,6 +1137,7 @@ fn show_with_history(
 ) -> Result<ShowReport, PlanError> {
     let mut plan = program.scope().plan.clone();
     let mut events = history.to_vec();
+    super::analysis::join_archive_parts(&mut events);
     if let Some(item) = item {
         let item = id(item);
         plan.changes.retain(|change| change.ticket == item);

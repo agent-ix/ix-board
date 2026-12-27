@@ -13,6 +13,8 @@ use super::PlanError;
 use super::document::{Batch, Event, Plan};
 
 const ARCHIVE_COMMAND: &str = "batch analysis archive";
+// Bound each part below the factory event limit after JSON escaping and envelope fields.
+const ARCHIVE_PART_BYTES: usize = 16 * 1024;
 
 /// Keep the current analysis in the plan and encode superseded records as durable activities.
 /// The caller must commit the returned activities and the compacted plan together.
@@ -25,18 +27,93 @@ pub(super) fn archive_superseded(plan: &mut Plan) -> Result<Vec<Event>, PlanErro
             for record in records.drain(..superseded) {
                 let evidence = serde_json::to_string(&(kind, &record))
                     .map_err(|error| PlanError::refused(error.to_string()))?;
-                archived.push(Event {
+                let event = Event {
                     item: batch.name.clone(),
                     at_ms: record.at_ms,
                     by: record.by,
                     command: ARCHIVE_COMMAND.to_owned(),
-                    reason: Some(evidence),
                     ..Event::default()
-                });
+                };
+                if evidence.len() <= ARCHIVE_PART_BYTES {
+                    archived.push(Event {
+                        reason: Some(evidence),
+                        ..event
+                    });
+                    continue;
+                }
+                let mut remaining = evidence.as_str();
+                let mut parts = Vec::new();
+                while !remaining.is_empty() {
+                    let end = remaining.floor_char_boundary(ARCHIVE_PART_BYTES);
+                    let (part, rest) = remaining.split_at(end);
+                    parts.push(part);
+                    remaining = rest;
+                }
+                let total = parts.len();
+                archived.extend(parts.into_iter().enumerate().map(|(index, part)| Event {
+                    operation: Some(format!("{}/{total}", index + 1)),
+                    reason: Some(part.to_owned()),
+                    ..event.clone()
+                }));
             }
         }
     }
     Ok(archived)
+}
+
+/// Join consecutively written archive parts for plan display. Leave incomplete groups visible
+/// as individual parts instead of presenting an incomplete record as intact.
+#[implements("FR-075-AC-27")]
+pub(super) fn join_archive_parts(events: &mut Vec<Event>) {
+    let mut joined = Vec::new();
+    let mut remaining = std::mem::take(events).into_iter().peekable();
+    while let Some(event) = remaining.next() {
+        let total = (event.command == ARCHIVE_COMMAND)
+            .then(|| {
+                event
+                    .operation
+                    .as_deref()?
+                    .strip_prefix("1/")?
+                    .parse::<usize>()
+                    .ok()
+            })
+            .flatten()
+            .filter(|total| *total > 1);
+        let Some(total) = total else {
+            joined.push(event);
+            continue;
+        };
+        let mut parts = vec![event];
+        for index in 2..=total {
+            let first = &parts[0];
+            let expected = format!("{index}/{total}");
+            let matches = remaining.peek().is_some_and(|part| {
+                part.command == ARCHIVE_COMMAND
+                    && part.item == first.item
+                    && part.by == first.by
+                    && part.at_ms == first.at_ms
+                    && part.operation.as_deref() == Some(expected.as_str())
+                    && part.reason.is_some()
+            });
+            if !matches {
+                break;
+            }
+            parts.extend(remaining.next());
+        }
+        if parts.len() == total && parts[0].reason.is_some() {
+            let mut first = parts.remove(0);
+            let mut reason = first.reason.take().unwrap_or_default();
+            for part in parts {
+                reason.push_str(part.reason.as_deref().unwrap_or_default());
+            }
+            first.reason = Some(reason);
+            first.operation = None;
+            joined.push(first);
+        } else {
+            joined.extend(parts);
+        }
+    }
+    *events = joined;
 }
 
 /// One explicit result from a planning pass.
