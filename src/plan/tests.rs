@@ -2101,6 +2101,10 @@ impl Observations for Sources {
             .ok_or_else(|| format!("no pull request of {ticket} was read"))
     }
 
+    fn has_observed_pull_request(&self, ticket: &str) -> Result<bool, String> {
+        Ok(self.changes.borrow().contains_key(ticket))
+    }
+
     fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {
         Ok(!self.refs_only.borrow().iter().any(|other| other == ticket))
     }

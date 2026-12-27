@@ -518,20 +518,26 @@ impl Editor<'_> {
         {
             return Ok(());
         }
-        let required = pack.closes_ticket.keys().cloned().collect::<Vec<_>>();
-        let read = facts.get_or_insert_with(|| {
-            rules
-                .observations()
-                .ok_or_else(|| "no source of the change's facts was given".to_owned())
-                .and_then(|sources| sources.guarded_change_facts(ticket, &required))
-        });
-        let Ok(observed) = read else {
-            let reason = read.as_ref().unwrap_err();
-            // A plan item commonly has no pull request until work is sent. There is nothing to
-            // close yet; reserve skipped rows for real source failures or active guards.
-            if reason != &format!("no pull request of {ticket} was read") {
-                self.skip(ticket, "close ticket", reason.clone());
+        let Some(sources) = rules.observations() else {
+            self.skip(
+                ticket,
+                "close ticket",
+                "no source of the change's facts was given",
+            );
+            return Ok(());
+        };
+        match sources.has_observed_pull_request(ticket) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(reason) => {
+                self.skip(ticket, "close ticket", reason);
+                return Ok(());
             }
+        }
+        let required = pack.closes_ticket.keys().cloned().collect::<Vec<_>>();
+        let read = facts.get_or_insert_with(|| sources.guarded_change_facts(ticket, &required));
+        let Ok(observed) = read else {
+            self.skip(ticket, "close ticket", read.as_ref().unwrap_err().clone());
             return Ok(());
         };
         if !wait {

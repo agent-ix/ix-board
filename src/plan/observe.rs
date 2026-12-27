@@ -35,6 +35,14 @@ pub trait Observations {
     /// Why none could be read.
     fn change_facts(&self, ticket: &str) -> Result<BTreeMap<String, FactValue>, String>;
 
+    /// Whether the source snapshot successfully associated a pull request with `ticket`.
+    ///
+    /// An absent pull request is ordinary before work is sent. A source failure, including an
+    /// unreadable tracker association, is returned so callers can report it.
+    fn has_observed_pull_request(&self, _ticket: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+
     /// Facts for a guarded move, with source failures reported only for facts this guard needs.
     fn guarded_change_facts(
         &self,
@@ -245,6 +253,19 @@ impl Observations for Live {
             journal.observe(&self.program, ticket, observed);
         }
         Ok(facts)
+    }
+
+    fn has_observed_pull_request(&self, ticket: &str) -> Result<bool, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        if observed
+            .subjects
+            .iter()
+            .any(|subject| subject.tickets.iter().any(|other| other == ticket))
+        {
+            return Ok(true);
+        }
+        observed.completed.as_ref().map_err(Clone::clone)?;
+        Ok(false)
     }
 
     fn guarded_change_facts(
