@@ -167,7 +167,15 @@ fn service(
             .get(&url)
             .filter(|p| p.fresh(now))
             .ok_or("missing request head")?;
-        if pr.status != PullRequestStatus::Open || fact.state != "OPEN" || pr.draft || fact.draft {
+        let ready = pr.status == PullRequestStatus::Open && !pr.draft && !fact.draft;
+        let coding_draft = binding.role == DutyRole::Coder
+            && matches!(
+                pr.status,
+                PullRequestStatus::Open | PullRequestStatus::Draft
+            )
+            && pr.draft
+            && fact.draft;
+        if fact.state != "OPEN" || !(ready || coding_draft) {
             return Err("request PR is not open and ready");
         }
         subject = format!("{url}@{}:{}", fact.head, request.id);

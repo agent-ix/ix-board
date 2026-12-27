@@ -1089,7 +1089,8 @@ bindings. Earlier releases reject unknown roster fields.
 Use `lead stop` for coder and reviewer lanes as well. Install it in the
 native Claude or Codex session for that lane and pass its exact address.
 Use a started ticket and a current request. A reviewer request always names
-a PR. For a coder request, include the PR when the ticket has a linked PR.
+a ready PR. For a coder request, include the PR when the ticket has a linked
+PR. A verified open draft can still carry a coding duty.
 The stop decision is a bounded reminder for the assigned request. The
 ordinary evidence and handoff workflow determines whether the request is done.
 

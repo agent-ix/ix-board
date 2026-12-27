@@ -306,21 +306,23 @@ pub(super) fn collect(
             mark_out_of_scope(&mut lanes, &snapshot, local_now);
             inventory
         }
-        Err(error) => {
-            let reason = bounded(&error.to_string(), 1000);
-            faults.insert("inventory".into(), reason.clone());
-            Inventory {
-                observed_ms: local_now,
-                ready: Vec::new(),
-                open_tickets: BTreeMap::new(),
-                member_tickets: BTreeSet::new(),
-                actionable_tickets: Default::default(),
-                terminal_tickets: BTreeMap::new(),
-                evidence_complete: false,
-                unavailable: vec![reason],
-            }
-        }
+        Err(error) => Inventory {
+            observed_ms: local_now,
+            ready: Vec::new(),
+            open_tickets: BTreeMap::new(),
+            member_tickets: BTreeSet::new(),
+            actionable_tickets: Default::default(),
+            terminal_tickets: BTreeMap::new(),
+            evidence_complete: false,
+            unavailable: vec![bounded(&error.to_string(), 1000)],
+        },
     };
+    if !inventory.evidence_complete && !inventory.unavailable.is_empty() {
+        faults.insert(
+            "inventory".into(),
+            bounded(&inventory.unavailable.join("; "), 1000),
+        );
+    }
     if annotation_skipped {
         let reason = "coordinator source check deadline exceeded before annotations completed";
         inventory.evidence_complete = false;
