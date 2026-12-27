@@ -652,6 +652,12 @@ ix-board plan --program DEMO show --json
 ix-board factory view --program DEMO --section timeline --planning-details --json
 ```
 
+`factory view --program DEMO --program-readings --json` returns the live
+process viewer's pull-request readings across the program's repositories,
+including work outside a dispatch plan. It uses the change rule pack and
+FSL evaluator, and reports an unavailable view if a source could not be read.
+Historical cuts still use recorded factory evidence.
+
 `batch demand` writes and every `batch analysis` pass require
 `--allow-incompatible-readers` because older ix-board readers may refuse the
 `batch.planning` fields. Check `program show --json` reader capabilities and

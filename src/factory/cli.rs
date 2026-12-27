@@ -10,6 +10,7 @@ use clap::{Args, Subcommand};
 use ix_trace_rs::implements;
 
 use super::error::{FactoryError, FactoryErrorCode};
+use super::event::Event;
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
 use super::ingest::repo::RepoEvents;
 use super::ingest::tracker::TrackerEvents;
@@ -152,6 +153,9 @@ struct ViewArgs {
     /// Include live batch analyses, lane evidence and open work outside batches.
     #[arg(long, conflicts_with_all = ["at", "known_at"])]
     planning_details: bool,
+    /// Read live pull-request observations across the program's repositories for the process viewer.
+    #[arg(long, conflicts_with_all = ["at", "known_at", "sections", "gantt_details", "planning_details"])]
+    program_readings: bool,
 }
 
 #[derive(Args, Debug)]
@@ -602,6 +606,28 @@ mod source_tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-090-AC-12")]
+    fn program_readings_are_live_only() {
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+        let command = ["factory", "view", "--program", "QSL", "--program-readings"];
+        let Action::View(view) = Factory::try_parse_from(command).unwrap().action else {
+            unreachable!()
+        };
+        assert!(view.program_readings);
+        for extra in [
+            ["--at", "2026-12-01T00:00:00Z"],
+            ["--known-at", "2026-12-01T00:00:00Z"],
+            ["--section", "readings"],
+        ] {
+            assert!(Factory::try_parse_from(command.into_iter().chain(extra)).is_err());
+        }
+    }
+
+    #[test]
     #[trace("FR-090-AC-1", "FR-090-AC-12")]
     fn planning_evidence_cli_only_accepts_the_live_view() {
         use super::Action;
@@ -1008,13 +1034,18 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
 
 #[implements("FR-090-AC-14")]
 fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
-    use super::view::{FactoryView, derive_with_history};
+    use super::view::{FactoryView, Section, derive_with_history};
     let opts = &args.replay;
     let cut = Cut {
         at: time_arg(opts.at.as_ref())?,
         known_at: time_arg(opts.known_at.as_ref())?,
     };
     let id = ProgramId::new(opts.program.as_str())?;
+    let sections = if args.program_readings {
+        &[Section::Readings]
+    } else {
+        args.sections.as_slice()
+    };
     let read = || -> Result<FactoryView, Failure> {
         let mut store = relay()?;
         let program = program_registry::fetch(&mut store, &opts.program).map_err(lookup_failure)?;
@@ -1031,8 +1062,8 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         let history = if events
             .iter()
             .any(|e| matches!(e.payload, super::event::Payload::FactoryForecastIssued(_)))
-            && (args.sections.is_empty()
-                || args.sections.iter().any(|s| {
+            && (sections.is_empty()
+                || sections.iter().any(|s| {
                     matches!(
                         s,
                         super::view::Section::Timeline
@@ -1062,9 +1093,14 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             &input,
             &events,
             cut,
-            &args.sections,
+            sections,
             history.as_deref().map_err(String::as_str),
         );
+        if args.program_readings {
+            let (at, readings) = program_readings(&program, &events, &opts.packs)?;
+            view.at = Some(at);
+            view.readings = Some(readings);
+        }
         if args.gantt_details || args.planning_details {
             let snapshot = crate::LinearGraphQlSource::from_env()
                 .and_then(crate::ReadService::open_default)
@@ -1095,7 +1131,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
     let (view, exit) = match read() {
         Ok(view) => (view, 0),
         Err(failure) => (
-            FactoryView::failed(&opts.program, &args.sections, &failure.error),
+            FactoryView::failed(&opts.program, sections, &failure.error),
             failure.exit,
         ),
     };
@@ -1109,4 +1145,50 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         output.map_err(|error| FactoryError::store(error.to_string()))?
     );
     Ok(exit)
+}
+
+/// The live viewer follows pull requests in scope even when the program has no dispatch plan.
+#[implements("FR-090-AC-4")]
+fn program_readings(
+    program: &program_registry::ProgramDefinition,
+    events: &[Event],
+    packs: &PackDirs,
+) -> Result<
+    (
+        Timestamp,
+        super::view::SectionResult<Vec<crate::flow::log::Observation>>,
+    ),
+    Failure,
+> {
+    use super::view::{SectionResult, coverage::Freshness};
+    use crate::flow::{check_program, fsl::Evaluator, log::observations, pack::Pack};
+
+    let unreadable = |reason: String| FactoryError::new(FactoryErrorCode::SourceUnreadable, reason);
+    let directory = packs.change_pack.as_ref().ok_or_else(|| {
+        unreadable("program readings need --change-pack or IX_BOARD_PLAN_CHANGE_PACK".into())
+    })?;
+    let pack = Pack::load(directory).map_err(|error| unreadable(error.to_string()))?;
+    let evaluator = Evaluator::open(&packs.fsl).map_err(|error| unreadable(error.to_string()))?;
+    let report = check_program(program, events, &pack, evaluator, SECONDS_PER_DAY)
+        .map_err(|error| unreadable(error.to_string()))?;
+    if !report.unavailable.is_empty() {
+        let reasons = report
+            .unavailable
+            .iter()
+            .map(|source| format!("{}: {}", source.source, source.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(unreadable(reasons).into());
+    }
+    let at = Timestamp::parse(&report.observed_at)?;
+    Ok((
+        at,
+        SectionResult::Available {
+            data: observations(&pack, &report.assessment, at.millis().div_euclid(1000)),
+            sources: [Source::Repo, Source::Tracker, Source::Review, Source::Lane]
+                .into_iter()
+                .map(|source| (source, Freshness::Fresh))
+                .collect(),
+        },
+    ))
 }
