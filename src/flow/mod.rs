@@ -239,6 +239,9 @@ pub struct CheckArgs {
     /// Also check changes merged within this time, such as 24h.
     #[arg(long, default_value = "24h", value_parser = crate::agents::parse_duration)]
     pub merged_within: u64,
+    /// Include the process viewer's observations in the JSON assessment.
+    #[arg(long)]
+    pub viewer_readings: bool,
     /// The pack and the evaluator.
     #[command(flatten)]
     pub pack: PackArgs,
@@ -280,6 +283,11 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         window,
         &mut unavailable,
     )?;
+    let repo_activity_available = evidence
+        .pull_requests
+        .iter()
+        .filter(|read| read.pr.merged_at.is_none() && read.pr.head_repository.is_some())
+        .all(|read| read.last_push.value.is_ok());
     let required = crate::review::ready::declared(&pack);
     let mut subjects = observe::observe(&evidence, &required);
     crate::plan::facts::supply_with_events(
@@ -300,7 +308,22 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         evaluator,
         unavailable,
     };
-    print(&report, report.render_text(), json);
+    if json && args.viewer_readings {
+        let snapshot = check::ViewerReadings {
+            observations: log::observations(&pack, &report.assessment, observed_at),
+            repo_activity_available,
+        };
+        print(
+            &check::WithViewerReadings {
+                report: &report,
+                viewer_readings: snapshot,
+            },
+            String::new(),
+            true,
+        );
+    } else {
+        print(&report, report.render_text(), json);
+    }
     Ok(report.clean())
 }
 

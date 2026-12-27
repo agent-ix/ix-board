@@ -652,6 +652,13 @@ ix-board plan --program DEMO show --json
 ix-board factory view --program DEMO --section timeline --planning-details --json
 ```
 
+`flow check --program DEMO --viewer-readings --json` includes pull-request
+observations across the program's repositories, including work outside a
+dispatch plan. Pass that assessment to
+`factory view --program DEMO --program-readings CHECK.json --json` to read
+its observations alongside recorded coverage. A failed assessment source
+gives an unavailable view. Historical cuts use recorded factory evidence.
+
 `batch demand` writes and every `batch analysis` pass require
 `--allow-incompatible-readers` because older ix-board readers may refuse the
 `batch.planning` fields. Check `program show --json` reader capabilities and

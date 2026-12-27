@@ -152,6 +152,9 @@ struct ViewArgs {
     /// Include live batch analyses, lane evidence and open work outside batches.
     #[arg(long, conflicts_with_all = ["at", "known_at"])]
     planning_details: bool,
+    /// Read the program's live pull-request observations from a flow check JSON assessment.
+    #[arg(long, conflicts_with_all = ["at", "known_at", "sections", "gantt_details", "planning_details"])]
+    program_readings: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -602,6 +605,77 @@ mod source_tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-090-AC-12")]
+    fn program_readings_are_live_only() {
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+        let command = [
+            "factory",
+            "view",
+            "--program",
+            "QSL",
+            "--program-readings",
+            "check.json",
+        ];
+        let Action::View(view) = Factory::try_parse_from(command).unwrap().action else {
+            unreachable!()
+        };
+        assert_eq!(
+            view.program_readings.as_deref(),
+            Some(std::path::Path::new("check.json"))
+        );
+        for extra in [
+            ["--at", "2026-12-01T00:00:00Z"],
+            ["--known-at", "2026-12-01T00:00:00Z"],
+            ["--section", "readings"],
+        ] {
+            assert!(Factory::try_parse_from(command.into_iter().chain(extra)).is_err());
+        }
+    }
+
+    #[test]
+    #[trace("FR-090-AC-4", "FR-090-AC-14")]
+    fn program_readings_include_unplanned_changes_and_reject_failed_sources() {
+        use super::view::{SectionResult, coverage::Freshness};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("check.json");
+        let at = "2026-12-01T00:00:00Z";
+        let mut check = json!({
+            "format": "flow-check/1", "program": "QSL", "observed_at": at, "unavailable": [],
+            "viewer_readings": {
+                "repo_activity_available": false,
+                "observations": [{
+                    "format": "flow-observation/1", "at": at, "lifecycle": "CHANGE",
+                    "item": "org/repo#1", "state": "Building", "facts": {}, "findings": []
+                }]
+            }
+        });
+        let original = check.to_string();
+        std::fs::write(&path, &original).unwrap();
+        let (_, SectionResult::Available { data, sources }) =
+            super::program_readings(&path, "QSL").unwrap()
+        else {
+            panic!("program readings missing")
+        };
+        assert_eq!(
+            data.iter().map(|r| r.item.as_str()).collect::<Vec<_>>(),
+            ["org/repo#1"]
+        );
+        assert_eq!(sources.get(&Source::Repo), Some(&Freshness::Unavailable));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(super::program_readings(&path, "FPC").is_err());
+        check["unavailable"] =
+            json!([{"source":"GitHub pull requests of org/repo","reason":"timeout"}]);
+        std::fs::write(&path, check.to_string()).unwrap();
+        assert!(super::program_readings(&path, "QSL").is_err());
+    }
+
+    #[test]
     #[trace("FR-090-AC-1", "FR-090-AC-12")]
     fn planning_evidence_cli_only_accepts_the_live_view() {
         use super::Action;
@@ -1008,13 +1082,18 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
 
 #[implements("FR-090-AC-14")]
 fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
-    use super::view::{FactoryView, derive_with_history};
+    use super::view::{FactoryView, Section, derive_with_history};
     let opts = &args.replay;
     let cut = Cut {
         at: time_arg(opts.at.as_ref())?,
         known_at: time_arg(opts.known_at.as_ref())?,
     };
     let id = ProgramId::new(opts.program.as_str())?;
+    let sections = if args.program_readings.is_some() {
+        &[Section::Coverage, Section::Readings]
+    } else {
+        args.sections.as_slice()
+    };
     let read = || -> Result<FactoryView, Failure> {
         let mut store = relay()?;
         let program = program_registry::fetch(&mut store, &opts.program).map_err(lookup_failure)?;
@@ -1031,8 +1110,8 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         let history = if events
             .iter()
             .any(|e| matches!(e.payload, super::event::Payload::FactoryForecastIssued(_)))
-            && (args.sections.is_empty()
-                || args.sections.iter().any(|s| {
+            && (sections.is_empty()
+                || sections.iter().any(|s| {
                     matches!(
                         s,
                         super::view::Section::Timeline
@@ -1058,13 +1137,25 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         } else {
             Ok(Vec::new())
         };
+        let live_readings = args
+            .program_readings
+            .as_ref()
+            .map(|path| program_readings(path, program.name()))
+            .transpose()?;
+        let cut = live_readings.as_ref().map_or(cut, |(at, _)| Cut {
+            at: Some(*at),
+            known_at: None,
+        });
         let mut view = derive_with_history(
             &input,
             &events,
             cut,
-            &args.sections,
+            sections,
             history.as_deref().map_err(String::as_str),
         );
+        if let Some((_, readings)) = live_readings {
+            view.readings = Some(readings);
+        }
         if args.gantt_details || args.planning_details {
             let snapshot = crate::LinearGraphQlSource::from_env()
                 .and_then(crate::ReadService::open_default)
@@ -1095,7 +1186,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
     let (view, exit) = match read() {
         Ok(view) => (view, 0),
         Err(failure) => (
-            FactoryView::failed(&opts.program, &args.sections, &failure.error),
+            FactoryView::failed(&opts.program, sections, &failure.error),
             failure.exit,
         ),
     };
@@ -1109,4 +1200,90 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         output.map_err(|error| FactoryError::store(error.to_string()))?
     );
     Ok(exit)
+}
+
+/// The live viewer follows pull requests in scope even when the program has no dispatch plan.
+#[implements("FR-090-AC-4")]
+fn program_readings(
+    path: &std::path::Path,
+    program: &str,
+) -> Result<
+    (
+        Timestamp,
+        super::view::SectionResult<Vec<crate::flow::log::Observation>>,
+    ),
+    Failure,
+> {
+    use std::io::Read;
+
+    use super::view::{SectionResult, coverage::Freshness};
+    use crate::flow::{Unavailable, check::ViewerReadings};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Snapshot {
+        format: String,
+        program: String,
+        observed_at: Timestamp,
+        unavailable: Vec<Unavailable>,
+        viewer_readings: ViewerReadings,
+    }
+
+    let unreadable = |reason: String| FactoryError::new(FactoryErrorCode::SourceUnreadable, reason);
+    const MAX_ASSESSMENT: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    let size = std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_ASSESSMENT + 1).read_to_end(&mut bytes))
+        .map_err(|error| unreadable(format!("{}: {error}", path.display())))?;
+    if u64::try_from(size).map_or(true, |size| size > MAX_ASSESSMENT) {
+        return Err(unreadable(format!("{}: assessment exceeds 32 MiB", path.display())).into());
+    }
+    let snapshot: Snapshot = serde_json::from_slice(&bytes)
+        .map_err(|error| unreadable(format!("{}: {error}", path.display())))?;
+    if snapshot.format != "flow-check/1" || !snapshot.program.eq_ignore_ascii_case(program) {
+        return Err(unreadable(format!(
+            "{}: expected a flow check for {program}",
+            path.display()
+        ))
+        .into());
+    }
+    if !snapshot.unavailable.is_empty() {
+        let reasons = snapshot
+            .unavailable
+            .iter()
+            .map(|source| format!("{}: {}", source.source, source.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(unreadable(reasons).into());
+    }
+    for reading in &snapshot.viewer_readings.observations {
+        if reading.format != "flow-observation/1"
+            || Timestamp::parse(&reading.at)? != snapshot.observed_at
+        {
+            return Err(unreadable(format!(
+                "{}: inconsistent observation for {}",
+                path.display(),
+                reading.item
+            ))
+            .into());
+        }
+    }
+    let repo = if snapshot.viewer_readings.repo_activity_available {
+        Freshness::Fresh
+    } else {
+        Freshness::Unavailable
+    };
+    Ok((
+        snapshot.observed_at,
+        SectionResult::Available {
+            data: snapshot.viewer_readings.observations,
+            sources: [
+                (Source::Repo, repo),
+                (Source::Tracker, Freshness::Fresh),
+                (Source::Review, Freshness::Fresh),
+                (Source::Lane, Freshness::Fresh),
+            ]
+            .into(),
+        },
+    ))
 }
