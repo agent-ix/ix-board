@@ -1037,8 +1037,7 @@ mod tests {
         .expect("a source timeout remains reportable inventory");
         assert!(!inventory.evidence_complete);
         assert!(inventory.unavailable.iter().any(|reason| {
-                reason.contains("GitHub pull request listing")
-                    && reason.contains("did not finish within")
+            reason.contains("GitHub pull request listing") && reason.contains("timed out")
         }));
     }
 
@@ -1131,7 +1130,8 @@ mod tests {
         assert_eq!(report.result, ResultKind::Unknown);
         assert!(!report.evidence_complete);
         assert!(report.inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+            reason.contains("GitHub pull request listing")
+                && reason.contains("did not finish within")
         }));
         let cached = store
             .read(&entry.coordinator, "qsl")

@@ -192,11 +192,14 @@ fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
         refreshed.set(true);
         std::thread::sleep(Duration::from_millis(1100));
         let mut sample = fault_observation(at, Some(binding(at)));
-        sample.lanes.clear();
+        sample.lanes[0].class = ClassKind::Working;
+        sample.lanes[0].unavailable = None;
         sample.faults.clear();
         sample.inventory.unavailable.clear();
         sample.inventory.evidence_complete = true;
-        Store::open(&config.state_path)?.observe(PROGRAM, &entry, sample)
+        let report = Store::open(&config.state_path)?.observe(PROGRAM, &entry, sample)?;
+        assert!(report.completion_hold(at).is_none());
+        Ok(report)
     };
     let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
     let output = require_completion(
