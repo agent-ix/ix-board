@@ -51,33 +51,15 @@ An unknown or ambiguous name exits non-zero and prints
 `{"error":"unknown"|"ambiguous","input":"…","candidates":[{"kind":…,"id":…,"label":…}]}`
 on standard output.
 
-## Recreating a program
+## Program document versions
 
-Programs live in ix-relay, one JSON document per program, shared by every host. This
-ix-board reads documents with `"version": 1` only and converts nothing. A document of another
-version is refused with a message naming its version, and the ix-board configuration may no
-longer register programs (`[programs.<P>]` is refused). Recreate a program with commands;
-nobody edits the document by hand:
-
-1. Delete any `[programs.<P>]` table from the ix-board configuration, and list the programs
-   the relay holds with `ix-board program list`. A document that fails the schema is listed
-   under `unreadable` with its revision.
-2. If the relay still holds a document for the program, delete it at the revision `program
-   list` printed: `ix-board program delete QSL --revision 3`. The delete is refused, and
-   names the current revision, when the document changed since you read it. A record that
-   does not decode at all is listed with a null revision; delete it without one:
-   `ix-board program delete QSL`.
-3. Create the program:
-
-   ```bash
-   ix-board program create QSL --coordinator host-a:QSL:arch --workspace QSL --linear-team QSL
-   ```
-
-4. Set the other roles and the guard mode: `ix-board program set QSL --orchestrator
-   host-a:QSL:orch --planner host-a:QSL:plan --enforce false`.
-5. Add each lane: `ix-board program lane add QSL host-b:QSL:code-1 --slots 2`.
-6. Add each repository: `ix-board program repo add QSL agent-ix/quire --purpose "spec tooling"`.
-7. Set the program scope: `ix-board scope set --program QSL "QSL Core" QSL-12`.
+Programs live in ix-relay, one JSON document per program, shared by every host. This ix-board
+reads schema version 1. Reads and ordinary edits preserve the stored version; they do not
+silently opt a program into a newer schema. A missing, malformed or future version is refused
+before mutation with the document's version and supported versions. A future version advises
+upgrading ix-board. The refusal says the stored document was left unchanged and does not tell an
+operator to delete or recreate a program. Do not use deletion as version recovery. The ix-board
+configuration may no longer register programs (`[programs.<P>]` is refused).
 
 Each of these commands reads the document and its revision, applies the change, validates
 the whole document and writes it only if the relay still holds that revision. When another

@@ -162,6 +162,12 @@ pub(super) enum Action {
         #[arg(long)]
         source: Option<String>,
     },
+    /// Reconcile several explicitly observed outcomes in one guarded observation and one write.
+    ReconcileMany {
+        /// JSON array of `{item, operation, evidence, source?}` entries.
+        #[arg(long, value_name = "JSON")]
+        file: std::path::PathBuf,
+    },
     /// Put an item in a wait its lifecycle declares.
     Hold {
         /// A ticket, batch or landing group.
@@ -388,6 +394,9 @@ pub(super) enum BatchAction {
         /// Why the request changed.
         #[arg(long)]
         reason: String,
+        /// Permit writing planning fields that older ix-board readers may reject.
+        #[arg(long)]
+        allow_incompatible_readers: bool,
     },
     /// Create a batch of changes, in the order given.
     Create {
@@ -768,6 +777,7 @@ impl Action {
             Self::Assign { .. } => "assign",
             Self::Move { .. } => "move",
             Self::Reconcile { .. } => "reconcile",
+            Self::ReconcileMany { .. } => "reconcile-many",
             Self::Hold { .. } => "hold",
             Self::Release { .. } => "release",
             Self::Eject { .. } => "eject",
@@ -804,8 +814,9 @@ impl Action {
                     name,
                     lanes,
                     reason,
+                    allow_incompatible_readers,
                     ..
-                } => editor.batch_demand(name, *lanes, reason),
+                } => editor.batch_demand(name, *lanes, reason, *allow_incompatible_readers),
                 BatchAction::Create {
                     name,
                     tickets,
@@ -918,10 +929,41 @@ impl Action {
                 evidence,
                 source,
             } => editor.reconcile(&id(item), operation, source.as_deref(), evidence),
+            Self::ReconcileMany { file } => {
+                let entries: Vec<ReconcileEntry> =
+                    serde_json::from_reader(std::fs::File::open(file).map_err(|error| {
+                        PlanError::refused(format!("{}: {error}", file.display()))
+                    })?)
+                    .map_err(|error| PlanError::refused(format!("{}: {error}", file.display())))?;
+                if entries.is_empty() {
+                    return Err(PlanError::refused(
+                        "reconcile-many needs at least one entry",
+                    ));
+                }
+                for entry in entries {
+                    editor.reconcile(
+                        &id(&entry.item),
+                        &entry.operation,
+                        entry.source.as_deref(),
+                        &entry.evidence,
+                    )?;
+                }
+                Ok(())
+            }
             Self::Eject { item, reason } => editor.eject(&id(item), reason),
             Self::Controller { .. } => editor.controller(),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReconcileEntry {
+    item: String,
+    operation: String,
+    evidence: String,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 /// Who a write is recorded for, and the revision it insists on.
@@ -1544,11 +1586,26 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
     }
     let by = program_registry::caller_address()
         .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned()));
+    let revision = if matches!(command.action, Action::ReconcileMany { .. }) {
+        if command
+            .target
+            .revision
+            .is_some_and(|requested| requested != program.revision())
+        {
+            return Err(PlanError::refused(format!(
+                "reconcile-many was read at revision {}; pass the same --revision or omit it",
+                program.revision()
+            )));
+        }
+        Some(program.revision())
+    } else {
+        command.target.revision
+    };
     let write = Write {
         program: program.name(),
         command: command.action.name(),
         by: &by,
-        revision: command.target.revision,
+        revision,
         events: true,
     };
     if let Action::Landing {
@@ -1626,5 +1683,33 @@ pub(super) fn finish(
             let _ = writeln!(err, "{error}");
             error.code.exit()
         }
+    }
+}
+
+#[cfg(test)]
+mod reconcile_many_tests {
+    use super::ReconcileEntry;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-076-AC-28")]
+    fn reconcile_many_input_keeps_each_evidence_and_source_tuple() {
+        let entries: Vec<ReconcileEntry> = serde_json::from_value(serde_json::json!([
+            {
+                "item": "EX-1",
+                "operation": "land",
+                "evidence": "merge event",
+                "source": "github:pull/1"
+            },
+            {
+                "item": "EX-2",
+                "operation": "observe_land",
+                "evidence": "merge event"
+            }
+        ]))
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].source.as_deref(), Some("github:pull/1"));
+        assert_eq!(entries[1].source, None);
     }
 }

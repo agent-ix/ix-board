@@ -8,16 +8,12 @@
 use crate::tracker::Completion;
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use super::document::Plan;
 use crate::fleet::github::PullRequestReads;
 use crate::flow::ObservedChanges;
 use crate::flow::evaluate::Observed;
 use crate::flow::pack::{FactValue, Pack};
-
-/// Longest one read of GitHub may take.
-const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A source of facts outside the plan.
 pub trait Observations {
@@ -36,6 +32,15 @@ pub trait Observations {
     ///
     /// Why none could be read.
     fn change_facts(&self, ticket: &str) -> Result<BTreeMap<String, FactValue>, String>;
+
+    /// Facts for a guarded move, with source failures reported only for facts this guard needs.
+    fn guarded_change_facts(
+        &self,
+        ticket: &str,
+        _required: &[String],
+    ) -> Result<BTreeMap<String, FactValue>, String> {
+        self.change_facts(ticket)
+    }
 
     /// The head commit of every pull request of `ticket`, by pull request.
     ///
@@ -133,7 +138,7 @@ impl Live {
             plan,
             factory_events: Vec::new(),
             merged_within,
-            github: PullRequestReads::live(GITHUB_TIMEOUT),
+            github: PullRequestReads::live(crate::fleet::github::GITHUB_SOURCE_BUDGET),
             observed: OnceCell::new(),
             heads: RefCell::new(BTreeMap::new()),
             closed: RefCell::new(BTreeMap::new()),
@@ -162,6 +167,7 @@ impl Live {
             .collect()
     }
 
+    #[implements("FR-076-AC-28")]
     fn observed(&self) -> &Result<ObservedChanges, String> {
         self.observed.get_or_init(|| {
             let pack = self
@@ -174,6 +180,7 @@ impl Live {
                 &self.factory_events,
                 &self.repositories,
                 self.merged_within,
+                &self.github,
             )
             .map_err(|error| error.message)
         })
@@ -191,15 +198,18 @@ impl Observations for Live {
 
     fn change_facts(&self, ticket: &str) -> Result<BTreeMap<String, FactValue>, String> {
         let observed = self.observed().as_ref().map_err(Clone::clone)?;
-        let parts = observed
+        let matching = observed
             .subjects
             .iter()
             .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
-            .map(|subject| &subject.facts)
             .collect::<Vec<_>>();
-        if parts.is_empty() {
+        if matching.is_empty() {
             return Err(format!("no pull request of {ticket} was read"));
         }
+        let parts = matching
+            .iter()
+            .map(|subject| &subject.facts)
+            .collect::<Vec<_>>();
         let mut facts = agree(&parts);
         // The facts about the ticket itself (the ones the pack closes it on, declared false) are
         // what the pull requests that say they close it see: another pull request that also
@@ -231,6 +241,38 @@ impl Observations for Live {
         }
         if let Some(journal) = &self.journal {
             journal.observe(&self.program, ticket, observed);
+        }
+        Ok(facts)
+    }
+
+    fn guarded_change_facts(
+        &self,
+        ticket: &str,
+        required: &[String],
+    ) -> Result<BTreeMap<String, FactValue>, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let matching = observed
+            .subjects
+            .iter()
+            .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
+            .collect::<Vec<_>>();
+        let facts = self.change_facts(ticket)?;
+        let mut missing = Vec::new();
+        for fact in required {
+            if facts.contains_key(fact) {
+                continue;
+            }
+            for subject in &matching {
+                if let Some(reason) = subject.missing.get(fact) {
+                    missing.push(format!("{fact}: {reason}"));
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "guarded GitHub facts for {ticket} are unavailable: {}",
+                missing.join("; ")
+            ));
         }
         Ok(facts)
     }
@@ -448,6 +490,42 @@ mod tests {
         };
         live.observed.set(Ok(observed)).ok().unwrap();
         live
+    }
+
+    #[test]
+    #[trace("FR-076-AC-28")]
+    fn guarded_reads_for_multiple_items_share_one_observation_snapshot() {
+        let live = live_with(
+            Some(change_pack()),
+            vec![
+                subject("o/r#1", &["EX-1"], true),
+                subject("o/r#2", &["EX-2"], true),
+            ],
+            &[("o/r#1", "Closes EX-1"), ("o/r#2", "Closes EX-2")],
+        );
+        let observed = live.observed.get().unwrap().as_ref().unwrap();
+        assert_eq!(observed.subjects.len(), 2);
+
+        assert_eq!(
+            live.change_facts("EX-1").unwrap().get("closed"),
+            Some(&crate::flow::pack::FactValue::Boolean(true))
+        );
+        assert_eq!(
+            live.change_facts("EX-2").unwrap().get("closed"),
+            Some(&crate::flow::pack::FactValue::Boolean(true))
+        );
+        assert!(live.closes_ticket("EX-1").unwrap());
+        assert!(live.closes_ticket("EX-2").unwrap());
+        assert_eq!(
+            live.observed
+                .get()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .subjects
+                .len(),
+            2
+        );
     }
 
     #[trace("FR-088-AC-2", "FR-088-AC-3", "FR-088-AC-11")]

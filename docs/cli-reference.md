@@ -640,17 +640,24 @@ and a move states what the caller did or saw.
 ### Batch analyses and unplanned tickets
 
 ```bash
-ix-board plan --program DEMO batch demand B1 --lanes 2 --reason "Two independent changes"
+ix-board plan --program DEMO batch demand B1 --lanes 2 --reason "Two independent changes" \
+  --allow-incompatible-readers
 ix-board plan --program DEMO batch analysis B1 dependencies \
   --inputs "tracker snapshot 2026-12-26T12:10:00Z" --evidence "TEAM-1#comment-42" \
   --finding "TEAM-2 needs the API contract" --owner api-lead \
-  --next "Publish the revised schema" --reason "Consumer review"
+  --next "Publish the revised schema" --reason "Consumer review" \
+  --allow-incompatible-readers
 ix-board plan --program DEMO show B1 --json
 ix-board plan --program DEMO show --json
 ix-board factory view --program DEMO --section timeline --planning-details --json
 ```
 
-Record each pass separately as `dependencies`, `impact`, `staffing` or `estimate`.
+`batch demand` writes and every `batch analysis` pass require
+`--allow-incompatible-readers` because older ix-board readers may refuse the
+`batch.planning` fields. Check `program show --json` reader capabilities and
+confirm the readers that may open this program handle that field first.
+`batch demand --clear` removes demand and does not need the flag. Record each
+pass separately as `dependencies`, `impact`, `staffing` or `estimate`.
 The plan keeps the latest record per pass. Earlier entries retain their author,
 recording time, evidence, inputs, findings and follow-up in the factory log.
 Find them in `plan show --json` under `events` with command

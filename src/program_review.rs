@@ -16,6 +16,9 @@ use thiserror::Error as ThisError;
 
 /// The only program-document schema version this build reads and writes.
 pub const PROGRAM_SCHEMA_VERSION: i64 = 1;
+const OLDEST_READABLE_PROGRAM_SCHEMA_VERSION: i64 = 1;
+/// Features a reader can preserve when it loads and edits a program document.
+pub const PROGRAM_READER_CAPABILITIES: &[&str] = &["batch.planning"];
 
 /// How a program's lanes get work (FR-019-AC-10).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
@@ -69,7 +72,8 @@ impl FactoryPolicy {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
-    /// Schema version; only [`PROGRAM_SCHEMA_VERSION`] is read.
+    /// Stored schema version. Readers accept the supported range; writes use
+    /// [`PROGRAM_SCHEMA_VERSION`].
     pub version: i64,
     pub program: String,
     /// Whether the coordinator guard blocks turns and spends reminders for this program.
@@ -245,15 +249,31 @@ impl ProgramScope {
     #[implements("FR-019-AC-1", "FR-055-AC-8")]
     pub fn from_body(name: &str, body: &serde_json::Value) -> Result<Self, ProgramReviewError> {
         let version = body.get("version").and_then(serde_json::Value::as_i64);
-        if version != Some(PROGRAM_SCHEMA_VERSION) {
+        if !version.is_some_and(|version| {
+            (OLDEST_READABLE_PROGRAM_SCHEMA_VERSION..=PROGRAM_SCHEMA_VERSION).contains(&version)
+        }) {
             let found = version.map_or_else(|| "no version".to_owned(), |v| format!("version {v}"));
+            let advice = match version {
+                Some(version) if version > PROGRAM_SCHEMA_VERSION => {
+                    format!("upgrade ix-board to a reader for program schema version {version}")
+                }
+                _ => format!(
+                    "use a valid program document with schema version {PROGRAM_SCHEMA_VERSION}"
+                ),
+            };
             return Err(ProgramReviewError::InvalidScope(format!(
-                "program document {name} has {found}; this ix-board reads version \
-                 {PROGRAM_SCHEMA_VERSION} only and converts nothing: recreate the program with \
-                 the program commands (see docs/scope.md, \"Recreating a program\")"
+                "program document {name} has {found}; this ix-board reads program schema versions \
+                 {OLDEST_READABLE_PROGRAM_SCHEMA_VERSION} through {PROGRAM_SCHEMA_VERSION} and supports reader capabilities {}; {advice}. \
+                 The stored document was not changed; do not delete or recreate it.",
+                PROGRAM_READER_CAPABILITIES.join(", ")
             )));
         }
-        let scope: Self = serde_json::from_value(body.clone())?;
+        let scope: Self = serde_json::from_value(body.clone()).map_err(|error| {
+            ProgramReviewError::InvalidScope(format!(
+                "program document {name} uses fields this reader cannot preserve: {error}; this reader supports {}; upgrade ix-board to a reader that supports the stored plan fields. The stored document was not changed; do not delete or recreate it.",
+                PROGRAM_READER_CAPABILITIES.join(", ")
+            ))
+        })?;
         scope.validate()?;
         if scope.program != name {
             return Err(ProgramReviewError::InvalidScope(format!(
@@ -280,9 +300,12 @@ impl ProgramScope {
         self.automation
             .validate()
             .map_err(ProgramReviewError::InvalidScope)?;
-        if self.version != PROGRAM_SCHEMA_VERSION {
+        if !(OLDEST_READABLE_PROGRAM_SCHEMA_VERSION..=PROGRAM_SCHEMA_VERSION)
+            .contains(&self.version)
+        {
             return Err(ProgramReviewError::InvalidScope(format!(
-                "version must be {PROGRAM_SCHEMA_VERSION}"
+                "version must be between {OLDEST_READABLE_PROGRAM_SCHEMA_VERSION} and \
+                 {PROGRAM_SCHEMA_VERSION}"
             )));
         }
         if !relay_core::program::is_program_name(&self.program) {
@@ -1517,7 +1540,8 @@ mod tests {
         let scope = loaded.scope.as_ref().unwrap();
         assert_eq!(scope.refs[0].kind, ScopeRefKind::Project);
         assert_eq!(scope.refs[0].label.as_deref(), Some("Compiler"));
-        assert_eq!(loaded.to_body().unwrap(), body);
+        assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.to_body().unwrap()["version"], 1);
         for (bad, expected) in [
             (serde_json::json!({"program": "QSL"}), "no version"),
             (
@@ -1538,6 +1562,77 @@ mod tests {
                 .to_string();
             assert!(refused.contains(expected), "{expected}: {refused}");
         }
+    }
+
+    #[test]
+    #[trace("FR-055-AC-8", "FR-075-AC-1")]
+    fn a_v1_reader_loads_swm_1226_plan_data_and_upgrades_without_losing_it() {
+        let body = serde_json::json!({
+            "version": 1,
+            "program": "QSL",
+            "plan": {
+                "batches": [{
+                    "name": "B1",
+                    "repository": "agent-ix/ix-board",
+                    "members": ["SWM-1226"],
+                    "status": {"lifecycle": "batch", "state": "Asked", "since_ms": 1},
+                    "planning": {
+                        "requested_lanes": 2,
+                        "analyses": {
+                            "staffing": [{
+                                "by": "host-a:QSL:plan",
+                                "at_ms": 100,
+                                "inputs": "plan-revision-5",
+                                "evidence": "note:staffing",
+                                "finding": "two lanes requested",
+                                "owner": "planner",
+                                "next": "reconcile",
+                                "reason": "SWM-1226 analysis",
+                                "partial": false,
+                                    "valid_until": null,
+                                "basis": "basis-5"
+                            }]
+                        }
+                    }
+                }]
+            }
+        });
+        let loaded = ProgramScope::from_body("QSL", &body).unwrap();
+        let written = loaded.to_body().unwrap();
+        assert_eq!(written["version"], 1);
+        assert_eq!(
+            written["plan"]["batches"][0]["planning"],
+            body["plan"]["batches"][0]["planning"]
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-8")]
+    fn a_future_program_schema_refuses_without_destructive_recovery_advice() {
+        let body = serde_json::json!({"version": 2, "program": "QSL"});
+        let error = ProgramScope::from_body("QSL", &body)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("upgrade ix-board"), "{error}");
+        assert!(error.contains("document was not changed"), "{error}");
+        assert!(error.contains("do not delete or recreate"), "{error}");
+        assert!(!error.contains("program delete"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-055-AC-8")]
+    fn an_unrecognized_plan_field_refuses_with_upgrade_advice_and_preserves_the_document() {
+        let body = serde_json::json!({
+            "version": 1,
+            "program": "QSL",
+            "plan": {"batches": [{"name": "B1", "new_plan_field": {"x": 1}}]}
+        });
+        let error = ProgramScope::from_body("QSL", &body)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("upgrade ix-board"), "{error}");
+        assert!(error.contains("document was not changed"), "{error}");
+        assert!(error.contains("do not delete or recreate"), "{error}");
     }
 
     #[test]

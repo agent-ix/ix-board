@@ -117,7 +117,7 @@ impl PullRequestReads {
                 string_literal(name)
             ))?;
             if let Some(error) = response.errors.first() {
-                return Err(format!("GitHub GraphQL error: {}", error.message));
+                return Err(response.error_message(&error.message));
             }
             let repository = response
                 .data

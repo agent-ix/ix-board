@@ -403,6 +403,21 @@ fn batched() -> Desk {
 }
 
 #[test]
+#[trace("FR-055-AC-8")]
+fn planning_writes_require_reader_compatibility_acknowledgement() {
+    let mut desk = batched();
+    let before = desk.plan.clone();
+    let error = desk
+        .line("batch analysis B1 staffing --inputs rev1 --evidence note:1 --finding observed --owner lead --next reconcile --reason first")
+        .unwrap_err();
+    assert!(
+        error.message.contains("--allow-incompatible-readers"),
+        "{error}"
+    );
+    assert_eq!(desk.plan, before);
+}
+
+#[test]
 #[trace("FR-075-AC-1", "FR-075-AC-16", "FR-090-AC-2", "FR-090-AC-4")]
 fn planning_evidence_separates_demand_assignment_and_analysis_freshness() {
     use super::analysis::{Analysis, Progress, report};
@@ -422,8 +437,8 @@ fn planning_evidence_separates_demand_assignment_and_analysis_freshness() {
     assert_eq!(blank.lanes.requested, None);
     assert_eq!(blank.lanes.assigned.into_iter().collect::<Vec<_>>(), [LANE]);
     assert_eq!(blank.lanes.observed, None);
-    let check = "batch analysis B1 staffing --inputs v1 --evidence note:1 --finding blocked --owner lead --next reconcile --reason review";
-    desk.line("batch demand B1 --lanes 3 --reason parallel")
+    let check = "batch analysis B1 staffing --inputs v1 --evidence note:1 --finding blocked --owner lead --next reconcile --reason review --allow-incompatible-readers";
+    desk.line("batch demand B1 --lanes 3 --reason parallel --allow-incompatible-readers")
         .unwrap();
     desk.line(&format!("{check} --partial")).unwrap();
     assert_eq!(
@@ -436,7 +451,7 @@ fn planning_evidence_separates_demand_assignment_and_analysis_freshness() {
     assert_eq!(row.lanes.requested, Some(3));
     assert_eq!(row.lanes.assigned.len(), 1);
     assert!(row.lanes.observed.is_none());
-    desk.line("batch demand B1 --lanes 0 --reason pause")
+    desk.line("batch demand B1 --lanes 0 --reason pause --allow-incompatible-readers")
         .unwrap();
     let report = project(&desk.plan);
     assert_eq!(report.lanes.requested, Some(0));
@@ -468,7 +483,7 @@ fn planning_evidence_separates_demand_assignment_and_analysis_freshness() {
 fn planning_evidence_expires_at_the_cut_and_survives_document_round_trip() {
     use super::analysis::{Analysis, PlanningReport, Progress, report};
     let mut desk = batched();
-    let base = "batch analysis B1 impact --inputs base --evidence pr:7 --finding shared --owner coord --next verify --reason intake";
+    let base = "batch analysis B1 impact --inputs base --evidence pr:7 --finding shared --owner coord --next verify --reason intake --allow-incompatible-readers";
     assert!(
         desk.line(&format!("{base} --valid-until 2001-01-01T00:00:00Z"))
             .is_err()
@@ -579,10 +594,10 @@ fn planning_evidence_rejects_final_batch_edits_and_avoids_double_counting_reused
     desk.moves("B1", &["empty"]);
     let before = desk.plan.clone();
     assert!(
-        desk.line("batch demand B1 --lanes 1 --reason rejected")
+        desk.line("batch demand B1 --lanes 1 --reason rejected --allow-incompatible-readers")
             .is_err()
     );
-    assert!(desk.line("batch analysis B1 estimate --inputs v1 --evidence r:1 --finding ready --owner lead --next check --reason late").is_err());
+    assert!(desk.line("batch analysis B1 estimate --inputs v1 --evidence r:1 --finding ready --owner lead --next check --reason late --allow-incompatible-readers").is_err());
     assert_eq!(desk.plan, before);
     desk.done("batch create", |e| {
         e.batch_create("B2", &tickets([1]), Some(LANE))
@@ -1701,7 +1716,7 @@ fn a_near_cap_plan_reconciles_and_preserves_superseded_analyses() {
     desk.done("batch create", |editor| {
         editor.batch_create("B1", &tickets([1, 2]), Some(LANE))
     });
-    desk.line("batch analysis B1 staffing --inputs rev1 --evidence note:1 --finding observed --owner lead --next reconcile --reason first")
+    desk.line("batch analysis B1 staffing --inputs rev1 --evidence note:1 --finding observed --owner lead --next reconcile --reason first --allow-incompatible-readers")
         .unwrap();
     let records = desk.plan.batches[0]
         .planning
@@ -1841,7 +1856,7 @@ fn analysis_cannot_consume_the_reserved_outcome_space() {
     desk.done("batch create", |editor| {
         editor.batch_create("B1", &tickets([1, 2]), Some(LANE))
     });
-    desk.line("batch analysis B1 staffing --inputs rev1 --evidence note:1 --finding observed --owner lead --next reconcile --reason first")
+    desk.line("batch analysis B1 staffing --inputs rev1 --evidence note:1 --finding observed --owner lead --next reconcile --reason first --allow-incompatible-readers")
         .unwrap();
     desk.plan.history.clear();
     let mut store = store();
@@ -1858,6 +1873,7 @@ fn analysis_cannot_consume_the_reserved_outcome_space() {
     })
     .unwrap();
     let args = super::analysis::AnalysisArgs {
+        allow_incompatible_readers: true,
         name: "B1".to_owned(),
         kind: super::analysis::Analysis::Impact,
         inputs: "y".repeat(2_000),
@@ -5218,7 +5234,13 @@ fn a_batch_and_a_group_supply_all_members_merged_only_when_every_member_has_merg
         desk.done("read", |e| {
             let batch = e.batch_facts("B1").unwrap();
             let group = e
-                .group_facts("L1", "Forming", &BTreeMap::new(), None)
+                .group_facts(
+                    "L1",
+                    "Forming",
+                    &BTreeMap::new(),
+                    None,
+                    &mut BTreeMap::new(),
+                )
                 .unwrap();
             seen = Some((
                 batch.get("all_members_merged").cloned(),
@@ -5258,10 +5280,16 @@ fn a_group_is_not_all_merged_while_one_of_its_batches_is_open() {
                 .unwrap()
                 .get("all_members_merged")
                 .copied(),
-            e.group_facts("L1", "Forming", &BTreeMap::new(), None)
-                .unwrap()
-                .get("all_members_merged")
-                .copied(),
+            e.group_facts(
+                "L1",
+                "Forming",
+                &BTreeMap::new(),
+                None,
+                &mut BTreeMap::new(),
+            )
+            .unwrap()
+            .get("all_members_merged")
+            .copied(),
         ));
         Ok(())
     });

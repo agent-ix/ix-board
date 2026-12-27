@@ -335,7 +335,7 @@ fn plan_events(
                 revision,
                 item: item.clone(),
             })),
-            "reconcile" => payloads.push(Payload::PlanReconciled(Reconciled {
+            "reconcile" | "reconcile-many" => payloads.push(Payload::PlanReconciled(Reconciled {
                 revision,
                 item: item.clone(),
                 operation: entry.operation.clone().unwrap_or_default(),

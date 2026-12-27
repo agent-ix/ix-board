@@ -425,14 +425,24 @@ pub fn connect() -> Result<crate::program_store::RelayStore, RegistryError> {
 pub fn definition(record: &ProgramRecord) -> Result<ProgramDefinition, RegistryError> {
     ProgramScope::from_body(&record.name, &record.body)
         .map(|scope| ProgramDefinition::new(record.revision, scope))
-        .map_err(|error| RegistryError::Invalid {
-            program: record.name.clone(),
-            message: format!(
-                "{error}; to replace it, delete it with `ix-board program delete {} --revision {}` \
-                 and recreate it with the program commands (docs/scope.md, \"Recreating a \
-                 program\")",
-                record.name, record.revision
-            ),
+        .map_err(|error| {
+            let newer = record
+                .body
+                .get("version")
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|version| version > crate::program_review::PROGRAM_SCHEMA_VERSION);
+            let message = if newer {
+                format!("{error}; program commands refused to write the stored document")
+            } else {
+                format!(
+                    "{error}; program commands refused to write the stored document; inspect it \
+                     with `ix-board program list --json` before any recovery"
+                )
+            };
+            RegistryError::Invalid {
+                program: record.name.clone(),
+                message,
+            }
         })
 }
 
@@ -1591,15 +1601,40 @@ mod tests {
 
     #[test]
     #[trace("FR-055-AC-8")]
-    fn another_schema_version_is_refused_with_the_recreate_instruction() {
+    fn a_future_schema_is_refused_with_upgrade_advice_and_no_delete_suggestion() {
         let programs = Programs::new(vec![record(
             "EXAMPLE",
             serde_json::json!({"version": 2, "program": "EXAMPLE"}),
         )]);
         let error = resolve(&programs, "EXAMPLE").unwrap_err().to_string();
-        for part in ["version 2", "recreate", "program commands", "docs/scope.md"] {
+        for part in ["version 2", "upgrade ix-board", "document was not changed"] {
             assert!(error.contains(part), "{part}: {error}");
         }
+        assert!(!error.contains("program delete"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-055-AC-8", "FR-055-AC-19")]
+    fn editing_a_future_schema_does_not_touch_the_stored_plan() {
+        let mut store = MemoryStore::default();
+        let body = serde_json::json!({
+            "version": 2,
+            "program": "EXAMPLE",
+            "plan": {"batches": [{"name": "B1", "planning": {"requested_lanes": 2}}]}
+        });
+        store.put("EXAMPLE", None, &body, "test").unwrap();
+
+        let error = edit(&mut store, "EXAMPLE", "test", |scope| {
+            scope.enforce = true;
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("upgrade ix-board"), "{error}");
+        assert!(!error.contains("program delete"), "{error}");
+        let stored = store.get("EXAMPLE").unwrap().unwrap();
+        assert_eq!(stored.revision, 1);
+        assert_eq!(stored.body, body);
     }
 
     #[test]
@@ -2189,7 +2224,7 @@ mod tests {
         assert!(missing.contains("did you mean EXAMPLE"), "{missing}");
         delete(&mut store, "EXAMPLE", Some(1)).unwrap();
         assert!(Programs::read(&mut store).unwrap().names().is_empty());
-        // A document that fails the schema is deleted the same way, then recreated.
+        // A future-schema document stays intact until an explicit delete.
         store
             .put(
                 "OLD",
@@ -2199,10 +2234,8 @@ mod tests {
             )
             .unwrap();
         let invalid = fetch(&mut store, "OLD").unwrap_err().to_string();
-        assert!(
-            invalid.contains("ix-board program delete OLD --revision 1"),
-            "{invalid}"
-        );
+        assert!(invalid.contains("upgrade ix-board"), "{invalid}");
+        assert!(!invalid.contains("program delete"), "{invalid}");
         delete(&mut store, "OLD", Some(1)).unwrap();
         create(&mut store, &ProgramScope::new("OLD"), "x").unwrap();
         assert_eq!(fetch(&mut store, "OLD").unwrap().revision(), 1);

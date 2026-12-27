@@ -35,6 +35,8 @@ const REVIEWS_PER_PULL_REQUEST: usize = 20;
 const COMMENTS_PER_REVIEW: usize = 20;
 /// Bound on open-PR scan pages per repository.
 const MAX_SCAN_PAGES: usize = 100;
+/// Total budget for the GitHub reads used by one guarded plan reconciliation.
+pub const GITHUB_SOURCE_BUDGET: Duration = Duration::from_secs(15);
 
 const USER_AGENT: &str = "ix-board (https://github.com/agent-ix/ix-board)";
 
@@ -232,6 +234,21 @@ struct GraphQlResponse {
     data: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     errors: Vec<GraphQlError>,
+    #[serde(skip)]
+    rate_limit_reset_at: Option<i64>,
+}
+
+impl GraphQlResponse {
+    fn error_message(&self, message: &str) -> String {
+        let error = format!("GitHub GraphQL error: {message}");
+        if message.to_ascii_lowercase().contains("rate limit") {
+            if let Some(reset_at) = self.rate_limit_reset_at {
+                return format!("{error}; GitHub quota resets at {}", utc_time(reset_at));
+            }
+            return format!("{error}; GitHub did not provide a quota reset time");
+        }
+        error
+    }
 }
 
 #[derive(Deserialize)]
@@ -246,14 +263,26 @@ struct GraphQl {
     client: reqwest::blocking::Client,
     endpoint: String,
     token: String,
+    deadline: Instant,
 }
 
 impl GraphQl {
-    #[implements("FR-041-AC-25")]
+    pub(super) fn remaining(&self) -> Result<Duration, String> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            Err("GitHub read exceeded its shared source budget".to_owned())
+        } else {
+            Ok(remaining)
+        }
+    }
+
+    #[implements("FR-041-AC-25", "FR-076-AC-28")]
     fn post(&self, query: &str) -> Result<GraphQlResponse, String> {
+        let remaining = self.remaining()?;
         let response = self
             .client
             .post(&self.endpoint)
+            .timeout(remaining)
             .bearer_auth(&self.token)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -261,13 +290,54 @@ impl GraphQl {
             .send()
             .map_err(|error| format!("GitHub GraphQL read: {error}"))?;
         let status = response.status();
+        let reset_at = rate_limit_reset_at(response.headers(), crate::work_scope::now_ms() / 1000);
         if !status.is_success() {
-            return Err(format!("GitHub GraphQL read: HTTP {status}"));
+            return Err(http_error("GraphQL read", status, response.headers()));
         }
-        response
+        let mut body: GraphQlResponse = response
             .json()
-            .map_err(|error| format!("GitHub GraphQL response: {error}"))
+            .map_err(|error| format!("GitHub GraphQL response: {error}"))?;
+        body.rate_limit_reset_at = reset_at;
+        Ok(body)
     }
+}
+
+fn rate_limit_reset_at(headers: &reqwest::header::HeaderMap, now: i64) -> Option<i64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .and_then(|seconds| now.checked_add(seconds))
+        .or_else(|| {
+            headers
+                .get("x-ratelimit-reset")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<i64>().ok())
+        })
+}
+
+pub(super) fn http_error(
+    what: &str,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> String {
+    let error = format!("GitHub {what}: HTTP {status}");
+    let retry_after = headers.get(reqwest::header::RETRY_AFTER).is_some();
+    let exhausted = headers
+        .get("x-ratelimit-remaining")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == "0");
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || retry_after || exhausted {
+        if let Some(reset_at) = rate_limit_reset_at(headers, crate::work_scope::now_ms() / 1000) {
+            return format!("{error}; GitHub quota resets at {}", utc_time(reset_at));
+        }
+    }
+    error
+}
+
+fn utc_time(seconds: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
+        .map_or_else(|| format!("unix:{seconds}"), |time| time.to_rfc3339())
 }
 
 fn string_literal(value: &str) -> String {
@@ -326,7 +396,7 @@ fn decode_pull_requests(
     let mut repository_errors = BTreeMap::<usize, String>::new();
     let mut pull_errors = BTreeMap::<(usize, usize), String>::new();
     for error in &response.errors {
-        let message = format!("GitHub GraphQL error: {}", error.message);
+        let message = response.error_message(&error.message);
         match (
             alias_index(error.path.first(), 'r'),
             alias_index(error.path.get(1), 'p'),
@@ -423,6 +493,7 @@ impl PullRequestReads {
     /// A reader for `endpoint` whose source budget is `timeout` from now; without a token every
     /// read is unavailable.
     pub fn new(endpoint: &str, token: Option<String>, timeout: Duration) -> Self {
+        let deadline = Instant::now() + timeout;
         let graphql = token
             .ok_or_else(|| "github_token_unconfigured".to_owned())
             .and_then(|token| {
@@ -434,6 +505,7 @@ impl PullRequestReads {
                         client,
                         endpoint: endpoint.to_owned(),
                         token,
+                        deadline,
                     })
                     .map_err(|error| format!("GitHub client unavailable: {error}"))
             });
@@ -441,7 +513,7 @@ impl PullRequestReads {
             graphql,
             slots: Mutex::new(BTreeMap::new()),
             done: Condvar::new(),
-            deadline: Instant::now() + timeout,
+            deadline,
             push_cache: changes::PushCache::default(),
         }
     }
@@ -614,7 +686,7 @@ impl PullRequestReads {
         );
         let response = graphql.post(&query)?;
         if let Some(error) = response.errors.first() {
-            return Err(format!("GitHub GraphQL error: {}", error.message));
+            return Err(response.error_message(&error.message));
         }
         response
             .data
@@ -662,7 +734,7 @@ impl PullRequestReads {
             query.push_str(" }");
             let response = graphql.post(&query)?;
             if let Some(error) = response.errors.first() {
-                return Err(format!("GitHub GraphQL error: {}", error.message));
+                return Err(response.error_message(&error.message));
             }
             let data = response
                 .data
@@ -955,9 +1027,49 @@ mod tests {
         ] {
             assert_eq!(
                 second[url],
-                Err("GitHub GraphQL error: API rate limit exceeded".to_owned())
+                Err("GitHub GraphQL error: API rate limit exceeded; GitHub did not provide a quota reset time".to_owned())
             );
         }
+    }
+
+    #[trace("FR-041-AC-25", "FR-076-AC-28")]
+    #[test]
+    fn a_github_rate_limit_reports_the_server_reset_time() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-ratelimit-reset", "1800000000".parse().unwrap());
+        let reset_at = rate_limit_reset_at(&headers, 1_700_000_000).unwrap();
+        let response: GraphQlResponse = serde_json::from_value(serde_json::json!({
+            "errors": [{"message": "API rate limit exceeded"}]
+        }))
+        .unwrap();
+        let response = GraphQlResponse {
+            rate_limit_reset_at: Some(reset_at),
+            ..response
+        };
+        let message = response.error_message("API rate limit exceeded");
+        assert!(message.contains(&utc_time(1_800_000_000)), "{message}");
+
+        headers.insert(reqwest::header::RETRY_AFTER, "120".parse().unwrap());
+        assert_eq!(
+            rate_limit_reset_at(&headers, 1_700_000_000),
+            Some(1_700_000_120)
+        );
+    }
+
+    #[trace("FR-076-AC-28")]
+    #[test]
+    fn a_pull_request_read_stops_at_its_shared_source_deadline() {
+        let reads = PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            Some("test-token".to_owned()),
+            Duration::from_millis(1),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        let result = reads.read(&["https://github.com/agent-ix/ix-board/pull/1"]);
+        assert_eq!(
+            result["https://github.com/agent-ix/ix-board/pull/1"],
+            Err("GitHub read exceeded its shared source budget".to_owned())
+        );
     }
 
     #[trace("FR-041-AC-25")]

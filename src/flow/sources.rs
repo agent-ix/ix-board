@@ -23,8 +23,6 @@ use crate::{
     Clock, LinearGraphQlSource, MarkerComment, ReadService, WorkspaceSnapshot, WorkspaceSource,
 };
 
-/// Longest one GitHub request may take.
-const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pull requests named in one comment filter.
 const PULL_REQUESTS_PER_QUERY: usize = 20;
@@ -425,13 +423,14 @@ pub(super) fn unread(evidence: &Evidence) -> Vec<Unavailable> {
 /// missing.
 #[implements("FR-071-AC-9")]
 pub(super) fn live(
+    github: &PullRequestReads,
     repositories: &[String],
     checked_at: i64,
     merged_within: i64,
     unavailable: &mut Vec<Unavailable>,
 ) -> Result<Evidence, FlowError> {
     let pull_requests = pull_requests(
-        &github(),
+        github,
         repositories,
         checked_at.saturating_sub(merged_within),
         unavailable,
@@ -442,7 +441,7 @@ pub(super) fn live(
 
 /// GitHub with this process's credentials.
 pub(crate) fn github() -> PullRequestReads {
-    PullRequestReads::live(GITHUB_TIMEOUT)
+    PullRequestReads::live(crate::fleet::github::GITHUB_SOURCE_BUDGET)
 }
 
 /// What `from` reads of `pull_requests` in the tracker: [`review_records`] or
