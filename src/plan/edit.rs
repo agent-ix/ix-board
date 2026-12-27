@@ -662,8 +662,18 @@ impl<'a> Editor<'a> {
                         }
                     }
                     Err(error) => {
+                        // A guarded read can fail because one required fact is absent while
+                        // still having read other useful facts. Preserve those facts so a guard
+                        // they fully decide can still be evaluated.
+                        if let Ok(read) = sources.change_facts(ticket) {
+                            for (fact, value) in read {
+                                facts.entry(fact).or_insert(value);
+                            }
+                        }
                         for fact in required {
-                            unavailable.insert(fact, error.clone());
+                            if !facts.contains_key(&fact) {
+                                unavailable.insert(fact, error.clone());
+                            }
                         }
                     }
                 }
