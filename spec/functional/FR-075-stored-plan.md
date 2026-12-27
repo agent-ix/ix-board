@@ -41,6 +41,10 @@ The order of each list is the plan order. A name is unique in the plan and its e
 
 The relay bounds a program document. A plan write that would leave less than 32 KiB of that bound for the rest of the program is refused, so a long plan cannot stop the other program commands.
 
+Batch analysis writes leave a further 8 KiB of the plan allowance for lifecycle
+outcomes. Plan writes keep the latest record per analysis kind and move
+superseded records into the factory log with the same atomic write.
+
 ## Lifecycles
 
 Each kind has its own rule pack ([FR-071](./FR-071-flow-check.md)), named by flag or environment, without a default:
@@ -198,6 +202,8 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-23 | Operations a pack marks `on_assign` are made on the ticket and the batch when they are given to a lane, in the order the lifecycle allows from the state they are in, each only when declared from that state; a move whose guard refuses refuses the assignment. Assignment never approves: an item that is in a state from which no such move is declared is recorded and stays there, with a note naming the moves open from it. | Test |
 | FR-075-AC-24 | After a send the batch records the lane, the relay's commit time, the plan revision and its ordered tickets: the first dispatch is the baseline, a retry of the same send changes nothing and another lane cannot replace it. | Test |
 | FR-075-AC-26 | `batch build --target` and `batch verify` record a build's targets and a batch's test targets, review methods, review scope and review rounds; `show` prints them. A `verify` that names nothing is refused. | Test |
+| FR-075-AC-27 | An event-backed plan write stores the latest analysis per kind and preserves superseded records, including pre-existing records, as activities in the same atomic write. A refused write leaves both the records and the log unchanged. | Test |
+| FR-075-AC-28 | `plan show` reports write-encoded document size and remaining bytes for plan and analysis writes. A plan write migrates legacy inline events to the factory log. An analysis write may not use the 8 KiB reserved within the plan allowance for other plan writes. | Test |
 | FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, including an explicit wait on an unfinished batch. It takes its explanation from `plan next`, makes no move and reads no projection. | Test |
 
 ## Dependencies

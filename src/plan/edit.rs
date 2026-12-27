@@ -1446,6 +1446,11 @@ impl<'a> Editor<'a> {
                         crate::factory::event::Payload::PlanReconciled(reconciled)
                             if reconciled.item.as_str() == id
                                 && reconciled.source.as_deref() == Some(source)
+                    ) || matches!(
+                        &event.payload,
+                        crate::factory::event::Payload::PlanActivityRecorded(record)
+                            if record.activity.item == id
+                                && record.activity.source.as_deref() == Some(source)
                     )
                 }))
         {

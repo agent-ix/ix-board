@@ -651,8 +651,14 @@ ix-board factory view --program DEMO --section timeline --planning-details --jso
 ```
 
 Record each pass separately as `dependencies`, `impact`, `staffing` or `estimate`.
-The plan keeps the author, recording time, evidence, input revision, conclusion,
-follow-up and reason with earlier entries. Add `--partial` for unfinished work
+The plan keeps the latest record per pass. Earlier entries retain their author,
+recording time, evidence, inputs, findings and follow-up in the factory log.
+Find them in `plan show --json` under `events` with command
+`batch analysis archive`. Each archive event's `reason` contains the analysis
+kind and complete record as JSON. The same report shows the write-encoded
+document size and remaining bytes under `storage`. That size excludes legacy
+inline events, which a plan write moves into the factory log. Analysis writes leave 8 KiB of the plan
+allowance for lifecycle outcomes. Add `--partial` for unfinished work
 or `--valid-until` with an RFC 3339 time for time-limited evidence. A completed
 pass may identify a blocker. These records have no effect on dispatch eligibility.
 

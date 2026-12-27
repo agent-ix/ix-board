@@ -138,6 +138,9 @@ fn was_in(plan: &Plan, change: &Change, states: &BTreeSet<&str>, events: &[Event
             matches!(&event.payload, Payload::PlanMoved(moved)
                 if moved.item.as_str() == change.ticket
                     && states.contains(moved.to.as_str()))
+                || matches!(&event.payload, Payload::PlanActivityRecorded(record)
+                    if record.activity.item == change.ticket
+                        && record.activity.to.as_deref().is_some_and(|to| states.contains(to)))
         })
 }
 

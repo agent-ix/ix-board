@@ -33,6 +33,9 @@ use crate::work_scope::now_ms;
 
 /// Bytes of the relay's document bound a plan write leaves for the rest of the program.
 const RESERVE_BYTES: usize = 32 * 1024;
+/// Leave this much of the plan's own allowance for lifecycle outcomes and reconciliation.
+const ANALYSIS_RESERVE_BYTES: usize = 8 * 1024;
+const PLAN_LIMIT_BYTES: usize = relay_core::program::MAX_PROGRAM_DOC_BYTES - RESERVE_BYTES;
 
 /// How long ago a pull request may have merged and still be read, when a command does not say.
 pub(super) const DEFAULT_MERGED_WITHIN_SECONDS: u64 = 7 * 24 * 3600;
@@ -600,6 +603,8 @@ pub struct ShowReport {
     pub program: String,
     /// Its revision.
     pub revision: u64,
+    /// Serialized program size against the plan-write and analysis-write limits.
+    pub storage: Storage,
     /// The plan, or one item of it.
     pub plan: Plan,
     /// The plan's events, read from the factory log and filtered with `plan`.
@@ -611,6 +616,37 @@ pub struct ShowReport {
     /// The waves of the batches that are not over, derived from what each waits on; empty when
     /// one item is shown.
     pub waves: Waves,
+}
+
+/// Capacity of the current program document under the plan-write policy.
+#[derive(Debug, Serialize)]
+pub struct Storage {
+    /// Bytes of the program's current fields when encoded for a write. Legacy inline events
+    /// are excluded because the write moves them to the factory log.
+    pub bytes: usize,
+    /// Largest program document a plan write may produce.
+    pub plan_limit_bytes: usize,
+    /// Remaining bytes below that limit at the encoded size.
+    pub plan_headroom_bytes: usize,
+    /// Largest program document an analysis write may produce.
+    pub analysis_limit_bytes: usize,
+    /// Remaining bytes below the analysis limit.
+    pub analysis_headroom_bytes: usize,
+}
+
+#[implements("FR-075-AC-28")]
+fn storage(scope: &ProgramScope) -> Result<Storage, PlanError> {
+    let bytes = serde_json::to_vec(scope)
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?
+        .len();
+    let analysis_limit_bytes = PLAN_LIMIT_BYTES - ANALYSIS_RESERVE_BYTES;
+    Ok(Storage {
+        bytes,
+        plan_limit_bytes: PLAN_LIMIT_BYTES,
+        plan_headroom_bytes: PLAN_LIMIT_BYTES.saturating_sub(bytes),
+        analysis_limit_bytes,
+        analysis_headroom_bytes: analysis_limit_bytes.saturating_sub(bytes),
+    })
 }
 
 /// One recorded blast radius of a change, as `radius set` left it.
@@ -927,12 +963,14 @@ pub(crate) fn write_plan_checked(
         outcome = applied(scope, rules, write, &log, &change).and_then(|applied| {
             if write.events {
                 made.read_len = Some(log.len());
+                let mut activities = applied.events.clone();
+                activities.extend(applied.archived.iter().cloned());
                 made.events = plan_candidates(
                     write.program,
                     revision,
                     &scope.plan,
                     rules,
-                    (&applied.events, &applied.marks),
+                    (&activities, &applied.marks),
                     &open_forecasts(&log),
                     &applied.legacy_history,
                     &super::events::activities(&log),
@@ -982,6 +1020,7 @@ fn registry_failure(error: RegistryError) -> PlanError {
 /// What a change did to a plan, before it is written.
 struct Applied {
     events: Vec<Event>,
+    archived: Vec<Event>,
     legacy_history: Vec<Event>,
     marks: Vec<(usize, Mark)>,
     cannot_tell: Vec<Untold>,
@@ -989,7 +1028,7 @@ struct Applied {
     requests: Vec<Request>,
 }
 /// Applies `change` to `scope`, or leaves it as it was.
-#[implements("FR-075-AC-17")]
+#[implements("FR-075-AC-17", "FR-075-AC-27", "FR-075-AC-28")]
 fn applied(
     scope: &mut ProgramScope,
     rules: &Rules,
@@ -1006,10 +1045,18 @@ fn applied(
     let marks = editor.marks();
     let mut edited = scope.clone();
     edited.plan = editor.plan;
-    let size = serde_json::to_string(&edited)
-        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?
-        .len();
-    let bound = relay_core::program::MAX_PROGRAM_DOC_BYTES - RESERVE_BYTES;
+    let archived = if write.events {
+        super::analysis::archive_superseded(&mut edited.plan)?
+    } else {
+        Vec::new()
+    };
+    let capacity = storage(&edited)?;
+    let size = capacity.bytes;
+    let bound = if write.command == "batch analysis" {
+        capacity.analysis_limit_bytes
+    } else {
+        capacity.plan_limit_bytes
+    };
     if size > bound {
         return Err(PlanError::refused(format!(
             "the program document would be {size} bytes, over the {bound} a plan may fill"
@@ -1018,6 +1065,7 @@ fn applied(
     *scope = edited;
     Ok(Applied {
         events,
+        archived,
         legacy_history,
         marks,
         cannot_tell: editor.untold,
@@ -1089,6 +1137,7 @@ fn show_with_history(
 ) -> Result<ShowReport, PlanError> {
     let mut plan = program.scope().plan.clone();
     let mut events = history.to_vec();
+    super::analysis::join_archive_parts(&mut events);
     if let Some(item) = item {
         let item = id(item);
         plan.changes.retain(|change| change.ticket == item);
@@ -1115,6 +1164,7 @@ fn show_with_history(
         format: "plan-show/1",
         program: program.name().to_owned(),
         revision: program.revision(),
+        storage: storage(program.scope())?,
         events,
         waves: if item.is_some() {
             Waves::default()
