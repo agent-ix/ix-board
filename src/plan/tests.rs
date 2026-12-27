@@ -1598,6 +1598,111 @@ fn a_plan_leaves_room_for_the_rest_of_the_program() {
     write_plan(&mut store, &rules, &write("hold", None), hold(&long)).unwrap();
 }
 
+#[test]
+#[trace("FR-075-AC-27", "FR-075-AC-28", "FR-076-AC-26", "FR-088-AC-20")]
+fn a_near_cap_plan_reconciles_and_preserves_superseded_analyses() {
+    use super::analysis::{Analysis, Record};
+
+    let (mut desk, _) = assign_desk(2);
+    desk.done("batch create", |editor| {
+        editor.batch_create("B1", &tickets([1, 2]), Some(LANE))
+    });
+    desk.line("batch analysis B1 staffing --inputs rev1 --evidence note:1 --finding observed --owner lead --next reconcile --reason first")
+        .unwrap();
+    let records = desk.plan.batches[0]
+        .planning
+        .analyses
+        .get_mut(&Analysis::Staffing)
+        .unwrap();
+    let current = records[0].clone();
+    for index in 0..20 {
+        let mut legacy = current.clone();
+        legacy.inputs = format!("old-{index}");
+        legacy.finding = "x".repeat(10_000);
+        records.insert(index, legacy);
+    }
+    let expected = records[..20].to_vec();
+    desk.plan.history.clear();
+    let mut store = store();
+    let original = program_registry::edit(&mut store, PROGRAM, "fixture", |scope| {
+        scope.plan = desk.plan.clone();
+        Ok(())
+    })
+    .unwrap();
+    let original_bytes = show_with_events(&original, None, &[])
+        .unwrap()
+        .storage
+        .bytes;
+    assert!(original_bytes > 200_000);
+
+    let reconcile = |editor: &mut Editor<'_>| {
+        editor.reconcile(
+            "EX-1",
+            "observe_done",
+            Some("linear:EX-1"),
+            "Done in Linear",
+        )
+    };
+    let revision = original.revision();
+    let refused = write_plan(
+        &mut store,
+        &desk.rules,
+        &with_events("reconcile", Some(revision - 1)),
+        reconcile,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, PlanCode::StaleRevision);
+    assert!(plan_log(&mut store).is_empty());
+    assert_eq!(stored(&mut store).1, original.scope().plan);
+
+    write_plan(
+        &mut store,
+        &desk.rules,
+        &with_events("reconcile", Some(revision)),
+        reconcile,
+    )
+    .unwrap();
+    let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
+    let log = plan_log(&mut store);
+    let report = show_with_events(&program, None, &log).unwrap();
+    assert_eq!(report.revision, revision + 1);
+    assert_eq!(report.plan.status("EX-1").unwrap().state, "Done");
+    let batch = report.plan.batch("B1").unwrap();
+    assert_eq!(batch.status.lane.as_deref(), Some(LANE));
+    assert_eq!(batch.planning.analyses[&Analysis::Staffing], [current]);
+    assert!(report.storage.bytes < original_bytes - 200_000);
+    assert_eq!(
+        report.storage.plan_headroom_bytes - report.storage.analysis_headroom_bytes,
+        8 * 1024
+    );
+    let archived = report
+        .events
+        .iter()
+        .filter(|event| event.command == "batch analysis archive")
+        .map(|event| {
+            assert_eq!(event.item, "B1");
+            let (kind, record): (Analysis, Record) =
+                serde_json::from_str(event.reason.as_deref().unwrap()).unwrap();
+            assert_eq!(kind, Analysis::Staffing);
+            record
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(archived, expected);
+    assert!(render::show(&report).contains("bytes of plan headroom"));
+    assert!(
+        write_plan(
+            &mut store,
+            &desk.rules,
+            &with_events("reconcile", None),
+            reconcile
+        )
+        .unwrap()
+        .events
+        .is_empty()
+    );
+    assert_eq!(plan_log(&mut store), log);
+}
+
 #[derive(Debug, Parser)]
 struct Cli {
     #[command(flatten)]

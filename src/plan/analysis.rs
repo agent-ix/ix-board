@@ -10,7 +10,34 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::PlanError;
-use super::document::{Batch, Plan};
+use super::document::{Batch, Event, Plan};
+
+const ARCHIVE_COMMAND: &str = "batch analysis archive";
+
+/// Keep the current analysis in the plan and encode superseded records as durable activities.
+/// The caller must commit the returned activities and the compacted plan together.
+#[implements("FR-075-AC-27")]
+pub(super) fn archive_superseded(plan: &mut Plan) -> Result<Vec<Event>, PlanError> {
+    let mut archived = Vec::new();
+    for batch in &mut plan.batches {
+        for (kind, records) in &mut batch.planning.analyses {
+            let superseded = records.len().saturating_sub(1);
+            for record in records.drain(..superseded) {
+                let evidence = serde_json::to_string(&(kind, &record))
+                    .map_err(|error| PlanError::refused(error.to_string()))?;
+                archived.push(Event {
+                    item: batch.name.clone(),
+                    at_ms: record.at_ms,
+                    by: record.by,
+                    command: ARCHIVE_COMMAND.to_owned(),
+                    reason: Some(evidence),
+                    ..Event::default()
+                });
+            }
+        }
+    }
+    Ok(archived)
+}
 
 /// One explicit result from a planning pass.
 #[derive(clap::Args, Debug)]
