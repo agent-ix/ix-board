@@ -64,6 +64,9 @@ The report separates its result, completeness and findings.
 | `UNKNOWN` | Required evidence is unavailable | 1 |
 
 Read `findings` even when reminders are suppressed. Each finding includes its stable `id`, action, eligibility, suppression and escalation state.
+`inventory.unavailable` names readiness sources that could not be read. A
+failed inventory read also has its own source finding, including the allocation
+hold and reevaluation time when the request budget is held.
 `evidence_complete` describes evidence coverage. A positive action can remain actionable while another source is incomplete.
 An empty ready queue excuses only empty staffing. Assigned idle work and source faults remain visible.
 Treat `inventory.ready` as one shared finite pool: assign each ticket at most once through the existing workflow, refresh after a committed assignment, and let excess lanes remain idle when the pool is exhausted.
@@ -138,6 +141,19 @@ Choose a bounded deadline supported by measured source reads; check deadlines ca
 The hook returns one `block` decision with bounded instructions when an eligible reminder is due.
 It allows the following Stop continuation through `stop_hook_active`.
 It also allows subagent events and mismatched coordinator sessions to stop.
+
+For a factory coordinator that must verify completion before ending the turn,
+add `--require-complete` to its own session's `--program P --refresh` hook.
+Install this mode through the coordinator's launch settings, since missing
+identity or configuration also holds Stop. A verified different session can
+stop. The completion rule applies on every main Stop, including
+continuations. Unknown evidence, elapsed refresh deadlines and open
+assigned work keep the gate closed. An active operator pause with a reason, or
+a verified dependency blocking all work on the lane, is a recorded blocker.
+A source fault retains its durable escalation state after its notification.
+Reminder cooldowns and escalation limits still apply to notifications. They
+do not permit an unfinished turn to end. Wait for the existing source
+reevaluation or the owned worker while resolving the hold.
 
 ## Keep one scheduled wakeup
 

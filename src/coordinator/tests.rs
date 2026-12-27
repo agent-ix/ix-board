@@ -373,6 +373,7 @@ fn partial_empty_inventory_is_unknown_and_does_not_resolve_staffing_condition() 
 
 #[test]
 #[trace("FR-054-AC-5", "FR-054-AC-6")]
+#[trace("FR-054-AC-25")]
 fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
@@ -395,6 +396,7 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
             .expect("cached report");
         assert_eq!(report.findings[0].reminders, reminder);
         assert_eq!(report.findings[0].escalated, reminder == 3);
+        assert!(report.completion_hold(at).unwrap().contains("SWM-1"));
     }
     drop(store);
     let mut reopened = open_test_store(&path).expect("reopen persistent escalation");
@@ -422,6 +424,15 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
     assert!(
         claim(&mut reopened, PROGRAM, resumed + 15 * MINUTE).is_none(),
         "elapsed cooldown cannot reopen an exhausted condition"
+    );
+    assert!(
+        reopened
+            .read(COORDINATOR, PROGRAM)
+            .unwrap()
+            .unwrap()
+            .completion_hold(resumed + 15 * MINUTE)
+            .unwrap()
+            .contains("SWM-1")
     );
     reopened
         .retry(COORDINATOR, PROGRAM, &id)
@@ -1333,6 +1344,33 @@ fn dead_lane_observation(at: i64) -> Observation {
         .faults
         .insert("probe:workers:draco".into(), "worker probe failed".into());
     sample
+}
+
+#[test]
+#[trace("FR-054-AC-2", "FR-054-AC-13")]
+fn missing_inventory_does_not_replace_a_dead_lane_diagnostic() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut sample = dead_lane_observation(START);
+    sample.lanes[0].class = ClassKind::Dead;
+    sample.lanes[0].assignments = Some(vec!["SWM-5".into()]);
+    sample
+        .faults
+        .insert("inventory".into(), "local allocation hold".into());
+    let report = store
+        .observe(PROGRAM, &entry(true), sample)
+        .expect("dead lane and source failure observation");
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert!(
+        report.lanes[0]
+            .unavailable
+            .as_deref()
+            .unwrap()
+            .contains("pane exited")
+    );
+    assert!(source_faults(&report).iter().any(|fault| {
+        fault.lane == "inventory" && fault.action.contains("local allocation hold")
+    }));
 }
 
 #[test]

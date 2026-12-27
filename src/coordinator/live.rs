@@ -317,6 +317,12 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
+    if !inventory.evidence_complete && !inventory.unavailable.is_empty() {
+        faults.insert(
+            "inventory".into(),
+            bounded(&inventory.unavailable.join("; "), 1000),
+        );
+    }
     if annotation_skipped {
         let reason = "coordinator source check deadline exceeded before annotations completed";
         inventory.evidence_complete = false;
@@ -1073,7 +1079,8 @@ mod tests {
         assert!(!inventory.evidence_complete);
         assert!(
             inventory.unavailable.iter().any(|reason| {
-                reason.contains("GitHub pull request listing") && reason.contains("timed out")
+                reason.contains("GitHub pull request listing")
+                    && reason.contains("did not finish within")
             }),
             "unexpected bounded GitHub inventory result: {}",
             inventory.unavailable.join("; ")
@@ -1123,7 +1130,8 @@ mod tests {
         assert_eq!(report.result, ResultKind::Unknown);
         assert!(!report.evidence_complete);
         assert!(report.inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+            reason.contains("GitHub pull request listing")
+                && reason.contains("did not finish within")
         }));
         let cached = store
             .read(&entry.coordinator, "qsl")

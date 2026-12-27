@@ -175,6 +175,7 @@ pub struct ServiceRequest {
 #[serde(rename_all = "kebab-case")]
 pub enum DutyRole {
     CodeLead,
+    Coder,
     Integrator,
     Reviewer,
     Specialist,
@@ -185,6 +186,7 @@ impl DutyRole {
     pub fn name(self) -> &'static str {
         match self {
             Self::CodeLead => "code-lead",
+            Self::Coder => "coder",
             Self::Integrator => "integrator",
             Self::Reviewer => "reviewer",
             Self::Specialist => "specialist",

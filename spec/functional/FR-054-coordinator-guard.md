@@ -58,6 +58,7 @@ The live collector reads lanes through the one fleet engine
 ([FR-034](./FR-034-fleet-lane-status.md) `status_report`), with the program's scope lanes, and
 reuses its bounded workspace snapshot and the ready queue. A ready candidate already assigned,
 started, attached to an open PR or represented by a live branch is not unowned work.
+An inventory read failure produces a source finding with the underlying reason.
 NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch inventory; it is
 scoped absence of unowned ready work, never permission to widen scope.
 
@@ -116,6 +117,7 @@ When a lane's observed ticket is outside its lane scope, the lane carries an `ou
 | FR-054-AC-22 | The guard shares fleet tick delivery eligibility (FR-038-AC-30). It prompts only the first actionable assignment in lane order, including existing started duties. Open blocked assignments reserve the lane even when other work is available. Only authorized new coding starts enter the unowned ready pool. Cached reports without fresh eligibility evidence cannot prompt staffing or continuation. | Test |
 | FR-054-AC-23 | `ready_queue` programs keep the rules above. In `blocks` and `chunks` mode: an idle lane with nothing assigned raises `NeedsAssignment` whatever the ready queue holds; it is suppressed only when ownership is unknown (`ownership_unknown`) or by the idle threshold; its action names `ix-board fleet assign --block <slug>` (blocks) or the next plan chunk (chunks) and lists no ready candidates; delivery applies no ready-count or ready-actionable gate to it; it recovers when the lane works, waits or holds a non-empty scope, and stays open while the lane is idle and unassigned; NO_READY_WORK is never reported. | Test |
 | FR-054-AC-24 | A lane is judged on its own fleet row and its own faults: a defect on another lane or host leaves its findings eligible, the report and inventory carry `evidence_complete` in place of `complete`, and the result is UNKNOWN only when a lane that is not parked lacks evidence and nothing is actionable. | Test |
+| FR-054-AC-25 | An enforced hook with `--refresh --require-complete` checks every main Stop, including continuations. After verifying the native coordinator identity, it blocks on unknown or unavailable evidence and on open assigned work unless fresh evidence records a blocker or an active operator pause with a reason. Allowing Stop requires a current refresh. Reminder cooldown and escalation limit notifications without clearing the completion gate. | Test |
 ## Operational Limits
 
 The scheduled check is required: Stop cannot wake an already idle coordinator and does not run

@@ -245,6 +245,92 @@ impl Report {
             ResultKind::ActionRequired | ResultKind::Unknown => 1,
         }
     }
+
+    /// Completion is independent of the reminder budget and of a lane's activity class.
+    #[implements("FR-054-AC-25")]
+    fn completion_hold(&self, now: i64) -> Option<String> {
+        if self.result == ResultKind::Unknown
+            || !self.evidence_complete
+            || !self.inventory.evidence_complete
+            || !(0..=CACHE_MAX_AGE_MS).contains(&now.saturating_sub(self.inventory.observed_ms))
+        {
+            let detail = self
+                .inventory
+                .unavailable
+                .first()
+                .map_or("", String::as_str);
+            return Some(format!(
+                "Coordinator completion is unverified. {detail} Resolve the source or wait for its recorded reevaluation. Do not push work using unknown evidence."
+            ));
+        }
+        let mut open = BTreeSet::new();
+        for lane in &self.lanes {
+            let recorded_pause = lane.pause.as_ref().is_some_and(|pause| {
+                pause.at_ms <= now
+                    && pause.until_ms.is_none_or(|until| now < until)
+                    && pause
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| !reason.trim().is_empty())
+            });
+            let recorded_dependency = lane.unavailable.is_none()
+                && lane
+                    .signals
+                    .as_ref()
+                    .and_then(|signals| signals.continuation.as_ref())
+                    .is_some_and(|signal| {
+                        signal.native_complete
+                            && signal.status == "BLOCKED"
+                            && signal.gaps.is_empty()
+                    });
+            if recorded_pause {
+                continue;
+            }
+            if lane.pause.is_some() {
+                return Some(format!(
+                    "Verify the current pause for {}. Its blocker record is expired or incomplete.",
+                    lane.lane
+                ));
+            }
+            if recorded_dependency {
+                continue;
+            }
+            let Some(tickets) = &lane.assignments else {
+                return Some(format!(
+                    "Verify assigned work for {}. The lane's assignment is unavailable.",
+                    lane.lane
+                ));
+            };
+            for ticket in tickets {
+                let ticket = ticket.to_ascii_uppercase();
+                if !self.inventory.member_tickets.contains(&ticket)
+                    || !self
+                        .inventory
+                        .terminal_tickets
+                        .get(&ticket)
+                        .is_some_and(|state| {
+                            matches!(
+                                state,
+                                crate::WorkflowStateType::Completed
+                                    | crate::WorkflowStateType::Canceled
+                                    | crate::WorkflowStateType::Duplicate
+                            )
+                        })
+                {
+                    open.insert(ticket);
+                }
+            }
+        }
+        if !open.is_empty() {
+            return Some(format!(
+                "Assigned work remains open: {}. Continue the next verified action or wait for owned work. Record a real blocker before stopping.",
+                open.into_iter().take(8).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        (self.result == ResultKind::ActionRequired).then(|| {
+            "Coordinator obligations remain open. Check the current findings and handle each eligible action. Keep recorded escalations visible.".into()
+        })
+    }
 }
 
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-19")]

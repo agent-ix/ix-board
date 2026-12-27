@@ -1078,12 +1078,21 @@ ix-board program lane bind P host:workspace:tab --role reviewer --domain owner/r
 ix-board program lane unbind P host:workspace:tab
 ```
 
-The first command requests `REVIEW` for a linked PR. An `integrator` receives
-`RESUME_BATCH`, a `specialist` receives `SERVICE`, and a `code-lead` checks the
-specified slice. Each ticket must already belong to the current assignment.
+The first command requests `REVIEW` for a linked PR. A `coder` receives `CODE`,
+an `integrator` receives `RESUME_BATCH`, a `specialist` receives `SERVICE`,
+and a `code-lead` checks the specified slice. Each ticket must already belong
+to the current assignment.
 The second command withdraws the request while retaining the role. The third
 restores ordinary delivery authority. Upgrade all program readers before writing
 bindings. Earlier releases reject unknown roster fields.
+
+Use `lead stop` for coder and reviewer lanes as well. Install it in the
+native Claude or Codex session for that lane and pass its exact address.
+Use a started ticket and a current request. A reviewer request always names
+a ready PR. For a coder request, include the PR when the ticket has a linked
+PR. A verified open draft can still carry a coding duty.
+The stop decision is a bounded reminder for the assigned request. The
+ordinary evidence and handoff workflow determines whether the request is done.
 
 ### Observe and enforce
 

@@ -100,6 +100,127 @@ fn assert_empty(output: &HookOutput) {
 }
 
 #[test]
+#[trace("FR-054-AC-25")]
+fn strict_stop_blocks_verified_callers_even_after_source_prompt_and_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    seed(&config, &entry, at);
+    let now = Cell::new(at);
+    let verify = |_: &Program, _: Duration| Ok(Some(binding(now.get())));
+    let refresh = |_: &str, _: Duration| Err(GuardError::Source("source deadline".into()));
+    let reads = HookReads {
+        refresh: &refresh,
+        verify: &verify,
+    };
+    for time in [at, at + 1, at + super::super::CACHE_MAX_AGE_MS + 1] {
+        now.set(time);
+        let output = require_completion(
+            PROGRAM,
+            &config,
+            &entry,
+            &caller(),
+            Duration::from_secs(2),
+            &reads,
+            &|| now.get(),
+        )
+        .unwrap();
+        assert!(matches!(output.decision, Some(HookDecision::Block)));
+    }
+    let wrong = HookCaller {
+        session_id: "unrelated-session",
+        ..caller()
+    };
+    assert_empty(
+        &require_completion(
+            PROGRAM,
+            &config,
+            &entry,
+            &wrong,
+            Duration::from_secs(2),
+            &reads,
+            &|| now.get(),
+        )
+        .unwrap(),
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-25")]
+fn strict_completion_requires_terminal_work_or_an_explicit_pause() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let mut observation = fault_observation(at, Some(binding(at)));
+    observation.faults.clear();
+    observation.inventory.unavailable.clear();
+    observation.inventory.evidence_complete = true;
+    observation.inventory.member_tickets.insert("SWM-1".into());
+    observation.lanes[0].class = ClassKind::Working;
+    observation.lanes[0].unavailable = None;
+    observation.lanes[0].assignments = Some(vec!["SWM-1".into()]);
+    let mut store = Store::open(&config.state_path).unwrap();
+    let open = store.observe(PROGRAM, &entry, observation.clone()).unwrap();
+    assert!(open.completion_hold(at).unwrap().contains("SWM-1"));
+    let mut paused = observation.clone();
+    paused.lanes[0].pause = Some(relay_work_wire::LanePauseRecord {
+        lane: paused.lanes[0].lane.clone(),
+        at_ms: at,
+        until_ms: Some(at + 10_000),
+        reason: Some("operator verified an external blocker".into()),
+        by: COORDINATOR.into(),
+    });
+    let parked = store.observe(PROGRAM, &entry, paused).unwrap();
+    assert!(parked.completion_hold(at).is_none());
+    assert!(parked.completion_hold(at + 10_000).is_some());
+    observation
+        .inventory
+        .terminal_tickets
+        .insert("SWM-1".into(), crate::WorkflowStateType::Completed);
+    let settled = store.observe(PROGRAM, &entry, observation).unwrap();
+    assert!(settled.completion_hold(at).is_none());
+}
+
+#[test]
+#[trace("FR-054-AC-25")]
+fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let refreshed = Cell::new(false);
+    let refresh = |_: &str, _: Duration| {
+        refreshed.set(true);
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut sample = fault_observation(at, Some(binding(at)));
+        sample.lanes[0].class = ClassKind::Working;
+        sample.lanes[0].unavailable = None;
+        sample.faults.clear();
+        sample.inventory.unavailable.clear();
+        sample.inventory.evidence_complete = true;
+        let report = Store::open(&config.state_path)?.observe(PROGRAM, &entry, sample)?;
+        assert!(report.completion_hold(at).is_none());
+        Ok(report)
+    };
+    let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
+    let output = require_completion(
+        PROGRAM,
+        &config,
+        &entry,
+        &caller(),
+        Duration::from_millis(1050),
+        &HookReads {
+            refresh: &refresh,
+            verify: &verify,
+        },
+        &|| at,
+    )
+    .unwrap();
+    assert!(refreshed.get());
+    assert!(matches!(output.decision, Some(HookDecision::Block)));
+    assert!(output.reason.unwrap().contains("deadline"));
+}
+
+#[test]
 #[trace("FR-054-AC-5", "FR-054-AC-7", "FR-054-AC-8")]
 fn a_fresh_matching_report_claims_without_running_refresh() {
     let directory = tempfile::tempdir().expect("scratch directory");
