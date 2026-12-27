@@ -79,7 +79,7 @@ impl GraphQl {
             string_literal(name)
         ))?;
         if let Some(error) = response.errors.first() {
-            return Err(format!("GitHub GraphQL error: {}", error.message));
+            return Err(response.error_message(&error.message));
         }
         response
             .data
@@ -116,10 +116,12 @@ impl GraphQl {
             .endpoint
             .strip_suffix("/graphql")
             .ok_or("GitHub endpoint has no REST base")?;
+        let remaining = self.remaining()?;
         let what = path.split('/').next().unwrap_or_default();
         let mut request = self
             .client
             .get(format!("{base}/repos/{repository}/{path}"))
+            .timeout(remaining)
             .query(query)
             .bearer_auth(&self.token)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
@@ -135,7 +137,11 @@ impl GraphQl {
             return Ok(Conditional::Unchanged);
         }
         if !status.is_success() {
-            return Err(format!("GitHub {what} read: HTTP {status}"));
+            return Err(super::http_error(
+                &format!("{what} read"),
+                status,
+                response.headers(),
+            ));
         }
         let tag = response
             .headers()
@@ -155,9 +161,11 @@ impl GraphQl {
             .endpoint
             .strip_suffix("/graphql")
             .ok_or("GitHub endpoint has no REST base")?;
+        let remaining = self.remaining()?;
         let response = self
             .client
             .get(format!("{base}/repos/{owner}/{name}/git/blobs/{sha}"))
+            .timeout(remaining)
             .bearer_auth(&self.token)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
@@ -165,7 +173,7 @@ impl GraphQl {
             .map_err(|error| format!("GitHub blob read: {error}"))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(format!("GitHub blob read: HTTP {status}"));
+            return Err(super::http_error("blob read", status, response.headers()));
         }
         if response
             .content_length()

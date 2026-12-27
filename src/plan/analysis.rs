@@ -121,6 +121,9 @@ pub(super) fn join_archive_parts(events: &mut Vec<Event>) {
 pub(super) struct AnalysisArgs {
     /// Batch name.
     pub name: String,
+    /// Permit writing planning fields that older ix-board readers may reject.
+    #[arg(long)]
+    pub allow_incompatible_readers: bool,
     /// Which question was checked.
     #[arg(value_enum)]
     pub kind: Analysis,

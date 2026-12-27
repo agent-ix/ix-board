@@ -333,6 +333,12 @@ pub struct ProgramShow {
     pub automation: ix_board::automation::Policy,
     /// Program name.
     pub program: String,
+    /// Version of the program document schema stored in the relay.
+    pub document_schema_version: i64,
+    /// Highest program document schema version this reader supports.
+    pub reader_schema_version: i64,
+    /// Program fields this reader preserves when editing a stored plan.
+    pub reader_capabilities: Vec<&'static str>,
     /// Linear team key of the program's tickets.
     pub linear_team: Option<String>,
     /// Herdr workspace of the program's sessions.
@@ -365,6 +371,9 @@ impl ProgramShow {
         let file = program.scope();
         Self {
             program: file.program.clone(),
+            document_schema_version: file.version,
+            reader_schema_version: ix_board::program_review::PROGRAM_SCHEMA_VERSION,
+            reader_capabilities: ix_board::program_review::PROGRAM_READER_CAPABILITIES.to_vec(),
             automation: file.automation.clone(),
             linear_team: file.linear_team.clone(),
             herdr_workspace: file.workspace().to_owned(),
@@ -1021,6 +1030,12 @@ pub fn render_scope_show(show: &ScopeShow) -> String {
 pub fn render_program(show: &ProgramShow) -> String {
     let mut lines = vec![
         format!("program {} (revision {})", show.program, show.revision),
+        format!("document_schema_version: {}", show.document_schema_version),
+        format!("reader_schema_version: {}", show.reader_schema_version),
+        format!(
+            "reader_capabilities: {}",
+            show.reader_capabilities.join(", ")
+        ),
         format!("herdr_workspace: {}", show.herdr_workspace),
     ];
     for (field, value) in [
@@ -1167,6 +1182,12 @@ mod tests {
         let program = ProgramDefinition::new(3, example_scope());
         let value = serde_json::to_value(ProgramShow::of(&program)).unwrap();
         assert_eq!(value["program"], "EXAMPLE");
+        assert_eq!(value["document_schema_version"], 1);
+        assert_eq!(
+            value["reader_schema_version"],
+            ix_board::program_review::PROGRAM_SCHEMA_VERSION
+        );
+        assert_eq!(value["reader_capabilities"][0], "batch.planning");
         assert_eq!(value["revision"], 3);
         assert_eq!(value["enforce"], false);
         assert_eq!(value["linear_team"], "EX");

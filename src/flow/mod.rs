@@ -272,7 +272,14 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let window = i64::try_from(args.merged_within).unwrap_or(i64::MAX);
     let repositories = program.repositories();
     let mut unavailable = Vec::new();
-    let evidence = sources::live(&repositories, observed_at, window, &mut unavailable)?;
+    let github = sources::github();
+    let evidence = sources::live(
+        &github,
+        &repositories,
+        observed_at,
+        window,
+        &mut unavailable,
+    )?;
     let required = crate::review::ready::declared(&pack);
     let mut subjects = observe::observe(&evidence, &required);
     crate::plan::facts::supply_with_events(
@@ -329,7 +336,8 @@ pub fn observe_changes(
     repositories: &[String],
     merged_within: i64,
 ) -> Result<ObservedChanges, FlowError> {
-    observe_changes_with_events(pack, plan, &[], repositories, merged_within)
+    let github = sources::github();
+    observe_changes_with_events(pack, plan, &[], repositories, merged_within, &github)
 }
 
 /// Observes changes while supplying plan facts from the factory event log.
@@ -339,10 +347,31 @@ pub(crate) fn observe_changes_with_events(
     events: &[crate::factory::event::Event],
     repositories: &[String],
     merged_within: i64,
+    github: &crate::fleet::github::PullRequestReads,
 ) -> Result<ObservedChanges, FlowError> {
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let mut unavailable = Vec::new();
-    let evidence = sources::live(repositories, observed_at, merged_within, &mut unavailable)?;
+    let evidence = sources::live(
+        github,
+        repositories,
+        observed_at,
+        merged_within,
+        &mut unavailable,
+    )?;
+    let github_failures = unavailable
+        .iter()
+        .filter(|failure| failure.source.starts_with("GitHub pull requests of "))
+        .map(|failure| format!("{}: {}", failure.source, failure.reason))
+        .collect::<Vec<_>>();
+    if !github_failures.is_empty() {
+        return Err(FlowError::new(
+            FlowCode::Source,
+            format!(
+                "guarded GitHub observation was incomplete: {}",
+                github_failures.join("; ")
+            ),
+        ));
+    }
     let required = crate::review::ready::declared(pack);
     let mut subjects = observe::observe(&evidence, &required);
     crate::plan::facts::supply_with_events(plan, events, pack, &mut subjects, observed_at);

@@ -201,7 +201,7 @@ impl GraphQl {
         );
         let response = self.post(&query)?;
         if let Some(error) = response.errors.first() {
-            return Err(format!("GitHub GraphQL error: {}", error.message));
+            return Err(response.error_message(&error.message));
         }
         let page = response
             .data
@@ -232,6 +232,9 @@ impl GraphQl {
                 string_literal(owner),
                 string_literal(name)
             ))?;
+            if let Some(error) = response.errors.first() {
+                return Err(response.error_message(&error.message));
+            }
             let repository = response
                 .data
                 .as_ref()
@@ -333,6 +336,9 @@ impl PullRequestReads {
             }
         }
         for _ in 0..MERGEABLE_REREADS {
+            if graphql.remaining().is_err() {
+                return Err("GitHub read exceeded its shared source budget".to_owned());
+            }
             let unknown = found
                 .values()
                 .filter(|change| change.merged_at.is_none() && change.conflicting.is_none())
@@ -340,6 +346,9 @@ impl PullRequestReads {
                 .collect::<Vec<_>>();
             if unknown.is_empty() {
                 break;
+            }
+            if graphql.remaining()? <= MERGEABLE_DELAY {
+                return Err("GitHub read exceeded its shared source budget".to_owned());
             }
             std::thread::sleep(MERGEABLE_DELAY);
             for (number, conflicting) in graphql.mergeable(parts, &unknown)? {

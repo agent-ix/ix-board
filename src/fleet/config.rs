@@ -788,11 +788,9 @@ mod tests {
             )),
         )
         .unwrap_err();
-        assert!(
-            chosen
-                .to_string()
-                .contains("program delete QSL --revision 3"),
-            "{chosen}"
-        );
+        let error = chosen.to_string();
+        assert!(error.contains("upgrade ix-board"), "{error}");
+        assert!(error.contains("stored document was not changed"), "{error}");
+        assert!(!error.contains("program delete"), "{error}");
     }
 }

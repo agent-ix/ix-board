@@ -16,6 +16,22 @@ use super::queue::{container, members};
 use crate::flow::fsl::Verdict;
 use crate::flow::pack::FactValue;
 
+fn unavailable_reason(missing: &[String], unavailable: &BTreeMap<String, String>) -> String {
+    let reasons = missing
+        .iter()
+        .filter_map(|fact| {
+            unavailable
+                .get(fact)
+                .map(|reason| format!("{fact}: {reason}"))
+        })
+        .collect::<Vec<_>>();
+    if reasons.is_empty() {
+        String::new()
+    } else {
+        format!("; GitHub reads unavailable ({})", reasons.join("; "))
+    }
+}
+
 /// Most moves the controller makes in a row on one change.
 const MOST_MOVES_PER_CHANGE: usize = 8;
 
@@ -144,7 +160,8 @@ impl Editor<'_> {
             return Ok(());
         }
         let pack = &rules.of(Kind::LandingGroup)?.pack;
-        let facts = self.group_facts(name, &state, &recorded, base.as_deref())?;
+        let mut unavailable = BTreeMap::new();
+        let facts = self.group_facts(name, &state, &recorded, base.as_deref(), &mut unavailable)?;
         for operation in lifecycle.operations(&state) {
             let Some(declared) = pack.operations.get(operation) else {
                 continue;
@@ -160,8 +177,9 @@ impl Editor<'_> {
                         name,
                         operation,
                         format!(
-                            "cannot tell {clause}: the plan and its sources do not supply {}",
-                            missing.join(", ")
+                            "cannot tell {clause}: the plan and its sources do not supply {}{}",
+                            missing.join(", "),
+                            unavailable_reason(&missing, &unavailable)
                         ),
                     ),
                     (Verdict::Holds, _) => {}
@@ -173,7 +191,11 @@ impl Editor<'_> {
                     Err(missing) => self.skip(
                         name,
                         operation,
-                        format!("the sources do not supply {}", missing.join(", ")),
+                        format!(
+                            "the sources do not supply {}{}",
+                            missing.join(", "),
+                            unavailable_reason(&missing, &unavailable)
+                        ),
                     ),
                 }
             }
@@ -496,13 +518,26 @@ impl Editor<'_> {
         {
             return Ok(());
         }
-        let read = facts.get_or_insert_with(|| {
-            rules
-                .observations()
-                .ok_or_else(|| "no source of the change's facts was given".to_owned())
-                .and_then(|sources| sources.change_facts(ticket))
-        });
+        let Some(sources) = rules.observations() else {
+            self.skip(
+                ticket,
+                "close ticket",
+                "no source of the change's facts was given",
+            );
+            return Ok(());
+        };
+        match sources.has_observed_pull_request(ticket) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(reason) => {
+                self.skip(ticket, "close ticket", reason);
+                return Ok(());
+            }
+        }
+        let required = pack.closes_ticket.keys().cloned().collect::<Vec<_>>();
+        let read = facts.get_or_insert_with(|| sources.guarded_change_facts(ticket, &required));
         let Ok(observed) = read else {
+            self.skip(ticket, "close ticket", read.as_ref().unwrap_err().clone());
             return Ok(());
         };
         if !wait {
@@ -740,25 +775,35 @@ impl Editor<'_> {
             if candidates.is_empty() {
                 return Ok(());
             }
-            let read = facts.get_or_insert_with(|| {
-                rules
-                    .observations()
-                    .ok_or_else(|| "no source of the change's facts was given".to_owned())
-                    .and_then(|sources| sources.change_facts(ticket))
-            });
-            let observed = match read {
-                Ok(observed) => observed.clone(),
-                Err(reason) => {
-                    let reason = reason.clone();
-                    for operation in candidates {
-                        self.skip(ticket, operation, reason.clone());
-                    }
-                    return Ok(());
+            let Some(sources) = rules.observations() else {
+                for operation in candidates {
+                    self.skip(
+                        ticket,
+                        operation,
+                        "no source of the change's facts was given",
+                    );
                 }
+                return Ok(());
             };
             let mut moved = false;
             for operation in candidates {
                 let when = &pack.operations[operation].when;
+                let required = when.keys().cloned().collect::<Vec<_>>();
+                let observed = match sources.guarded_change_facts(ticket, &required) {
+                    Ok(observed) => observed,
+                    Err(reason) => {
+                        self.skip(ticket, operation, reason);
+                        continue;
+                    }
+                };
+                let mut observed = observed;
+                if let Some(Ok(close_facts)) = &facts {
+                    for (name, wanted) in &pack.closes_ticket {
+                        if !wanted && let Some(value) = close_facts.get(name) {
+                            observed.insert(name.clone(), *value);
+                        }
+                    }
+                }
                 match Self::due_by(when, &observed) {
                     Ok(false) => {
                         // Part of what makes it due holds and the rest does not: say what it
@@ -795,6 +840,32 @@ impl Editor<'_> {
                         ),
                     ),
                     Ok(true) => {
+                        let mut observed = observed;
+                        if let Some(step) = lifecycle.moves(&state, operation).next()
+                            && let Some(guard) = &step.guard
+                            && let Some(rule) = pack.rules.iter().find(|rule| rule.clause == *guard)
+                        {
+                            let required = rule
+                                .facts
+                                .keys()
+                                .filter(|fact| !pack.operations[operation].sets.contains_key(*fact))
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            match sources.guarded_change_facts(ticket, &required) {
+                                Ok(guard_facts) => observed.extend(guard_facts),
+                                Err(reason) => {
+                                    self.skip(ticket, operation, reason);
+                                    continue;
+                                }
+                            }
+                        }
+                        if let Some(Ok(close_facts)) = &facts {
+                            for (name, wanted) in &pack.closes_ticket {
+                                if !wanted && let Some(value) = close_facts.get(name) {
+                                    observed.insert(name.clone(), *value);
+                                }
+                            }
+                        }
                         match self.step_with(
                             self.event(ticket),
                             operation,

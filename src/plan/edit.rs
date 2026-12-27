@@ -431,11 +431,13 @@ impl<'a> Editor<'a> {
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
         let (read, batch_read);
+        let mut unavailable = BTreeMap::new();
         let observed = if observed.is_none()
             && kind == Kind::Change
             && self.rules.of(kind)?.pack.operations.contains_key(operation)
         {
-            read = self.change_guard_facts(&id, step.guard.as_deref(), operation)?;
+            read =
+                self.change_guard_facts(&id, step.guard.as_deref(), operation, &mut unavailable)?;
             Some(&read)
         } else {
             observed
@@ -446,13 +448,43 @@ impl<'a> Editor<'a> {
             && self.rules.of(kind)?.pack.operations.contains_key(operation)
         {
             // A batch moved by hand is checked on what its members' sources give; facts that
-            // cannot be read leave the guard untold, and the move is refused.
-            batch_read = self.batch_facts(&id).unwrap_or_default();
+            // cannot be read leave the guard untold only if the plan and operation do not give
+            // them.
+            batch_read = match self.batch_facts(&id) {
+                Ok(facts) => facts,
+                Err(error) => {
+                    if let Some(guard) = &step.guard
+                        && let Some(rule) = self
+                            .rules
+                            .of(kind)?
+                            .pack
+                            .rules
+                            .iter()
+                            .find(|rule| rule.clause == *guard)
+                    {
+                        let batch = self.plan.batch(&id).expect("batch item was resolved");
+                        let declared = self
+                            .rules
+                            .of(kind)?
+                            .pack
+                            .operations
+                            .get(operation)
+                            .expect("declared operation was checked");
+                        for fact in rule.facts.keys() {
+                            if !batch.facts.contains_key(fact) && !declared.sets.contains_key(fact)
+                            {
+                                unavailable.insert(fact.clone(), error.clone());
+                            }
+                        }
+                    }
+                    BTreeMap::new()
+                }
+            };
             Some(&batch_read)
         } else {
             observed
         };
-        let settled = self.settle(&id, kind, step, operation, observed)?;
+        let settled = self.settle(&id, kind, step, operation, observed, &unavailable)?;
         let target = step.to.clone();
         self.apply_move(event, operation, target, hold, settled)?;
         self.members_follow(&id, kind, operation)
@@ -595,6 +627,7 @@ impl<'a> Editor<'a> {
         ticket: &str,
         guard: Option<&str>,
         operation: &str,
+        unavailable: &mut BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, FactValue>, PlanError> {
         let pack = &self.rules.of(Kind::Change)?.pack;
         let mut facts =
@@ -612,12 +645,38 @@ impl<'a> Editor<'a> {
                 facts.contains_key(*fact) || sets.is_some_and(|s| s.contains_key(*fact))
             })
         };
-        if !covered(&facts)
-            && let Some(sources) = self.rules.observations()
-            && let Ok(read) = sources.change_facts(ticket)
-        {
-            for (fact, value) in read {
-                facts.entry(fact).or_insert(value);
+        if !covered(&facts) {
+            if let Some(sources) = self.rules.observations() {
+                let required = needed
+                    .iter()
+                    .filter(|fact| {
+                        !facts.contains_key(**fact)
+                            && !sets.is_some_and(|set| set.contains_key(**fact))
+                    })
+                    .map(|fact| (*fact).clone())
+                    .collect::<Vec<_>>();
+                match sources.guarded_change_facts(ticket, &required) {
+                    Ok(read) => {
+                        for (fact, value) in read {
+                            facts.entry(fact).or_insert(value);
+                        }
+                    }
+                    Err(error) => {
+                        // A guarded read can fail because one required fact is absent while
+                        // still having read other useful facts. Preserve those facts so a guard
+                        // they fully decide can still be evaluated.
+                        if let Ok(read) = sources.change_facts(ticket) {
+                            for (fact, value) in read {
+                                facts.entry(fact).or_insert(value);
+                            }
+                        }
+                        for fact in required {
+                            if !facts.contains_key(&fact) {
+                                unavailable.insert(fact, error.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(facts)
@@ -639,6 +698,7 @@ impl<'a> Editor<'a> {
         step: &Move,
         operation: &str,
         observed: Option<&BTreeMap<String, FactValue>>,
+        unavailable: &BTreeMap<String, String>,
     ) -> Result<Settled, PlanError> {
         let rules = self.rules;
         let unchecked = || Settled {
@@ -648,60 +708,63 @@ impl<'a> Editor<'a> {
         let Some(declared) = rules.of(kind)?.pack.operations.get(operation) else {
             return Ok(unchecked());
         };
-        let (seen, facts, base, heads) = if let Some(group) = self.plan.landing_group(id) {
-            let mut recorded = group.facts.clone();
-            recorded.extend(declared.sets.clone());
-            let base = if declared.records_base {
-                let head = self.main_head(&group.repository).map_err(|reason| {
+        let (seen, facts, base, heads, group_unavailable) =
+            if let Some(group) = self.plan.landing_group(id) {
+                let mut recorded = group.facts.clone();
+                recorded.extend(declared.sets.clone());
+                let base = if declared.records_base {
+                    let head = self.main_head(&group.repository).map_err(|reason| {
                     PlanError::refused(format!(
                         "{operation} records the head of the main branch of {}, which could not \
                          be read: {reason}",
                         group.repository
                     ))
                 })?;
-                Some(head)
-            } else {
-                group.base.clone()
-            };
-            let seen = self.group_facts(id, &step.to, &recorded, base.as_deref())?;
-            (seen, Some(recorded), base, None)
-        } else if let Some(batch) = self.plan.batch(id) {
-            let mut recorded = batch.facts.clone();
-            recorded.extend(declared.sets.clone());
-            let heads = if declared.records_head {
-                Some(self.pull_request_heads(&batch.members).map_err(|reason| {
+                    Some(head)
+                } else {
+                    group.base.clone()
+                };
+                let mut unavailable = BTreeMap::new();
+                let seen =
+                    self.group_facts(id, &step.to, &recorded, base.as_deref(), &mut unavailable)?;
+                (seen, Some(recorded), base, None, unavailable)
+            } else if let Some(batch) = self.plan.batch(id) {
+                let mut recorded = batch.facts.clone();
+                recorded.extend(declared.sets.clone());
+                let heads = if declared.records_head {
+                    Some(self.pull_request_heads(&batch.members).map_err(|reason| {
                     PlanError::refused(format!(
                         "{operation} records the pull request heads of {id}, which could not be \
                          read: {reason}"
                     ))
                 })?)
+                } else {
+                    None
+                };
+                let Some(observed) = observed else {
+                    // A move made by hand records its facts and heads and leaves the guard unchecked.
+                    return Ok(Settled {
+                        guard_not_checked: step.guard.clone(),
+                        facts: Some(recorded),
+                        heads,
+                        base: None,
+                    });
+                };
+                let stored = heads.as_ref().unwrap_or(&batch.heads);
+                let seen = self.batch_guard_facts(id, observed, &recorded, stored)?;
+                (seen, Some(recorded), None, heads, BTreeMap::new())
+            } else if let Some(observed) = observed {
+                let mut seen = observed.clone();
+                seen.extend(
+                    declared
+                        .sets
+                        .iter()
+                        .map(|(fact, value)| (fact.clone(), FactValue::Boolean(*value))),
+                );
+                (seen, None, None, None, BTreeMap::new())
             } else {
-                None
+                return Ok(unchecked());
             };
-            let Some(observed) = observed else {
-                // A move made by hand records its facts and heads and leaves the guard unchecked.
-                return Ok(Settled {
-                    guard_not_checked: step.guard.clone(),
-                    facts: Some(recorded),
-                    heads,
-                    base: None,
-                });
-            };
-            let stored = heads.as_ref().unwrap_or(&batch.heads);
-            let seen = self.batch_guard_facts(id, observed, &recorded, stored)?;
-            (seen, Some(recorded), None, heads)
-        } else if let Some(observed) = observed {
-            let mut seen = observed.clone();
-            seen.extend(
-                declared
-                    .sets
-                    .iter()
-                    .map(|(fact, value)| (fact.clone(), FactValue::Boolean(*value))),
-            );
-            (seen, None, None, None)
-        } else {
-            return Ok(unchecked());
-        };
         let settled = |guard_not_checked| Settled {
             guard_not_checked,
             facts: facts.clone(),
@@ -728,9 +791,23 @@ impl<'a> Editor<'a> {
                 if missing.is_empty() {
                     String::new()
                 } else {
+                    let reasons = missing
+                        .iter()
+                        .filter_map(|fact| {
+                            group_unavailable
+                                .get(fact)
+                                .or_else(|| unavailable.get(fact))
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
                     format!(
-                        ": the plan and its sources do not supply {}",
-                        missing.join(", ")
+                        ": the plan and its sources do not supply {}{}",
+                        missing.join(", "),
+                        if reasons.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; GitHub read refused: {}", reasons.join("; "))
+                        }
                     )
                 }
             ))),
@@ -819,6 +896,7 @@ impl<'a> Editor<'a> {
         state: &str,
         recorded: &BTreeMap<String, bool>,
         base: Option<&str>,
+        unavailable: &mut BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, FactValue>, PlanError> {
         let (kind, status) = item(&self.plan, id)?;
         let lifecycle = self.rules.lifecycle(kind, id, status)?;
@@ -843,18 +921,21 @@ impl<'a> Editor<'a> {
                 FactValue::Boolean(lifecycle.moves(state, ADD).next().is_some()),
             ),
         ]);
+        let pack = &self.rules.of(kind)?.pack;
         match (base, group) {
             (None, _) => {
                 facts.insert("base_is_main".to_owned(), FactValue::Boolean(false));
             }
-            (Some(base), Some(group)) => {
-                if let Ok(head) = self.main_head(&group.repository) {
+            (Some(base), Some(group)) => match self.main_head(&group.repository) {
+                Ok(head) => {
                     facts.insert("base_is_main".to_owned(), FactValue::Boolean(base == head));
                 }
-            }
+                Err(error) => {
+                    unavailable.insert("base_is_main".to_owned(), error);
+                }
+            },
             (Some(_), None) => {}
         }
-        let pack = &self.rules.of(kind)?.pack;
         if pack
             .operations
             .values()
@@ -866,9 +947,13 @@ impl<'a> Editor<'a> {
             let merged = members(&self.plan, id)
                 .iter()
                 .map(|batch| match self.batch_facts(batch) {
-                    Ok(facts) => facts.get(ALL_MEMBERS_MERGED).cloned(),
-                    Err(_) => None,
+                    Ok(facts) => Some(facts),
+                    Err(error) => {
+                        unavailable.insert(ALL_MEMBERS_MERGED.to_owned(), error);
+                        None
+                    }
                 })
+                .map(|facts| facts.and_then(|facts| facts.get(ALL_MEMBERS_MERGED).cloned()))
                 .collect::<Option<Vec<_>>>();
             if let Some(batches) = merged
                 && !batches.is_empty()
@@ -1484,7 +1569,9 @@ impl<'a> Editor<'a> {
             ));
         }
         if !entry.when.is_empty() {
-            let facts = self.discovery_facts(id, kind)?;
+            let mut unavailable = BTreeMap::new();
+            let needed = entry.when.keys().cloned().collect::<Vec<_>>();
+            let facts = self.discovery_facts(id, kind, &needed, &mut unavailable)?;
             match Self::due_by(&entry.when, &facts) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -1493,9 +1580,19 @@ impl<'a> Editor<'a> {
                     )));
                 }
                 Err(missing) => {
+                    let reasons = missing
+                        .iter()
+                        .filter_map(|fact| unavailable.get(fact))
+                        .cloned()
+                        .collect::<Vec<_>>();
                     return Err(PlanError::refused(format!(
-                        "{operation} on {id} needs facts the sources do not supply: {}",
-                        missing.join(", ")
+                        "{operation} on {id} needs facts the sources do not supply: {}{}",
+                        missing.join(", "),
+                        if reasons.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; GitHub read refused: {}", reasons.join("; "))
+                        }
                     )));
                 }
             }
@@ -1520,20 +1617,28 @@ impl<'a> Editor<'a> {
         &self,
         id: &str,
         kind: Kind,
+        required: &[String],
+        unavailable: &mut BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, FactValue>, PlanError> {
         match kind {
             Kind::Change => self
                 .rules
                 .observations()
                 .ok_or_else(|| PlanError::refused("no source of the change's facts was given"))?
-                .change_facts(id)
+                .guarded_change_facts(id, required)
                 .map_err(PlanError::refused),
             Kind::Batch => self.batch_facts(id).map_err(PlanError::refused),
             Kind::LandingGroup => {
                 let group = self.plan.landing_group(id).ok_or_else(|| {
                     PlanError::new(PlanCode::UnknownItem, format!("no landing group {id}"))
                 })?;
-                self.group_facts(id, &group.status.state, &group.facts, group.base.as_deref())
+                self.group_facts(
+                    id,
+                    &group.status.state,
+                    &group.facts,
+                    group.base.as_deref(),
+                    unavailable,
+                )
             }
         }
     }
@@ -1619,7 +1724,13 @@ impl<'a> Editor<'a> {
         name: &str,
         lanes: Option<u16>,
         reason: &str,
+        allow_incompatible_readers: bool,
     ) -> Result<(), PlanError> {
+        if lanes.is_some() && !allow_incompatible_readers {
+            return Err(PlanError::refused(
+                "batch demand writes batch.planning, which older ix-board readers may refuse; upgrade the readers or pass --allow-incompatible-readers after confirming they can handle this field",
+            ));
+        }
         if reason.trim().is_empty() {
             return Err(PlanError::refused("lane demand requires a reason"));
         }
@@ -1645,6 +1756,11 @@ impl<'a> Editor<'a> {
         args: &super::analysis::AnalysisArgs,
     ) -> Result<(), PlanError> {
         use super::analysis::{Record, basis};
+        if !args.allow_incompatible_readers {
+            return Err(PlanError::refused(
+                "batch analysis writes batch.planning, which older ix-board readers may refuse; upgrade the readers or pass --allow-incompatible-readers after confirming they can handle this field",
+            ));
+        }
         self.open_as(&args.name, Kind::Batch)?;
         let event = self.event(&args.name);
         if [

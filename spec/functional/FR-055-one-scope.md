@@ -129,12 +129,11 @@ JSON field.
    them instead of failing on several; its `unreadable` holds only documents that may be the
    caller's: the raw JSON roster, roles or workspace match the caller, or the record does not
    decode at all. A caller of the panel treats a non-empty `unreadable` as an error.
-9. **Version.** A program document carries `"version": 1`. A document without it or with
-   another version is refused with a message that names its version and gives the command
-   path: programs live in the relay; delete the document with `ix-board program delete P
-   --revision N` (its revision) and recreate the program with `ix-board program create P …`,
-   `program set`, `program lane add`, `program repo add` and `scope set --program P`, as
-   docs/scope.md describes. There is no converter and no migration.
+9. **Version.** This reader accepts program schema version 1. A read and an unrelated edit
+   preserve the stored version; no edit silently opts a program into a newer schema. A missing,
+   malformed or future version is refused before mutation, names the stored and supported
+   versions and reader capabilities, says the document was left unchanged, and advises upgrading ix-board for a future
+   version. It never recommends deleting or recreating a program to recover a version mismatch.
 10. **JSON contracts.** `scope resolve <name|ref>... --json` prints `{"refs":[…]}` and
     writes nothing; an unknown or ambiguous name exits non-zero and prints
     `{"error":"unknown"|"ambiguous","input":…,"candidates":[{kind,id,label}]}` on
@@ -177,12 +176,12 @@ JSON field.
 | FR-055-AC-5 | `scope status`, `scope plan`, `scope hygiene` and `scope expand` with `--program P` report the selection of the program's scope references. | Test |
 | FR-055-AC-6 | Fleet status preserves the ordered scope and reports activity only through `observed`, with no `current` field or inference from reference order. The lane's explicit ticket references remain its reserved tickets. | Test |
 | FR-055-AC-7 | A resolved observed ticket outside the lane scope gives one `out_of_scope` notice naming both, and an observed ticket missing from the snapshot or read against a stale snapshot gives none under ticket, project and initiative scopes; two lanes sharing a project or initiative reference give one `scope_overlap` notice naming both lanes and the shared references. | Test |
-| FR-055-AC-8 | A program document without `"version": 1` is refused with a message naming its version, that programs live in the relay, the `program delete P --revision N` command with its revision, the command path (`program create`, `program set`, `program lane add`, `program repo add`, `scope set --program`) and docs/scope.md; `program create` refuses a program that exists and a name that differs from an existing one only in case. | Test |
+| FR-055-AC-8 | Program schema version 1 is readable and ordinary edits preserve its version. A missing, invalid or future version is refused before a write, names the observed and supported versions and reader capabilities, and never recommends deleting or recreating the document; a future version gives upgrade advice. Writes that introduce `batch.planning` require an explicit `--allow-incompatible-readers` after older readers are confirmed compatible. `program show --json` exposes the stored document schema version, this reader's supported version and preserved plan capabilities. `program create` refuses a program that exists and a name that differs from an existing one only in case. | Test |
 | FR-055-AC-9 | Without `--program`, a program that lists the caller in `lanes` or as a role is chosen over one that only shares its Herdr workspace; several candidates at the deciding step exit 3 naming them; an unknown caller is an error; `[fleet].program` is refused. | Test |
 | FR-055-AC-10 | `program create` writes a new version-1 program document at revision 1 in the relay and refuses one that exists; program names are case-sensitive: two documents differing only in case are each reached by their exact name, and a name that matches neither is refused with `no program X; did you mean Y`; a configuration with a `[programs.<P>]` or `[coordinator.programs.<P>]` table is refused, saying programs live in the relay; `program lane add` and `program lane remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
 | FR-055-AC-11 | `fleet assign LANE <refs>...` resolves the references, refuses a caller that is not the program's `orchestrator` (else its `coordinator`), and writes the lane scope through relay-core; `scope set --lane` and `fleet assign` refuse a ticket another lane's scope reserves through one shared check. | Test |
 | FR-055-AC-12 | `scope resolve --json` prints the resolved refs and writes nothing; an unknown or ambiguous name exits non-zero with the `error`, `input` and `candidates` JSON on stdout. | Test |
-| FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes and scope. | Test |
+| FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes, scope, stored document schema version, reader's supported schema version and reader capabilities. | Test |
 | FR-055-AC-14 | A competing scope edit invalidates a stale set, clear or assignment. A refused assignment exits non-zero and queues nothing. | Test |
 | FR-055-AC-15 | The ledger has schema version 14 and no table, view or column named with the retired word; a cache of another layout version is discarded on open and its entries are not served, while other tables in the file are kept. | Test |
 | FR-055-AC-16 | Without `--program`, another program's document that fails validation or does not decode does not affect selection; the chosen program's invalid document is an error that exits 3 for `fleet status`, `fleet tick` and `fleet saturation`; no matching program exits 2 with `{"error":"no_program","workspace":…}` under `--json`, or 3 naming a record that does not decode; an unreachable relay exits 3, except `fleet status` without `--program`, which runs unscoped with the relay reported as an `unreadable_source` defect. | Test |
