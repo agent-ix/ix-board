@@ -800,10 +800,10 @@ pub(crate) mod fixture {
     pub(crate) fn serve_with_status(
         answers: Vec<(u16, String)>,
     ) -> (SocketAddr, JoinHandle<Vec<String>>) {
-        serve_tagged(
+        serve_with_headers(
             answers
                 .into_iter()
-                .map(|(status, body)| (status, None, body))
+                .map(|(status, body)| (status, Vec::new(), body))
                 .collect(),
         )
     }
@@ -812,18 +812,33 @@ pub(crate) mod fixture {
     pub(crate) fn serve_tagged(
         answers: Vec<(u16, Option<&str>, String)>,
     ) -> (SocketAddr, JoinHandle<Vec<String>>) {
-        let answers: Vec<(u16, Option<String>, String)> = answers
-            .into_iter()
-            .map(|(status, tag, body)| (status, tag.map(str::to_owned), body))
-            .collect();
+        serve_with_headers(
+            answers
+                .into_iter()
+                .map(|(status, tag, body)| {
+                    let headers = tag
+                        .map(|tag| vec![("ETag".to_owned(), tag.to_owned())])
+                        .unwrap_or_default();
+                    (status, headers, body)
+                })
+                .collect(),
+        )
+    }
+
+    /// `serve` with arbitrary response headers.
+    pub(crate) fn serve_with_headers(
+        answers: Vec<(u16, Vec<(String, String)>, String)>,
+    ) -> (SocketAddr, JoinHandle<Vec<String>>) {
+        let answers: Vec<(u16, Vec<(String, String)>, String)> = answers.into_iter().collect();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
         let address = listener.local_addr().expect("fixture address");
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            for (status, tag, body) in answers {
-                let tag = tag
-                    .map(|tag| format!("ETag: {tag}\r\n"))
-                    .unwrap_or_default();
+            for (status, headers, body) in answers {
+                let headers = headers
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {value}\r\n"))
+                    .collect::<String>();
                 let (mut stream, _) = listener.accept().expect("accept fixture request");
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 4096];
@@ -851,7 +866,7 @@ pub(crate) mod fixture {
                 }
                 write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{tag}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
@@ -1054,6 +1069,28 @@ mod tests {
             rate_limit_reset_at(&headers, 1_700_000_000),
             Some(1_700_000_120)
         );
+    }
+
+    #[trace("FR-076-AC-28")]
+    #[test]
+    fn a_graphql_200_rate_limit_keeps_the_reset_header() {
+        let body = serde_json::json!({
+            "data": null,
+            "errors": [{"message": "API rate limit exceeded"}]
+        })
+        .to_string();
+        let (address, server) = fixture::serve_with_headers(vec![(
+            200,
+            vec![("x-ratelimit-reset".to_owned(), "1800000000".to_owned())],
+            body,
+        )]);
+        let reads = reads(address);
+        let result = reads.read(&["https://github.com/agent-ix/ix-board/pull/1"]);
+        server.join().unwrap();
+        let error = result["https://github.com/agent-ix/ix-board/pull/1"]
+            .as_ref()
+            .unwrap_err();
+        assert!(error.contains(&utc_time(1_800_000_000)), "{error}");
     }
 
     #[trace("FR-076-AC-28")]

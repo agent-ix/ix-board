@@ -4464,6 +4464,40 @@ fn reconcile_makes_one_declared_move_marks_it_and_records_a_source_once() {
 }
 
 #[test]
+#[trace("FR-076-AC-26", "FR-076-AC-28")]
+fn reconcile_many_checks_all_entries_before_committing_and_keeps_each_receipt() {
+    let (mut desk, _) = assign_desk(2);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("reconciles.json");
+    let entries = serde_json::json!([
+        {"item":"EX-1", "operation":"observe_done", "evidence":"merged 1", "source":"pr:1"},
+        {"item":"EX-2", "operation":"observe_done", "evidence":"merged 2", "source":"pr:2"}
+    ]);
+    std::fs::write(&file, serde_json::to_vec(&entries).unwrap()).unwrap();
+    let before = desk.plan.clone();
+    let invalid = serde_json::json!([
+        {"item":"EX-1", "operation":"observe_done", "evidence":"merged 1", "source":"pr:1"},
+        {"item":"EX-2", "operation":"undeclared", "evidence":"bad"}
+    ]);
+    std::fs::write(&file, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    assert!(
+        desk.line(&format!("reconcile-many --file {}", file.display()))
+            .is_err()
+    );
+    assert_eq!(desk.plan, before);
+
+    std::fs::write(&file, serde_json::to_vec(&entries).unwrap()).unwrap();
+    let events = desk
+        .line(&format!("reconcile-many --file {}", file.display()))
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].source.as_deref(), Some("pr:1"));
+    assert_eq!(events[1].source.as_deref(), Some("pr:2"));
+    assert_eq!(desk.state("EX-1"), "Done");
+    assert_eq!(desk.state("EX-2"), "Done");
+}
+
+#[test]
 #[trace("FR-075-AC-19")]
 fn waves_are_derived_from_waits_and_dependencies_and_a_cycle_is_flagged() {
     use super::waves::waves;
