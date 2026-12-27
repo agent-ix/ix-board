@@ -1317,7 +1317,8 @@ fn ordinary_program_edits_preserve_inline_history_and_recovery_keeps_the_current
         &capture,
         1,
     )
-    .unwrap_err();
+    .err()
+    .expect("stale recovery is refused");
     assert_eq!(stale.code, PlanCode::StaleRevision);
     capture.full_plan = Some(false);
     let filtered = super::cli::restore_history(
@@ -1326,7 +1327,8 @@ fn ordinary_program_edits_preserve_inline_history_and_recovery_keeps_the_current
         &capture,
         1,
     )
-    .unwrap_err();
+    .err()
+    .expect("filtered recovery is refused");
     assert_eq!(filtered.code, PlanCode::Refused);
     assert_eq!(stored(&mut lost), (ready.revision, before.clone()));
     assert_eq!(super::events::activities(&plan_log(&mut lost)).len(), 1);
