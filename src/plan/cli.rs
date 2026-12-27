@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::controller::{Request, Skipped};
 use super::document::{
@@ -76,6 +76,11 @@ pub(super) enum Action {
     Show {
         /// A ticket, batch or landing group.
         item: Option<String>,
+    },
+    /// Restore archived plan events from a verified, full plan show JSON capture.
+    RestoreHistory {
+        /// Path to the capture for this program.
+        snapshot: std::path::PathBuf,
     },
     /// Print what became of a build the controller submitted: its state, and `failed` first when it
     /// ended without passing. A landing pack declares this as the `reads` of the build it asks for.
@@ -636,7 +641,9 @@ pub struct Storage {
 
 #[implements("FR-075-AC-28")]
 fn storage(scope: &ProgramScope) -> Result<Storage, PlanError> {
-    let bytes = serde_json::to_vec(scope)
+    let mut write_scope = scope.clone();
+    write_scope.plan.history.clear();
+    let bytes = serde_json::to_vec(&write_scope)
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?
         .len();
     let analysis_limit_bytes = PLAN_LIMIT_BYTES - ANALYSIS_RESERVE_BYTES;
@@ -728,6 +735,7 @@ impl Action {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Show { .. } => "show",
+            Self::RestoreHistory { .. } => "restore-history",
             Self::BuildState { .. } => "build-state",
             Self::Queue => "queue",
             Self::Next { .. } => "next",
@@ -769,7 +777,11 @@ impl Action {
     /// Makes the command's change. `show` and `next` change nothing.
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
-            Self::Show { .. } | Self::Queue | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
+            Self::Show { .. }
+            | Self::RestoreHistory { .. }
+            | Self::Queue
+            | Self::Next { .. }
+            | Self::BuildState { .. } => Ok(()),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
                     let (ticket, edit) = set.edit()?;
@@ -1045,6 +1057,7 @@ fn applied(
     let marks = editor.marks();
     let mut edited = scope.clone();
     edited.plan = editor.plan;
+    edited.plan.history.clear();
     let archived = if write.events {
         super::analysis::archive_superseded(&mut edited.plan)?
     } else {
@@ -1071,6 +1084,84 @@ fn applied(
         cannot_tell: editor.untold,
         skipped: editor.skipped,
         requests: editor.requests,
+    })
+}
+
+/// The event part of a trusted full plan-show export. Recovery leaves the current plan intact.
+#[derive(Deserialize)]
+pub(super) struct HistoryCapture {
+    pub(super) format: String,
+    pub(super) program: String,
+    pub(super) revision: u64,
+    pub(super) events: Vec<Event>,
+}
+
+#[derive(Serialize)]
+pub(super) struct RestoredHistory {
+    pub(super) revision: u64,
+    pub(super) restored: usize,
+}
+
+#[implements("FR-075-AC-29", "FR-088-AC-20")]
+pub(super) fn restore_history(
+    store: &mut dyn ProgramStore,
+    write: &Write<'_>,
+    capture: &HistoryCapture,
+) -> Result<RestoredHistory, PlanError> {
+    let revision = write
+        .revision
+        .ok_or_else(|| PlanError::refused("pass --revision"))?;
+    if capture.format != "plan-show/1"
+        || capture.program != write.program
+        || capture.revision >= revision
+        || capture.events.is_empty()
+    {
+        return Err(PlanError::refused(
+            "expected a non-empty plan-show/1 history from an older revision of this program",
+        ));
+    }
+    let current = program_registry::fetch(store, write.program)?;
+    if current.revision() != revision {
+        return Err(PlanError::new(
+            PlanCode::StaleRevision,
+            format!(
+                "program {} is at revision {}, not {revision}; nothing was written",
+                write.program,
+                current.revision()
+            ),
+        ));
+    }
+    if !current.scope().plan.history.is_empty() {
+        return Err(PlanError::refused("the program still has inline history"));
+    }
+    let program =
+        ProgramId::new(write.program).map_err(|error| PlanError::refused(error.to_string()))?;
+    let log = FactoryLog::new(store, &program)
+        .read()
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let events = super::events::recovery_candidates(
+        write.program,
+        revision + 1,
+        &current.scope().plan,
+        &capture.events,
+        &super::events::activities(&log),
+    )?;
+    let restored = events.len();
+    if restored == 0 {
+        return Ok(RestoredHistory { revision, restored });
+    }
+    let mut batch = Some(EventBatch {
+        events,
+        read_len: Some(log.len()),
+    });
+    let written = write_at(store, write, revision, &mut |_, _, _| {
+        batch
+            .take()
+            .ok_or_else(|| "history recovery was already prepared".to_owned())
+    })?;
+    Ok(RestoredHistory {
+        revision: written.revision(),
+        restored,
     })
 }
 
@@ -1323,6 +1414,32 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         Some(name) => program_registry::fetch(&mut store, name)?,
         None => program_registry::select_configured(None)?,
     };
+    if let Action::RestoreHistory { snapshot } = &command.action {
+        let capture: HistoryCapture = serde_json::from_reader(
+            std::fs::File::open(snapshot)
+                .map_err(|error| PlanError::refused(format!("{}: {error}", snapshot.display())))?,
+        )
+        .map_err(|error| PlanError::refused(format!("{}: {error}", snapshot.display())))?;
+        let by = program_registry::caller_address()
+            .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned()));
+        let write = Write {
+            program: program.name(),
+            command: "restore-history",
+            by: &by,
+            revision: command.target.revision,
+            events: true,
+        };
+        let report = restore_history(&mut store, &write, &capture)?;
+        print(
+            &report,
+            &format!(
+                "revision {} retained {} recovered plan events",
+                report.revision, report.restored
+            ),
+            json,
+        );
+        return Ok(());
+    }
     let program_id = ProgramId::new(program.name())
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     let events = FactoryLog::new(&mut store, &program_id)

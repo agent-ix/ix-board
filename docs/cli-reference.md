@@ -662,6 +662,12 @@ allowance for lifecycle outcomes. Add `--partial` for unfinished work
 or `--valid-until` with an RFC 3339 time for time-limited evidence. A completed
 pass may identify a blocker. These records have no effect on dispatch eligibility.
 
+For a program whose legacy inline history is absent, an operator can recover
+events from a verified full `plan show --json` capture of an older revision.
+Run `ix-board plan --program DEMO --revision 42 restore-history capture.json`
+with the current revision. Recovery keeps the current plan and appends the
+captured activities to the factory log, omitting activities already recorded.
+
 Both reads expose `planning.batches[NAME].analyses` with `missing`, `partial`,
 `done` or `stale` and the latest record. Membership changes affect every pass.
 Waits and ticket dependencies affect dependencies. Scope, heads and risk affect

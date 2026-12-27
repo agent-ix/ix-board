@@ -1261,6 +1261,82 @@ fn store() -> MemoryStore {
     store
 }
 
+#[test]
+#[trace("FR-075-AC-29", "FR-088-AC-20")]
+fn ordinary_program_edits_preserve_inline_history_and_recovery_keeps_the_current_plan() {
+    let legacy = Event {
+        at_ms: 100,
+        by: "earlier planner".to_owned(),
+        item: "EX-1".to_owned(),
+        command: "reconcile".to_owned(),
+        reason: Some("observed before migration".to_owned()),
+        ..Event::default()
+    };
+    let mut ordinary = store();
+    let seeded = program_registry::edit(&mut ordinary, PROGRAM, "fixture", |scope| {
+        scope.plan.history.push(legacy.clone());
+        Ok(())
+    })
+    .unwrap();
+    let edited = program_registry::edit(&mut ordinary, PROGRAM, "other", |scope| {
+        scope.linear_team = Some("EX".to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(edited.revision(), seeded.revision() + 1);
+    assert_eq!(stored(&mut ordinary).1.history, [legacy.clone()]);
+    write_plan(
+        &mut ordinary,
+        &rules(),
+        &with_events("add", None),
+        |editor| editor.add(&tickets([1]), REPO),
+    )
+    .unwrap();
+    assert!(stored(&mut ordinary).1.history.is_empty());
+    assert_eq!(
+        super::events::activities(&plan_log(&mut ordinary))[0],
+        legacy
+    );
+
+    let mut lost = store();
+    let ready = write_plan(&mut lost, &rules(), &with_events("add", None), |editor| {
+        editor.add(&tickets([2]), REPO)
+    })
+    .unwrap();
+    let before = stored(&mut lost).1;
+    let capture = super::cli::HistoryCapture {
+        format: "plan-show/1".to_owned(),
+        program: PROGRAM.to_owned(),
+        revision: 1,
+        events: vec![legacy.clone()],
+    };
+    let stale = super::cli::restore_history(
+        &mut lost,
+        &with_events("restore-history", Some(ready.revision + 1)),
+        &capture,
+    )
+    .unwrap_err();
+    assert_eq!(stale.code, PlanCode::StaleRevision);
+    let report = super::cli::restore_history(
+        &mut lost,
+        &with_events("restore-history", Some(ready.revision)),
+        &capture,
+    )
+    .unwrap();
+    assert_eq!((report.revision, report.restored), (ready.revision + 1, 1));
+    assert_eq!(stored(&mut lost), (report.revision, before));
+    let log = plan_log(&mut lost);
+    assert_eq!(super::events::activities(&log)[0], legacy);
+    let retry = super::cli::restore_history(
+        &mut lost,
+        &with_events("restore-history", Some(report.revision)),
+        &capture,
+    )
+    .unwrap();
+    assert_eq!((retry.revision, retry.restored), (report.revision, 0));
+    assert_eq!(plan_log(&mut lost), log);
+}
+
 fn write<'a>(command: &'a str, revision: Option<u64>) -> Write<'a> {
     Write {
         program: PROGRAM,
