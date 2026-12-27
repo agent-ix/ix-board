@@ -3786,7 +3786,10 @@ fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
     );
     let plan: Plan = serde_json::from_str(text).unwrap();
     let written = serde_json::to_value(&plan).unwrap();
-    assert!(written.get("history").is_none());
+    assert_eq!(
+        written["history"],
+        serde_json::from_str::<serde_json::Value>(text).unwrap()["history"]
+    );
     assert_eq!(
         written["changes"],
         serde_json::from_str::<serde_json::Value>(text).unwrap()["changes"]

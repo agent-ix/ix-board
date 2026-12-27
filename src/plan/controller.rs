@@ -526,7 +526,12 @@ impl Editor<'_> {
                 .and_then(|sources| sources.guarded_change_facts(ticket, &required))
         });
         let Ok(observed) = read else {
-            self.skip(ticket, "close ticket", read.as_ref().unwrap_err().clone());
+            let reason = read.as_ref().unwrap_err();
+            // A plan item commonly has no pull request until work is sent. There is nothing to
+            // close yet; reserve skipped rows for real source failures or active guards.
+            if reason != &format!("no pull request of {ticket} was read") {
+                self.skip(ticket, "close ticket", reason.clone());
+            }
             return Ok(());
         };
         if !wait {
