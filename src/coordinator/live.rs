@@ -1037,7 +1037,8 @@ mod tests {
         .expect("a source timeout remains reportable inventory");
         assert!(!inventory.evidence_complete);
         assert!(inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing") && reason.contains("timed out")
+                reason.contains("GitHub pull request listing")
+                    && reason.contains("did not finish within")
         }));
     }
 

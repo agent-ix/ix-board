@@ -10,7 +10,7 @@ use ix_trace_rs::trace;
 
 #[test]
 #[trace("FR-054-AC-25")]
-fn strict_continuation_blocks_if_the_program_cannot_be_read() {
+fn coordinator_strict_continuation_blocks_if_the_program_cannot_be_read() {
     let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
     let output = command
         .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
