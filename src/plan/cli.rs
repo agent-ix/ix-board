@@ -81,6 +81,9 @@ pub(super) enum Action {
     RestoreHistory {
         /// Path to the capture for this program.
         snapshot: std::path::PathBuf,
+        /// Independently verified event count of the full capture.
+        #[arg(long)]
+        expected_events: usize,
     },
     /// Print what became of a build the controller submitted: its state, and `failed` first when it
     /// ended without passing. A landing pack declares this as the `reads` of the build it asks for.
@@ -608,6 +611,8 @@ pub struct ShowReport {
     pub program: String,
     /// Its revision.
     pub revision: u64,
+    /// True when no item filter was applied to the capture.
+    pub full_plan: bool,
     /// Serialized program size against the plan-write and analysis-write limits.
     pub storage: Storage,
     /// The plan, or one item of it.
@@ -1093,6 +1098,7 @@ pub(super) struct HistoryCapture {
     pub(super) format: String,
     pub(super) program: String,
     pub(super) revision: u64,
+    pub(super) full_plan: Option<bool>,
     pub(super) events: Vec<Event>,
 }
 
@@ -1107,6 +1113,7 @@ pub(super) fn restore_history(
     store: &mut dyn ProgramStore,
     write: &Write<'_>,
     capture: &HistoryCapture,
+    expected_events: usize,
 ) -> Result<RestoredHistory, PlanError> {
     let revision = write
         .revision
@@ -1115,9 +1122,11 @@ pub(super) fn restore_history(
         || capture.program != write.program
         || capture.revision >= revision
         || capture.events.is_empty()
+        || capture.full_plan == Some(false)
+        || capture.events.len() != expected_events
     {
         return Err(PlanError::refused(
-            "expected a non-empty plan-show/1 history from an older revision of this program",
+            "expected an older full plan-show/1 capture of this program with the verified event count",
         ));
     }
     let current = program_registry::fetch(store, write.program)?;
@@ -1227,6 +1236,7 @@ fn show_with_history(
     history: &[super::document::Event],
 ) -> Result<ShowReport, PlanError> {
     let mut plan = program.scope().plan.clone();
+    plan.history.clear();
     let mut events = history.to_vec();
     super::analysis::join_archive_parts(&mut events);
     if let Some(item) = item {
@@ -1255,6 +1265,7 @@ fn show_with_history(
         format: "plan-show/1",
         program: program.name().to_owned(),
         revision: program.revision(),
+        full_plan: item.is_none(),
         storage: storage(program.scope())?,
         events,
         waves: if item.is_some() {
@@ -1414,7 +1425,11 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         Some(name) => program_registry::fetch(&mut store, name)?,
         None => program_registry::select_configured(None)?,
     };
-    if let Action::RestoreHistory { snapshot } = &command.action {
+    if let Action::RestoreHistory {
+        snapshot,
+        expected_events,
+    } = &command.action
+    {
         let capture: HistoryCapture = serde_json::from_reader(
             std::fs::File::open(snapshot)
                 .map_err(|error| PlanError::refused(format!("{}: {error}", snapshot.display())))?,
@@ -1429,7 +1444,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             revision: command.target.revision,
             events: true,
         };
-        let report = restore_history(&mut store, &write, &capture)?;
+        let report = restore_history(&mut store, &write, &capture, *expected_events)?;
         print(
             &report,
             &format!(

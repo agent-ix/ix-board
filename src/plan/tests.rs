@@ -1304,23 +1304,38 @@ fn ordinary_program_edits_preserve_inline_history_and_recovery_keeps_the_current
     })
     .unwrap();
     let before = stored(&mut lost).1;
-    let capture = super::cli::HistoryCapture {
+    let mut capture = super::cli::HistoryCapture {
         format: "plan-show/1".to_owned(),
         program: PROGRAM.to_owned(),
         revision: 1,
+        full_plan: None,
         events: vec![legacy.clone()],
     };
     let stale = super::cli::restore_history(
         &mut lost,
         &with_events("restore-history", Some(ready.revision + 1)),
         &capture,
+        1,
     )
     .unwrap_err();
     assert_eq!(stale.code, PlanCode::StaleRevision);
+    capture.full_plan = Some(false);
+    let filtered = super::cli::restore_history(
+        &mut lost,
+        &with_events("restore-history", Some(ready.revision)),
+        &capture,
+        1,
+    )
+    .unwrap_err();
+    assert_eq!(filtered.code, PlanCode::Refused);
+    assert_eq!(stored(&mut lost), (ready.revision, before.clone()));
+    assert_eq!(super::events::activities(&plan_log(&mut lost)).len(), 1);
+    capture.full_plan = None;
     let report = super::cli::restore_history(
         &mut lost,
         &with_events("restore-history", Some(ready.revision)),
         &capture,
+        1,
     )
     .unwrap();
     assert_eq!((report.revision, report.restored), (ready.revision + 1, 1));
@@ -1331,6 +1346,7 @@ fn ordinary_program_edits_preserve_inline_history_and_recovery_keeps_the_current
         &mut lost,
         &with_events("restore-history", Some(report.revision)),
         &capture,
+        1,
     )
     .unwrap();
     assert_eq!((retry.revision, retry.restored), (report.revision, 0));

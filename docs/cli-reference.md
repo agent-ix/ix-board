@@ -664,8 +664,9 @@ pass may identify a blocker. These records have no effect on dispatch eligibilit
 
 For a program whose legacy inline history is absent, an operator can recover
 events from a verified full `plan show --json` capture of an older revision.
-Run `ix-board plan --program DEMO --revision 42 restore-history capture.json`
-with the current revision. Recovery keeps the current plan and appends the
+Run `ix-board plan --program DEMO --revision 42 restore-history capture.json --expected-events 100`
+with the current revision and the independently verified count of events in
+the full capture. Recovery keeps the current plan and appends the
 captured activities to the factory log, omitting activities already recorded.
 
 Both reads expose `planning.batches[NAME].analyses` with `missing`, `partial`,
