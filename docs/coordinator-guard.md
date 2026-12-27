@@ -142,6 +142,17 @@ The hook returns one `block` decision with bounded instructions when an eligible
 It allows the following Stop continuation through `stop_hook_active`.
 It also allows subagent events and mismatched coordinator sessions to stop.
 
+For a factory coordinator that must verify completion before ending the turn,
+add `--require-complete` to its session's `--refresh` hook. The guard verifies
+the coordinator identity and applies the completion rule on every main Stop,
+including continuations. Unknown evidence, elapsed refresh deadlines and open
+assigned work keep the gate closed. An active operator pause with a reason, or
+a verified dependency blocking all work on the lane, is a recorded blocker.
+A source fault retains its durable escalation state after its notification.
+Reminder cooldowns and escalation limits still apply to notifications. They
+do not permit an unfinished turn to end. Wait for the existing source
+reevaluation or the owned worker while resolving the hold.
+
 ## Keep one scheduled wakeup
 
 In Claude, inspect `CronList` for the program's configured wakeup and verify what its prompt runs.

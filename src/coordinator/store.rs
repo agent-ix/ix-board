@@ -97,6 +97,17 @@ impl Store {
         read_report(&self.0, coordinator, program)
     }
 
+    #[implements("FR-054-AC-25")]
+    pub(super) fn read_current(
+        &self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<Option<Report>, GuardError> {
+        let report = self.read(coordinator, program)?;
+        let current = current_generation(&self.1, coordinator, program)?;
+        Ok(report.filter(|report| report.generation == current))
+    }
+
     /// A last verified caller hint permits refresh only, never a reminder claim.
     #[implements("FR-054-AC-7")]
     pub(super) fn binding_hint(

@@ -373,6 +373,7 @@ fn partial_empty_inventory_is_unknown_and_does_not_resolve_staffing_condition() 
 
 #[test]
 #[trace("FR-054-AC-5", "FR-054-AC-6")]
+#[trace("FR-054-AC-25")]
 fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
@@ -395,6 +396,7 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
             .expect("cached report");
         assert_eq!(report.findings[0].reminders, reminder);
         assert_eq!(report.findings[0].escalated, reminder == 3);
+        assert!(report.completion_hold(at).unwrap().contains("SWM-1"));
     }
     drop(store);
     let mut reopened = open_test_store(&path).expect("reopen persistent escalation");
@@ -422,6 +424,15 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
     assert!(
         claim(&mut reopened, PROGRAM, resumed + 15 * MINUTE).is_none(),
         "elapsed cooldown cannot reopen an exhausted condition"
+    );
+    assert!(
+        reopened
+            .read(COORDINATOR, PROGRAM)
+            .unwrap()
+            .unwrap()
+            .completion_hold(resumed + 15 * MINUTE)
+            .unwrap()
+            .contains("SWM-1")
     );
     reopened
         .retry(COORDINATOR, PROGRAM, &id)

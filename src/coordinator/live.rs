@@ -1079,7 +1079,8 @@ mod tests {
         assert!(!inventory.evidence_complete);
         assert!(
             inventory.unavailable.iter().any(|reason| {
-                reason.contains("GitHub pull request listing") && reason.contains("timed out")
+                reason.contains("GitHub pull request listing")
+                    && reason.contains("did not finish within")
             }),
             "unexpected bounded GitHub inventory result: {}",
             inventory.unavailable.join("; ")
