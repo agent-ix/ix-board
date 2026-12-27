@@ -431,11 +431,13 @@ impl<'a> Editor<'a> {
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
         let (read, batch_read);
+        let mut unavailable = BTreeMap::new();
         let observed = if observed.is_none()
             && kind == Kind::Change
             && self.rules.of(kind)?.pack.operations.contains_key(operation)
         {
-            read = self.change_guard_facts(&id, step.guard.as_deref(), operation)?;
+            read =
+                self.change_guard_facts(&id, step.guard.as_deref(), operation, &mut unavailable)?;
             Some(&read)
         } else {
             observed
@@ -446,13 +448,43 @@ impl<'a> Editor<'a> {
             && self.rules.of(kind)?.pack.operations.contains_key(operation)
         {
             // A batch moved by hand is checked on what its members' sources give; facts that
-            // cannot be read leave the guard untold, and the move is refused.
-            batch_read = self.batch_facts(&id).map_err(PlanError::refused)?;
+            // cannot be read leave the guard untold only if the plan and operation do not give
+            // them.
+            batch_read = match self.batch_facts(&id) {
+                Ok(facts) => facts,
+                Err(error) => {
+                    if let Some(guard) = &step.guard
+                        && let Some(rule) = self
+                            .rules
+                            .of(kind)?
+                            .pack
+                            .rules
+                            .iter()
+                            .find(|rule| rule.clause == *guard)
+                    {
+                        let batch = self.plan.batch(&id).expect("batch item was resolved");
+                        let declared = self
+                            .rules
+                            .of(kind)?
+                            .pack
+                            .operations
+                            .get(operation)
+                            .expect("declared operation was checked");
+                        for fact in rule.facts.keys() {
+                            if !batch.facts.contains_key(fact) && !declared.sets.contains_key(fact)
+                            {
+                                unavailable.insert(fact.clone(), error.clone());
+                            }
+                        }
+                    }
+                    BTreeMap::new()
+                }
+            };
             Some(&batch_read)
         } else {
             observed
         };
-        let settled = self.settle(&id, kind, step, operation, observed)?;
+        let settled = self.settle(&id, kind, step, operation, observed, &unavailable)?;
         let target = step.to.clone();
         self.apply_move(event, operation, target, hold, settled)?;
         self.members_follow(&id, kind, operation)
@@ -595,6 +627,7 @@ impl<'a> Editor<'a> {
         ticket: &str,
         guard: Option<&str>,
         operation: &str,
+        unavailable: &mut BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, FactValue>, PlanError> {
         let pack = &self.rules.of(Kind::Change)?.pack;
         let mut facts =
@@ -622,15 +655,17 @@ impl<'a> Editor<'a> {
                     })
                     .map(|fact| (*fact).clone())
                     .collect::<Vec<_>>();
-                let read = sources
-                    .guarded_change_facts(ticket, &required)
-                    .map_err(|error| {
-                        PlanError::refused(format!(
-                            "cannot read guarded facts for {ticket}: {error}"
-                        ))
-                    })?;
-                for (fact, value) in read {
-                    facts.entry(fact).or_insert(value);
+                match sources.guarded_change_facts(ticket, &required) {
+                    Ok(read) => {
+                        for (fact, value) in read {
+                            facts.entry(fact).or_insert(value);
+                        }
+                    }
+                    Err(error) => {
+                        for fact in required {
+                            unavailable.insert(fact, error.clone());
+                        }
+                    }
                 }
             }
         }
@@ -653,6 +688,7 @@ impl<'a> Editor<'a> {
         step: &Move,
         operation: &str,
         observed: Option<&BTreeMap<String, FactValue>>,
+        unavailable: &BTreeMap<String, String>,
     ) -> Result<Settled, PlanError> {
         let rules = self.rules;
         let unchecked = || Settled {
@@ -662,7 +698,7 @@ impl<'a> Editor<'a> {
         let Some(declared) = rules.of(kind)?.pack.operations.get(operation) else {
             return Ok(unchecked());
         };
-        let (seen, facts, base, heads, unavailable) =
+        let (seen, facts, base, heads, group_unavailable) =
             if let Some(group) = self.plan.landing_group(id) {
                 let mut recorded = group.facts.clone();
                 recorded.extend(declared.sets.clone());
@@ -747,7 +783,11 @@ impl<'a> Editor<'a> {
                 } else {
                     let reasons = missing
                         .iter()
-                        .filter_map(|fact| unavailable.get(fact))
+                        .filter_map(|fact| {
+                            group_unavailable
+                                .get(fact)
+                                .or_else(|| unavailable.get(fact))
+                        })
                         .cloned()
                         .collect::<Vec<_>>();
                     format!(
