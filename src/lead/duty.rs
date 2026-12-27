@@ -33,6 +33,7 @@ impl Report {
             }
             Some("CHECK_CLEANUP") => "Verify remaining acceptance and cleanup duties after merge",
             Some("REVIEW") => "Verify and handle the requested independent review",
+            Some("CODE") => "Advance the requested implementation and verify its required checks",
             Some("RESUME_BATCH") => "Recheck the assigned batch and advance its next ready item",
             Some("CHECK_WORK") => "Check the returned work and resume the next unfinished step",
             _ => "Check the requested output",
@@ -177,6 +178,7 @@ fn service(
     let action = match binding.role {
         DutyRole::Integrator => "RESUME_BATCH",
         DutyRole::Reviewer => "REVIEW",
+        DutyRole::Coder => "CODE",
         DutyRole::Specialist => "SERVICE",
         DutyRole::CodeLead => "CHECK_WORK",
     };

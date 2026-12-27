@@ -58,6 +58,7 @@ The live collector reads lanes through the one fleet engine
 ([FR-034](./FR-034-fleet-lane-status.md) `status_report`), with the program's scope lanes, and
 reuses its bounded workspace snapshot and the ready queue. A ready candidate already assigned,
 started, attached to an open PR or represented by a live branch is not unowned work.
+An inventory read failure produces a source finding with the underlying reason.
 NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch inventory; it is
 scoped absence of unowned ready work, never permission to widen scope.
 

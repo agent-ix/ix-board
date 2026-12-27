@@ -547,6 +547,15 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
     assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
     assert!(report.reason().contains("5655"));
     assert!(!report.reason().contains("5697"));
+    for (role, action) in [("coder", "CODE"), ("reviewer", "REVIEW")] {
+        let mut worker = body.clone();
+        worker["lanes"][0]["binding"]["role"] = json!(role);
+        let worker = ProgramScope::from_body("QSL", &worker).unwrap();
+        let report = decide(LANE, &worker, &work, &data, NOW, &pulls).unwrap();
+        assert_eq!(report.action, Some(action));
+        assert!(report.reason().contains("5655"));
+        assert!(!report.reason().contains("5697"));
+    }
     let mut ambiguous = body.clone();
     ambiguous["lanes"][0]["binding"]["request"]["pr"] = json!(null);
     let no_pr = ProgramScope::from_body("QSL", &ambiguous).unwrap();

@@ -64,6 +64,9 @@ The report separates its result, completeness and findings.
 | `UNKNOWN` | Required evidence is unavailable | 1 |
 
 Read `findings` even when reminders are suppressed. Each finding includes its stable `id`, action, eligibility, suppression and escalation state.
+`inventory.unavailable` names readiness sources that could not be read. A
+failed inventory read also has its own source finding, including the allocation
+hold and reevaluation time when the request budget is held.
 `evidence_complete` describes evidence coverage. A positive action can remain actionable while another source is incomplete.
 An empty ready queue excuses only empty staffing. Assigned idle work and source faults remain visible.
 Treat `inventory.ready` as one shared finite pool: assign each ticket at most once through the existing workflow, refresh after a committed assignment, and let excess lanes remain idle when the pool is exhausted.

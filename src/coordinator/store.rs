@@ -301,7 +301,7 @@ impl Store {
                 })
             }) {
                 let reason = "assignment scope membership is unverified; preserve the queue and investigate the scope conflict".to_owned();
-                lane.unavailable = Some(reason.clone());
+                lane.unavailable.get_or_insert_with(|| reason.clone());
                 observation
                     .faults
                     .insert(format!("scope:{}", lane.lane), reason);

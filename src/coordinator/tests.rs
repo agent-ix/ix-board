@@ -1336,6 +1336,33 @@ fn dead_lane_observation(at: i64) -> Observation {
 }
 
 #[test]
+#[trace("FR-054-AC-2", "FR-054-AC-13")]
+fn missing_inventory_does_not_replace_a_dead_lane_diagnostic() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut sample = dead_lane_observation(START);
+    sample.lanes[0].class = ClassKind::Dead;
+    sample.lanes[0].assignments = Some(vec!["SWM-5".into()]);
+    sample
+        .faults
+        .insert("inventory".into(), "local allocation hold".into());
+    let report = store
+        .observe(PROGRAM, &entry(true), sample)
+        .expect("dead lane and source failure observation");
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert!(
+        report.lanes[0]
+            .unavailable
+            .as_deref()
+            .unwrap()
+            .contains("pane exited")
+    );
+    assert!(source_faults(&report).iter().any(|fault| {
+        fault.lane == "inventory" && fault.action.contains("local allocation hold")
+    }));
+}
+
+#[test]
 #[trace("FR-054-AC-13")]
 fn one_lane_condition_groups_every_lane_fault_and_keeps_the_fleet_reason() {
     let directory = tempfile::tempdir().expect("scratch directory");
