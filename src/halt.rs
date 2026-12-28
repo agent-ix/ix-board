@@ -184,26 +184,65 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
     let Ok(page) = serde_json::from_str::<ReceiptPage>(&output) else {
         return false;
     };
-    let interval = since_ms.max(scope.set_at_ms)..=crate::coordinator::now_ms();
-    page.events.into_iter().any(|row| {
-        let event = row.event;
+    let interval = since_ms.max(scope.set_at_ms)..=now;
+    let matching = |event: &Receipt| {
         event.original_id == id
-            && event.outcome == "acted"
             && event.sender.eq_ignore_ascii_case(context.lane)
             && event.target == target.as_str()
-            && event.session.as_deref() == Some(session.as_str())
-            && event
-                .expect_ticket
-                .as_deref()
-                .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
             && interval.contains(&event.observed_at_ms)
-            && event.delivered_at_ms.is_some_and(|delivered| {
-                interval.contains(&delivered)
-                    && event
-                        .event_time_ms
-                        .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
-            })
-    })
+    };
+    if page
+        .events
+        .iter()
+        .map(|row| &row.event)
+        .filter(|event| matching(event))
+        .any(|event| {
+            event.outcome == "acted"
+                && event.session.as_deref() == Some(session.as_str())
+                && event
+                    .expect_ticket
+                    .as_deref()
+                    .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
+                && event.delivered_at_ms.is_some_and(|delivered| {
+                    interval.contains(&delivered)
+                        && event
+                            .event_time_ms
+                            .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
+                })
+        })
+    {
+        return true;
+    }
+    // A content-free transport receipt can also be paired with a separate
+    // ticket-specific acceptance written by the current recipient.
+    let delivered = page
+        .events
+        .iter()
+        .map(|row| &row.event)
+        .filter(|event| matching(event) && event.outcome == "delivered")
+        .map(|event| event.observed_at_ms)
+        .min();
+    let acknowledged = page
+        .events
+        .iter()
+        .map(|row| &row.event)
+        .filter(|event| {
+            matching(event)
+                && event.outcome == "acknowledged"
+                && delivered.is_some_and(|at| at <= event.observed_at_ms)
+        })
+        .map(|event| event.observed_at_ms)
+        .min();
+    let Some(acknowledged) = acknowledged else {
+        return false;
+    };
+    let acceptance = format!("HANDOFF-ACCEPT {ticket} {id}");
+    relay.log(acknowledged, 100).is_ok_and(|messages| messages.iter().any(|message| {
+        message.from.as_str().eq_ignore_ascii_case(recipient)
+            && matches!(&message.to, relay_core::Target::Agent(to) if to.as_str().eq_ignore_ascii_case(context.lane))
+            && !message.forwarded && (acknowledged..=now).contains(&message.sent_at_ms)
+            && message.text.lines().next() == Some(acceptance.as_str())
+    }))
 }
 
 impl Input {

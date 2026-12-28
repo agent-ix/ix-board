@@ -1108,8 +1108,10 @@ Factory code-lead, coder and reviewer sessions may add `--require-halt` to
 `lead stop --enforce` in their session-scoped Claude or Codex settings.
 The guard checks each final `HALT` declaration against the same assignment
 and available native evidence. For PR-backed done evidence use the exact
-PR URL followed by `@` and the full head SHA. For a handoff use a
-ticket-bound acted receipt. A waiting declaration requires a verified job
+PR URL followed by `@` and the full head SHA. A handoff requires a
+ticket-bound acted receipt or delivered and acknowledged transport with a
+direct `HANDOFF-ACCEPT TICKET ORIGINAL_ID` from the current recipient. A
+waiting declaration requires a verified job
 and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
 harness has no verifiable wake, the claim is held. Read decisions with
 `lead events --program P`.
