@@ -106,6 +106,10 @@ Nothing here edits a lifecycle or a rule pack from ix-board. A new state, move, 
 
 ## Acceptance Criteria
 
+Named handoffs share types across plan, event log, replay and projections. A program owns the output identity, declaration revisions and typed uses. An operation has a stable member ticket or change subject and an exact lifecycle transition. A verified link relates a ticket, protected case or repository pull request with its immutable revision. An observation retains original provenance and distinct occurrence and recording times.
+
+A declared delivery wave has a program-local identity, order, name, purpose, milestone and ordered ticket membership. Its stage may include several computed dependency levels. A reservation identifies its resource, operation, window and provenance. A confirmed exclusive environment reservation carries an authorized owner and booking reference.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-089-AC-1 | Every contract of the table is one Rust type with `deny_unknown_fields`; a value with an unknown field, another `format` or another version is refused with `FE_UNKNOWN_FIELD` or `FE_FORMAT` and no part of it is used. | Test |
@@ -116,6 +120,7 @@ Nothing here edits a lifecycle or a rule pack from ix-board. A new state, move, 
 | FR-089-AC-6 | ix-display and every other reader of a contract of ix-board use the library's type; a second struct with the same members exists nowhere. | Inspection |
 | FR-089-AC-7 | ix-board holds no state name, move, guard, timer or limit: each is read from a lifecycle or a pack, and a command refuses a pack whose lifecycle is not the declared format. | Test |
 | FR-089-AC-8 | No figure derived from the log is stored: deleting a cache leaves every view identical. | Test |
+| FR-089-AC-9 | Typed output uses retain their member or change identity across rebatching. Named waves, evidence and resource reservations decode with their distinct identities; plan and log records written before these fields were introduced still decode. | Test |
 
 ## Dependencies
 

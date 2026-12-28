@@ -185,6 +185,8 @@ An attestation gives `output`, the declaration `revision` printed by `plan hando
 
 ## Acceptance Criteria
 
+For a named batch admission, resolve the exact member and transition in the governing lifecycle and handoff binding export. Before assignment or dispatch, check every admitted member at the committing revision. Validate an owner's confirmed resource booking under the same revisioned editing boundary.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-075-AC-1 | The plan is stored in the program document and read back unchanged; an empty plan leaves the document without the field; other program edits keep the plan. | Test |
@@ -219,6 +221,7 @@ An attestation gives `output`, the declaration `revision` printed by `plan hando
 | FR-075-AC-30 | A verified planner or coordinator declares named outputs, lifecycle-bound forward paths and their uses at an expected revision, with no write after a malformed binding, conflict, or a cycle across named operations and existing waits. Legacy plans retain their wire form and wait semantics. | Test |
 | FR-075-AC-31 | The same journal and program revision reconstruct named outputs, uses, attestations and withdrawals. Query by producer, output or consumer shows their direct uses, transitive operation paths, and the reason and owner of every unmet input. | Test |
 | FR-075-AC-32 | Only the verified, configured issuer can attest an output. The observation matches the named version, scope, and kind exactly and carries the relevant decision, landed revision or independent proof reference. An expired, conflicting, missing, revoked, or wrong-version observation leaves the input unmet. A producer or consumer cannot attest its own proof. An identical observation changes nothing. | Test |
+| FR-075-AC-33 | Missing or unavailable evidence for one admitted member prevents the whole proposed dispatch. An independent member may be admitted separately. Both code starts use their exact exported transitions. A proof-gated controller close requires its named proof before the tracker call and retains the change's own close obligations. | Test |
 
 ## Dependencies
 

@@ -148,6 +148,8 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 
 ## Acceptance Criteria
 
+Write typed declarations, accepted observations, withdrawals and replacements to the existing atomic plan journal. Older named handoff activity entries restore the same model. Apply provider observations at the operation's actual cut and report divergence when the governing operation remains held.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-088-AC-1 | An event with an unknown field, an unknown kind, a payload of another kind or another `format` is refused with its stable code and line, and nothing of that line is appended. | Test |
@@ -175,6 +177,7 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 | FR-088-AC-23 | Each host ingests its own local records (builds, tokens, lanes) with its `host`; the stream is never trimmed automatically; `factory log` prints its events, one per line, only those of the sources named by `--source`. | Test |
 | FR-088-AC-24 | With the relay down, ingest, `factory log`, `factory replay`, `plan next`, `plan show` and every plan command exit 4 with `FE_STORE` and change or show nothing partial; ingest appends nothing and the next ingest appends what it missed. | Test |
 | FR-088-AC-25 | Replay evaluates typed handoffs at the revision and observation cut for each operation, including late discovery. A reported effect whose mandatory handoff is unmet is visible as a disagreement and never advances plan state. A later replacement or withdrawal does not change the decision at an earlier cut. | Test |
+| FR-088-AC-26 | Typed handoff journal records and their legacy equivalents replay to the same declarations and evidence at a common cut. A premature provider effect is retained as an observation with the exact withheld move. | Test |
 
 ## Dependencies
 

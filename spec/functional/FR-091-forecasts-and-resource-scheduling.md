@@ -52,6 +52,8 @@ A finish date is shown as a range only when its stages have enough distinct jour
 
 ## Acceptance Criteria
 
+Place typed operations using the scheduler's full dependency graph, comparable sampled durations and resource interval accounting. Record whether a window is proposed or booked. Use an approved owner's confirmed exclusive booking as observed capacity. An absent or stale observation remains unknown. An unissued scenario can change timing assumptions for compatible resources and preserves live evidence, booking provenance and any existing issued forecast.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-091-AC-1 | A stage with fewer than three distinct journeys has `no estimate` with the number found and needed, and so does everything that waits on it. | Test |
@@ -67,6 +69,7 @@ A finish date is shown as a range only when its stages have enough distinct jour
 | FR-091-AC-11 | A forecast is never scored from evidence later than its cut-off, and no leave-one-out backtest exists. | Test |
 | FR-091-AC-12 | Alternative orders are replayed without issuing, and issue nothing. | Test |
 | FR-091-AC-13 | The command changes neither the plan, the program nor the tracker. | Inspection |
+| FR-091-AC-14 | Alternative compatible slot counts, occupied windows and unknown resources affect placement at the same plan revision and evidence cut. A mandatory external handoff without a qualifying release stays undated under every scenario. | Test |
 
 ## Dependencies
 
