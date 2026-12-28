@@ -4,6 +4,8 @@
 //! Tracker access (tickets, comments and labels) behind a seam tests replace. Review records
 //! and Block assignments use it.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -23,6 +25,36 @@ pub struct Ticket {
     /// Names of the labels the ticket carries.
     pub labels: Vec<String>,
     /// Every comment, in the order the tracker returns them; readers order by creation time.
+    pub comments: Vec<MarkerComment>,
+}
+
+/// The immutable Linear binding recorded by a protected review post operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ReviewCommentBinding<'a> {
+    /// Approved Linear organization.
+    pub workspace_id: &'a str,
+    /// Provider-assigned issue ID.
+    pub issue_id: &'a str,
+    /// Ticket shown on the pinned case.
+    pub ticket: &'a str,
+    /// Comment ID returned by the exact reserved post.
+    pub comment_id: &'a str,
+    /// Provider identity authorized to post the review.
+    pub author_id: &'a str,
+    /// Exact body submitted by the protected writer.
+    pub body: &'a str,
+}
+
+/// Original comment and its independently read issue history.
+#[derive(Debug, Clone)]
+pub struct ReviewCommentHistory {
+    /// Provider author of the original comment.
+    pub author_id: String,
+    /// Original comment confirmed by exact ID and by listing its issue.
+    pub original: MarkerComment,
+    /// Last update time reported by the provider.
+    pub updated_at: String,
+    /// Complete issue history for the review method parser to evaluate.
     pub comments: Vec<MarkerComment>,
 }
 
@@ -119,6 +151,16 @@ mutation ReviewComment($issueId: String!, $body: String!) {
 const COMMENT_READ: &str = r#"
 query ReviewCommentRead($id: String!) { comment(id: $id) { id body } }"#;
 
+const REVIEW_COMMENT_PROOF: &str = r#"
+query ProtectedReviewComment($id: String!) {
+  organization { id }
+  comment(id: $id) {
+    id body createdAt updatedAt
+    issue { id identifier }
+    user { id }
+  }
+}"#;
+
 const LABEL_FIND: &str = r#"
 query ReviewLabel($name: String!) {
   issueLabels(first: 50, filter: { name: { eq: $name } }) { nodes { id team { id } } }
@@ -195,6 +237,26 @@ struct ReadData {
     comment: Option<BodyNode>,
 }
 #[derive(Deserialize)]
+struct CommentIssue {
+    id: String,
+    identifier: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtectedComment {
+    id: String,
+    body: String,
+    created_at: String,
+    updated_at: String,
+    issue: Option<CommentIssue>,
+    user: Option<IdNode>,
+}
+#[derive(Deserialize)]
+struct ReviewProofData {
+    organization: Option<IdNode>,
+    comment: Option<ProtectedComment>,
+}
+#[derive(Deserialize)]
 struct LabelNode {
     id: String,
     team: Option<IdNode>,
@@ -267,17 +329,90 @@ impl<G: GraphQl> LinearTracker<G> {
         serde_json::from_value(self.0.call(query, variables)?)
             .map_err(|e| format!("unexpected tracker response: {e}"))
     }
+
+    /// Read a protected post's exact provider identity, then its full issue history.
+    ///
+    /// The caller supplies the binding from the durable post operation and uses
+    /// an independent provider client. This operation makes only read requests.
+    ///
+    /// # Errors
+    /// Refuses an identity or body mismatch, conflicting history, or incomplete
+    /// provider response.
+    #[implements("FR-057-AC-18")]
+    pub fn read_review_comment(
+        &self,
+        expected: &ReviewCommentBinding<'_>,
+    ) -> Result<ReviewCommentHistory, String> {
+        let data: ReviewProofData =
+            self.call(REVIEW_COMMENT_PROOF, json!({"id": expected.comment_id}))?;
+        let comment = data.comment.ok_or("protected review comment unavailable")?;
+        let issue = comment.issue.ok_or("protected review issue unavailable")?;
+        let author = comment.user.ok_or("protected review author unavailable")?;
+        if data.organization.as_ref().map(|node| node.id.as_str()) != Some(expected.workspace_id)
+            || issue.id != expected.issue_id
+            || !issue.identifier.eq_ignore_ascii_case(expected.ticket)
+            || author.id != expected.author_id
+            || comment.id != expected.comment_id
+            || comment.body != expected.body
+            || chrono::DateTime::parse_from_rfc3339(&comment.created_at).is_err()
+            || chrono::DateTime::parse_from_rfc3339(&comment.updated_at).is_err()
+        {
+            return Err("protected review comment does not match the recorded post".into());
+        }
+
+        let ticket = self.ticket(&issue.id)?;
+        if ticket.id != issue.id || !ticket.identifier.eq_ignore_ascii_case(expected.ticket) {
+            return Err("protected review issue history does not match the recorded issue".into());
+        }
+        let invalid_ids = {
+            let mut seen = BTreeSet::new();
+            ticket.comments.iter().any(|entry| {
+                entry
+                    .id
+                    .as_deref()
+                    .is_none_or(|id| id.is_empty() || !seen.insert(id))
+            })
+        };
+        if invalid_ids {
+            return Err(
+                "protected review issue history has missing or duplicate comment IDs".into(),
+            );
+        }
+        let original = ticket
+            .comments
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some(expected.comment_id))
+            .filter(|entry| {
+                entry.body == comment.body
+                    && entry.created_at.as_deref() == Some(comment.created_at.as_str())
+            })
+            .ok_or("protected review comment has missing or inconsistent issue history")?
+            .clone();
+        Ok(ReviewCommentHistory {
+            author_id: author.id,
+            original,
+            updated_at: comment.updated_at,
+            comments: ticket.comments,
+        })
+    }
 }
 
 impl<G: GraphQl> Tracker for LinearTracker<G> {
     fn ticket(&self, key: &str) -> Result<Ticket, String> {
         let mut ticket: Option<Ticket> = None;
         let mut after: Option<String> = None;
+        let mut cursors = BTreeSet::new();
         for _ in 0..PAGE_LIMIT {
             let data: TicketData = self.call(TICKET_QUERY, json!({"id": key, "after": after}))?;
             let raw = data
                 .issue
                 .ok_or_else(|| format!("ticket {key} not found"))?;
+            if ticket
+                .as_ref()
+                .is_some_and(|first| first.id != raw.id || first.identifier != raw.identifier)
+            {
+                return Err("issue identity changed between comment pages".into());
+            }
             let page = raw.comments;
             let entry = ticket.get_or_insert_with(|| Ticket {
                 id: raw.id,
@@ -290,11 +425,14 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
             if !page.page_info.has_next_page {
                 return ticket.ok_or_else(|| "ticket unavailable".into());
             }
-            after = Some(
-                page.page_info
-                    .end_cursor
-                    .ok_or("comment page has no cursor")?,
-            );
+            let cursor = page
+                .page_info
+                .end_cursor
+                .ok_or("comment page has no cursor")?;
+            if !cursors.insert(cursor.clone()) {
+                return Err("comment pagination repeated a cursor".into());
+            }
+            after = Some(cursor);
         }
         Err(format!(
             "ticket {key} has more than {PAGE_LIMIT} comment pages"
