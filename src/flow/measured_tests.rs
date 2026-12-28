@@ -7,7 +7,7 @@ use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use super::fsl::{Evaluator, witness_text};
-use super::measured::{check, read_all, read_metrics, read_traces};
+use super::measured::{check, read_all, read_all_for_program, read_metrics, read_traces};
 use super::pack::{FactValue, Pack};
 use super::{FlowCode, Unavailable};
 

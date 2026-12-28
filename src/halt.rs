@@ -790,8 +790,11 @@ mod tests {
             ),
         ] {
             let declaration = serde_json::from_str(claim).expect("halt protocol");
+            let mut source_evidence = None;
             assert_eq!(
-                input.verify(&context, &declaration, &facts).is_ok(),
+                input
+                    .verify(&context, &declaration, &facts, &mut source_evidence)
+                    .is_ok(),
                 expected,
                 "{claim}"
             );
@@ -810,9 +813,12 @@ mod tests {
         assert_eq!(source_evidence["job"]["live"], true);
         assert_eq!(source_evidence["registry"]["available"], false);
         let mut available_evidence = None;
-        input
-            .verify(&context, &waiting, &facts, &mut available_evidence)
-            .expect("registered live wake");
+        assert!(
+            input
+                .verify(&context, &waiting, &facts, &mut available_evidence)
+                .is_ok(),
+            "registered live wake"
+        );
         let available_evidence = serde_json::to_value(available_evidence).unwrap();
         assert_eq!(available_evidence["kind"], "wake");
         assert_eq!(available_evidence["registry"]["available"], true);
