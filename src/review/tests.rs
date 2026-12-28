@@ -23,7 +23,7 @@ use crate::plan::document::{Change, Plan, Radius, Risk, Status};
 use crate::program_registry::Programs;
 use crate::program_review::ProgramScope;
 use crate::program_store::BrokenRecord;
-use crate::tracker::{GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
+use crate::tracker::{GraphQl, LabelChange, LinearTracker, ReviewCommentBinding, Ticket, Tracker};
 
 fn head(c: char) -> String {
     c.to_string().repeat(40)
@@ -1875,6 +1875,82 @@ fn tracker_requests_and_errors_carry_no_credential() {
     let source = crate::LinearGraphQlSource::with_endpoint(secret, "http://127.0.0.1:1").unwrap();
     let error = LinearTracker(source).ticket("EX-7").unwrap_err();
     assert!(!error.contains("DO_NOT_PRINT"), "{error}");
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn protected_review_readback_requires_exact_identity_and_complete_consistent_history() {
+    use serde_json::json;
+
+    let expected = ReviewCommentBinding {
+        workspace_id: "workspace-1",
+        issue_id: "issue-1",
+        ticket: "EX-7",
+        comment_id: "comment-1",
+        author_id: "author-1",
+        body: "submitted review",
+    };
+    let created = "2026-01-01T00:00:00Z";
+    let proof = json!({
+        "organization": {"id": expected.workspace_id},
+        "comment": {
+            "id": expected.comment_id,
+            "body": expected.body,
+            "createdAt": created,
+            "updatedAt": created,
+            "issue": {"id": expected.issue_id, "identifier": expected.ticket},
+            "user": {"id": expected.author_id}
+        }
+    });
+    let original = json!({"id": expected.comment_id, "createdAt": created, "body": expected.body});
+    let page = |issue: &str, nodes, more, cursor| {
+        json!({"issue": {
+            "id": issue, "identifier": expected.ticket, "team": {"id":"team-1"}, "labels":{"nodes":[]},
+            "comments": {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}
+        }})
+    };
+    let first = page(
+        expected.issue_id,
+        vec![original.clone()],
+        true,
+        Some("next"),
+    );
+    let last = page(expected.issue_id, vec![], false, None);
+    let tracker = LinearTracker(Script::new(vec![proof.clone(), first.clone(), last]));
+    let observed = tracker.read_review_comment(&expected).unwrap();
+    assert_eq!(observed.author_id, expected.author_id);
+    assert_eq!(observed.original.id.as_deref(), Some(expected.comment_id));
+    assert_eq!(observed.original.created_at.as_deref(), Some(created));
+    assert_eq!(observed.original.body, expected.body);
+    assert_eq!(observed.comments.len(), 1);
+    assert_eq!(
+        tracker.0.operations(),
+        ["ProtectedReviewComment", "ReviewTicket", "ReviewTicket"]
+    );
+    assert_eq!(tracker.0.sent.borrow()[2].1["after"], "next");
+
+    let mut wrong_author = proof.clone();
+    wrong_author["comment"]["user"]["id"] = json!("shared-other-author");
+    let mut changed_body = proof.clone();
+    changed_body["comment"]["body"] = json!("edited review");
+    for responses in [
+        vec![wrong_author],
+        vec![changed_body],
+        vec![
+            proof.clone(),
+            first.clone(),
+            page("another-issue", vec![], false, None),
+        ],
+        vec![
+            proof.clone(),
+            first.clone(),
+            page(expected.issue_id, vec![original], false, None),
+        ],
+        vec![proof, first.clone(), first],
+    ] {
+        let tracker = LinearTracker(Script::new(responses));
+        assert!(tracker.read_review_comment(&expected).is_err());
+    }
 }
 
 /// The comments `review post` leaves for `example-org/example-repo#42`: a review of head `a…`
