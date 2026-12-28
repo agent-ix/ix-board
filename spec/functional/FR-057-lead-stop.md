@@ -42,6 +42,8 @@ An empty start queue carries no claim that the lead has completed its duties.
 
 For review-backed completion under FR-057-AC-18, use a fresh protected controller projection for the same native Stop identity, assignment and PR candidate. Use accepted review evidence attributed to the assigned reviewer and require exact-head Linear evidence for every configured review method, with no open findings. For a code lead's PR-backed completion, also require the current candidate's earlier accepted test receipt and independent provider merge evidence. An offline projection, inaccessible authority, stale or mismatched review, or incomplete disposition set cannot authorize Stop. The hook reads the controller's protected Linear readback and makes no tracker request.
 
+The protected Linear reader verifies the immutable workspace, issue, comment and posting author against the controller's recorded operation. The exact submitted body and provider creation time must agree with the same comment in the completely paged issue history. A moved or deleted comment, an ambiguous match, a body change or incomplete history cannot provide readback.
+
 For a direct child's handoff under FR-057-AC-18, require source evidence that attributes the send to that exact child. A receipt that identifies only the parent lane leaves the child's handoff unverifiable.
 
 For a Codex wait under FR-057-AC-18, verify a fresh registration from an admitted
