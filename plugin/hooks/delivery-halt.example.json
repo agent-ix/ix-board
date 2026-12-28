@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ix-board lead stop --program PROGRAM --lane host:workspace:tab --enforce --require-halt",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "^(dev-team:)?(coder(-hard)?|reviewer)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ix-board lead stop --program PROGRAM --lane host:workspace:tab --enforce --require-halt",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  }
+}
