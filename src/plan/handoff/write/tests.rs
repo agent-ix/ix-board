@@ -171,6 +171,11 @@ fn graph<'a>(plan: &'a Plan, rules: &'a Rules, at: i64) -> Graph<'a> {
 fn handoff_stages_release_even_when_predecessor_tickets_are_open() {
     let rules = rules();
     let mut plan = plan();
+    plan.batches = serde_json::from_value(json!([{
+        "name":"together", "repository":"example/repo", "members":["EX-1","EX-2"],
+        "status":{"lifecycle":"EXAMPLE-CRATE", "state":"Named", "since_ms":0}
+    }]))
+    .unwrap();
     let edits = declarations(&plan, &rules, input(), 4).unwrap();
     apply(&mut plan, edits);
     assert!(
@@ -222,12 +227,18 @@ fn handoff_stages_release_even_when_predecessor_tickets_are_open() {
             .unwrap()
     };
     assert!(row(&integration).wave < row(&close).wave);
+    assert_eq!(row(&integration).batch.as_deref(), Some("together"));
+    assert_eq!(row(&close).batch.as_deref(), Some("together"));
     assert!(!plan.change("EX-2").unwrap().status.ended);
     accept(&mut plan, "proof", 3);
     assert!(graph(&plan, &rules, 3).holds(&close).is_empty());
     // A redo or return to a stage follows the lifecycle without creating a reverse graph edge.
     let mut editor = Editor::new(plan, &rules, "move", LANE, 3);
     editor.move_item("EX-1", "present", None).unwrap();
+    let closure = editor.move_item("EX-1", "finish", None).unwrap_err();
+    assert_ne!(closure.code, PlanCode::Handoff);
+    assert!(closure.message.contains("checked"), "{closure}");
+    assert_eq!(editor.plan.status("EX-1").unwrap().state, "Checking");
     editor.move_item("EX-1", "redo", None).unwrap();
     assert_eq!(editor.plan.status("EX-1").unwrap().state, "Making");
 }
@@ -545,7 +556,7 @@ fn handoff_refusal_cannot_be_downgraded_to_optional_assignment_warning() {
     let outcome = assign::record_with(&mut store, "DEMO", &rules, OWNER, &wanted, true);
     let error = outcome.as_ref().unwrap_err();
     assert_eq!(error.code, PlanCode::Handoff);
-    assert!(error.message.contains("EX-1/contract"));
+    assert!(error.message.contains("EX-1/contract"), "{error}");
     assert!(assign::observe_checked(outcome, false).is_err());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
     let packs = PackDirs {

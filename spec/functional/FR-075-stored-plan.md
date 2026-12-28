@@ -179,6 +179,10 @@ A plan may declare an agreed interface, landed implementation or witnessed resul
 
 `plan handoff set <file> --revision N` records the paths, outputs and uses from a structured document. A verified planner or coordinator may optionally list legacy change dependencies to replace in this write. The replacement must name the same provider and consumer. `plan handoff show` reports direct uses, downstream paths, and operation decisions as text or JSON, with optional provider, output and consumer filters. `plan handoff attest <file> --revision N` records an authorized issuer's exact observation. `plan handoff revoke <provider> <output> --revision N` withdraws the current observations of that output. These writes require the verified relay caller, and each has an atomic history. Unchanged submissions succeed at the same revision.
 
+The declaration file has `paths`, `outputs`, `uses` and optional `replace_legacy` arrays. A path gives `change` and an ordered `operations` list. Each operation uses `change`, `from`, `operation` and `to`. The optional path `lifecycle` is the content identity printed by `plan handoff show`. An output gives `id` (`provider` and `output`), `produced_at` (omitted for an external input), `owner`, `issuer` and `scope`. The scope's `kind` is `agreed_interface`, `landed_code` or `witnessed_proof`. A use gives `input` (the output ID) and `operation` (its consumer transition). A legacy replacement gives the old `provider` and `consumer` IDs.
+
+An attestation gives `output`, the declaration `revision` printed by `plan handoff show`, the exact `scope`, a durable `reference`, and optional `expires_at_ms`. The command's `--revision` still names the current program revision. The editor obtains the issuer from the verified relay session, and the issuing authority vouches for the referenced decision, landing or witness receipt. The stored program and its atomic event stream are the trust boundary for reads.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

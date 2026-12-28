@@ -206,9 +206,11 @@ fn validate_paths(plan: &Plan, rules: &Rules, paths: &mut [ForwardPath]) -> Resu
             if op.change != path.change
                 || op.from != from
                 || !states.insert(&op.to)
-                || !lifecycle
+                || lifecycle
                     .moves(from, &op.operation)
-                    .any(|step| step.to == op.to)
+                    .filter(|step| step.to == op.to)
+                    .count()
+                    != 1
             {
                 return Err(PlanError::refused(format!(
                     "invalid forward operation {op}"

@@ -211,6 +211,11 @@ pub(super) fn record_with(
 
 /// The edits of one recording, on a copy of the plan.
 fn record_in(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<(String, Vec<String>), PlanError> {
+    for ticket in &wanted.tickets {
+        if editor.plan.handoffs.path(ticket).is_some() {
+            editor.check_handoff_assignment(ticket, &wanted.lane)?;
+        }
+    }
     let missing = wanted
         .tickets
         .iter()
