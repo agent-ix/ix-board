@@ -193,7 +193,7 @@ pub struct Input {
     pub builds: Observation<Builds>,
     /// Producer clock of live status evidence. Cached fleet reports cannot authorize a wake.
     #[serde(skip)]
-    pub(crate) builds_observed_at_ms: Option<i64>,
+    pub builds_observed_at_ms: Option<i64>,
     /// Active build owners on this host that match none of its known lanes or configured aliases.
     #[serde(default)]
     pub unattributed_builds: Observation<Vec<crate::fleet::contract::ixbuild::BuildOwner>>,
