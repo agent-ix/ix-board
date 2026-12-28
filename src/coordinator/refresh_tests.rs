@@ -196,6 +196,7 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
     observation.inventory.ready.push("SWM-1".into());
     observation.lanes[0].class = ClassKind::Idle;
     observation.lanes[0].unavailable = None;
+    observation.lanes[0].idle_epoch = Some("quiet-wake-idle-epoch".into());
     let mut store = Store::open(&config.state_path).unwrap();
     let mut report = store.observe(PROGRAM, &entry, observation).unwrap();
     assert!(report.findings.iter().all(|finding| !finding.eligible));
