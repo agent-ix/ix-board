@@ -66,6 +66,62 @@ pub fn configured(program: &ProgramDefinition, dirs: &PackDirs) -> bool {
     !program.scope().plan.is_empty() || dirs.change_pack.is_some() || dirs.batch_pack.is_some()
 }
 
+/// Check live planned changes covered indirectly by a scope assignment. They remain in the
+/// scope's existing order and are not recorded as individual assignments.
+///
+/// # Errors
+///
+/// A covered change has a hold, its rules or evidence cannot be loaded, or the read is superseded.
+#[implements("FR-055-AC-27")]
+pub fn check_handoff_scope(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    dirs: &PackDirs,
+    lane: &str,
+    members: &std::collections::BTreeSet<String>,
+) -> Result<(), PlanError> {
+    let plan = &program.scope().plan;
+    let affected: Vec<_> = plan
+        .handoffs
+        .paths
+        .iter()
+        .filter(|path| {
+            members.contains(&path.change)
+                && plan
+                    .status(&path.change)
+                    .is_some_and(|status| !status.ended)
+        })
+        .collect();
+    if affected.is_empty() {
+        return Ok(());
+    }
+    let rules = Rules::load(dirs, Box::new(Fsl(dirs.fsl.clone())))?;
+    let id = crate::factory::model::ProgramId::new(program.name())
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let events = crate::factory::log::FactoryLog::new(store, &id)
+        .read()
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let editor = Editor::new(
+        plan.clone(),
+        &rules,
+        COMMAND,
+        lane,
+        crate::work_scope::now_ms(),
+    )
+    .with_factory_events(&events);
+    for member in affected {
+        editor.check_handoff_assignment(&member.change, lane)?;
+    }
+    let current = program_registry::fetch(store, program.name())?;
+    if current.revision() != program.revision() {
+        return Err(PlanError::new(
+            PlanCode::StaleRevision,
+            format!("{} changed during assignment", program.name()),
+        ));
+    }
+    Ok(())
+}
+
 /// Records `wanted` in the plan of `program`, in one revision-checked write.
 ///
 /// # Errors

@@ -149,10 +149,13 @@ impl<'a> Graph<'a> {
     }
 
     fn ancestors<'b>(
-        &'b self,
+        &self,
         node: Node<'b>,
         traverse: impl Fn(Node<'b>) -> bool,
-    ) -> BTreeSet<Node<'b>> {
+    ) -> BTreeSet<Node<'b>>
+    where
+        'a: 'b,
+    {
         let mut seen = BTreeSet::new();
         let mut visit = vec![node];
         while let Some(current) = visit.pop() {

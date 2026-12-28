@@ -521,3 +521,57 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     };
     assert!(data["EX-1"].iter().any(|hold| matches!(hold, crate::factory::view::Hold::NamedHandoff { handoff } if handoff == &closure.holds[0])));
 }
+
+#[test]
+#[trace("FR-055-AC-27", "FR-090-AC-15")]
+fn handoff_refusal_cannot_be_downgraded_to_optional_assignment_warning() {
+    use crate::plan::assign::{self, Observed, Wanted};
+    use crate::program_store::{MemoryStore, ProgramStore};
+
+    let rules = rules();
+    let mut plan = plan();
+    let edits = declarations(&plan, &rules, input(), 1).unwrap();
+    apply(&mut plan, edits);
+    let mut scope = crate::program_review::ProgramScope::new("DEMO");
+    scope.plan = plan.clone();
+    let mut store = MemoryStore::default();
+    let program = crate::program_registry::create(&mut store, &scope, OWNER).unwrap();
+    let before = store.get("DEMO").unwrap().unwrap();
+    let wanted = Wanted {
+        tickets: vec!["EX-2".to_owned()],
+        lane: LANE.to_owned(),
+        ..Wanted::default()
+    };
+    let outcome = assign::record_with(&mut store, "DEMO", &rules, OWNER, &wanted, true);
+    let error = outcome.as_ref().unwrap_err();
+    assert_eq!(error.code, PlanCode::Handoff);
+    assert!(error.message.contains("EX-1/contract"));
+    assert!(assign::observe_checked(outcome, false).is_err());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
+    let packs = PackDirs {
+        change_pack: Some(root.join("change")),
+        batch_pack: Some(root.join("batch")),
+        landing_pack: None,
+        fsl: "fsl".into(),
+    };
+    let scope_refs = BTreeSet::from(["EX-2".to_owned(), "EX-3".to_owned()]);
+    assert_eq!(
+        assign::check_handoff_scope(&mut store, &program, &packs, LANE, &scope_refs)
+            .unwrap_err()
+            .code,
+        PlanCode::Handoff
+    );
+    let queue = crate::plan::queue::next(&plan, &rules, LANE).unwrap();
+    assert!(queue.handoffs.operations.iter().any(|row| row.next
+        && row.operation.change == "EX-2"
+        && row.holds[0].input.as_ref().unwrap().output == "contract"));
+    assert_eq!(
+        store.get("DEMO").unwrap().unwrap().revision,
+        before.revision
+    );
+    let ordinary = Err(PlanError::refused("ordinary recording issue"));
+    assert!(matches!(
+        assign::observe_checked(ordinary, false),
+        Ok(Observed::NotRecorded(_))
+    ));
+}

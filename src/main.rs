@@ -2176,6 +2176,7 @@ struct AssignInputs {
     relay: relay_core::Relay,
     fleet: ix_board::fleet::FleetConfig,
     program: ix_board::program_registry::ProgramDefinition,
+    covered: std::collections::BTreeSet<String>,
 }
 
 /// Reads and checks what `fleet assign` and `scope set --lane --block` need: the roster program
@@ -2231,6 +2232,10 @@ fn assign_inputs(
     request.roster_lanes = Some(ix_board::program_registry::roster_lanes(&programs));
     request.block = block;
     request.assignment = program.assignment;
+    let mut covered = request.scope.members(&snapshot);
+    for explicit in request.scope.tickets() {
+        covered.remove(&explicit.to_ascii_uppercase());
+    }
     Ok(AssignInputs {
         request,
         batch,
@@ -2238,6 +2243,7 @@ fn assign_inputs(
         relay,
         fleet,
         program: definition,
+        covered,
     })
 }
 
@@ -2264,10 +2270,11 @@ fn run_fleet_assign(
         mut relay,
         fleet,
         program,
+        covered,
     } = assign_inputs(lane, refs, description, block, program)?;
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
-    let mut recording = record_in_plan(&program, &request, &writer.name, plan)?;
+    let mut recording = record_in_plan(&program, &request, &writer.name, plan, &covered)?;
     let sent = if request.block.is_some() {
         let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
         assign::block::assign_block(&mut relay, &mut sink, &tracker, &request, &batch, &writer)
@@ -2310,6 +2317,7 @@ fn record_in_plan(
     request: &ix_board::fleet::assign::AssignRequest,
     by: &str,
     plan: &AssignPlan,
+    covered: &std::collections::BTreeSet<String>,
 ) -> Result<
     Option<(
         ix_board::program_store::RelayStore,
@@ -2368,8 +2376,23 @@ fn record_in_plan(
             .is_some_and(|batch| actual.handoffs.concerns(&batch.members));
     let mut store = match ix_board::program_registry::connect() {
         Ok(store) => store,
-        Err(error) => return unrecorded(error.to_string(), mandatory),
+        Err(error) => {
+            return unrecorded(
+                error.to_string(),
+                mandatory
+                    || actual
+                        .handoffs
+                        .paths
+                        .iter()
+                        .any(|path| covered.contains(&path.change)),
+            );
+        }
     };
+    if let Err(error) =
+        assign::check_handoff_scope(&mut store, program, &plan.packs, &request.lane, covered)
+    {
+        return unrecorded(error.to_string(), true);
+    }
     let outcome = assign::record(&mut store, program, &plan.packs, by, &wanted);
     match assign::observe_checked(outcome, plan.require_plan || mandatory) {
         Ok(assign::Observed::Recorded(recorded)) => Ok(Some((store, *recorded))),

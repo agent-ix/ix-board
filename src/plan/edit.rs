@@ -531,7 +531,7 @@ impl<'a> Editor<'a> {
     }
 
     #[implements("FR-055-AC-27")]
-    fn check_handoff_assignment(&self, id: &str, lane: &str) -> Result<(), PlanError> {
+    pub(super) fn check_handoff_assignment(&self, id: &str, lane: &str) -> Result<(), PlanError> {
         if self.plan.handoffs.is_empty() {
             return Ok(());
         }
