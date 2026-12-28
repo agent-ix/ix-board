@@ -435,7 +435,8 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     };
     use crate::factory::fold::{Cut, FoldKind, FoldRules, Replay, replay};
     use crate::factory::model::{
-        CommitId, ItemId, ProgramId, Source, Subject, Ticket, TimeQuality, Timestamp,
+        CommitId, ItemId, ProgramId, PullRequestRef, Repository, Source, Subject, Ticket,
+        TimeQuality, Timestamp,
     };
     use crate::factory::view::{Section, SectionResult, derive};
 
@@ -492,8 +493,11 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     let close = |at| crate::factory::event::Event {
         fact: NewEvent {
             id: EventId::new(Source::Repo, &format!("observe:{at}")).unwrap(),
-            subject: Subject::Change(Ticket::new("EX-1").unwrap()),
-            related: Vec::new(),
+            subject: Subject::PullRequest(PullRequestRef {
+                repository: Repository::new("example/repo").unwrap(),
+                number: 1,
+            }),
+            related: vec![Subject::Change(Ticket::new("EX-1").unwrap())],
             host: None,
             event_time: Some(timestamp(at)),
             time_quality: TimeQuality::Exact,
@@ -566,6 +570,7 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     publish(&mut facts, &mut refreshed, edits, 8, 5);
     let mut reconciliation = close(9);
     reconciliation.fact.id = EventId::new(Source::Plan, "DEMO:6:0").unwrap();
+    reconciliation.fact.subject = Subject::Change(Ticket::new("EX-1").unwrap());
     reconciliation.fact.payload = Payload::PlanMoved(Moved {
         revision: 6,
         item: ItemId::new("EX-1").unwrap(),
