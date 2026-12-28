@@ -2241,7 +2241,13 @@ fn assign_inputs(
     })
 }
 
-#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17", "FR-035-AC-19")]
+#[implements(
+    "FR-055-AC-11",
+    "FR-055-AC-23",
+    "FR-055-AC-27",
+    "FR-035-AC-17",
+    "FR-035-AC-19"
+)]
 fn run_fleet_assign(
     lane: String,
     refs: &[String],
@@ -2313,8 +2319,8 @@ fn record_in_plan(
 > {
     use ix_board::fleet::assign::AssignError;
     use ix_board::plan::assign;
-    let unrecorded = |why: String| -> Result<_, Error> {
-        if plan.require_plan {
+    let unrecorded = |why: String, mandatory: bool| -> Result<_, Error> {
+        if mandatory || plan.require_plan {
             Err(AssignError::Refused(format!(
                 "the assignment cannot be recorded in the plan, so nothing was sent: {why}"
             ))
@@ -2326,7 +2332,10 @@ fn record_in_plan(
     };
     if !assign::configured(program, &plan.packs) {
         return if plan.require_plan {
-            unrecorded("the program has no plan and no rule pack is named".to_owned())
+            unrecorded(
+                "the program has no plan and no rule pack is named".to_owned(),
+                false,
+            )
         } else {
             Ok(None)
         };
@@ -2350,15 +2359,27 @@ fn record_in_plan(
             .zip(plan.reason.clone())
             .map(|(level, reason)| ix_board::plan::document::Risk { level, reason }),
     };
+    let actual = &program.scope().plan;
+    let mandatory = actual.handoffs.concerns(&wanted.tickets)
+        || wanted
+            .batch
+            .as_deref()
+            .and_then(|name| actual.batch(name))
+            .is_some_and(|batch| actual.handoffs.concerns(&batch.members));
     let mut store = match ix_board::program_registry::connect() {
         Ok(store) => store,
-        Err(error) => return unrecorded(error.to_string()),
+        Err(error) => return unrecorded(error.to_string(), mandatory),
     };
-    let outcome = assign::record(&mut store, program, &plan.packs, by, &wanted)
-        .map_err(|error| error.to_string());
+    let outcome = match assign::record(&mut store, program, &plan.packs, by, &wanted) {
+        Ok(recorded) => Ok(recorded),
+        Err(error) if mandatory || error.code == ix_board::plan::PlanCode::Handoff => {
+            return unrecorded(error.to_string(), true);
+        }
+        Err(error) => Err(error.to_string()),
+    };
     match assign::observe(outcome, plan.require_plan) {
         Ok(assign::Observed::Recorded(recorded)) => Ok(Some((store, *recorded))),
-        Ok(assign::Observed::NotRecorded(why)) | Err(why) => unrecorded(why),
+        Ok(assign::Observed::NotRecorded(why)) | Err(why) => unrecorded(why, false),
     }
 }
 

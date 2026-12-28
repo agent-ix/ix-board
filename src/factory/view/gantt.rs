@@ -68,6 +68,12 @@ pub struct BatchDetails {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Details {
+    /// Operation-level release order for programs with named handoffs.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::plan::handoff::Projection::is_empty"
+    )]
+    pub handoffs: crate::plan::handoff::Projection,
     /// When Linear metadata was read, in Unix seconds, if available.
     pub tracker_at: Option<i64>,
     /// Diagnostic when tracker metadata is unavailable.
@@ -201,6 +207,7 @@ pub(crate) fn details(
         })
         .collect();
     Details {
+        handoffs: crate::plan::handoff::Projection::default(),
         tracker_at: snapshot.ok().map(|snapshot| snapshot.fetched_at),
         tracker_unavailable: snapshot.err().map(str::to_owned),
         batches,

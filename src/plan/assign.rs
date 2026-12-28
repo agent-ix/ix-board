@@ -128,7 +128,13 @@ pub(super) fn record_with(
     let seen = RefCell::new(None);
     let changed = write_plan(store, rules, &write, |editor| {
         let before = editor.plan.clone();
-        let (batch, notes) = record_in(editor, wanted)?;
+        let (batch, notes) = record_in(editor, wanted).map_err(|error| {
+            if before.handoffs.concerns(&wanted.tickets) {
+                PlanError::new(PlanCode::Handoff, error.message)
+            } else {
+                error
+            }
+        })?;
         *seen.borrow_mut() = Some((before, editor.plan.clone(), batch, notes));
         Ok(())
     })?;

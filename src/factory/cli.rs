@@ -863,7 +863,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
 
 #[implements("FR-090-AC-14")]
 fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
-    use super::view::{FactoryView, derive_with_history};
+    use super::view::{FactoryView, derive_with_history_at};
     let opts = &args.replay;
     let cut = Cut {
         at: time_arg(opts.at.as_ref())?,
@@ -913,12 +913,14 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         } else {
             Ok(Vec::new())
         };
-        let mut view = derive_with_history(
+        let clock = now_ms();
+        let mut view = derive_with_history_at(
             &input,
             &events,
             cut,
             &args.sections,
             history.as_deref().map_err(String::as_str),
+            Some(clock),
         );
         if args.gantt_details || args.planning_details {
             let snapshot = crate::LinearGraphQlSource::from_env()
@@ -932,9 +934,27 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             };
             let snapshot = snapshot.as_ref().map_err(String::as_str);
             if args.gantt_details {
-                view.gantt = Some(super::view::gantt::details(
-                    input.plan, &events, builds, snapshot,
-                ));
+                let mut details =
+                    super::view::gantt::details(input.plan, &events, builds, snapshot);
+                details.handoffs = match &view.waves {
+                    Some(super::view::SectionResult::Available { data, .. }) => {
+                        data.plan.handoffs.clone()
+                    }
+                    _ => {
+                        let lifecycle = input
+                            .rules
+                            .of(super::fold::FoldKind::Change)
+                            .map(|kind| &kind.lifecycle);
+                        crate::plan::handoff::Graph::new(
+                            input.plan,
+                            &input.plan.handoffs,
+                            lifecycle,
+                            clock,
+                        )
+                        .projection()
+                    }
+                };
+                view.gantt = Some(details);
             }
             if args.planning_details {
                 view.planning = Some(crate::plan::analysis::live(

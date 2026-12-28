@@ -21,6 +21,7 @@ use crate::flow::FlowError;
 use crate::flow::fsl::{Job, Verdict};
 use crate::flow::pack::{FactValue, Operation, Rule, Trigger};
 use crate::plan::document::Plan;
+use crate::plan::handoff;
 use crate::plan::lifecycle::Move;
 use crate::plan::rules::{KindRules, RuleRunner};
 
@@ -325,6 +326,7 @@ struct Fold<'a, 'cache> {
     closed: BTreeSet<String>,
     gaps: Vec<Gap>,
     report: ReplayReport,
+    handoff_plan: Option<Plan>,
 }
 
 pub(super) fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) {
@@ -344,7 +346,8 @@ pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
     let late = lateness(&taken);
     taken.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     let mut verdicts = Verdicts::new();
-    let mut report = fold_all(input, &taken, &mut verdicts);
+    let handoff_plan = handoff_baseline(input, events);
+    let mut report = fold_all(input, &taken, &mut verdicts, &handoff_plan);
     // A late event is named when the result is not what it would be without it.
     for (id, delay_seconds) in late {
         let without: Vec<&Event> = taken
@@ -352,7 +355,7 @@ pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
             .copied()
             .filter(|event| event.id != id)
             .collect();
-        if fold_all(input, &without, &mut verdicts).items != report.items {
+        if fold_all(input, &without, &mut verdicts, &handoff_plan).items != report.items {
             report.late_events.push(LateRecord {
                 event: id,
                 delay_seconds,
@@ -383,12 +386,55 @@ fn selected(events: &[Event], cut: Cut) -> Vec<&Event> {
 pub(super) fn project(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
     let mut taken = selected(events, cut);
     taken.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-    fold_all(input, &taken, &mut Verdicts::new())
+    fold_all(
+        input,
+        &taken,
+        &mut Verdicts::new(),
+        &handoff_baseline(input, events),
+    )
+}
+
+#[implements("FR-088-AC-25")]
+fn handoff_baseline(input: &Replay<'_>, log: &[Event]) -> Option<Plan> {
+    let mut entries = log
+        .iter()
+        .filter_map(|event| match &event.payload {
+            Payload::PlanActivityRecorded(p)
+                if p.revision <= input.plan_revision && handoff::is_activity(&p.activity) =>
+            {
+                Some((p.revision, &p.activity))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if entries.is_empty() && input.plan.handoffs.is_empty() {
+        return None;
+    }
+    entries.sort_by_key(|(revision, _)| *revision);
+    let mut plan = input.plan.clone();
+    for (_, entry) in entries.into_iter().rev() {
+        handoff::apply_activity(&mut plan, entry, false);
+    }
+    for event in log {
+        if let Payload::PlanAssigned(p) = &event.payload
+            && p.revision <= input.plan_revision
+            && let Some(status) = plan.status_mut(p.item.as_str())
+        {
+            status.lane = None;
+        }
+    }
+    Some(plan)
 }
 
 #[implements("FR-088-AC-4", "FR-088-AC-5")]
-fn fold_all(input: &Replay<'_>, ordered: &[&Event], verdicts: &mut Verdicts) -> ReplayReport {
+fn fold_all(
+    input: &Replay<'_>,
+    ordered: &[&Event],
+    verdicts: &mut Verdicts,
+    handoff_plan: &Option<Plan>,
+) -> ReplayReport {
     let mut fold = Fold::start(input, verdicts);
+    fold.handoff_plan.clone_from(handoff_plan);
     fold.collect_gaps(ordered);
     for event in ordered {
         fold.step(event);
@@ -448,6 +494,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         Self {
             input,
             verdicts,
+            handoff_plan: None,
             items,
             pr_ticket: BTreeMap::new(),
             merged: BTreeSet::new(),
@@ -704,6 +751,20 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         }
         if matches!(&event.payload,Payload::PlanMoved(moved) if moved.origin == Origin::Advance) {
             return;
+        }
+        if let Some(plan) = &mut self.handoff_plan {
+            match &event.payload {
+                Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity) => {
+                    handoff::apply_activity(plan, &p.activity, true);
+                    return;
+                }
+                Payload::PlanAssigned(p) => {
+                    if let Some(status) = plan.status_mut(p.item.as_str()) {
+                        status.lane = p.lane.as_ref().map(ToString::to_string);
+                    }
+                }
+                _ => {}
+            }
         }
         self.update_facts(event);
         let reached = self.route(event);
@@ -1194,6 +1255,9 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                 .map(|declared| declared.sets.clone())
                 .unwrap_or_default();
             let to = step.to.clone();
+            if !returns && self.refuse_handoff(event, target, &state, operation, &to) {
+                return false;
+            }
             self.apply(event, target, operation, &to, &sets, false);
             return true;
         }
@@ -1237,6 +1301,9 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         if let Some(entry) = late {
             let sets = entry.sets.clone();
             let (operation, to) = (entry.operation.clone(), entry.to.clone());
+            if self.refuse_handoff(event, target, state, &operation, &to) {
+                return false;
+            }
             self.apply(event, target, &operation, &to, &sets, true);
             self.find_findings(event, target, rules);
             return true;
@@ -1267,6 +1334,61 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             )
         });
         self.no_move(event, Some(target.clone()), code, reason);
+        false
+    }
+
+    #[implements("FR-088-AC-25")]
+    fn refuse_handoff(
+        &mut self,
+        event: &Event,
+        target: &ItemKey,
+        from: &str,
+        operation: &str,
+        to: &str,
+    ) -> bool {
+        let Some(plan) = self
+            .handoff_plan
+            .as_ref()
+            .filter(|p| p.handoffs.path(&target.id).is_some())
+        else {
+            return false;
+        };
+        if target.kind != FoldKind::Change {
+            return false;
+        }
+        let lifecycle = self
+            .input
+            .rules
+            .of(FoldKind::Change)
+            .map(|kind| &kind.lifecycle);
+        let graph = handoff::Graph::new(
+            plan,
+            &plan.handoffs,
+            lifecycle,
+            event.event_time.unwrap_or(event.observed_time).millis(),
+        );
+        let op = handoff::Operation {
+            change: target.id.clone(),
+            from: from.to_owned(),
+            operation: operation.to_owned(),
+            to: to.to_owned(),
+        };
+        let holds = graph.holds(&op);
+        if let Some(hold) = holds.first() {
+            self.report.disagreements.push(Disagreement {
+                item: target.clone(),
+                event: event.id.clone(),
+                state: from.to_owned(),
+                observed: format!("{operation} observed while {hold}"),
+            });
+            self.no_move(
+                event,
+                Some(target.clone()),
+                FactoryErrorCode::Guard,
+                hold.to_string(),
+            );
+            return true;
+        }
         false
     }
 
@@ -1436,6 +1558,7 @@ pub(super) fn plan_revision(payload: &Payload) -> Option<u64> {
         Payload::PlanHoldSet(p) => Some(p.revision),
         Payload::PlanHoldReleased(p) => Some(p.revision),
         Payload::PlanRecordTakenBack(p) => Some(p.revision),
+        Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity) => Some(p.revision),
         _ => None,
     }
 }

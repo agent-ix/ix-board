@@ -500,7 +500,21 @@ impl<'a> Editor<'a> {
         operation: &str,
         to: &str,
     ) -> Result<(), PlanError> {
-        if kind == Kind::Change {
+        let returning = self
+            .plan
+            .status(change)
+            .and_then(|status| status.wait.as_ref())
+            .is_some_and(|wait| {
+                wait.resumes_to == to
+                    && self.rules.of(kind).is_ok_and(|rules| {
+                        rules
+                            .pack
+                            .operations
+                            .get(operation)
+                            .is_some_and(|entry| entry.returns_to_previous)
+                    })
+            });
+        if kind == Kind::Change && !returning {
             super::handoff::check(
                 &self.plan,
                 self.rules,
@@ -517,9 +531,23 @@ impl<'a> Editor<'a> {
     }
 
     #[implements("FR-055-AC-27")]
-    fn check_handoff_assignment(&self, id: &str) -> Result<(), PlanError> {
+    fn check_handoff_assignment(&self, id: &str, lane: &str) -> Result<(), PlanError> {
         if self.plan.handoffs.is_empty() {
             return Ok(());
+        }
+        let affected = if self.plan.change(id).is_some() {
+            vec![id.to_owned()]
+        } else {
+            members(&self.plan, id)
+        };
+        if !self.plan.handoffs.concerns(&affected) {
+            return Ok(());
+        }
+        let mut proposed = self.plan.clone();
+        for ticket in &affected {
+            if let Some(status) = proposed.status_mut(ticket) {
+                status.lane = Some(lane.to_owned());
+            }
         }
         let lifecycle = self
             .rules
@@ -527,17 +555,31 @@ impl<'a> Editor<'a> {
             .ok()
             .map(|rules| &rules.lifecycle);
         let graph =
-            super::handoff::Graph::new(&self.plan, &self.plan.handoffs, lifecycle, self.base.at_ms);
-        let affected = if self.plan.change(id).is_some() {
-            vec![id.to_owned()]
-        } else {
-            members(&self.plan, id)
-        };
+            super::handoff::Graph::new(&proposed, &proposed.handoffs, lifecycle, self.base.at_ms);
         if let Some(hold) = affected
             .iter()
             .find_map(|ticket| graph.next_holds(ticket).into_iter().next())
         {
             return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
+        }
+        let evidence =
+            crate::factory::view::dispatch_evidence(&self.plan, &self.factory_events, u64::MAX);
+        let busy = super::queue::in_progress(&self.plan, self.rules)?;
+        for subject in std::iter::once(id).chain(
+            affected
+                .iter()
+                .map(String::as_str)
+                .filter(|ticket| *ticket != id),
+        ) {
+            let holds = crate::factory::view::why_not_moving::eligibility_for_lane(
+                &self.plan, subject, lane, &busy, &evidence,
+            );
+            if let Some(hold) = holds.first() {
+                return Err(PlanError::new(
+                    PlanCode::Handoff,
+                    format!("{subject} is held: {hold:?}"),
+                ));
+            }
         }
         Ok(())
     }
@@ -1610,6 +1652,7 @@ impl<'a> Editor<'a> {
             .iter()
             .find(|entry| entry.operation == operation && entry.from.contains(&status.state))
             .ok_or_else(|| undeclared(lifecycle, id, &status.state, operation))?;
+        self.check_handoff(kind, id, &status.state, operation, &entry.to)?;
         if !lifecycle.states.contains(&entry.to) {
             return Err(PlanError::new(
                 PlanCode::Rules,
@@ -1704,8 +1747,8 @@ impl<'a> Editor<'a> {
     #[implements("FR-075-AC-23")]
     pub fn assign_on(&mut self, id: &str, lane: &str) -> Result<(), PlanError> {
         let (kind, _) = self.open(id)?;
-        self.check_handoff_assignment(id)?;
         let lane = checked_lane(lane)?;
+        self.check_handoff_assignment(id, &lane)?;
         let wanted: BTreeSet<String> = self
             .rules
             .of(kind)
@@ -2266,10 +2309,10 @@ impl<'a> Editor<'a> {
     #[implements("FR-075-AC-14")]
     pub fn assign(&mut self, id: &str, lane: Option<&str>) -> Result<(), PlanError> {
         self.open(id)?;
-        if lane.is_some() {
-            self.check_handoff_assignment(id)?;
-        }
         let lane = lane.map(checked_lane).transpose()?;
+        if let Some(lane) = &lane {
+            self.check_handoff_assignment(id, lane)?;
+        }
         let event = Event {
             other: lane.clone(),
             ..self.event(id)

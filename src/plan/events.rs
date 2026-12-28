@@ -82,6 +82,11 @@ pub(super) fn recovery_candidates(
     legacy_history: &[Event],
     recorded_activities: &[Event],
 ) -> Result<Vec<Candidate>, PlanError> {
+    if legacy_history.iter().any(super::handoff::is_activity) {
+        return Err(PlanError::refused(
+            "named handoffs are restored by their authoritative event stream",
+        ));
+    }
     candidates_of(&legacy_events(
         program,
         revision,

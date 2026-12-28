@@ -33,6 +33,7 @@ impl Failure {
 impl From<PlanError> for Failure {
     fn from(error: PlanError) -> Self {
         let code = match error.code {
+            PlanCode::Handoff => FactoryErrorCode::Guard,
             PlanCode::Rules
             | PlanCode::Program
             | PlanCode::UnknownItem

@@ -358,6 +358,17 @@ pub fn derive_with_history(
     sections: &[Section],
     history: Result<&[super::forecast::Issued], &str>,
 ) -> FactoryView {
+    derive_with_history_at(input, log, cut, sections, history, None)
+}
+
+pub(crate) fn derive_with_history_at(
+    input: &Replay<'_>,
+    log: &[Event],
+    cut: Cut,
+    sections: &[Section],
+    history: Result<&[super::forecast::Issued], &str>,
+    live_clock: Option<i64>,
+) -> FactoryView {
     let selected = |s| sections.is_empty() || sections.contains(&s);
     let (events, late) = ordered(log, cut, input.plan_revision);
     let issued = events
@@ -409,8 +420,14 @@ pub fn derive_with_history(
         .rules
         .of(fold::FoldKind::Change)
         .map(|kind| &kind.lifecycle);
+    let clock = cut
+        .at
+        .or(cut.known_at)
+        .map(Timestamp::millis)
+        .or(live_clock)
+        .unwrap_or(at.millis());
     let handoffs =
-        crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, at.millis()).projection();
+        crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, clock).projection();
     let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
     evidence.include_handoffs(plan, &handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);

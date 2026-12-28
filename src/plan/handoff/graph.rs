@@ -231,6 +231,8 @@ impl<'a> Graph<'a> {
             operation: op.clone(),
             input: None,
             owner: None,
+            expected: None,
+            declared_at: None,
             reason: Missing::LifecycleUnavailable,
         }
     }
@@ -248,12 +250,16 @@ impl<'a> Graph<'a> {
             let from = path
                 .operations
                 .iter()
-                .position(|step| step.from == op.from)?;
+                .position(|step| step.from == op.from)
+                .unwrap_or(0);
             path.operations
                 .iter()
                 .skip(from)
                 .find(|step| step.to == op.to)
         }) else {
+            if !self.bound(op) {
+                return vec![Self::binding_hold(op)];
+            }
             return Vec::new();
         };
         let mut holds = Vec::new();
@@ -270,13 +276,13 @@ impl<'a> Graph<'a> {
                 }
                 Node::Output(id) => {
                     if let Some(reason) = self.missing(id) {
+                        let declaration = self.handoffs.output(id);
                         holds.push(Hold {
                             operation: op.clone(),
                             input: Some(id.clone()),
-                            owner: self
-                                .handoffs
-                                .output(id)
-                                .map(|declared| declared.output.owner.clone()),
+                            owner: declaration.map(|declared| declared.output.owner.clone()),
+                            expected: declaration.map(|declared| declared.output.scope.clone()),
+                            declared_at: declaration.map(|declared| declared.revision),
                             reason,
                         });
                     }
@@ -293,7 +299,12 @@ impl<'a> Graph<'a> {
         };
         self.handoffs
             .path(ticket)
-            .and_then(|path| path.operations.iter().find(|op| op.from == status.state))
+            .and_then(|path| {
+                path.operations
+                    .iter()
+                    .find(|op| op.from == status.state)
+                    .or_else(|| path.operations.first().filter(|op| !self.bound(op)))
+            })
             .map_or_else(Vec::new, |op| self.holds(op))
     }
 
@@ -318,7 +329,15 @@ impl<'a> Graph<'a> {
             Node::Operation(_) => None,
             Node::Output(id) => {
                 let known = self.handoffs.output(id)?;
-                (known.output.produced_at.is_some() || self.missing(id).is_none()).then_some(0)
+                if self.missing(id).is_none() {
+                    Some(0)
+                } else {
+                    known
+                        .output
+                        .produced_at
+                        .as_ref()
+                        .map(|op| usize::from(self.completed(op)))
+                }
             }
             Node::ChangeEnd(id) => self
                 .plan
@@ -412,7 +431,10 @@ impl<'a> Graph<'a> {
                 }
             })
             .collect();
-        Projection { operations }
+        Projection {
+            at_ms: self.at,
+            operations,
+        }
     }
 
     #[implements("FR-075-AC-31")]

@@ -242,6 +242,10 @@ pub struct Hold {
     pub input: Option<OutputId>,
     /// Who supplies the input.
     pub owner: Option<String>,
+    /// The exact observation scope required for release, when the output is known.
+    pub expected: Option<Scope>,
+    /// Which declaration revision the evidence must attest.
+    pub declared_at: Option<u64>,
     /// What is missing.
     pub reason: Missing,
 }
@@ -263,6 +267,8 @@ impl std::fmt::Display for Hold {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projection {
+    /// Observation cut in Unix milliseconds.
+    pub at_ms: i64,
     /// Operations in plan order, including held and completed operations.
     pub operations: Vec<OperationRow>,
 }
