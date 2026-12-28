@@ -131,6 +131,19 @@ fn home_checkins(program: &str) -> Result<PathBuf, FlowError> {
         .join("checkins.md"))
 }
 
+#[implements("FR-073-AC-5", "FR-080-AC-3")]
+fn checkins_program(path: &Path) -> Option<String> {
+    (path.file_name()?.to_str()? == "checkins.md"
+        && path.parent()?.parent()?.file_name()?.to_str()? == "dev-team")
+        .then(|| path.parent()?.file_name()?.to_str().map(str::to_owned))?
+}
+
+#[implements("FR-073-AC-5", "FR-080-AC-3")]
+fn actions_program(path: &Path) -> Option<String> {
+    (path.parent()?.file_name()?.to_str()? == "obligations")
+        .then(|| path.file_stem()?.to_str().map(str::to_owned))?
+}
+
 /// The `flow-traces/1` document for the window.
 ///
 /// # Errors
@@ -150,6 +163,10 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
         (Some(path), _) => path.clone(),
         (None, program) => crate::schedule::program_actions(program).map_err(failed)?,
     };
+    let input_provenance = json!({
+        "checkins_program": checkins_program(&log_path),
+        "actions_program": actions_program(&actions),
+    });
     let report =
         crate::schedule::obligations::check(&args.declared, Some(&actions), to, Some(&args.role))
             .map_err(failed)?;
@@ -160,6 +177,7 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
     Ok(json!({
         "format": TRACES_FORMAT,
         "program": args.program,
+        "provenance": input_provenance,
         "source": format!("check-in log of the {} coordinator and the declared obligations of role {}", args.program, args.role),
         "extracted_at": DateTime::<Utc>::from_timestamp(now, 0)
             .map_or_else(|| now.to_string(), |time| time.to_rfc3339_opts(SecondsFormat::Secs, true)),
@@ -210,6 +228,21 @@ a continuation line without a time
 
     fn seconds(text: &str) -> i64 {
         time_seconds(text).unwrap()
+    }
+
+    #[test]
+    #[trace("FR-080-AC-3", "FR-073-AC-5")]
+    fn audited_input_provenance_is_derived_from_each_source_path() {
+        assert_eq!(
+            checkins_program(Path::new("/state/dev-team/AIDLC/checkins.md")).as_deref(),
+            Some("AIDLC")
+        );
+        assert_eq!(
+            actions_program(Path::new("/state/obligations/AIDLC.jsonl")).as_deref(),
+            Some("AIDLC")
+        );
+        assert_eq!(checkins_program(Path::new("/tmp/checkins.md")), None);
+        assert_eq!(actions_program(Path::new("/tmp/actions.jsonl")), None);
     }
 
     #[test]

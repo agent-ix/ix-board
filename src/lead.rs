@@ -849,6 +849,7 @@ fn halt_facts(
                 .filter(|build| build.ticket == *ticket && build.finished.is_none())
                 .map(|build| build.attempt().to_owned()),
         );
+        item.builds_available = report.builds.is_some();
         if !issue.attachments_complete {
             continue;
         }

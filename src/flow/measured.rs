@@ -80,7 +80,15 @@ struct TracesFile {
     extracted_at: String,
     #[serde(default)]
     program: Option<String>,
+    #[serde(default)]
+    provenance: Option<TraceProvenance>,
     traces: Vec<TraceRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TraceProvenance {
+    checkins_program: Option<String>,
+    actions_program: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +257,28 @@ fn read_traces_for_program(
                 path,
                 format!("trace extract belongs to program {actual}, not {expected}"),
             ));
+        }
+        let Some(provenance) = file.provenance.as_ref() else {
+            return Err(invalid(path, "trace extract has no input provenance"));
+        };
+        for (label, source_program) in [
+            ("check-in", provenance.checkins_program.as_deref()),
+            ("action", provenance.actions_program.as_deref()),
+        ] {
+            let Some(source_program) = source_program else {
+                return Err(invalid(
+                    path,
+                    format!("trace {label} source has ambiguous program provenance"),
+                ));
+            };
+            if !source_program.eq_ignore_ascii_case(expected) {
+                return Err(invalid(
+                    path,
+                    format!(
+                        "trace {label} source belongs to program {source_program}, not {expected}"
+                    ),
+                ));
+            }
         }
     }
     let read_at = read_time(path, &file.extracted_at)?;

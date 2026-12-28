@@ -98,6 +98,7 @@ fn snapshot_and_halt_journals_keep_missing_evidence_distinct() {
         (false, false, "holds"),
         (true, false, "violation"),
         (false, true, "cannot_decide"),
+        (true, true, "cannot_decide"),
     ] {
         let answer = SNAPSHOT_DECIDER(&SnapshotDecisionFacts {
             rule_broken: broken,
@@ -114,7 +115,8 @@ fn a_verified_snapshot_preflight_error_is_saved_as_cannot_decide() {
     let record = snapshot_failure_judgement("AIDLC", "trace_extract", &error, 1_767_225_600_000);
     assert_eq!(record["input_provenance"]["program"], "AIDLC");
     assert_eq!(record["input_provenance"]["source"], "trace_extract");
-    assert_eq!(record["input_provenance"]["verified"], true);
+    assert_eq!(record["input_provenance"]["destination_verified"], true);
+    assert_eq!(record["input_provenance"]["input_verified"], false);
     assert_eq!(record["answer"], "cannot_decide");
     assert_eq!(record["facts"]["source_error"]["code"], "source");
     assert_eq!(
@@ -188,7 +190,8 @@ pub(super) fn snapshot_judgements(
         |subject: Option<&str>, rule: Option<&str>, answer: SnapshotAnswer, facts: Value| {
             json!({
                 "decision_point":"snapshot_divergence","subject":subject,"rule":rule,
-                "input_provenance":{"program":program,"source":source,"verified":true},
+                "input_provenance":{"program":program,"source":source,
+                    "destination_verified":true,"input_verified":true},
                 "pack":{"domain":pack.domain,"lifecycle":pack.lifecycle},
                 "facts":facts,"answer":answer,
             "decider":{"id":"fsl_snapshot","tier":"deterministic","version":evaluator.version},
@@ -247,7 +250,7 @@ pub(super) fn audit_snapshot_failure(program: &str, source: &str, error: &FlowEr
     }
 }
 
-fn snapshot_failure_judgement(
+pub(super) fn snapshot_failure_judgement(
     program: &str,
     source: &str,
     error: &FlowError,
@@ -255,7 +258,8 @@ fn snapshot_failure_judgement(
 ) -> Value {
     json!({
         "decision_point":"snapshot_divergence",
-        "input_provenance":{"program":program,"source":source,"verified":true},
+        "input_provenance":{"program":program,"source":source,
+            "destination_verified":true,"input_verified":false},
         "facts":{"source_error":{"code":error.code,"message":error.message}},
         "answer":SnapshotAnswer::CannotDecide,
         "decider":{"id":"ix_board_snapshot_preflight","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},

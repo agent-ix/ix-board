@@ -450,10 +450,21 @@ fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
         .map(resolve_program)
         .transpose()?;
     let result = check_snapshots_for(args, program.as_ref().map(|value| value.name()), json);
-    if let (Some(program), Err(error)) = (&program, &result)
-        && error.code != FlowCode::Log
-    {
-        log::audit_snapshot_failure(program.name(), "trace_extract", error);
+    audit_snapshot_result(
+        program.as_ref().map(|value| value.name()),
+        result,
+        log::audit_snapshot_failure,
+    )
+}
+
+#[implements("FR-073-AC-5")]
+fn audit_snapshot_result(
+    program: Option<&str>,
+    result: Result<bool, FlowError>,
+    write_failure: impl FnOnce(&str, &str, &FlowError),
+) -> Result<bool, FlowError> {
+    if let (Some(program), Err(error)) = (program, &result) {
+        write_failure(program, "trace_extract", error);
     }
     result
 }
@@ -469,10 +480,10 @@ fn check_snapshots_for(
             "no snapshot: name one with --metrics or --traces",
         ));
     }
-    if audit_program.is_some() && !args.metrics.is_empty() {
+    if audit_program.is_some() && (!args.metrics.is_empty() || args.traces.is_empty()) {
         return Err(FlowError::new(
             FlowCode::Source,
-            "audited snapshots require program-scoped trace subjects",
+            "audited snapshots require trace-only, program-scoped inputs",
         ));
     }
     let (pack, evaluator) = args.pack.open()?;
@@ -534,7 +545,6 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             }),
         Command::Check(args) => check_live(&args, json).inspect_err(|error| {
             if args.audit
-                && error.code != FlowCode::Log
                 && let Ok(program) = resolve_program(&args.program)
             {
                 log::audit_snapshot_failure(program.name(), "live_program", error);

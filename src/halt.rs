@@ -79,6 +79,7 @@ pub(crate) struct TicketFacts {
     pub(crate) done: BTreeSet<String>,
     pub(crate) blockers: BTreeMap<String, String>,
     pub(crate) builds: BTreeSet<String>,
+    pub(crate) builds_available: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -194,6 +195,7 @@ struct HandoffSourceEvidence {
 
 #[derive(Clone, Serialize)]
 struct ReceiptEvidence {
+    original_id: String,
     outcome: String,
     sender: String,
     target: String,
@@ -260,6 +262,7 @@ struct WakeEntryEvidence {
 impl ReceiptEvidence {
     fn from_receipt(receipt: &Receipt) -> Self {
         Self {
+            original_id: bounded(&receipt.original_id, 128),
             outcome: bounded(&receipt.outcome, 32),
             sender: bounded(&receipt.sender, 128),
             target: bounded(&receipt.target, 256),
@@ -382,11 +385,21 @@ fn acted(
             && event.target == target.as_str()
             && interval.contains(&event.observed_at_ms)
     };
-    let matching_event = page
-        .events
-        .iter()
-        .map(|row| &row.event)
-        .find(|event| matching(event));
+    let matching_event = page.events.iter().map(|row| &row.event).find(|event| {
+        matching(event)
+            && event.outcome == "acted"
+            && event.session.as_deref() == Some(session.as_str())
+            && event
+                .expect_ticket
+                .as_deref()
+                .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
+            && event.delivered_at_ms.is_some_and(|delivered| {
+                interval.contains(&delivered)
+                    && event
+                        .event_time_ms
+                        .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
+            })
+    });
     evidence.matching_receipt = matching_event.map(ReceiptEvidence::from_receipt);
     let accepted = page
         .events
@@ -469,6 +482,21 @@ impl Input {
                 current
             }
             Disposition::Waiting { job, wake } => {
+                if !facts_for_ticket.builds_available {
+                    *source_evidence = Some(SourceEvidence::Wake {
+                        job: JobEvidence {
+                            id: bounded(job, 128),
+                            live: false,
+                        },
+                        registry: WakeRegistryEvidence {
+                            available: false,
+                            requested_id: bounded(wake, 128),
+                            matching_entries: Vec::new(),
+                        },
+                        verified: None,
+                    });
+                    return Err(EvidenceFailure::Unknown("build inventory unavailable"));
+                }
                 let live = context.child.is_none() && facts_for_ticket.builds.contains(job);
                 let Some(crons) = self.session_crons.as_ref() else {
                     *source_evidence = Some(SourceEvidence::Wake {
@@ -748,13 +776,14 @@ mod tests {
             session: "fixture",
             child: None,
         };
-        let facts = Facts {
+        let mut facts = Facts {
             tickets: BTreeMap::from([(
                 "SWM-9".into(),
                 TicketFacts {
                     done: BTreeSet::from(["pr@current-head".into()]),
                     blockers: BTreeMap::from([("SWM-8".into(), "linear:SWM-8".into())]),
                     builds: BTreeSet::from(["job-1".into()]),
+                    builds_available: true,
                 },
             )]),
             ..Default::default()
@@ -826,6 +855,16 @@ mod tests {
             available_evidence["registry"]["matching_entries"][0]["prompt_matches"],
             true
         );
+        facts.tickets.get_mut("SWM-9").unwrap().builds_available = false;
+        let mut unknown_inventory = None;
+        assert!(matches!(
+            input.verify(&context, &waiting, &facts, &mut unknown_inventory),
+            Err(EvidenceFailure::Unknown("build inventory unavailable"))
+        ));
+        assert_eq!(
+            serde_json::to_value(unknown_inventory).unwrap()["verified"],
+            serde_json::Value::Null
+        );
         assert!(
             STOP_DECIDER(&StopDecisionFacts {
                 refusal_present: true,
@@ -863,6 +902,7 @@ mod tests {
         let evidence = ReceiptEvidence::from_receipt(&receipt);
         let value = serde_json::to_value(evidence).unwrap();
         assert_eq!(value["outcome"], "acted");
+        assert_eq!(value["original_id"], "r-1");
         assert_eq!(value["expect_ticket"], "SWM-9");
         assert_eq!(value["delivered_at_ms"], 100);
         assert_eq!(value["event_time_ms"], 101);
