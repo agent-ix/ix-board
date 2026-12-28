@@ -998,6 +998,7 @@ mod tests {
                 ),
             )]
             .into(),
+            ..Default::default()
         };
         let records = vec![
             row(4, "replacement", None, "allowed"),
