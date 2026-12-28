@@ -506,9 +506,9 @@ impl Input {
                     })
                     .collect::<Vec<_>>();
                 let accepted = live
-                    && matching.iter().any(|entry| {
-                        entry.bounded_recurring && entry.prompt_matches
-                    });
+                    && matching
+                        .iter()
+                        .any(|entry| entry.bounded_recurring && entry.prompt_matches);
                 *source_evidence = Some(SourceEvidence::Wake {
                     job: JobEvidence {
                         id: bounded(job, 128),
@@ -816,7 +816,10 @@ mod tests {
         let available_evidence = serde_json::to_value(available_evidence).unwrap();
         assert_eq!(available_evidence["kind"], "wake");
         assert_eq!(available_evidence["registry"]["available"], true);
-        assert_eq!(available_evidence["registry"]["matching_entries"][0]["prompt_matches"], true);
+        assert_eq!(
+            available_evidence["registry"]["matching_entries"][0]["prompt_matches"],
+            true
+        );
         assert!(
             STOP_DECIDER(&StopDecisionFacts {
                 refusal_present: true,
