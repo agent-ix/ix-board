@@ -48,8 +48,21 @@ pub use report::{
 /// Consumers that need a final lane class or completeness verdict should use this entry point.
 #[implements("FR-034-AC-17", "FR-059-AC-1", "FR-059-AC-2")]
 pub fn status_report(config: &FleetConfig, sources: &Sources, now_ms: i64) -> FleetReport {
+    status_for(config, sources, now_ms, None)
+}
+
+#[implements("FR-058-AC-4", "FR-059-AC-1")]
+fn status_for(
+    config: &FleetConfig,
+    sources: &Sources,
+    now_ms: i64,
+    exact_lane: Option<&str>,
+) -> FleetReport {
     let mut report = build_report(config, sources, now_ms);
-    let observations = activity::collect(config, &report);
+    let observations = match exact_lane {
+        Some(lane) => activity::collect_exact_lane(config, &report, lane),
+        None => activity::collect(config, &report),
+    };
     activity::enrich(&mut report, config, observations);
     signals::attach(&mut report, sources.relay.as_ref().ok(), &config.activity);
     report
@@ -117,18 +130,27 @@ pub fn apply_program_facts(
 /// local clock.
 #[implements("FR-034-AC-17")]
 pub fn live_status_report(config: &FleetConfig) -> FleetReport {
-    live_status(config, None)
+    live_status(config, None, None)
 }
 
 /// Event recovery retains the full identity registry but reads queues and
 /// host activity only for the selected roster. The periodic pass stays full.
 #[implements("FR-058-AC-4")]
 pub(crate) fn event_status_report(config: &FleetConfig) -> FleetReport {
-    live_status(config, config.scope_lanes.as_deref())
+    live_status(config, config.scope_lanes.as_deref(), None)
+}
+
+#[implements("FR-058-AC-2", "FR-058-AC-4")]
+pub(crate) fn exact_lane_status_report(config: &FleetConfig, lane: &str) -> FleetReport {
+    live_status(config, Some(&[lane.to_owned()]), Some(lane))
 }
 
 #[implements("FR-034-AC-17", "FR-058-AC-4")]
-fn live_status(config: &FleetConfig, selected: Option<&[String]>) -> FleetReport {
+fn live_status(
+    config: &FleetConfig,
+    selected: Option<&[String]>,
+    exact_lane: Option<&str>,
+) -> FleetReport {
     let series: Option<std::sync::Arc<dyn SeriesSource>> =
         config.prometheus_url.as_ref().map(|url| {
             match live::PromHttp::new(url, config.host_timeout) {
@@ -143,12 +165,9 @@ fn live_status(config: &FleetConfig, selected: Option<&[String]>) -> FleetReport
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    program_status_report(
-        config,
-        &Sources { relay, series },
-        now_ms,
-        &RelayOpenPrRecords,
-    )
+    let mut report = status_for(config, &Sources { relay, series }, now_ms, exact_lane);
+    apply_program_facts(&mut report, config, &RelayOpenPrRecords);
+    report
 }
 
 use thiserror::Error as ThisError;

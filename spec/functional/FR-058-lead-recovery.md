@@ -37,6 +37,12 @@ one-shot recovery fence. The wake audit records the Stop and exact attempt
 identity, lifecycle timestamps, and queue outcome. A terminal event only
 schedules a fresh evidence read.
 
+The opt-in watch confines transcript and per-lane collection to the selected
+lane's verified native session. It retains host topology for ambiguity checks
+and producer attribution. Verify build freshness from the time ix-build status
+was read, including when the status sample and fleet report have different
+observation times.
+
 The verified native recipient can read this continuation through `lead check`.
 Show the exact already-prompted build candidate only while the original
 assignment and lease remain current, the terminal attempt is locally verified,

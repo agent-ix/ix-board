@@ -609,10 +609,18 @@ fn replay(
             interval
         },
     };
-    let fleet = if let Some(affected) = affected {
-        if !narrow(&mut config, affected)? {
-            return Ok(subscription);
-        }
+    if let Some(affected) = affected
+        && !narrow(&mut config, affected)?
+    {
+        return Ok(subscription);
+    }
+    let fleet = if codex.is_some() {
+        let lane = args
+            .lane
+            .as_deref()
+            .ok_or("Codex wake requires one exact lane")?;
+        crate::fleet::exact_lane_status_report(&config, lane)
+    } else if affected.is_some() {
         crate::fleet::event_status_report(&config)
     } else {
         crate::fleet::live_status_report(&config)

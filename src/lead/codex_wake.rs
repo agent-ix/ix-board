@@ -299,7 +299,7 @@ impl Watch {
             );
         };
         let result = self
-            .observe(program, fleet.run_ms, row, &mut relay, &watcher)
+            .observe(program, row, &mut relay, &watcher)
             .unwrap_or_else(|reason| recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)));
         super::sources::record(
             program.name(),
@@ -314,7 +314,6 @@ impl Watch {
     fn observe(
         &mut self,
         program: &ProgramDefinition,
-        source_time: i64,
         row: &LaneRow,
         relay: &mut relay_core::Relay,
         watcher: &WorkBinding,
@@ -325,12 +324,19 @@ impl Watch {
         };
         let report = inspect_with_native(&target, false, Some(row), &mut None, None, &mut None)?;
         let now = crate::work_scope::now_ms();
-        if report.program_revision != program.revision()
-            || !fresh_ms(now, source_time, SOURCE_AGE_MS)
-            || !report.native_complete
-            || report.binding.kind != "codex"
-        {
-            return Err("current Codex assignment and build evidence unavailable");
+        if report.program_revision != program.revision() {
+            return Err("Codex wake program revision changed");
+        }
+        if !report.native_complete || report.binding.kind != "codex" {
+            return Err("verified Codex native lifecycle unavailable");
+        }
+        let source_time = row
+            .activity
+            .as_ref()
+            .and_then(|activity| activity.sources.builds_observed_at_ms)
+            .ok_or("ix-build status observation time unavailable")?;
+        if !fresh_ms(now, source_time, SOURCE_AGE_MS) {
+            return Err("ix-build status observation is stale or future");
         }
         let recipient = work_binding(&report.binding).ok_or("invalid native Codex binding")?;
         let builds = report
@@ -353,7 +359,7 @@ impl Watch {
             })
             .or(prior);
         if let Some(lease) = previous
-            && let Some(completion) = completion_for(builds, lease, now)
+            && let Some(completion) = completion_for(builds, lease, source_time)
         {
             let result = recover(
                 recovery::eligible_row(row, &report),
@@ -373,7 +379,7 @@ impl Watch {
             return Ok(result);
         }
 
-        let request = running_request(&report, source_time, now, previous)?;
+        let request = running_request(&report, source_time, previous)?;
         let Some(request) = request else {
             return Ok(recovery::RecoveryRow::state(
                 &row.lane,
@@ -536,12 +542,11 @@ fn same_assignment(
 fn running_request(
     report: &Report,
     observed_at_ms: i64,
-    now: i64,
     previous: Option<&CodexWakeLease>,
 ) -> Result<Option<CodexWakeRequest>, &'static str> {
     let mut running = report.builds.iter().flatten().filter_map(|build| {
         let epoch = report.epochs.since(&build.ticket, report.scope_set_at_ms);
-        let attempt = build.running_attempt(epoch, now)?;
+        let attempt = build.running_attempt(epoch, observed_at_ms)?;
         if !report.wake_tickets.contains(&build.ticket)
             || previous.is_some_and(|prior| prior.request.attempt_sha256 != attempt.attempt_sha256)
         {
@@ -558,7 +563,7 @@ fn running_request(
             attempt_sha256: attempt.attempt_sha256,
             queued_at_ms: attempt.queued_at_ms,
             running_at_ms: attempt.running_at_ms,
-            observed_at_ms: observed_at_ms.max(attempt.running_at_ms),
+            observed_at_ms,
         })
     });
     let request = running.next();
