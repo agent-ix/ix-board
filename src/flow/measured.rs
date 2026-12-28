@@ -339,7 +339,7 @@ pub fn read_all(
     read_all_for_program(pack, metrics, traces, unavailable, None)
 }
 
-fn read_all_for_program(
+pub(super) fn read_all_for_program(
     pack: &Pack,
     metrics: &[PathBuf],
     traces: &[PathBuf],
