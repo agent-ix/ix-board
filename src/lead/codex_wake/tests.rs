@@ -7,6 +7,7 @@ use crate::lead::{
     sources::{journal::event_payload, tests::status_for},
     tests::{LANE, NOW, pr_fixture},
 };
+use crate::{WorkspaceSnapshot, program_review::ProgramScope};
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -59,18 +60,8 @@ impl Fixture {
         .unwrap()
     }
 
-    fn scope<'a>(&'a self, report: &'a Report) -> Delivery<'a> {
-        Delivery {
-            program: &self.program,
-            tracker: &self.tracker,
-            report,
-        }
-    }
-
     fn register(&self, report: &Report) -> CodexWakeLease {
-        let request = running_request(&self.scope(report), NOW, NOW, None)
-            .unwrap()
-            .unwrap();
+        let request = running_request(report, NOW, NOW, None).unwrap().unwrap();
         let recipient = work_binding(&report.binding).unwrap();
         let mut watcher = recipient.clone();
         watcher.address = WATCHER.into();
@@ -184,6 +175,10 @@ fn linked_and_bound_deliveries_resume_the_registered_attempt_after_a_restart() {
         let lease = fixture.register(&fixture.classify("running"));
         let mut report = fixture.classify("succeeded");
         assert_eq!(report.action, generic_action);
+        if generic_action.is_none() {
+            assert_eq!(report.status, "UNKNOWN");
+        }
+        assert!(report.wake_tickets.contains(TICKET));
         let record = stop_record(&report, &lease);
         let accepted = accepted_wait(&record, &report).unwrap();
         let restored = restore_wait(None, Some(&accepted), |id| {
@@ -203,7 +198,7 @@ fn linked_and_bound_deliveries_resume_the_registered_attempt_after_a_restart() {
         assert_eq!(completion.finished_at_ms, NOW - 500);
         let result = recover(
             true,
-            &fixture.scope(&report),
+            &report,
             &restored,
             &completion,
             Some(&accepted),
@@ -267,26 +262,16 @@ fn terminal_resume_refuses_missing_stop_replaced_attempt_busy_and_inactive_deliv
     let mut record = stop_record(&report, &lease);
     let accepted = accepted_wait(&record, &report).unwrap();
     for (idle, stop) in [(false, Some(&accepted)), (true, None)] {
-        let result = recover(
-            idle,
-            &fixture.scope(&report),
-            &lease,
-            &completion,
-            stop,
-            |_| panic!("unauthorized wake"),
-        )
+        let result = recover(idle, &report, &lease, &completion, stop, |_| {
+            panic!("unauthorized wake")
+        })
         .unwrap();
         assert_eq!(result.outcome, "SKIPPED");
     }
     report.executing.insert(TICKET.into());
-    let occupied = recover(
-        true,
-        &fixture.scope(&report),
-        &lease,
-        &completion,
-        Some(&accepted),
-        |_| panic!("active worker woke"),
-    )
+    let occupied = recover(true, &report, &lease, &completion, Some(&accepted), |_| {
+        panic!("active worker woke")
+    })
     .unwrap();
     assert_eq!(occupied.outcome, "SKIPPED");
     record.decision["outcome"] = json!("blocked");
@@ -305,5 +290,9 @@ fn terminal_resume_refuses_missing_stop_replaced_attempt_busy_and_inactive_deliv
     );
     fixture.tracker.projects[0].status = "Paused".into();
     let paused = fixture.classify("succeeded");
-    assert!(!fixture.scope(&paused).active_ticket(TICKET));
+    assert!(!paused.wake_tickets.contains(TICKET));
+    fixture.tracker.projects[0].status = "Started".into();
+    fixture.pulls.clear();
+    let stale = fixture.classify("succeeded");
+    assert!(!stale.wake_tickets.contains(TICKET));
 }

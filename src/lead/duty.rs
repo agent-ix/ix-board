@@ -200,7 +200,11 @@ fn service(
 /// A started delivery may have a history of already closed slices. Require
 /// positive evidence for *every* link before selecting the sole open head.
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
-fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'static str> {
+fn sole_open_pr<'a>(
+    issue: &'a Issue,
+    pulls: &Pulls,
+    now: i64,
+) -> Result<&'a crate::PullRequestFact, &'static str> {
     if issue.state_type != WorkflowStateType::Started {
         return Err("multiple PRs require a scoped request");
     }
@@ -238,8 +242,73 @@ fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'
             return Err("duplicate or unverified PR attachment");
         }
     }
-    let pr = open.ok_or("multiple PRs require a scoped request")?;
+    open.ok_or("multiple PRs require a scoped request")
+}
+
+#[implements("FR-057-AC-6", "FR-057-AC-15")]
+fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'static str> {
+    let pr = sole_open_pr(issue, pulls, now)?;
     pull_task(issue, pr, pulls, now)?.ok_or("open PR has no confirmed next duty")
+}
+
+fn project_active(issue: &Issue, snapshot: &WorkspaceSnapshot) -> bool {
+    snapshot.projects.iter().any(|project| {
+        Some(&project.id) == issue.project_id.as_ref() && project.status == "Started"
+    })
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+pub(super) fn codex_wake_tickets(
+    report: &Report,
+    entry: &LaneRef,
+    snapshot: &WorkspaceSnapshot,
+    pulls: &Pulls,
+    now: i64,
+) -> BTreeSet<String> {
+    let built: BTreeSet<_> = report
+        .builds
+        .iter()
+        .flatten()
+        .map(|build| build.ticket.as_str())
+        .collect();
+    if built.is_empty() {
+        return BTreeSet::new();
+    }
+    let issues: HashMap<_, _> = snapshot
+        .issues
+        .iter()
+        .map(|issue| (&issue.id, issue))
+        .collect();
+    snapshot
+        .issues
+        .iter()
+        .filter_map(|issue| {
+            let ticket = issue.identifier.to_ascii_uppercase();
+            if !built.contains(ticket.as_str())
+                || issue.state_type != WorkflowStateType::Started
+                || !issue.attachments_complete
+                || !project_active(issue, snapshot)
+                || !crate::unresolved_blockers(issue, &issues)
+                    .is_ok_and(|blockers| blockers.is_empty())
+            {
+                return None;
+            }
+            let verified = if let Some(binding) = &entry.binding {
+                binding.request.as_ref().is_some_and(|request| {
+                    request.ticket.eq_ignore_ascii_case(&ticket)
+                        && request.scope_set_at_ms == report.scope_set_at_ms
+                        && service(issue, binding, pulls, now).is_ok()
+                })
+            } else {
+                match issue.pull_requests.as_slice() {
+                    [] => true,
+                    [pr] => pull_task(issue, pr, pulls, now).is_ok(),
+                    _ => sole_open_pr(issue, pulls, now).is_ok(),
+                }
+            };
+            verified.then_some(ticket)
+        })
+        .collect()
 }
 
 #[implements(
@@ -342,10 +411,7 @@ pub(super) fn collect(
         if entry.binding.is_none() && !super::evidence::relevant(issue, since, now) {
             continue;
         }
-        if !snapshot
-            .projects
-            .iter()
-            .any(|p| Some(&p.id) == issue.project_id.as_ref() && p.status == "Started")
+        if !project_active(issue, snapshot)
             || !crate::unresolved_blockers(issue, &issues).is_ok_and(|b| b.is_empty())
         {
             if entry.binding.is_some() {

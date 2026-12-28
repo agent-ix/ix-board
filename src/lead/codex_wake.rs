@@ -5,11 +5,9 @@
 
 use super::{Report, Target, fresh_ms, inspect_with_native, recovery, sources::RunningAttempt};
 use crate::{
-    WorkflowStateType, WorkspaceSnapshot,
     fleet::{FleetReport, LaneRow, live::caller_lane},
     halt::{Context as StopContext, StopRecord, recent_stop},
     program_registry::ProgramDefinition,
-    program_review::ProgramScope,
 };
 use ix_trace_rs::implements;
 use relay_core::{
@@ -282,7 +280,7 @@ impl Watch {
             );
         };
         let result = self
-            .observe(program, &snapshot, fleet.run_ms, row, &mut relay, &watcher)
+            .observe(program, fleet.run_ms, row, &mut relay, &watcher)
             .unwrap_or_else(|reason| recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)));
         super::sources::record(
             program.name(),
@@ -297,7 +295,6 @@ impl Watch {
     fn observe(
         &mut self,
         program: &ProgramDefinition,
-        tracker: &WorkspaceSnapshot,
         source_time: i64,
         row: &LaneRow,
         relay: &mut relay_core::Relay,
@@ -312,17 +309,11 @@ impl Watch {
         if report.program_revision != program.revision()
             || !fresh_ms(now, source_time, SOURCE_AGE_MS)
             || !report.native_complete
-            || report.status == "UNKNOWN"
             || report.binding.kind != "codex"
         {
             return Err("current Codex assignment and build evidence unavailable");
         }
         let recipient = work_binding(&report.binding).ok_or("invalid native Codex binding")?;
-        let scope = Delivery {
-            program: program.scope(),
-            tracker,
-            report: &report,
-        };
         let builds = report
             .builds
             .as_deref()
@@ -358,7 +349,7 @@ impl Watch {
         {
             let result = recover(
                 recovery::eligible_row(row, &report),
-                &scope,
+                &report,
                 lease,
                 &completion,
                 accepted.as_ref(),
@@ -374,7 +365,7 @@ impl Watch {
             return Ok(result);
         }
 
-        let request = running_request(&scope, source_time, now, previous)?;
+        let request = running_request(&report, source_time, now, previous)?;
         let Some(request) = request else {
             return Ok(recovery::RecoveryRow::state(
                 &row.lane,
@@ -468,75 +459,17 @@ fn same_assignment(
         && request.ticket_epoch_ms == report.epochs.since(&request.ticket, report.scope_set_at_ms)
 }
 
-struct Delivery<'a> {
-    program: &'a ProgramScope,
-    tracker: &'a WorkspaceSnapshot,
-    report: &'a Report,
-}
-
-impl Delivery<'_> {
-    #[implements("FR-058-AC-2", "FR-062-AC-2")]
-    fn active_ticket(&self, ticket: &str) -> bool {
-        let report = self.report;
-        if !report.native_complete
-            || matches!(report.status, "UNKNOWN" | "PAUSED")
-            || !report.gaps.is_empty()
-            || !report.assigned.iter().any(|id| id == ticket)
-        {
-            return false;
-        }
-        let valid_binding = self
-            .program
-            .lanes
-            .iter()
-            .find(|entry| entry.address.eq_ignore_ascii_case(&report.lane))
-            .is_some_and(|entry| {
-                entry.binding.as_ref().is_none_or(|binding| {
-                    binding.request.as_ref().is_some_and(|request| {
-                        request.ticket.eq_ignore_ascii_case(ticket)
-                            && request.scope_set_at_ms == report.scope_set_at_ms
-                    })
-                })
-            });
-        let Some(issue) = self
-            .tracker
-            .issues
-            .iter()
-            .find(|issue| issue.identifier.eq_ignore_ascii_case(ticket))
-        else {
-            return false;
-        };
-        if !valid_binding
-            || issue.state_type != WorkflowStateType::Started
-            || !issue.attachments_complete
-            || !self.tracker.projects.iter().any(|project| {
-                Some(&project.id) == issue.project_id.as_ref() && project.status == "Started"
-            })
-        {
-            return false;
-        }
-        let issues = self
-            .tracker
-            .issues
-            .iter()
-            .map(|issue| (&issue.id, issue))
-            .collect();
-        crate::unresolved_blockers(issue, &issues).is_ok_and(|blockers| blockers.is_empty())
-    }
-}
-
 #[implements("FR-058-AC-2", "FR-062-AC-2")]
 fn running_request(
-    scope: &Delivery<'_>,
+    report: &Report,
     observed_at_ms: i64,
     now: i64,
     previous: Option<&CodexWakeLease>,
 ) -> Result<Option<CodexWakeRequest>, &'static str> {
-    let report = scope.report;
     let mut running = report.builds.iter().flatten().filter_map(|build| {
         let epoch = report.epochs.since(&build.ticket, report.scope_set_at_ms);
         let attempt = build.running_attempt(epoch, now)?;
-        if !scope.active_ticket(&build.ticket)
+        if !report.wake_tickets.contains(&build.ticket)
             || previous.is_some_and(|prior| prior.request.attempt_sha256 != attempt.attempt_sha256)
         {
             return None;
@@ -588,13 +521,12 @@ fn completion_for(
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn recover(
     idle: bool,
-    scope: &Delivery<'_>,
+    report: &Report,
     lease: &CodexWakeLease,
     completion: &CodexWakeCompletion,
     accepted: Option<&AcceptedWait>,
     send: impl FnOnce(&relay_core::RecoveryRequest) -> Result<RecoveryOutcome, &'static str>,
 ) -> Result<recovery::RecoveryRow, &'static str> {
-    let report = scope.report;
     let action = if completion.terminal_state == "succeeded" {
         "CHECK_WORK"
     } else {
@@ -618,7 +550,8 @@ fn recover(
             .iter()
             .flatten()
             .any(|build| &build.ticket == ticket && build.finished.is_none());
-    let ready = idle && !competing_work && scope.active_ticket(ticket) && accepted.is_some();
+    let ready =
+        idle && !competing_work && report.wake_tickets.contains(ticket) && accepted.is_some();
     let (outcome, reason) = if ready {
         let request = recovery::wake_request(report, &lease.request.ticket, action, &subject)?;
         let sent = send(&request)?;

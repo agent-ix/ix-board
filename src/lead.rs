@@ -152,6 +152,8 @@ pub(crate) struct Report {
     epochs: epochs::Epochs,
     #[serde(skip)]
     executing: BTreeSet<String>,
+    #[serde(skip)]
+    wake_tickets: BTreeSet<String>,
     pub(crate) completed: usize,
     pub(crate) canceled: usize,
     pub(crate) remaining: usize,
@@ -396,6 +398,7 @@ fn decide_with_workers(
         scope_set_at_ms: scope.set_at_ms,
         epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
         executing: BTreeSet::new(),
+        wake_tickets: BTreeSet::new(),
         assigned,
         completed,
         canceled,
@@ -443,6 +446,9 @@ fn decide_with_workers(
         if entry.binding.is_none() {
             sources::protect(&report, &mut executing, &mut active);
         }
+    }
+    if report.native_complete && !reconciled.uncertain && report.binding.kind == "codex" {
+        report.wake_tickets = duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now);
     }
     duty::collect(
         &mut report,
