@@ -62,7 +62,8 @@ fn fixture() -> (
         json!({"hook_event_name":"Stop","session_id":"session","stop_hook_active":false}),
     )
     .unwrap();
-    let (_, work, _) = super::super::tests::fixture();
+    let (_, mut work, _) = super::super::tests::fixture();
+    work.binding.kind = "claude".into();
     let pr = serde_json::from_value(json!({
         "url":PR,"repo":"example-repo","number":42,"status":"merged","draft":false
     }))
@@ -73,6 +74,84 @@ fn fixture() -> (
     }))
     .unwrap();
     (config, event, work, pr, pull)
+}
+
+#[cfg(target_os = "linux")]
+const FIXTURE_PATH: &str = "IX_BOARD_SW1378_LAUNCHER_FIXTURE";
+
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-18")]
+fn launcher_process_fixture() {
+    let Some(path) = std::env::var_os(FIXTURE_PATH) else {
+        return;
+    };
+    let deadline = std::env::var(LAUNCHER_DEADLINE_ENV).unwrap();
+    let mut descendant = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    std::fs::write(path, format!("{} {deadline}", descendant.id())).unwrap();
+    descendant.wait().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-18")]
+fn flow_audit_launcher_deadline_cleans_up_only_its_own_process_group() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("launcher");
+    let deadline = LauncherDeadline::after(Duration::from_secs(3)).unwrap();
+    let unrelated = Invocation::spawn(Command::new("/bin/sleep").arg("30"), deadline).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", &format!("{module}::launcher_process_fixture")])
+        .env(FIXTURE_PATH, &marker);
+    let launcher = Invocation::spawn(&mut command, deadline).unwrap();
+    let child = loop {
+        if let Ok(text) = std::fs::read_to_string(&marker)
+            && let Some((pid, received)) = text.split_once(' ')
+            && received == deadline.0.to_string()
+        {
+            break pid.to_owned();
+        }
+        std::thread::sleep(
+            deadline
+                .remaining()
+                .expect("launcher descendant started within budget")
+                .min(Duration::from_millis(10)),
+        );
+    };
+    let status = format!("/proc/{child}/stat");
+    let same_group = std::fs::read_to_string(&status).unwrap();
+    let group = same_group
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(2)
+        .unwrap();
+    assert_eq!(group, launcher.0.id().to_string());
+    drop(launcher);
+    loop {
+        let live = std::fs::read_to_string(&status).is_ok_and(|text| {
+            text.rsplit_once(')')
+                .is_some_and(|(_, fields)| fields.split_whitespace().next() != Some("Z"))
+        });
+        if !live {
+            break;
+        }
+        std::thread::sleep(
+            deadline
+                .remaining()
+                .expect("the launcher group stopped")
+                .min(Duration::from_millis(10)),
+        );
+    }
+    assert!(
+        unrelated.exited().unwrap().is_none(),
+        "a separate group must survive"
+    );
+    let past = LauncherDeadline(LauncherDeadline::monotonic_ns().unwrap());
+    assert!(Invocation::spawn(Command::new("/bin/sleep").arg("30"), past).is_none());
 }
 
 #[test]

@@ -65,6 +65,7 @@ pub enum Command {
 
 pub(super) struct HaltMode<'a> {
     authority: Option<&'a std::path::Path>,
+    deadline: std::time::Instant,
 }
 
 /// Exact target. Only configure Stop on a delivery lane.
@@ -806,10 +807,12 @@ pub(super) fn inspect_with_native(
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
         let authority = halt_mode
-            .and_then(|mode| mode.authority)
+            .and_then(|mode| mode.authority.map(|path| (path, mode.deadline)))
             .zip(event.as_ref())
             .filter(|_| matches!(report.role, "code-lead" | "reviewer"))
-            .and_then(|(config, event)| review_authority::read(config, event, &work, &raw_event));
+            .and_then(|((config, deadline), event)| {
+                review_authority::read(config, event, &work, &raw_event, deadline)
+            });
         let decided_at = crate::work_scope::now_ms();
         report.halt = Some(halt_facts(
             program.scope(),
@@ -976,11 +979,13 @@ pub fn run(command: Command) -> ExitCode {
     let audit_target = require_halt.then(|| (target.program.clone(), target.lane.clone()));
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let (age_sender, age_receiver) = std::sync::mpsc::sync_channel(1);
+    let stop_deadline = std::time::Instant::now() + STOP_TIMEOUT;
     std::thread::spawn(move || {
         let mut age = None;
         let mut event = None;
         let mode = require_halt.then(|| HaltMode {
             authority: halt_authority.as_deref(),
+            deadline: stop_deadline,
         });
         let result = inspect_with_native(&target, stop, None, &mut age, mode, &mut event);
         let _ = age_sender.send(age);

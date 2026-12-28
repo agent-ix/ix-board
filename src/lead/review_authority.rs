@@ -5,9 +5,13 @@
 //! tracker comments unattested by the controller cannot supply reviewer authority.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, Read};
+#[cfg(target_os = "linux")]
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
@@ -241,6 +245,7 @@ pub(super) fn read(
     event: &Event,
     work: &relay_work_wire::Snapshot,
     raw_event: &[u8],
+    stop_deadline: Instant,
 ) -> Option<Projection> {
     let config = configuration(path)?;
     let mut command = Command::new(&config.launcher);
@@ -264,7 +269,9 @@ pub(super) fn read(
         &mut command,
         &config.directory,
         raw_event,
-        Duration::from_millis(1250),
+        stop_deadline
+            .checked_duration_since(Instant::now())?
+            .min(Duration::from_millis(1250)),
     )?;
     if !projection.matches(&config, event, work, crate::work_scope::now_ms()) {
         return None;
@@ -279,17 +286,79 @@ fn read_ready(frame: &[u8], directory: &Path) -> Option<()> {
     (ready.schema == 1 && ready.socket.parent() == Some(directory)).then_some(())
 }
 
-struct Invocation(Child);
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct LauncherDeadline(u64);
 
-impl Drop for Invocation {
-    fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
+#[cfg(target_os = "linux")]
+impl LauncherDeadline {
+    fn monotonic_ns() -> Option<u64> {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        u64::try_from(now.tv_sec)
+            .ok()?
+            .checked_mul(1_000_000_000)?
+            .checked_add(u64::try_from(now.tv_nsec).ok()?)
+    }
+
+    fn after(timeout: Duration) -> Option<Self> {
+        Some(Self(
+            Self::monotonic_ns()?.checked_add(u64::try_from(timeout.as_nanos()).ok()?)?,
+        ))
+    }
+
+    fn remaining(self) -> Option<Duration> {
+        let left = self.0.checked_sub(Self::monotonic_ns()?)?;
+        (left > 0).then(|| Duration::from_nanos(left))
     }
 }
 
+#[cfg(target_os = "linux")]
+const LAUNCHER_DEADLINE_ENV: &str = "IX_BOARD_HALT_DEADLINE_MONOTONIC_NS";
+
+#[cfg(target_os = "linux")]
+struct Invocation(Child);
+
+#[cfg(target_os = "linux")]
+impl Invocation {
+    #[implements("FR-057-AC-18")]
+    fn spawn(command: &mut Command, deadline: LauncherDeadline) -> Option<Self> {
+        use std::os::unix::process::CommandExt;
+
+        deadline.remaining()?;
+        command
+            .process_group(0)
+            .env(LAUNCHER_DEADLINE_ENV, deadline.0.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+            .map(Self)
+    }
+
+    fn exited(&self) -> rustix::io::Result<Option<rustix::process::WaitIdStatus>> {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        waitid(
+            WaitId::Pid(Pid::from_child(&self.0)),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        use rustix::process::{Pid, Signal, kill_process_group};
+
+        // The launcher owns a new group. Keep its PID reserved until the group signal is sent.
+        if kill_process_group(Pid::from_child(&self.0), Signal::KILL).is_err() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[implements("FR-057-AC-18")]
 fn framed_readback(
     command: &mut Command,
@@ -297,15 +366,8 @@ fn framed_readback(
     raw_event: &[u8],
     timeout: Duration,
 ) -> Option<Projection> {
-    let deadline = Instant::now() + timeout;
-    let mut invocation = Invocation(
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?,
-    );
+    let deadline = LauncherDeadline::after(timeout)?;
+    let mut invocation = Invocation::spawn(command, deadline)?;
     let mut stdin = invocation.0.stdin.take()?;
     let stdout = invocation.0.stdout.take()?;
     let input = raw_event.to_vec();
@@ -331,32 +393,31 @@ fn framed_readback(
             let _ = send.send(Vec::new());
         }
     });
-    let next = || {
-        receive
-            .recv_timeout(deadline.checked_duration_since(Instant::now())?)
-            .ok()
-    };
+    let next = || receive.recv_timeout(deadline.remaining()?).ok();
     read_ready(&next()?, directory)?;
     let projection = serde_json::from_slice(&next()?).ok()?;
     if !next()?.is_empty() {
         return None;
     }
     input_status
-        .recv_timeout(deadline.checked_duration_since(Instant::now())?)
+        .recv_timeout(deadline.remaining()?)
         .ok()?
         .ok()?;
     loop {
-        if let Some(status) = invocation.0.try_wait().ok()? {
-            return status.success().then_some(projection);
+        deadline.remaining()?;
+        if let Some(status) = invocation.exited().ok()? {
+            return (status.exit_status() == Some(0)).then_some(projection);
         }
-        std::thread::sleep(
-            deadline
-                .checked_duration_since(Instant::now())?
-                .min(Duration::from_millis(5)),
-        );
+        std::thread::sleep(deadline.remaining()?.min(Duration::from_millis(5)));
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn framed_readback(_: &mut Command, _: &Path, _: &[u8], _: Duration) -> Option<Projection> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn read_frame(stream: &mut impl BufRead) -> Option<Vec<u8>> {
     let mut frame = Vec::new();
     stream.read_until(b'\n', &mut frame).ok()?;
@@ -384,6 +445,7 @@ impl Projection {
             && self.binding_id == config.binding_id
             && binding.target.case == config.case
             && binding.harness == config.harness
+            && binding.harness.arg() == work.binding.kind
             && binding.lane.eq_ignore_ascii_case(&work.binding.address)
             && binding.identity.native_session_id == work.binding.session
             && binding.identity.native_session_id == event.session_id
