@@ -2708,8 +2708,11 @@ that could not be used is listed as not used.
 [FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.
 
 For a host-scheduled observation use `flow snapshot --audit-program PROG`
-with program-scoped trace inputs, or run `flow check --program PROG --audit`
-for current change evidence. Both read a rule pack and append private
+with traces extracted from the program's default check-in log and actions file.
+Set `IX_BOARD_OBLIGATIONS` to the configured obligations note and
+`IX_BOARD_TRACE_ROLE` to its role. The audit reads the configured inputs again
+to check the extract's facts and records the source paths, window and role.
+Run `flow check --program PROG --audit` for current change evidence. Both commands append private
 judgement records. A broken rule stays an observation. The timer runs
 independently of agent turns and can see an overdue artifact even when no
 Stop fires.

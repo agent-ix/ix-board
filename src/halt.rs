@@ -240,7 +240,7 @@ enum SourceEvidence {
 #[derive(Clone, Serialize)]
 struct JobEvidence {
     id: String,
-    live: bool,
+    live: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -379,14 +379,11 @@ fn acted(
     evidence.receipt_page_complete = Some(page.complete);
     evidence.receipt_page_has_more = Some(page.has_more);
     let interval = since_ms.max(scope.set_at_ms)..=now;
-    let matching = |event: &Receipt| {
+    let matching_event = page.events.iter().map(|row| &row.event).find(|event| {
         event.original_id == id
             && event.sender.eq_ignore_ascii_case(context.lane)
             && event.target == target.as_str()
             && interval.contains(&event.observed_at_ms)
-    };
-    let matching_event = page.events.iter().map(|row| &row.event).find(|event| {
-        matching(event)
             && event.outcome == "acted"
             && event.session.as_deref() == Some(session.as_str())
             && event
@@ -400,26 +397,8 @@ fn acted(
                         .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
             })
     });
+    let accepted = matching_event.is_some();
     evidence.matching_receipt = matching_event.map(ReceiptEvidence::from_receipt);
-    let accepted = page
-        .events
-        .iter()
-        .map(|row| &row.event)
-        .filter(|event| matching(event))
-        .any(|event| {
-            event.outcome == "acted"
-                && event.session.as_deref() == Some(session.as_str())
-                && event
-                    .expect_ticket
-                    .as_deref()
-                    .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
-                && event.delivered_at_ms.is_some_and(|delivered| {
-                    interval.contains(&delivered)
-                        && event
-                            .event_time_ms
-                            .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
-                })
-        });
     evidence.verified = (accepted || (page.complete && !page.has_more)).then_some(accepted);
     (evidence.verified, evidence)
 }
@@ -445,6 +424,7 @@ impl Input {
         )
     }
 
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
     fn verify(
         &self,
         context: &Context<'_>,
@@ -482,39 +462,14 @@ impl Input {
                 current
             }
             Disposition::Waiting { job, wake } => {
-                if !facts_for_ticket.builds_available {
-                    *source_evidence = Some(SourceEvidence::Wake {
-                        job: JobEvidence {
-                            id: bounded(job, 128),
-                            live: false,
-                        },
-                        registry: WakeRegistryEvidence {
-                            available: false,
-                            requested_id: bounded(wake, 128),
-                            matching_entries: Vec::new(),
-                        },
-                        verified: None,
-                    });
-                    return Err(EvidenceFailure::Unknown("build inventory unavailable"));
-                }
-                let live = context.child.is_none() && facts_for_ticket.builds.contains(job);
-                let Some(crons) = self.session_crons.as_ref() else {
-                    *source_evidence = Some(SourceEvidence::Wake {
-                        job: JobEvidence {
-                            id: bounded(job, 128),
-                            live,
-                        },
-                        registry: WakeRegistryEvidence {
-                            available: false,
-                            requested_id: bounded(wake, 128),
-                            matching_entries: Vec::new(),
-                        },
-                        verified: None,
-                    });
-                    return Err(EvidenceFailure::Unknown("native wake registry unavailable"));
-                };
+                let live = facts_for_ticket
+                    .builds_available
+                    .then(|| context.child.is_none() && facts_for_ticket.builds.contains(job));
                 let prefix = format!("RESUME {ticket} {job}");
-                let matching = crons
+                let matching = self
+                    .session_crons
+                    .as_deref()
+                    .unwrap_or_default()
                     .iter()
                     .filter(|entry| entry.id == *wake)
                     .take(8)
@@ -533,23 +488,29 @@ impl Input {
                         }
                     })
                     .collect::<Vec<_>>();
-                let accepted = live
-                    && matching
+                let wake_available = self.session_crons.is_some();
+                let accepted = live.filter(|_| wake_available).map(|live| {
+                    live && matching
                         .iter()
-                        .any(|entry| entry.bounded_recurring && entry.prompt_matches);
+                        .any(|entry| entry.bounded_recurring && entry.prompt_matches)
+                });
                 *source_evidence = Some(SourceEvidence::Wake {
                     job: JobEvidence {
                         id: bounded(job, 128),
                         live,
                     },
                     registry: WakeRegistryEvidence {
-                        available: true,
+                        available: wake_available,
                         requested_id: bounded(wake, 128),
                         matching_entries: matching,
                     },
-                    verified: Some(accepted),
+                    verified: accepted,
                 });
-                accepted
+                accepted.ok_or(EvidenceFailure::Unknown(if live.is_none() {
+                    "build inventory unavailable"
+                } else {
+                    "native wake registry unavailable"
+                }))?
             }
             Disposition::HandedOff { recipient, receipt } => {
                 let (accepted, evidence) =
@@ -567,6 +528,17 @@ impl Input {
         accepted.then_some(()).ok_or(EvidenceFailure::Refused(
             "the named evidence does not verify this disposition",
         ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn verify_declaration(
+        &self,
+        context: &Context<'_>,
+        payload: &str,
+        facts: &Facts,
+    ) -> bool {
+        serde_json::from_str(payload)
+            .is_ok_and(|declaration| self.verify(context, &declaration, facts, &mut None).is_ok())
     }
 
     /// Returns a blocking reason. Event storage failures also hold Stop.
@@ -861,10 +833,14 @@ mod tests {
             input.verify(&context, &waiting, &facts, &mut unknown_inventory),
             Err(EvidenceFailure::Unknown("build inventory unavailable"))
         ));
+        let unknown_inventory = serde_json::to_value(unknown_inventory).unwrap();
+        assert!(unknown_inventory["job"]["live"].is_null());
+        assert_eq!(unknown_inventory["registry"]["available"], true);
         assert_eq!(
-            serde_json::to_value(unknown_inventory).unwrap()["verified"],
-            serde_json::Value::Null
+            unknown_inventory["registry"]["matching_entries"][0]["prompt_matches"],
+            true
         );
+        assert!(unknown_inventory["verified"].is_null());
         assert!(
             STOP_DECIDER(&StopDecisionFacts {
                 refusal_present: true,

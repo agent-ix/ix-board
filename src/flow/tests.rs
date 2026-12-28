@@ -22,8 +22,8 @@ use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tick
 use super::pack::{FactValue, Pack, StatePattern, load_cases};
 use super::replay::replay;
 use super::{
-    Command, FlowCode, FlowError, PackArgs, PackDir, SnapshotArgs, Unavailable,
-    audit_snapshot_result, snapshot_input_classes, sources,
+    Command, FlowCode, PackArgs, PackDir, SnapshotArgs, Unavailable, snapshot_input_classes,
+    sources,
 };
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
 use crate::fleet::pr_identity::tests::ticket;
@@ -37,29 +37,6 @@ use crate::{
 
 /// Unix seconds of 2026-01-01T00:00:00Z.
 const DAY: i64 = 1_767_225_600;
-
-#[test]
-#[trace("FR-073-AC-5")]
-fn snapshot_command_records_source_error_and_returns_the_same_error() {
-    let sink = tempfile::NamedTempFile::new().unwrap();
-    let error = FlowError::new(FlowCode::Log, "factory log could not be parsed");
-    let returned = audit_snapshot_result(
-        Some("AIDLC"),
-        "traces",
-        Err(error.clone()),
-        |program, source, error| {
-            let record = log::snapshot_failure_judgement(program, source, error, DAY * 1000);
-            std::fs::write(sink.path(), format!("{record}\n")).unwrap();
-        },
-    );
-    assert_eq!(returned, Err(error));
-    let record: Value =
-        serde_json::from_str(std::fs::read_to_string(sink.path()).unwrap().trim()).unwrap();
-    assert_eq!(record["input_provenance"]["program"], "AIDLC");
-    assert_eq!(record["input_provenance"]["destination_verified"], true);
-    assert_eq!(record["input_provenance"]["input_verified"], false);
-    assert_eq!(record["answer"], "cannot_decide");
-}
 
 #[test]
 #[trace("FR-073-AC-5")]

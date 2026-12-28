@@ -7,7 +7,7 @@ use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use super::fsl::{Evaluator, witness_text};
-use super::measured::{check, read_all, read_all_for_program, read_metrics, read_traces};
+use super::measured::{check, read_all, read_metrics, read_traces};
 use super::pack::{FactValue, Pack};
 use super::{FlowCode, Unavailable};
 
@@ -177,54 +177,6 @@ fn a_trace_extract_gives_one_subject_per_trace_typed_by_the_pack() {
     let other = write(&dir, "y.json", &wrong);
     let error = read_metrics(&example(), &other, &mut Vec::new()).unwrap_err();
     assert!(error.message.contains("flow-metrics/2"), "{error}");
-}
-
-#[test]
-#[trace("FR-073-AC-5")]
-fn audited_trace_inputs_require_matching_structured_program_provenance() {
-    let dir = tempfile::tempdir().unwrap();
-    let body = |program: Option<&str>| {
-        let mut value = json!({
-            "format": "flow-traces/1",
-            "source": "nightly extract",
-            "extracted_at": AT,
-            "provenance": {"checkins_program":"AIDLC","actions_program":"AIDLC"},
-            "traces": [{ "trace": "t1", "facts": { "merged": true } }],
-        });
-        if let Some(program) = program {
-            value["program"] = json!(program);
-        }
-        value
-    };
-    let matching = write(&dir, "matching.json", &body(Some("AIDLC")));
-    assert_eq!(
-        read_all_for_program(&example(), &[], &[matching], &mut Vec::new(), Some("aidlc"))
-            .unwrap()
-            .len(),
-        1
-    );
-
-    for (name, program, expected) in [
-        ("missing.json", None, "no program provenance"),
-        ("different.json", Some("OTHER"), "belongs to program OTHER"),
-    ] {
-        let path = write(&dir, name, &body(program));
-        let error = read_all_for_program(&example(), &[], &[path], &mut Vec::new(), Some("AIDLC"))
-            .unwrap_err();
-        assert!(error.message.contains(expected), "{error}");
-        assert_eq!(error.code, FlowCode::Source);
-    }
-
-    let mut mismatched_source = body(Some("AIDLC"));
-    mismatched_source["provenance"]["checkins_program"] = json!("OTHER");
-    let path = write(&dir, "mismatched-source.json", &mismatched_source);
-    let error =
-        read_all_for_program(&example(), &[], &[path], &mut Vec::new(), Some("AIDLC")).unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("trace check-in source belongs to program OTHER")
-    );
 }
 
 #[test]

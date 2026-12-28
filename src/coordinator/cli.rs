@@ -706,10 +706,19 @@ fn coordinator_halt_evidence(
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)
         .ok()
-        .and_then(|service| service.cached_workspace_snapshot().ok().flatten())
-        .filter(|snapshot| {
-            snapshot.fetched_at.saturating_mul(1000) == report.inventory.observed_ms
-        })?;
+        .and_then(|service| service.cached_workspace_snapshot().ok().flatten())?;
+    coordinator_halt_evidence_from_snapshot(report, &snapshot, now)
+}
+
+#[implements("FR-054-AC-26")]
+fn coordinator_halt_evidence_from_snapshot(
+    report: &Report,
+    snapshot: &crate::WorkspaceSnapshot,
+    now: i64,
+) -> Option<(crate::halt::Facts, std::collections::BTreeSet<String>)> {
+    if snapshot.fetched_at.saturating_mul(1000) != report.inventory.observed_ms {
+        return None;
+    }
     let issues = snapshot
         .issues
         .iter()
@@ -766,6 +775,7 @@ fn coordinator_halt_evidence(
             }
             if let Some(session) = working_session(lane, &ticket) {
                 item.builds.insert(format!("session:{session}"));
+                item.builds_available = true;
             }
             if let Some(pause) = &lane.pause
                 && pause.at_ms <= now

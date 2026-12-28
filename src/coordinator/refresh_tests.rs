@@ -242,6 +242,22 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
     );
     report.lanes[0].observed = Some("SWM-1".into());
     assert!(coordinator_open_obligation(&report, at, Some(&eligible)).is_none());
+    let snapshot = crate::WorkspaceSnapshot {
+        fetched_at: at.div_euclid(1000),
+        ..Default::default()
+    };
+    report.inventory.observed_ms = snapshot.fetched_at * 1000;
+    let (facts, _) = coordinator_halt_evidence_from_snapshot(&report, &snapshot, at).unwrap();
+    let halt: crate::halt::Input = serde_json::from_value(serde_json::json!({
+        "session_crons": [{"id":"registered-wake", "schedule":"*/15 * * * *", "recurring":true,
+            "prompt":"RESUME SWM-1 session:worker-session"}]
+    }))
+    .unwrap();
+    assert!(halt.verify_declaration(
+        &crate::halt::Context { program: PROGRAM, lane: COORDINATOR, session: SESSION, child: None },
+        r#"{"ticket":"SWM-1","state":"waiting","job":"session:worker-session","wake":"registered-wake"}"#,
+        &facts,
+    ));
     report.lanes[0].signals.as_mut().unwrap().turn_open = Some(false);
     assert!(coordinator_open_obligation(&report, at, Some(&BTreeSet::new())).is_none());
     assert!(coordinator_open_obligation(&report, at, None).is_some());

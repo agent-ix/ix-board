@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use clap::Args;
 use ix_trace_rs::implements;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::measured::TRACES_FORMAT;
 use super::pack::{time_seconds, time_text};
@@ -131,19 +132,86 @@ fn home_checkins(program: &str) -> Result<PathBuf, FlowError> {
         .join("checkins.md"))
 }
 
-#[implements("FR-073-AC-5", "FR-080-AC-3")]
-fn checkins_program(path: &Path) -> Option<String> {
-    let path = path.canonicalize().ok()?;
-    (path.file_name()?.to_str()? == "checkins.md"
-        && path.parent()?.parent()?.file_name()?.to_str()? == "dev-team")
-        .then(|| path.parent()?.file_name()?.to_str().map(str::to_owned))?
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TraceSources {
+    checkins: PathBuf,
+    obligations: PathBuf,
+    actions: PathBuf,
 }
 
-#[implements("FR-073-AC-5", "FR-080-AC-3")]
-fn actions_program(path: &Path) -> Option<String> {
-    let path = path.canonicalize().ok()?;
-    (path.parent()?.file_name()?.to_str()? == "obligations")
-        .then(|| path.file_stem()?.to_str().map(str::to_owned))?
+impl TraceSources {
+    fn canonicalize(&self) -> std::io::Result<Self> {
+        Ok(Self {
+            checkins: self.checkins.canonicalize()?,
+            obligations: self.obligations.canonicalize()?,
+            actions: self.actions.canonicalize()?,
+        })
+    }
+
+    fn configured(program: &str) -> Result<Self, FlowError> {
+        let obligations = std::env::var_os("IX_BOARD_OBLIGATIONS")
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                failed("IX_BOARD_OBLIGATIONS must name the configured obligations note")
+            })?;
+        Ok(Self {
+            checkins: home_checkins(program)?,
+            obligations: obligations.into(),
+            actions: crate::schedule::program_actions(program).map_err(failed)?,
+        })
+    }
+
+    #[implements("FR-073-AC-5", "FR-080-AC-3")]
+    fn facts(&self, from: i64, to: i64, role: &str) -> Result<(Vec<i64>, Value), FlowError> {
+        let log = std::fs::read_to_string(&self.checkins)
+            .map_err(|error| failed(format!("{}: {error}", self.checkins.display())))?;
+        let times = wake_times(&log, from, to);
+        let report = crate::schedule::obligations::check(
+            &self.obligations,
+            Some(&self.actions),
+            to,
+            Some(role),
+        )
+        .map_err(failed)?;
+        let facts = json!({
+            "longest_wake_gap_seconds": longest_gap(&times, from, to),
+            "obligations_done": report.clean(),
+        });
+        Ok((times, facts))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TraceProvenance {
+    sources: TraceSources,
+    from: String,
+    to: String,
+    role: String,
+}
+
+impl TraceProvenance {
+    #[implements("FR-073-AC-5")]
+    pub(super) fn verify(&self, program: &str, read_at: i64) -> Result<Value, FlowError> {
+        let configured = TraceSources::configured(program)?
+            .canonicalize()
+            .map_err(failed)?;
+        let role = std::env::var("IX_BOARD_TRACE_ROLE")
+            .ok()
+            .filter(|role| !role.trim().is_empty())
+            .ok_or_else(|| failed("IX_BOARD_TRACE_ROLE must name the configured role"))?;
+        if self.sources != configured || self.role != role {
+            return Err(failed(
+                "trace inputs do not match the configured program sources and role",
+            ));
+        }
+        let (from, to) = (instant(&self.from)?, instant(&self.to)?);
+        if from >= to || to > read_at {
+            return Err(failed("trace window must end at or before extraction"));
+        }
+        configured.facts(from, to, &role).map(|(_, facts)| facts)
+    }
 }
 
 /// The `flow-traces/1` document for the window.
@@ -158,20 +226,26 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
         Some(path) => path.clone(),
         None => home_checkins(&args.program)?,
     };
-    let log = std::fs::read_to_string(&log_path)
-        .map_err(|error| failed(format!("{}: {error}", log_path.display())))?;
-    let times = wake_times(&log, from, to);
     let actions = match (&args.actions, args.program.as_str()) {
         (Some(path), _) => path.clone(),
         (None, program) => crate::schedule::program_actions(program).map_err(failed)?,
     };
-    let input_provenance = json!({
-        "checkins_program": checkins_program(&log_path),
-        "actions_program": actions_program(&actions),
+    let sources = TraceSources {
+        checkins: log_path,
+        obligations: args.declared.clone(),
+        actions,
+    };
+    let canonical = sources.canonicalize().ok();
+    let (times, facts) = canonical
+        .as_ref()
+        .unwrap_or(&sources)
+        .facts(from, to, &args.role)?;
+    let input_provenance = canonical.map(|sources| TraceProvenance {
+        sources,
+        from: time_text(from),
+        to: time_text(to),
+        role: args.role.clone(),
     });
-    let report =
-        crate::schedule::obligations::check(&args.declared, Some(&actions), to, Some(&args.role))
-            .map_err(failed)?;
     let trace = args
         .trace
         .clone()
@@ -192,10 +266,7 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
                 time_text(to),
                 times.len()
             ),
-            "facts": {
-                "longest_wake_gap_seconds": longest_gap(&times, from, to),
-                "obligations_done": report.clean(),
-            },
+            "facts": facts,
         }],
     }))
 }
@@ -230,22 +301,6 @@ a continuation line without a time
 
     fn seconds(text: &str) -> i64 {
         time_seconds(text).unwrap()
-    }
-
-    #[test]
-    #[trace("FR-080-AC-3", "FR-073-AC-5")]
-    fn audited_input_provenance_is_derived_from_each_source_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let checkins = dir.path().join("dev-team/AIDLC/checkins.md");
-        std::fs::create_dir_all(checkins.parent().unwrap()).unwrap();
-        std::fs::write(&checkins, "wake").unwrap();
-        let actions = dir.path().join("obligations/AIDLC.jsonl");
-        std::fs::create_dir_all(actions.parent().unwrap()).unwrap();
-        std::fs::write(&actions, "{}").unwrap();
-        assert_eq!(checkins_program(&checkins).as_deref(), Some("AIDLC"));
-        assert_eq!(actions_program(&actions).as_deref(), Some("AIDLC"));
-        assert_eq!(checkins_program(Path::new("/tmp/checkins.md")), None);
-        assert_eq!(actions_program(Path::new("/tmp/actions.jsonl")), None);
     }
 
     #[test]

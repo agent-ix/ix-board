@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::check::assessment_lines;
 use super::evaluate::{Assessment, Subject};
 use super::fsl::Evaluator;
+use super::log::{SnapshotAudit, TraceAudit};
 use super::pack::{FactType, FactValue, Pack, time_seconds, time_text};
 use super::{FlowCode, FlowError, Unavailable};
 
@@ -81,14 +82,8 @@ struct TracesFile {
     #[serde(default)]
     program: Option<String>,
     #[serde(default)]
-    provenance: Option<TraceProvenance>,
+    provenance: Option<Value>,
     traces: Vec<TraceRecord>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TraceProvenance {
-    checkins_program: Option<String>,
-    actions_program: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,11 +231,20 @@ pub fn read_traces(pack: &Pack, path: &Path) -> Result<Vec<Subject>, FlowError> 
     read_traces_for_program(pack, path, None)
 }
 
+#[implements("FR-073-AC-3", "FR-073-AC-5")]
 fn read_traces_for_program(
     pack: &Pack,
     path: &Path,
-    expected_program: Option<&str>,
+    audit: Option<&mut SnapshotAudit<'_>>,
 ) -> Result<Vec<Subject>, FlowError> {
+    let trace_audit = audit.map(|audit| {
+        audit.traces.push(TraceAudit {
+            file: path.to_owned(),
+            provenance: None,
+            verified: false,
+        });
+        (audit.program, audit.traces.last_mut())
+    });
     let file: TracesFile = read_file(path)?;
     if file.format != TRACES_FORMAT {
         return Err(invalid(
@@ -248,7 +252,8 @@ fn read_traces_for_program(
             format!("format {} is not {TRACES_FORMAT}", file.format),
         ));
     }
-    if let Some(expected) = expected_program {
+    let read_at = read_time(path, &file.extracted_at)?;
+    if let Some((expected, Some(source))) = trace_audit {
         let Some(actual) = file.program.as_deref() else {
             return Err(invalid(path, "trace extract has no program provenance"));
         };
@@ -258,30 +263,23 @@ fn read_traces_for_program(
                 format!("trace extract belongs to program {actual}, not {expected}"),
             ));
         }
-        let Some(provenance) = file.provenance.as_ref() else {
+        let Some(provenance) = file.provenance else {
             return Err(invalid(path, "trace extract has no input provenance"));
         };
-        for (label, source_program) in [
-            ("check-in", provenance.checkins_program.as_deref()),
-            ("action", provenance.actions_program.as_deref()),
-        ] {
-            let Some(source_program) = source_program else {
-                return Err(invalid(
-                    path,
-                    format!("trace {label} source has ambiguous program provenance"),
-                ));
-            };
-            if !source_program.eq_ignore_ascii_case(expected) {
-                return Err(invalid(
-                    path,
-                    format!(
-                        "trace {label} source belongs to program {source_program}, not {expected}"
-                    ),
-                ));
-            }
+        let provenance = serde_json::from_value::<super::extract::TraceProvenance>(provenance)
+            .map_err(|error| invalid(path, format!("trace input provenance: {error}")))?;
+        let expected_facts = provenance.verify(expected, read_at);
+        source.provenance = Some(provenance);
+        let expected_facts = expected_facts.map_err(|error| invalid(path, error))?;
+        if !matches!(file.traces.as_slice(), [trace] if serde_json::json!(trace.facts) == expected_facts)
+        {
+            return Err(invalid(
+                path,
+                "trace facts differ from the configured program inputs",
+            ));
         }
+        source.verified = true;
     }
-    let read_at = read_time(path, &file.extracted_at)?;
     Ok(file
         .traces
         .into_iter()
@@ -374,7 +372,7 @@ pub(super) fn read_all_for_program(
     metrics: &[PathBuf],
     traces: &[PathBuf],
     unavailable: &mut Vec<Unavailable>,
-    expected_program: Option<&str>,
+    mut audit: Option<&mut SnapshotAudit<'_>>,
 ) -> Result<Vec<Subject>, FlowError> {
     let mut merged = BTreeMap::<String, Subject>::new();
     let mut add = |found: Vec<Subject>| {
@@ -402,7 +400,7 @@ pub(super) fn read_all_for_program(
         add(read_metrics(pack, path, unavailable)?);
     }
     for path in traces {
-        add(read_traces_for_program(pack, path, expected_program)?);
+        add(read_traces_for_program(pack, path, audit.as_deref_mut())?);
     }
     // A fact read in one file clears the reason another file had for lacking it.
     let mut subjects = merged.into_values().collect::<Vec<_>>();
@@ -437,10 +435,19 @@ pub(super) fn check_for_program(
     metrics: &[PathBuf],
     traces: &[PathBuf],
     observed_at: i64,
-    expected_program: Option<&str>,
+    mut audit: Option<&mut SnapshotAudit<'_>>,
 ) -> Result<SnapshotReport, FlowError> {
     let mut unavailable = Vec::new();
-    let subjects = read_all_for_program(pack, metrics, traces, &mut unavailable, expected_program)?;
+    let subjects = read_all_for_program(
+        pack,
+        metrics,
+        traces,
+        &mut unavailable,
+        audit.as_deref_mut(),
+    )?;
+    if let Some(audit) = audit {
+        audit.input_verified = true;
+    }
     let assessment = super::evaluate::evaluate(pack, &evaluator, subjects)?;
     Ok(SnapshotReport {
         format: "flow-snapshot-check/1",

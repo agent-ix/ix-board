@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,59 @@ pub struct Observation {
 const FORMAT: &str = "flow-observation/1";
 
 #[derive(Serialize)]
+pub(super) struct TraceAudit {
+    pub(super) file: PathBuf,
+    pub(super) provenance: Option<super::extract::TraceProvenance>,
+    pub(super) verified: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct SnapshotAudit<'a> {
+    pub(super) program: &'a str,
+    revision: u64,
+    source: &'static str,
+    destination_verified: bool,
+    pub(super) input_verified: bool,
+    pub(super) traces: Vec<TraceAudit>,
+}
+
+impl<'a> SnapshotAudit<'a> {
+    pub(super) fn new(
+        program: &'a crate::program_registry::ProgramDefinition,
+        source: &'static str,
+    ) -> Self {
+        Self {
+            program: program.name(),
+            revision: program.revision(),
+            source,
+            destination_verified: true,
+            input_verified: false,
+            traces: Vec::new(),
+        }
+    }
+
+    #[implements("FR-073-AC-5")]
+    pub(super) fn record_failure(&self, error: &FlowError) {
+        let record = snapshot_failure_judgement(self, error, crate::work_scope::now_ms());
+        if let Err(reason) = self.append(vec![record]) {
+            eprintln!("snapshot judgement could not be recorded: {reason}");
+        }
+    }
+
+    fn append(&self, records: Vec<Value>) -> Result<(), &'static str> {
+        crate::halt::append_snapshot(
+            &crate::halt::Context {
+                program: self.program,
+                lane: "",
+                session: "",
+                child: None,
+            },
+            records,
+        )
+    }
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SnapshotAnswer {
     Holds,
@@ -112,9 +165,14 @@ fn snapshot_and_halt_journals_keep_missing_evidence_distinct() {
 #[ix_trace_rs::trace("FR-073-AC-5")]
 fn a_verified_snapshot_preflight_error_is_saved_as_cannot_decide() {
     let error = FlowError::new(FlowCode::Source, "trace input could not be read");
-    let record = snapshot_failure_judgement("AIDLC", "trace_extract", &error, 1_767_225_600_000);
+    let program = crate::program_registry::ProgramDefinition::new(
+        1,
+        crate::program_review::ProgramScope::new("AIDLC"),
+    );
+    let audit = SnapshotAudit::new(&program, "traces");
+    let record = snapshot_failure_judgement(&audit, &error, 1_767_225_600_000);
     assert_eq!(record["input_provenance"]["program"], "AIDLC");
-    assert_eq!(record["input_provenance"]["source"], "trace_extract");
+    assert_eq!(record["input_provenance"]["source"], "traces");
     assert_eq!(record["input_provenance"]["destination_verified"], true);
     assert_eq!(record["input_provenance"]["input_verified"], false);
     assert_eq!(record["answer"], "cannot_decide");
@@ -130,8 +188,7 @@ fn a_verified_snapshot_preflight_error_is_saved_as_cannot_decide() {
 /// the eventual effect of a response to that finding.
 #[implements("FR-073-AC-5")]
 pub(super) fn audit_snapshot(
-    program: &str,
-    source: &str,
+    audit: &SnapshotAudit<'_>,
     pack: &Pack,
     evaluator: &super::fsl::Evaluator,
     assessment: &Assessment,
@@ -139,17 +196,8 @@ pub(super) fn audit_snapshot(
     observed_at: &str,
     elapsed: std::time::Duration,
 ) -> Result<(), FlowError> {
-    let program_id = crate::factory::model::ProgramId::new(program)
-        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
-    let context = crate::halt::Context {
-        program: program_id.as_str(),
-        lane: "",
-        session: "",
-        child: None,
-    };
     let records = snapshot_judgements(
-        program,
-        source,
+        audit,
         pack,
         evaluator,
         assessment,
@@ -157,13 +205,13 @@ pub(super) fn audit_snapshot(
         observed_at,
         elapsed,
     );
-    crate::halt::append_snapshot(&context, records)
+    audit
+        .append(records)
         .map_err(|reason| FlowError::new(FlowCode::Log, reason))
 }
 
 pub(super) fn snapshot_judgements(
-    program: &str,
-    source: &str,
+    audit: &SnapshotAudit<'_>,
     pack: &Pack,
     evaluator: &super::fsl::Evaluator,
     assessment: &Assessment,
@@ -190,8 +238,7 @@ pub(super) fn snapshot_judgements(
         |subject: Option<&str>, rule: Option<&str>, answer: SnapshotAnswer, facts: Value| {
             json!({
                 "decision_point":"snapshot_divergence","subject":subject,"rule":rule,
-                "input_provenance":{"program":program,"source":source,
-                    "destination_verified":true,"input_verified":true},
+                "input_provenance":audit,
                 "pack":{"domain":pack.domain,"lifecycle":pack.lifecycle},
                 "facts":facts,"answer":answer,
             "decider":{"id":"fsl_snapshot","tier":"deterministic","version":evaluator.version},
@@ -230,36 +277,14 @@ pub(super) fn snapshot_judgements(
     records
 }
 
-#[implements("FR-073-AC-5")]
-pub(super) fn audit_snapshot_failure(program: &str, source: &str, error: &FlowError) {
-    if let Err(reason) = crate::halt::append_snapshot(
-        &crate::halt::Context {
-            program,
-            lane: "",
-            session: "",
-            child: None,
-        },
-        vec![snapshot_failure_judgement(
-            program,
-            source,
-            error,
-            crate::work_scope::now_ms(),
-        )],
-    ) {
-        eprintln!("snapshot judgement could not be recorded: {reason}");
-    }
-}
-
-pub(super) fn snapshot_failure_judgement(
-    program: &str,
-    source: &str,
+fn snapshot_failure_judgement(
+    audit: &SnapshotAudit<'_>,
     error: &FlowError,
     observed_ms: i64,
 ) -> Value {
     json!({
         "decision_point":"snapshot_divergence",
-        "input_provenance":{"program":program,"source":source,
-            "destination_verified":true,"input_verified":false},
+        "input_provenance":audit,
         "facts":{"source_error":{"code":error.code,"message":error.message}},
         "answer":SnapshotAnswer::CannotDecide,
         "decider":{"id":"ix_board_snapshot_preflight","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
