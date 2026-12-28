@@ -550,16 +550,27 @@ impl Input {
                 }))?
             }
             Disposition::HandedOff { recipient, receipt } => {
-                let (accepted, evidence) =
-                    acted(context, &ticket, recipient, receipt, facts.since_ms);
+                let (accepted, evidence, unavailable) = if context.child.is_some() {
+                    (
+                        None,
+                        HandoffSourceEvidence::default(),
+                        "direct child handoff authority is unavailable",
+                    )
+                } else {
+                    let (accepted, evidence) =
+                        acted(context, &ticket, recipient, receipt, facts.since_ms);
+                    (
+                        accepted,
+                        evidence,
+                        "recipient or relay receipt evidence unavailable",
+                    )
+                };
                 *source_evidence = Some(SourceEvidence::Handoff {
                     recipient: bounded(recipient, 128),
                     receipt_id: bounded(receipt, 128),
                     relay: evidence,
                 });
-                accepted.ok_or(EvidenceFailure::Unknown(
-                    "recipient or relay receipt evidence unavailable",
-                ))?
+                accepted.ok_or(EvidenceFailure::Unknown(unavailable))?
             }
         };
         accepted.then_some(()).ok_or(EvidenceFailure::Refused(
@@ -897,6 +908,44 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn direct_child_handoff_requires_child_attribution() {
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "parent-session",
+            child: Some("child-session"),
+        };
+        let declaration = Declaration {
+            ticket: "SWM-9".into(),
+            disposition: Disposition::HandedOff {
+                recipient: "titan:dev:recipient".into(),
+                receipt: "parent-receipt".into(),
+            },
+        };
+        let facts = Facts {
+            tickets: BTreeMap::from([("SWM-9".into(), TicketFacts::default())]),
+            ..Default::default()
+        };
+        let mut evidence = None;
+        assert!(matches!(
+            Input::default().verify(&context, &declaration, &facts, &mut evidence),
+            Err(EvidenceFailure::Unknown(
+                "direct child handoff authority is unavailable"
+            ))
+        ));
+        let Some(SourceEvidence::Handoff {
+            receipt_id, relay, ..
+        }) = evidence
+        else {
+            panic!("missing handoff audit evidence");
+        };
+        assert_eq!(receipt_id, "parent-receipt");
+        assert!(relay.matching_receipt.is_none());
+        assert!(relay.verified.is_none());
     }
 
     #[test]
