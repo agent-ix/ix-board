@@ -22,6 +22,7 @@ mod measured_tests;
 pub mod measures;
 pub(crate) mod observe;
 pub mod pack;
+mod path_evidence;
 pub mod replay;
 pub mod report;
 pub mod round;
@@ -148,6 +149,9 @@ pub struct SnapshotArgs {
     /// A `flow-traces/1` nightly trace extract; repeatable.
     #[arg(long, value_name = "FILE")]
     pub traces: Vec<PathBuf>,
+    /// Record observation-only judgements in this program's private audit stream.
+    #[arg(long, value_name = "PROGRAM")]
+    pub audit_program: Option<String>,
     /// The pack and the evaluator.
     #[command(flatten)]
     pub pack: PackArgs,
@@ -239,6 +243,9 @@ pub struct CheckArgs {
     /// Also check changes merged within this time, such as 24h.
     #[arg(long, default_value = "24h", value_parser = crate::agents::parse_duration)]
     pub merged_within: u64,
+    /// Record observation-only judgements in the program's private audit stream.
+    #[arg(long)]
+    pub audit: bool,
     /// The pack and the evaluator.
     #[command(flatten)]
     pub pack: PackArgs,
@@ -256,16 +263,68 @@ impl PackArgs {
     }
 }
 
-#[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
+#[implements(
+    "FR-071-AC-1",
+    "FR-071-AC-8",
+    "FR-071-AC-9",
+    "FR-073-AC-5",
+    "FR-075-AC-15"
+)]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
-    let (pack, evaluator) = args.pack.open()?;
+    let started = std::time::Instant::now();
+    let (pack, evaluator) = match args.pack.open() {
+        Ok(opened) => opened,
+        Err(error) => {
+            if args.audit
+                && let Ok(program) = resolve_program(&args.program)
+            {
+                log::SnapshotAudit::new(&program, "live_program").record_failure(&error);
+            }
+            return Err(error);
+        }
+    };
     let mut store = crate::program_registry::connect()
         .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
     let program = crate::program_registry::fetch(&mut store, &args.program)
         .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
-    let program_id = crate::factory::model::ProgramId::new(&args.program)
+    let mut audit = args
+        .audit
+        .then(|| log::SnapshotAudit::new(&program, "live_program"));
+    let result = (|| {
+        let report = live_report(args, &mut store, &program, &pack, evaluator)?;
+        if let Some(audit) = &mut audit {
+            audit.input_verified = report.unavailable.is_empty();
+            log::audit_snapshot(
+                audit,
+                &pack,
+                &report.evaluator,
+                &report.assessment,
+                &report.unavailable,
+                &report.observed_at,
+                started.elapsed(),
+            )?;
+        }
+        print(&report, report.render_text(), json);
+        Ok(report.clean()
+            && (!args.audit || (!pack.rules.is_empty() && !report.assessment.subjects.is_empty())))
+    })();
+    if let (Some(audit), Err(error)) = (audit, &result) {
+        audit.record_failure(error);
+    }
+    result
+}
+
+#[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
+fn live_report(
+    args: &CheckArgs,
+    store: &mut dyn crate::program_store::ProgramStore,
+    program: &crate::program_registry::ProgramDefinition,
+    pack: &Pack,
+    evaluator: Evaluator,
+) -> Result<check::CheckReport, FlowError> {
+    let program_id = crate::factory::model::ProgramId::new(program.name())
         .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
-    let events = crate::factory::log::FactoryLog::new(&mut store, &program_id)
+    let events = crate::factory::log::FactoryLog::new(store, &program_id)
         .read()
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
@@ -280,28 +339,26 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         window,
         &mut unavailable,
     )?;
-    let required = crate::review::ready::declared(&pack);
+    let required = crate::review::ready::declared(pack);
     let mut subjects = observe::observe(&evidence, &required);
     crate::plan::facts::supply_with_events(
         &program.scope().plan,
         &events,
-        &pack,
+        pack,
         &mut subjects,
         observed_at,
     );
-    let report = check::CheckReport {
+    Ok(check::CheckReport {
         format: "flow-check/1",
         program: program.name().to_owned(),
         observed_at: pack::time_text(observed_at),
         merged_within_seconds: args.merged_within,
         repositories,
-        pack: (&pack).into(),
-        assessment: evaluate::evaluate(&pack, &evaluator, subjects)?,
+        pack: pack.into(),
+        assessment: evaluate::evaluate(pack, &evaluator, subjects)?,
         evaluator,
         unavailable,
-    };
-    print(&report, report.render_text(), json);
-    Ok(report.clean())
+    })
 }
 
 fn resolve_program(name: &str) -> Result<crate::program_registry::ProgramDefinition, FlowError> {
@@ -424,17 +481,73 @@ pub(crate) fn observe_changes_with_events(
 
 #[implements("FR-073-AC-4")]
 fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
+    let program = args
+        .audit_program
+        .as_deref()
+        .map(resolve_program)
+        .transpose()?;
+    let mut audit = program
+        .as_ref()
+        .map(|program| log::SnapshotAudit::new(program, snapshot_input_classes(args)));
+    let result = check_snapshots_for(args, audit.as_mut(), json);
+    if let (Some(audit), Err(error)) = (audit, &result) {
+        audit.record_failure(error);
+    }
+    result
+}
+
+#[implements("FR-073-AC-5")]
+fn snapshot_input_classes(args: &SnapshotArgs) -> &'static str {
+    match (args.metrics.is_empty(), args.traces.is_empty()) {
+        (false, false) => "metrics_and_traces",
+        (false, true) => "metrics",
+        (true, false) => "traces",
+        (true, true) => "none",
+    }
+}
+
+fn check_snapshots_for(
+    args: &SnapshotArgs,
+    mut audit: Option<&mut log::SnapshotAudit<'_>>,
+    json: bool,
+) -> Result<bool, FlowError> {
     if args.metrics.is_empty() && args.traces.is_empty() {
         return Err(FlowError::new(
             FlowCode::Source,
             "no snapshot: name one with --metrics or --traces",
         ));
     }
+    if audit.is_some() && (!args.metrics.is_empty() || args.traces.is_empty()) {
+        return Err(FlowError::new(
+            FlowCode::Source,
+            "audited snapshots require trace-only, program-scoped inputs",
+        ));
+    }
     let (pack, evaluator) = args.pack.open()?;
+    let started = std::time::Instant::now();
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
-    let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
+    let report = measured::check_for_program(
+        &pack,
+        evaluator,
+        &args.metrics,
+        &args.traces,
+        observed_at,
+        audit.as_deref_mut(),
+    )?;
+    if let Some(audit) = audit.as_ref() {
+        log::audit_snapshot(
+            audit,
+            &pack,
+            &report.evaluator,
+            &report.assessment,
+            &report.unavailable,
+            &report.observed_at,
+            started.elapsed(),
+        )?;
+    }
     print(&report, report.render_text(), json);
-    Ok(report.clean())
+    Ok(report.clean()
+        && (audit.is_none() || (!pack.rules.is_empty() && !report.assessment.subjects.is_empty())))
 }
 
 fn extract_traces(args: &extract::ExtractArgs) -> Result<bool, FlowError> {

@@ -46,7 +46,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.1" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs", "process", "system"] }
+rustix = { version = "1.1", features = ["fs", "process", "system", "time"] }
 signal-hook = "0.3"
 
 [features]

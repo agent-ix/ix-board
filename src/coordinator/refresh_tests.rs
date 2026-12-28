@@ -45,6 +45,7 @@ fn caller() -> HookCaller<'static> {
         session_id: SESSION,
         pane: PANE,
         revision: REVISION,
+        halt: None,
     }
 }
 
@@ -179,6 +180,94 @@ fn strict_completion_requires_terminal_work_or_an_explicit_pause() {
         .insert("SWM-1".into(), crate::WorkflowStateType::Completed);
     let settled = store.observe(PROGRAM, &entry, observation).unwrap();
     assert!(settled.completion_hold(at).is_none());
+}
+
+#[test]
+#[trace("FR-054-AC-26")]
+fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let mut observation = fault_observation(at, Some(binding(at)));
+    observation.faults.clear();
+    observation.inventory.unavailable.clear();
+    observation.inventory.evidence_complete = true;
+    observation.inventory.member_tickets.insert("SWM-1".into());
+    observation.inventory.ready.push("SWM-1".into());
+    observation.lanes[0].class = ClassKind::Idle;
+    observation.lanes[0].unavailable = None;
+    observation.lanes[0].idle_epoch = Some("quiet-wake-idle-epoch".into());
+    let mut store = Store::open(&config.state_path).unwrap();
+    let mut report = store.observe(PROGRAM, &entry, observation).unwrap();
+    let eligible = BTreeSet::from(["SWM-1".to_owned()]);
+    assert!(report.findings.iter().all(|finding| !finding.eligible));
+    assert!(
+        coordinator_open_obligation(&report, at, Some(&eligible))
+            .unwrap()
+            .contains("SWM-1")
+    );
+
+    let lane = &mut report.lanes[0];
+    report.inventory.ready.clear();
+    report.inventory.actionable_tickets.insert("SWM-1".into());
+    lane.assignments = Some(vec!["SWM-1".into()]);
+    lane.observed = Some("SWM-1".into());
+    lane.class = ClassKind::Working;
+    lane.signals = Some(crate::fleet::signals::Signals {
+        turn_open: Some(false),
+        relay_input: Some(crate::fleet::signals::RelayInput {
+            queued: 1,
+            in_flight: 0,
+            oldest_sent_at_ms: Some(at),
+        }),
+        continuation: Some(crate::fleet::signals::Continuation {
+            native_complete: true,
+            session: Some("worker-session".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert!(
+        coordinator_open_obligation(&report, at, Some(&eligible))
+            .unwrap()
+            .contains("SWM-1")
+    );
+
+    report.lanes[0].signals.as_mut().unwrap().turn_open = Some(true);
+    report.lanes[0].observed = Some("SWM-2".into());
+    assert!(
+        coordinator_open_obligation(&report, at, Some(&eligible))
+            .unwrap()
+            .contains("SWM-1")
+    );
+    report.lanes[0].observed = Some("SWM-1".into());
+    assert!(coordinator_open_obligation(&report, at, Some(&eligible)).is_none());
+    let snapshot = crate::WorkspaceSnapshot {
+        fetched_at: at.div_euclid(1000),
+        ..Default::default()
+    };
+    report.inventory.observed_ms = snapshot.fetched_at * 1000;
+    let (facts, _) = coordinator_halt_evidence_from_snapshot(&report, &snapshot, at).unwrap();
+    let halt: crate::halt::Input = serde_json::from_value(serde_json::json!({
+        "session_crons": [{"id":"registered-wake", "schedule":"*/15 * * * *", "recurring":true,
+            "prompt":"RESUME SWM-1 session:worker-session"}]
+    }))
+    .unwrap();
+    assert!(halt.verify_declaration(
+        &crate::halt::Context { program: PROGRAM, lane: COORDINATOR, session: SESSION, child: None },
+        r#"{"ticket":"SWM-1","state":"waiting","job":"session:worker-session","wake":"registered-wake"}"#,
+        &facts,
+    ));
+    report.lanes[0].signals.as_mut().unwrap().turn_open = Some(false);
+    assert!(coordinator_open_obligation(&report, at, Some(&BTreeSet::new())).is_none());
+    assert!(coordinator_open_obligation(&report, at, None).is_some());
+
+    report.inventory.evidence_complete = false;
+    assert!(
+        coordinator_open_obligation(&report, at, Some(&eligible))
+            .unwrap()
+            .contains("unavailable")
+    );
 }
 
 #[test]
@@ -382,6 +471,7 @@ fn a_mismatching_hint_never_authorizes_remote_refresh() {
         session_id: "other-session",
         pane: PANE,
         revision: REVISION,
+        halt: None,
     };
     let output = claim_for_caller(
         PROGRAM,
@@ -463,6 +553,7 @@ fn a_verified_current_native_caller_bootstraps_missing_or_old_session_hints() {
             session_id: "new-native-session",
             pane: PANE,
             revision: REVISION,
+            halt: None,
         };
         let verifies = Cell::new(0);
         let refreshes = Cell::new(0);

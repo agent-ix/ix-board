@@ -45,6 +45,9 @@ pub enum Command {
         /// Require verified completion or a recorded blocker on every main Stop.
         #[arg(long, requires_all = ["refresh", "program"])]
         require_complete: bool,
+        /// Verify and record the final halt declarations for the coordinator's assignments.
+        #[arg(long, requires = "require_complete")]
+        require_halt: bool,
         /// Total refresh deadline; the Claude hook timeout must be longer.
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
         timeout: u64,
@@ -120,12 +123,14 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             program,
             refresh,
             require_complete,
+            require_halt,
             timeout,
         } => {
             let output = match hook(
                 program,
                 refresh,
                 require_complete,
+                require_halt,
                 Duration::from_secs(timeout),
             ) {
                 Ok(output) => output,
@@ -306,6 +311,8 @@ struct HookInput {
     stop_hook_active: bool,
     #[serde(default)]
     agent_id: Option<String>,
+    #[serde(flatten)]
+    halt: crate::halt::Input,
 }
 
 #[derive(Default, Serialize)]
@@ -361,17 +368,53 @@ fn hook(
     program: Option<String>,
     refresh: bool,
     require_complete: bool,
+    require_halt: bool,
     timeout: Duration,
 ) -> Result<HookOutput, GuardError> {
     let input = match read_hook_input(std::io::stdin()) {
         Ok(input) => input,
-        Err(error) if require_complete => return Ok(HookOutput::completion_unverified(error)),
+        Err(error) if require_complete => {
+            if require_halt {
+                let _ = crate::halt::Input::default().check(
+                    &crate::halt::Context {
+                        program: program.as_deref().unwrap_or("unverified"),
+                        lane: "",
+                        session: "",
+                        child: None,
+                    },
+                    None,
+                    None,
+                );
+            }
+            return Ok(HookOutput::completion_unverified(error));
+        }
         Err(error) => return Err(error),
     };
     if !is_main_stop(&input) || (input.stop_hook_active && !require_complete) {
         return Ok(HookOutput::default());
     }
-    let result = main_stop(program, refresh, require_complete, timeout, &input);
+    let unknown_context = crate::halt::Context {
+        program: program.as_deref().unwrap_or("unverified"),
+        lane: "",
+        session: &input.session_id,
+        child: None,
+    };
+    if require_halt && input.halt.observe(&unknown_context).is_err() {
+        return Ok(HookOutput::block(
+            "Halt event journal unavailable. Keep the assignment open.".into(),
+        ));
+    }
+    let result = main_stop(
+        program.clone(),
+        refresh,
+        require_complete,
+        timeout,
+        &input,
+        require_halt.then_some(&input.halt),
+    );
+    if require_halt && result.is_err() {
+        let _ = input.halt.check(&unknown_context, None, None);
+    }
     if require_complete {
         return Ok(result.unwrap_or_else(HookOutput::completion_unverified));
     }
@@ -385,6 +428,7 @@ fn main_stop(
     require_complete: bool,
     timeout: Duration,
     input: &HookInput,
+    halt: Option<&crate::halt::Input>,
 ) -> Result<HookOutput, GuardError> {
     // The program read shares the hook's deadline with the refresh.
     let started = Instant::now();
@@ -398,12 +442,17 @@ fn main_stop(
     let (config, name, entry) =
         super::load_within(&program, timeout.saturating_sub(started.elapsed()))?;
     if !entry.enforce {
+        if halt.is_some() {
+            return Err(GuardError::Configuration(
+                "the scoped coordinator Stop hook requires program enforcement".into(),
+            ));
+        }
         return Ok(HookOutput::default());
     }
     let local_machine =
         relay_core::machine_name().map_err(|error| GuardError::Configuration(error.to_string()))?;
     if entry.coordinator.split(':').next() != Some(local_machine.as_str()) {
-        if require_complete {
+        if require_complete && halt.is_none() {
             return Ok(HookOutput::default());
         }
         return Err(GuardError::Configuration(
@@ -417,6 +466,7 @@ fn main_stop(
         session_id: &input.session_id,
         pane: &pane,
         revision: &revision,
+        halt,
     };
     let timeout = timeout.saturating_sub(started.elapsed());
     let reads = HookReads {
@@ -449,6 +499,7 @@ struct HookCaller<'a> {
     session_id: &'a str,
     pane: &'a str,
     revision: &'a str,
+    halt: Option<&'a crate::halt::Input>,
 }
 
 struct HookReads<'a, R, V> {
@@ -482,6 +533,11 @@ fn require_completion(
         })
         .ok_or_else(|| GuardError::Source("fresh coordinator identity unavailable".into()))?;
     if !matches(&binding, clock()) {
+        if caller.halt.is_some() {
+            return Err(GuardError::Source(
+                "the scoped Stop caller does not match the coordinator binding".into(),
+            ));
+        }
         return Ok(HookOutput::default());
     }
     let has_current_evidence = |report: &Report, now: i64| {
@@ -497,10 +553,12 @@ fn require_completion(
         let mut cached = store.read_current(&entry.coordinator, name)?;
         // A cached hold may keep the gate closed. Refresh before allowing Stop:
         // a lane can receive a new assignment without changing the program revision.
-        if !cached.as_ref().is_some_and(|report| {
-            let now = clock();
-            has_current_evidence(report, now) && report.completion_hold(now).is_some()
-        }) {
+        if caller.halt.is_some()
+            || !cached.as_ref().is_some_and(|report| {
+                let now = clock();
+                has_current_evidence(report, now) && report.completion_hold(now).is_some()
+            })
+        {
             let remaining = timeout.saturating_sub(started.elapsed());
             if remaining < Duration::from_secs(1) {
                 return Err(GuardError::Source(
@@ -521,6 +579,26 @@ fn require_completion(
         let report = cached
             .filter(|report| has_current_evidence(report, now))
             .ok_or_else(|| GuardError::Source("fresh coordinator report unavailable".into()))?;
+        if let Some(input) = caller.halt {
+            let context = crate::halt::Context {
+                program: name,
+                lane: &entry.coordinator,
+                session: caller.session_id,
+                child: None,
+            };
+            let evidence = coordinator_halt_evidence(&report, now);
+            let obligation = coordinator_open_obligation(
+                &report,
+                now,
+                evidence.as_ref().map(|(_, eligible)| eligible),
+            );
+            let reason = input.check(
+                &context,
+                evidence.as_ref().map(|(facts, _)| facts),
+                obligation.as_deref(),
+            );
+            return Ok(reason.map_or_else(HookOutput::default, HookOutput::block));
+        }
         let Some(mut reason) = report.completion_hold(now) else {
             return Ok(HookOutput::default());
         };
@@ -532,7 +610,188 @@ fn require_completion(
         }
         Ok(HookOutput::block(reason))
     };
-    Ok(check().unwrap_or_else(HookOutput::completion_unverified))
+    Ok(check().unwrap_or_else(|error| {
+        if let Some(input) = caller.halt {
+            let _ = input.check(
+                &crate::halt::Context {
+                    program: name,
+                    lane: &entry.coordinator,
+                    session: caller.session_id,
+                    child: None,
+                },
+                None,
+                None,
+            );
+        }
+        HookOutput::completion_unverified(error)
+    }))
+}
+
+#[implements("FR-054-AC-26")]
+fn coordinator_open_obligation(
+    report: &Report,
+    now: i64,
+    eligible: Option<&std::collections::BTreeSet<String>>,
+) -> Option<String> {
+    let Some(eligible) = eligible.filter(|_| {
+        report.result != super::ResultKind::Unknown
+            && report.evidence_complete
+            && report.inventory.evidence_complete
+            && (0..=super::CACHE_MAX_AGE_MS)
+                .contains(&now.saturating_sub(report.inventory.observed_ms))
+            && report.lanes.iter().all(|lane| lane.assignments.is_some())
+    }) else {
+        return Some("Coordinator staffing evidence is unavailable. Run the current coordinator check and resolve its source findings.".into());
+    };
+    if let Some(ticket) = report.inventory.ready.first().or_else(|| {
+        eligible.iter().find(|ticket| {
+            !report.lanes.iter().any(|lane| {
+                lane.assignments.as_ref().is_some_and(|assigned| {
+                    assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
+                }) && working_session(lane, ticket).is_some()
+            })
+        })
+    }) {
+        return Some(format!(
+            "{ticket} has eligible work without a verified working lane. Run the current coordinator check to route that duty."
+        ));
+    }
+    report
+        .findings
+        .iter()
+        .find(|finding| {
+            (finding.eligible || finding.escalated)
+                && (finding.kind != super::ConditionKind::AssignedIdle
+                    || finding
+                        .ticket
+                        .as_ref()
+                        .is_none_or(|ticket| eligible.contains(&ticket.to_ascii_uppercase())))
+        })
+        .map(|finding| {
+            format!(
+                "Coordinator action remains open for {}. {}",
+                finding.lane, finding.action
+            )
+        })
+}
+
+#[implements("FR-054-AC-26")]
+fn working_session<'a>(lane: &'a super::LaneObservation, ticket: &str) -> Option<&'a str> {
+    if lane.unavailable.is_some()
+        || lane.pause.is_some()
+        || lane.class != crate::fleet::ClassKind::Working
+        || !lane
+            .observed
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(ticket))
+    {
+        return None;
+    }
+    let signals = lane.signals.as_ref()?;
+    let continuation = signals.continuation.as_ref()?;
+    (signals.turn_open == Some(true) && continuation.native_complete)
+        .then(|| continuation.session.as_deref())
+        .flatten()
+        .filter(|session| !session.trim().is_empty())
+}
+
+#[implements("FR-054-AC-26")]
+fn coordinator_halt_evidence(
+    report: &Report,
+    now: i64,
+) -> Option<(crate::halt::Facts, std::collections::BTreeSet<String>)> {
+    if !report.evidence_complete || !report.inventory.evidence_complete {
+        return None;
+    }
+    let snapshot = crate::LinearGraphQlSource::from_env()
+        .and_then(crate::ReadService::open_default)
+        .ok()
+        .and_then(|service| service.cached_workspace_snapshot().ok().flatten())?;
+    coordinator_halt_evidence_from_snapshot(report, &snapshot, now)
+}
+
+#[implements("FR-054-AC-26")]
+fn coordinator_halt_evidence_from_snapshot(
+    report: &Report,
+    snapshot: &crate::WorkspaceSnapshot,
+    now: i64,
+) -> Option<(crate::halt::Facts, std::collections::BTreeSet<String>)> {
+    if snapshot.fetched_at.saturating_mul(1000) != report.inventory.observed_ms {
+        return None;
+    }
+    let issues = snapshot
+        .issues
+        .iter()
+        .map(|issue| (&issue.id, issue))
+        .collect();
+    // The dispatch inventory retains all started duties for their owners.
+    // Stop staffing must distinguish eligible work from a recorded dependency.
+    let mut eligible = report.inventory.actionable_tickets.clone();
+    for issue in &snapshot.issues {
+        let ticket = issue.identifier.to_ascii_uppercase();
+        if !eligible.contains(&ticket) {
+            continue;
+        }
+        let paused = issue.project_id.as_ref().is_some_and(|id| {
+            snapshot
+                .projects
+                .iter()
+                .any(|project| &project.id == id && project.status.eq_ignore_ascii_case("paused"))
+        });
+        let blockers = crate::unresolved_blockers(issue, &issues).ok()?;
+        if blockers
+            .iter()
+            .any(|blocker| !crate::work_scope::is_ticket_identifier(blocker))
+        {
+            return None;
+        }
+        if paused || !blockers.is_empty() {
+            eligible.remove(&ticket);
+        }
+    }
+    let mut facts = crate::halt::Facts::default();
+    for lane in &report.lanes {
+        let tickets = lane.assignments.as_ref()?;
+        facts.since_ms = facts
+            .since_ms
+            .max(lane.scope.as_ref().map_or(0, |scope| scope.set_at_ms));
+        for ticket in tickets {
+            let ticket = ticket.to_ascii_uppercase();
+            let item = facts.tickets.entry(ticket.clone()).or_default();
+            if let Some(issue) = snapshot
+                .issues
+                .iter()
+                .find(|issue| issue.identifier.eq_ignore_ascii_case(&ticket))
+            {
+                item.record_dependencies(issue, &issues);
+                if issue.state_type == crate::WorkflowStateType::Completed
+                    && report.inventory.terminal_tickets.get(&ticket) == Some(&issue.state_type)
+                    && issue.attachments_complete
+                    && issue.pull_requests.is_empty()
+                    && issue.attachment_urls.is_empty()
+                {
+                    item.done.insert(format!("linear:{ticket}"));
+                }
+            }
+            if let Some(session) = working_session(lane, &ticket) {
+                item.builds.insert(format!("session:{session}"));
+                item.builds_available = true;
+            }
+            if let Some(pause) = &lane.pause
+                && pause.at_ms <= now
+                && pause.until_ms.is_none_or(|end| end > now)
+                && !pause.by.eq_ignore_ascii_case(&lane.lane)
+                && pause
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| !reason.trim().is_empty())
+            {
+                item.blockers
+                    .insert("OPERATOR-PAUSE".into(), format!("pause:{}", pause.at_ms));
+            }
+        }
+    }
+    Some((facts, eligible))
 }
 
 #[implements("FR-054-AC-7", "FR-054-AC-8", "FR-054-AC-12")]

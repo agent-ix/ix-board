@@ -19,6 +19,7 @@ pub mod factory;
 pub mod failure_clusters;
 pub mod fleet;
 pub mod flow;
+mod halt;
 mod hook_input;
 pub mod host_check;
 pub mod host_hygiene;

@@ -23,6 +23,10 @@ pub(crate) struct Build {
 }
 
 impl Build {
+    pub(super) fn attempt(&self) -> &str {
+        &self.attempt
+    }
+
     #[implements("FR-062-AC-2")]
     pub(crate) fn from_request(row: &AttributedRequest, now: u64) -> Option<Self> {
         let trace = &row.request.trace;

@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ix-board coordinator hook --program PROGRAM --refresh --require-complete --require-halt --timeout 30s",
+            "timeout": 35
+          }
+        ]
+      }
+    ]
+  }
+}

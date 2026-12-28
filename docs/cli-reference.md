@@ -1104,6 +1104,64 @@ continuation once per program, lane, ticket assignment, action and subject.
 An approved queue append preserves the original assignment time and reminder
 history for retained tickets. Delivery still checks the latest full scope.
 
+Factory code-lead, coder and reviewer sessions may add `--require-halt` to
+`lead stop --enforce` in their session-scoped Claude or Codex settings.
+The guard checks each final `HALT` declaration against the same assignment
+and available native evidence. For PR-backed done evidence use the exact
+PR URL followed by `@` and the full head SHA. A handoff requires a
+ticket-bound acted receipt for the exact current recipient session. A
+waiting declaration requires a verified job
+and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
+harness has no verifiable wake, the claim is held. Read decisions with
+`lead events --program P`.
+
+Review-backed completion requires `--halt-authority /absolute/path/to/config.json`.
+The managed host supplies a private file owned by the hook caller containing
+`launcher` and `aidlc` (absolute executable paths), `directory` (the protected
+controller directory), `case`, `binding_id`, `harness`, and the complete,
+nonempty `required_review_methods` set from the pinned policy.
+Stop uses the controller's native session read, including fresh relay and pane
+placement. A review receipt requires a separate `linear_review_readback` field
+supplied by the controller after independent Linear verification. It contains a
+`linear_exact_head_review` document (schema 1), with `ticket`, exact `pr` URL,
+`review_comment` ID, and its Linear review and disposition `comments`.
+Each comment carries `id`, `createdAt`, and `body`. The workload's opaque
+`artifact` field and offline status cannot release Stop. Code leads also need the accepted test
+receipt and fresh provider evidence that the exact candidate merged.
+
+The launcher receives the `aidlc` command as its argument vector and the
+original native hook event on stdin. It passes the Ready socket to the approved
+relay hook while the controller waits, forwards exactly Ready and Readback as
+newline-terminated JSON frames, and returns the runtime command's status. The
+guard shares one deadline across the invocation and both frames. The launcher
+receives the absolute `CLOCK_MONOTONIC` deadline in nanoseconds via
+`IX_BOARD_HALT_DEADLINE_MONOTONIC_NS` and keeps both children in the scoped
+Stop worker's process group. The top-level guard supervises that worker and
+terminates its group before reaping it, including when the worker cannot finish.
+
+Schema 1 accepts reviews and disposition rounds at the current head. The
+proposed schema 2 additionally accepts a current-head reviewer disposition of
+an older review when independent controller readback supplies its exact prior
+assignment and all findings are resolved. The `prior_assignments` entries bind
+the original `case`, `plan_revision`, `assignment_generation`,
+`controller_generation`, reviewer `seat`, `candidate`, authorized `from_ms`
+and `until_ms`, and immutable `comment_ids` to the envelope's ticket, PR and
+method. A lead-based coverage chain still requires a separate versioned proof.
+All comments must exist by the current receipt observation time.
+
+The assigned reviewer's `record_clean` or `record_with_findings` turn is a
+separate schema 1 `reviewer_turn` outcome tied to the independently verified
+original comment and its finding IDs. It does not clear delivery. The current
+runtime does not emit the independent readback or reviewer-turn fields. Missing
+provider verification, required methods or launcher rendezvous holds Stop.
+
+For native coder and reviewer children, configure a `SubagentStop` entry
+for the factory role in the parent session with the same lead Stop command.
+The guard verifies the native child ID against that parent and resolves
+its ticket from the verified worktree. A child cannot use a parent's cron
+as evidence that the child will resume. Child hooks require a harness
+version that supplies the native child and role identifiers.
+
 ```text
 ix-board lead recover --program P --lane host:workspace:tab
 ix-board lead recover --program P --watch
@@ -2688,6 +2746,18 @@ a `flow-traces/1` file with one entry per trace. Both may repeat. The report has
 format `flow-snapshot-check/1`; exit status is as for `flow check`, and a query
 that could not be used is listed as not used.
 [FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.
+
+For a host-scheduled observation use `flow snapshot --audit-program PROG`
+with traces extracted from the program's default check-in log and actions file.
+Set `IX_BOARD_OBLIGATIONS` to the configured obligations note and
+`IX_BOARD_TRACE_ROLE` to its role. The audit reads the configured inputs again
+to check the extract's facts and records the source paths, window and role.
+Paths that are valid UTF-8 are JSON strings. Other paths retain their native
+units in a tagged object such as `{"unix_bytes":[...]}`.
+Run `flow check --program PROG --audit` for current change evidence. Both commands append private
+judgement records. A broken rule stays an observation. The timer runs
+independently of agent turns and can see an overdue artifact even when no
+Stop fires.
 
 ## ix-board flow extract-traces
 

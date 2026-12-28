@@ -21,7 +21,10 @@ use super::log;
 use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets, observe};
 use super::pack::{FactValue, Pack, StatePattern, load_cases};
 use super::replay::replay;
-use super::{Command, FlowCode, PackArgs, PackDir, Unavailable, sources};
+use super::{
+    Command, FlowCode, PackArgs, PackDir, SnapshotArgs, Unavailable, snapshot_input_classes,
+    sources,
+};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
 use crate::fleet::pr_identity::tests::ticket;
 use crate::review::ready::declared;
@@ -34,6 +37,27 @@ use crate::{
 
 /// Unix seconds of 2026-01-01T00:00:00Z.
 const DAY: i64 = 1_767_225_600;
+
+#[test]
+#[trace("FR-073-AC-5")]
+fn audited_snapshot_rejections_name_the_input_classes() {
+    let args = |metrics: usize, traces: usize| SnapshotArgs {
+        metrics: (0..metrics)
+            .map(|index| format!("m{index}").into())
+            .collect(),
+        traces: (0..traces)
+            .map(|index| format!("t{index}").into())
+            .collect(),
+        audit_program: Some("AIDLC".into()),
+        pack: PackArgs {
+            dir: PackDir::default(),
+            fsl: "fsl".into(),
+        },
+    };
+    assert_eq!(snapshot_input_classes(&args(1, 0)), "metrics");
+    assert_eq!(snapshot_input_classes(&args(0, 1)), "traces");
+    assert_eq!(snapshot_input_classes(&args(1, 1)), "metrics_and_traces");
+}
 
 fn example_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/flow-pack")

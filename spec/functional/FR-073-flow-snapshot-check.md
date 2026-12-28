@@ -12,7 +12,7 @@ provenance:
 
 ## Description
 
-`ix-board flow snapshot` SHALL read saved Prometheus instant-query responses and nightly trace extracts as fact sources for the pack runner of [FR-071](./FR-071-flow-check.md), and report for each subject which rules of the pack hold, break or cannot be told. It reads snapshots only; a live stream monitor is not part of it.
+`ix-board flow snapshot` SHALL read saved Prometheus instant-query responses and nightly trace extracts as fact sources for the pack runner of [FR-071](./FR-071-flow-check.md), and report for each subject which rules of the pack hold, break or cannot be told. The optional audit also verifies the local files the coordinator extractor read. A live stream monitor is not part of it.
 
 The pack decides every rule, limit, state and fact type. ix-board names no metric, label, rule or limit; the files name the facts, and the pack declares what each fact is.
 
@@ -21,7 +21,7 @@ The pack decides every rule, limit, state and fact type. ix-board names no metri
 | Format | Holds |
 |--------|-------|
 | `flow-metrics/1` | `source`, `read_at`, and `queries`: each with the `query` text, the `fact` it fills, the `subject_label` whose value names the subject, and the `response` body of `/api/v1/query` |
-| `flow-traces/1` | `source`, `extracted_at`, and `traces`: each with `trace`, optional `title` and `url`, and `facts` spelled as in a case file |
+| `flow-traces/1` | `source`, `extracted_at`, and `traces`: each with `trace`, optional `title` and `url`, and `facts` spelled as in a case file. The coordinator extractor also writes its source paths, window and role. Audited use checks these against the registered program's check-in log and actions file and the configured obligations note and role. The audit derives the facts from those sources to verify the extract. |
 
 A sample value fills a fact only when it is exactly that type: a whole number for an integer or a time in seconds, 0 or 1 for a boolean. Anything else leaves the fact missing with the reason; nothing is rounded.
 
@@ -37,6 +37,7 @@ Facts of one subject id from several files are merged, and a trace's title and u
 | FR-073-AC-2 | A response that is not a successful vector, a sample without the subject label, and a query for a fact no rule reads are listed as not used and fill nothing. | Test |
 | FR-073-AC-3 | A trace extract gives one subject per trace; a fact the pack does not declare, or whose value does not fit the declared type, is missing with the reason. Files with another format are errors. | Test |
 | FR-073-AC-4 | The facts of metric and trace files for one subject are evaluated together with the pack, and a broken rule is reported with the subject, the witness and the facts used. | Test |
+| FR-073-AC-5 | An external check with auditing enabled accepts trace-only input when structured provenance for every underlying extracted source establishes the verified registered program. Metrics-only and mixed metric-and-trace audited input are refused; missing or mismatched trace provenance is refused. Each refusal and each evaluated subject/rule records a private judgement identifying destination verification separately from input verification, source classes and provenance, rule, effective inputs, answer including cannot decide, evaluator version, reading time and observation-only outcome. A source omission or preflight failure remains visible. Later effects require an independent receipt. | Test |
 
 ## Dependencies
 

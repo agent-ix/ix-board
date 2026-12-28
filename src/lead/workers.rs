@@ -86,6 +86,20 @@ fn attributed(worker: &WorkerObservation) -> Option<&str> {
     (matches.next().is_none() && crate::work_scope::is_ticket_identifier(ticket)).then_some(ticket)
 }
 
+#[implements("FR-057-AC-18")]
+pub(super) fn halt_ticket<'a>(
+    id: &str,
+    work: &Snapshot,
+    native: &'a Evidence,
+    now: i64,
+) -> Result<&'a str, &'static str> {
+    if !native.matches(work, now) || native.unavailable().is_some() {
+        return Err("native child evidence is incomplete");
+    }
+    let worker = child(id, &work.binding.session, native)?;
+    attributed(worker).ok_or("child has no verified ticket worktree")
+}
+
 #[implements("FR-057-AC-12")]
 fn transition(worker: &WorkerObservation, work: &Snapshot, now: i64, since: i64) -> Option<i64> {
     let start = worker
@@ -594,6 +608,20 @@ mod tests {
             descendants_complete: true,
             issues: vec![],
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn halt_child_uses_the_exact_parent_bound_ticket() {
+        let (_, work, _) = fixture();
+        let mut worker = observation();
+        worker.provenance.push("worktree_ticket:QSL-2".into());
+        let native = native::fixture(&work, vec![worker.clone()]);
+        assert_eq!(halt_ticket("child-id", &work, &native, NOW), Ok("QSL-2"));
+        assert!(halt_ticket("another-child", &work, &native, NOW).is_err());
+        worker.parent_id = Some(AgentId("another-session".into()));
+        let mismatched = native::fixture(&work, vec![worker]);
+        assert!(halt_ticket("child-id", &work, &mismatched, NOW).is_err());
     }
 
     #[test]

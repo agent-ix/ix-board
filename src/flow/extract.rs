@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use clap::Args;
 use ix_trace_rs::implements;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::measured::TRACES_FORMAT;
 use super::pack::{time_seconds, time_text};
+use super::path_evidence::PathEvidence;
 use super::{FlowCode, FlowError};
 
 const DAY: i64 = 86_400;
@@ -131,6 +133,96 @@ fn home_checkins(program: &str) -> Result<PathBuf, FlowError> {
         .join("checkins.md"))
 }
 
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TraceSources<P> {
+    checkins: P,
+    obligations: P,
+    actions: P,
+}
+
+impl TraceSources<PathBuf> {
+    fn canonicalize(&self) -> std::io::Result<Self> {
+        Ok(Self {
+            checkins: self.checkins.canonicalize()?,
+            obligations: self.obligations.canonicalize()?,
+            actions: self.actions.canonicalize()?,
+        })
+    }
+
+    fn evidence(&self) -> TraceSources<PathEvidence> {
+        TraceSources {
+            checkins: PathEvidence::new(&self.checkins),
+            obligations: PathEvidence::new(&self.obligations),
+            actions: PathEvidence::new(&self.actions),
+        }
+    }
+
+    fn configured(program: &str) -> Result<Self, FlowError> {
+        let obligations = std::env::var_os("IX_BOARD_OBLIGATIONS")
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                failed("IX_BOARD_OBLIGATIONS must name the configured obligations note")
+            })?;
+        Ok(Self {
+            checkins: home_checkins(program)?,
+            obligations: obligations.into(),
+            actions: crate::schedule::program_actions(program).map_err(failed)?,
+        })
+    }
+
+    #[implements("FR-073-AC-5", "FR-080-AC-3")]
+    fn facts(&self, from: i64, to: i64, role: &str) -> Result<(Vec<i64>, Value), FlowError> {
+        let log = std::fs::read_to_string(&self.checkins)
+            .map_err(|error| failed(format!("{}: {error}", self.checkins.display())))?;
+        let times = wake_times(&log, from, to);
+        let report = crate::schedule::obligations::check(
+            &self.obligations,
+            Some(&self.actions),
+            to,
+            Some(role),
+        )
+        .map_err(failed)?;
+        let facts = json!({
+            "longest_wake_gap_seconds": longest_gap(&times, from, to),
+            "obligations_done": report.clean(),
+        });
+        Ok((times, facts))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TraceProvenance {
+    sources: TraceSources<PathEvidence>,
+    from: String,
+    to: String,
+    role: String,
+}
+
+impl TraceProvenance {
+    #[implements("FR-073-AC-5")]
+    pub(super) fn verify(&self, program: &str, read_at: i64) -> Result<Value, FlowError> {
+        let configured = TraceSources::configured(program)?
+            .canonicalize()
+            .map_err(failed)?;
+        let role = std::env::var("IX_BOARD_TRACE_ROLE")
+            .ok()
+            .filter(|role| !role.trim().is_empty())
+            .ok_or_else(|| failed("IX_BOARD_TRACE_ROLE must name the configured role"))?;
+        if self.sources != configured.evidence() || self.role != role {
+            return Err(failed(
+                "trace inputs do not match the configured program sources and role",
+            ));
+        }
+        let (from, to) = (instant(&self.from)?, instant(&self.to)?);
+        if from >= to || to > read_at {
+            return Err(failed("trace window must end at or before extraction"));
+        }
+        configured.facts(from, to, &role).map(|(_, facts)| facts)
+    }
+}
+
 /// The `flow-traces/1` document for the window.
 ///
 /// # Errors
@@ -143,22 +235,34 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
         Some(path) => path.clone(),
         None => home_checkins(&args.program)?,
     };
-    let log = std::fs::read_to_string(&log_path)
-        .map_err(|error| failed(format!("{}: {error}", log_path.display())))?;
-    let times = wake_times(&log, from, to);
     let actions = match (&args.actions, args.program.as_str()) {
         (Some(path), _) => path.clone(),
         (None, program) => crate::schedule::program_actions(program).map_err(failed)?,
     };
-    let report =
-        crate::schedule::obligations::check(&args.declared, Some(&actions), to, Some(&args.role))
-            .map_err(failed)?;
+    let sources = TraceSources {
+        checkins: log_path,
+        obligations: args.declared.clone(),
+        actions,
+    };
+    let canonical = sources.canonicalize().ok();
+    let (times, facts) = canonical
+        .as_ref()
+        .unwrap_or(&sources)
+        .facts(from, to, &args.role)?;
+    let input_provenance = canonical.map(|sources| TraceProvenance {
+        sources: sources.evidence(),
+        from: time_text(from),
+        to: time_text(to),
+        role: args.role.clone(),
+    });
     let trace = args
         .trace
         .clone()
         .unwrap_or_else(|| trace_name(&args.program, from, to));
     Ok(json!({
         "format": TRACES_FORMAT,
+        "program": args.program,
+        "provenance": input_provenance,
         "source": format!("check-in log of the {} coordinator and the declared obligations of role {}", args.program, args.role),
         "extracted_at": DateTime::<Utc>::from_timestamp(now, 0)
             .map_or_else(|| now.to_string(), |time| time.to_rfc3339_opts(SecondsFormat::Secs, true)),
@@ -171,10 +275,7 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
                 time_text(to),
                 times.len()
             ),
-            "facts": {
-                "longest_wake_gap_seconds": longest_gap(&times, from, to),
-                "obligations_done": report.clean(),
-            },
+            "facts": facts,
         }],
     }))
 }
@@ -284,6 +385,7 @@ a continuation line without a time
         let document = extract(&args(&actions), seconds("2026-12-25T00:30:00Z")).unwrap();
         let facts = &document["traces"][0]["facts"];
         assert_eq!(document["format"], "flow-traces/1");
+        assert_eq!(document["program"], "P");
         assert_eq!(document["traces"][0]["trace"], "P/night");
         assert_eq!(facts["longest_wake_gap_seconds"], 12870);
         assert_eq!(facts["obligations_done"], false);

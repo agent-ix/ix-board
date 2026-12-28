@@ -5,6 +5,37 @@ description: Inspect the observations that led to a recovery decision.
 # Inspect mechanical transitions
 
 Use `ix-board lead events` to see what changed before a lead stopped or resumed.
+For sessions launched with `--require-halt`, its `halt_declarations` list
+includes coordinator and delivery declarations, evidence decisions, and
+missed or invalid declarations. The retention limit applies to events,
+including repeated attempts. The stream records decisions and has no
+dispatch authority.
+
+Program-wide results also include `snapshot_judgements` from host-run
+`flow snapshot --audit-program` and `flow check --audit` checks. Each
+record gives verified program provenance, the facts, rule answer, evaluator
+version and observation-only outcome. Audited trace extracts must identify the
+same registered program. Stop declaration records and their final decision
+retain bounded typed wake and handoff source facts; `cannot_decide` means a
+source was unavailable, while `refuse` means the evidence was positively
+insufficient. Both answers refuse Stop. Stop answers describe the gate
+response. The later outcome stays
+unknown until a native session or provider receipt establishes it.
+
+## Decision points
+
+| Record ID | Question | Input facts | Answers | Current decider |
+|---|---|---|---|---|
+| `stop_legitimacy` | Can the verified session end this assigned turn? | Verified assignment, open obligation, declaration evidence results, presence of a refusal and evidence availability | `allow`, `refuse`, `cannot_decide` | ix-board's deterministic `STOP_DECIDER` |
+| `snapshot_divergence` | Does the observed subject break this declared rule? | The named pack and clause, typed facts and limit, evaluator witness or missing evidence | `holds`, `violation`, `cannot_decide` | FSL rule pack with ix-board's deterministic `SNAPSHOT_DECIDER` |
+
+Each decider accepts a closed input and returns a closed answer. Its caller
+owns the evidence reads, journal and effects. The Stop command refuses when
+it cannot decide. A host snapshot records observations for review. The
+journal distinguishes the computed answer, immediate action and any later
+observed outcome. A decision record alone supplies no evidence of native
+exit, reassignment or a provider change.
+
 For example, inspect the latest 20 records for the replay lane.
 
 ```sh

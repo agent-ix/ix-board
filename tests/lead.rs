@@ -30,3 +30,27 @@ fn shadow_stop_reports_unknown_for_ineligible_input_without_blocking() {
         serde_json::json!({})
     );
 }
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn halt_mode_refuses_an_unverified_native_stop() {
+    let output = Command::cargo_bin("ix-board")
+        .unwrap()
+        .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
+        .args([
+            "lead",
+            "stop",
+            "--program",
+            "QSL",
+            "--lane",
+            "draco:QSL:code",
+            "--enforce",
+            "--require-halt",
+        ])
+        .write_stdin(r#"{"hook_event_name":"Stop","session_id":"","stop_hook_active":true}"#)
+        .timeout(std::time::Duration::from_secs(6))
+        .assert()
+        .success();
+    let answer: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(answer["decision"], "block");
+}
