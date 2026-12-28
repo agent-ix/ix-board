@@ -10,4 +10,4 @@ Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=%h/.config/ix-board/trace-extract.env
 ExecStartPre=/usr/bin/mkdir -p %S/ix-board/trace-extracts
 ExecStart=%h/.local/bin/ix-board flow extract-traces --program %i --role ${IX_BOARD_TRACE_ROLE} --out %S/ix-board/trace-extracts/%i.json
-ExecStart=%h/.local/bin/ix-board flow snapshot --traces %S/ix-board/trace-extracts/%i.json
+ExecStart=%h/.local/bin/ix-board flow snapshot --traces %S/ix-board/trace-extracts/%i.json --audit-program %i

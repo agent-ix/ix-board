@@ -10,6 +10,12 @@ includes coordinator and delivery declarations, evidence decisions, and
 missed or invalid declarations. The retention limit applies to events,
 including repeated attempts. The stream records decisions and has no
 dispatch authority.
+
+Program-wide results also include `snapshot_judgements` from host-run
+`flow snapshot --audit-program` and `flow check --audit` checks. Each
+record gives the facts, rule answer, evaluator version and observation-only
+outcome. Stop answers describe the gate response. The later outcome stays
+unknown until a native session or provider receipt establishes it.
 For example, inspect the latest 20 records for the replay lane.
 
 ```sh

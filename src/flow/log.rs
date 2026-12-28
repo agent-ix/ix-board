@@ -10,6 +10,7 @@ use std::path::Path;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::evaluate::{Assessment, Subject, unknown_state};
 use super::pack::{FactValue, Pack, time_seconds, time_text};
@@ -64,6 +65,83 @@ pub struct Observation {
 }
 
 const FORMAT: &str = "flow-observation/1";
+
+/// Records each rule answer as an observation. Only a later native/provider receipt can supply
+/// the eventual effect of a response to that finding.
+#[implements("FR-073-AC-5")]
+pub(super) fn audit_snapshot(
+    program: &str,
+    pack: &Pack,
+    evaluator: &super::fsl::Evaluator,
+    assessment: &Assessment,
+    unavailable: &[super::Unavailable],
+    observed_at: &str,
+    elapsed: std::time::Duration,
+) -> Result<(), FlowError> {
+    let program_id = crate::factory::model::ProgramId::new(program)
+        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
+    let context = crate::halt::Context {
+        program: program_id.as_str(),
+        lane: "",
+        session: "",
+        child: None,
+    };
+    let findings = assessment
+        .findings
+        .iter()
+        .map(|finding| {
+            (
+                (finding.subject.as_str(), finding.rule.as_str()),
+                &finding.witness,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let unknowns = assessment
+        .cannot_tell
+        .iter()
+        .map(|untold| ((untold.subject.as_str(), untold.rule.as_str()), untold))
+        .collect::<BTreeMap<_, _>>();
+    let record = |subject: Option<&str>, rule: Option<&str>, answer: &str, facts: Value| {
+        json!({
+            "decision_point":"snapshot_divergence","subject":subject,"rule":rule,
+            "pack":{"domain":pack.domain,"lifecycle":pack.lifecycle},
+            "facts":facts,"answer":answer,
+            "decider":{"tier":"deterministic","version":evaluator.version},
+            "as_of":observed_at,"run_elapsed_ms":elapsed.as_millis(),
+            "outcome":"observation_only","later_outcome":null
+        })
+    };
+    let mut records = Vec::new();
+    if assessment.subjects.is_empty() || !unavailable.is_empty() {
+        records.push(record(
+            None,
+            None,
+            "cannot_decide",
+            json!({"no_subjects":assessment.subjects.is_empty(),"unavailable":unavailable}),
+        ));
+    }
+    for subject in &assessment.subjects {
+        for rule in &pack.rules {
+            let key = (subject.subject.as_str(), rule.clause.as_str());
+            let (answer, witness, unknown) = if let Some(witness) = findings.get(&key) {
+                ("violation", Some(witness), None)
+            } else if let Some(unknown) = unknowns.get(&key) {
+                ("cannot_decide", None, Some(unknown))
+            } else {
+                ("holds", None, None)
+            };
+            let facts = rule
+                .facts
+                .iter()
+                .filter_map(|(name, kind)| Some((name, subject.fact(name, *kind).ok()?)))
+                .collect::<BTreeMap<_, _>>();
+            records.push(record(Some(&subject.subject), Some(&rule.clause), answer,
+                json!({"inputs":facts,"limit":pack.limit(rule),"witness":witness,"unknown":unknown})));
+        }
+    }
+    crate::halt::append_snapshot(&context, records)
+        .map_err(|reason| FlowError::new(FlowCode::Log, reason))
+}
 
 /// The lines of one assessment read at `at` (Unix seconds), in subject order.
 #[must_use]

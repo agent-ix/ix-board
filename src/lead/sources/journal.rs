@@ -266,31 +266,39 @@ fn read(args: &Args) -> Result<Value, &'static str> {
     };
     let invalidations = scan("coord-events", false)?;
     let observations = scan(&format!("board:lead:events:v1:{}", roster.program), true)?;
-    let halts: StreamRangeReply = redis::cmd("XREVRANGE")
-        .arg(format!(
-            "{prefix}board:halt:events:v1:{}",
-            roster.program.to_ascii_lowercase()
-        ))
-        .arg("+")
-        .arg("-")
-        .arg("COUNT")
-        .arg(256)
-        .query(&mut conn)
-        .map_err(|_| "halt event stream unavailable")?;
-    let halts = halts
-        .ids
-        .into_iter()
-        .filter_map(|event| {
-            let data: Value = serde_json::from_str(&event.get::<String>("data")?).ok()?;
-            let lane = data["lane"].as_str()?;
-            (includes_halt(lane) || (lane.is_empty() && args.lane.is_none()))
-                .then(|| json!({"id":event.id,"data":data}))
-        })
-        .take(args.limit as usize)
-        .collect::<Vec<_>>();
+    let mut decisions = |stream_family: &str| -> Result<Vec<Value>, &'static str> {
+        let page: StreamRangeReply = redis::cmd("XREVRANGE")
+            .arg(format!(
+                "{prefix}{stream_family}:{}",
+                roster.program.to_ascii_lowercase()
+            ))
+            .arg("+")
+            .arg("-")
+            .arg("COUNT")
+            .arg(256)
+            .query(&mut conn)
+            .map_err(|_| "judgement stream unavailable")?;
+        Ok(page
+            .ids
+            .into_iter()
+            .filter_map(|event| {
+                let data: Value = serde_json::from_str(&event.get::<String>("data")?).ok()?;
+                let lane = data["lane"].as_str()?;
+                (includes_halt(lane) || (lane.is_empty() && args.lane.is_none()))
+                    .then(|| json!({"id":event.id,"data":data}))
+            })
+            .take(args.limit as usize)
+            .collect())
+    };
+    let halts = decisions("board:halt:events:v1")?;
+    let snapshots = if args.lane.is_none() {
+        decisions("board:snapshot:judgements:v1")?
+    } else {
+        Vec::new()
+    };
     Ok(
         json!({"program":roster.program,"invalidations":invalidations,
-        "observations":observations,"halt_declarations":halts}),
+        "observations":observations,"halt_declarations":halts,"snapshot_judgements":snapshots}),
     )
 }
 

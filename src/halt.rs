@@ -74,14 +74,14 @@ enum Disposition {
     HandedOff { recipient: String, receipt: String },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub(crate) struct TicketFacts {
     pub(crate) done: BTreeSet<String>,
     pub(crate) blockers: BTreeMap<String, String>,
     pub(crate) builds: BTreeSet<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub(crate) struct Facts {
     pub(crate) since_ms: i64,
     pub(crate) tickets: BTreeMap<String, TicketFacts>,
@@ -358,10 +358,21 @@ impl Input {
         if events.len() >= 65 {
             failures.push("halt declaration count exceeds the supported limit");
         }
-        events.push(
-            json!({"outcome":if !failures.is_empty() {"blocked"} else if unassigned {"no_assignment"} else {"allowed"},
-            "reason":failures.first()}),
-        );
+        let decision = if failures.is_empty() {
+            "allow"
+        } else {
+            "refuse"
+        };
+        events.push(json!({
+            "decision_point":"stop_legitimacy",
+            "facts":{"assignment":facts,"open_obligation":open_obligation},
+            "answer":if facts.is_none() {"cannot_decide"} else {decision},
+            "action":decision,
+            "reason":failures.first(),
+            "decider":{"tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
+            "outcome":if !failures.is_empty() {"blocked"} else if unassigned {"no_assignment"} else {"allowed"},
+            "later_outcome":null
+        }));
         if append(context, events).is_err() {
             failures.push("halt event journal unavailable");
         }
@@ -377,12 +388,33 @@ impl Input {
 pub(crate) fn deadline(context: &Context<'_>) {
     let _ = append(
         context,
-        vec![json!({"outcome":"blocked","reason":"verification_deadline"})],
+        vec![json!({
+            "decision_point":"stop_legitimacy","facts":null,
+            "answer":"cannot_decide","action":"refuse","reason":"verification_deadline",
+            "decider":{"tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
+            "outcome":"blocked","later_outcome":null
+        })],
     );
 }
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
 fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
+    append_to("board:halt:events:v1", context, events)
+}
+
+#[implements("FR-073-AC-5")]
+pub(crate) fn append_snapshot(
+    context: &Context<'_>,
+    events: Vec<Value>,
+) -> Result<(), &'static str> {
+    append_to("board:snapshot:judgements:v1", context, events)
+}
+
+fn append_to(
+    stream_family: &str,
+    context: &Context<'_>,
+    events: Vec<Value>,
+) -> Result<(), &'static str> {
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let attempt = ATTEMPT.get_or_init(|| {
         let host = relay_core::machine_name()
@@ -395,7 +427,7 @@ fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str>
     });
     let (prefix, mut connection) = connect()?;
     let stream = format!(
-        "{prefix}board:halt:events:v1:{}",
+        "{prefix}{stream_family}:{}",
         context.program.to_ascii_lowercase()
     );
     let mut pipe = redis::pipe();

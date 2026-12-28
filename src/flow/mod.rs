@@ -148,6 +148,9 @@ pub struct SnapshotArgs {
     /// A `flow-traces/1` nightly trace extract; repeatable.
     #[arg(long, value_name = "FILE")]
     pub traces: Vec<PathBuf>,
+    /// Record observation-only judgements in this program's private audit stream.
+    #[arg(long, value_name = "PROGRAM")]
+    pub audit_program: Option<String>,
     /// The pack and the evaluator.
     #[command(flatten)]
     pub pack: PackArgs,
@@ -239,6 +242,9 @@ pub struct CheckArgs {
     /// Also check changes merged within this time, such as 24h.
     #[arg(long, default_value = "24h", value_parser = crate::agents::parse_duration)]
     pub merged_within: u64,
+    /// Record observation-only judgements in the program's private audit stream.
+    #[arg(long)]
+    pub audit: bool,
     /// The pack and the evaluator.
     #[command(flatten)]
     pub pack: PackArgs,
@@ -258,6 +264,7 @@ impl PackArgs {
 
 #[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
+    let started = std::time::Instant::now();
     let (pack, evaluator) = args.pack.open()?;
     let mut store = crate::program_registry::connect()
         .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
@@ -300,6 +307,17 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         evaluator,
         unavailable,
     };
+    if args.audit {
+        log::audit_snapshot(
+            &report.program,
+            &pack,
+            &report.evaluator,
+            &report.assessment,
+            &report.unavailable,
+            &report.observed_at,
+            started.elapsed(),
+        )?;
+    }
     print(&report, report.render_text(), json);
     Ok(report.clean())
 }
@@ -431,8 +449,20 @@ fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
         ));
     }
     let (pack, evaluator) = args.pack.open()?;
+    let started = std::time::Instant::now();
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
+    if let Some(program) = &args.audit_program {
+        log::audit_snapshot(
+            program,
+            &pack,
+            &report.evaluator,
+            &report.assessment,
+            &report.unavailable,
+            &report.observed_at,
+            started.elapsed(),
+        )?;
+    }
     print(&report, report.render_text(), json);
     Ok(report.clean())
 }

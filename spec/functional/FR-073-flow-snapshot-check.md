@@ -37,6 +37,7 @@ Facts of one subject id from several files are merged, and a trace's title and u
 | FR-073-AC-2 | A response that is not a successful vector, a sample without the subject label, and a query for a fact no rule reads are listed as not used and fill nothing. | Test |
 | FR-073-AC-3 | A trace extract gives one subject per trace; a fact the pack does not declare, or whose value does not fit the declared type, is missing with the reason. Files with another format are errors. | Test |
 | FR-073-AC-4 | The facts of metric and trace files for one subject are evaluated together with the pack, and a broken rule is reported with the subject, the witness and the facts used. | Test |
+| FR-073-AC-5 | An external check with auditing enabled records a private judgement for each evaluated subject and rule. The record identifies the rule, effective inputs, answer including cannot decide, evaluator version, reading time and observation-only outcome. A source omission remains visible. Later effects require an independent receipt. | Test |
 
 ## Dependencies
 
