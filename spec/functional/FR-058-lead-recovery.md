@@ -25,6 +25,14 @@ evaluate current scoped evidence. Historical events only trigger a recheck.
 | FR-058-AC-3 | `lead recover` reconciles an explicit program or lane. `--watch` anchors its work-event cursor before the initial read, coalesces a batch, and reconciles on the fleet tick interval for transitions without an event. `fleet tick --recovery` uses the same evaluation and requires an explicit program. Only explicit enforcement permits a wake. Preserve unknown evidence and handle replay without repeating a duty. | Test |
 | FR-058-AC-4 | Anchor work and coordination streams before reading live state. Coalesce relevant lane events and refresh only affected roster members. Discard raw tool chatter, foreign programs and unsupported event versions. Program changes, reconnects and the independent periodic deadline trigger full reconciliation. Events cannot authorize a wake. | Test |
 
+An enforced watch may explicitly register a wait for a Codex lead after verifying
+the program authority, current native session, ticket assignment epoch and
+attributed running build attempt. The watcher registration expires without
+renewal. A terminal observation of that same attempt permits the existing
+one-shot fenced recovery request when the session and assignment remain current.
+The wake audit records the exact attempt and queue outcome. A terminal event
+only schedules a fresh evidence read.
+
 ## Dependencies
 
 - FR-057 and FR-059, declared in the frontmatter relationships.

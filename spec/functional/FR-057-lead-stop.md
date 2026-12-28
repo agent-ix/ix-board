@@ -44,6 +44,11 @@ For review-backed completion under FR-057-AC-18, use a fresh protected controlle
 
 For a direct child's handoff under FR-057-AC-18, require source evidence that attributes the send to that exact child. A receipt that identifies only the parent lane leaves the child's handoff unverifiable.
 
+For a Codex wait under FR-057-AC-18, verify a fresh registration from an admitted
+enforced watcher for the same native session, ticket assignment epoch and running
+ix-build attempt. A watcher heartbeat, queued build, or wake declaration alone is
+insufficient evidence. Existing Claude waits use their native cron evidence.
+
 A provider-verified current-head reviewer disposition may close an older review when the controller explicitly links its prior assignment and verifies the full disposition history before committing the current receipt. A protected `record_with_findings` outcome can complete the assigned reviewer turn while delivery remains held. The managed launcher mediates Ready and Readback under one bounded deadline.
 
 ## Dependencies
