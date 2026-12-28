@@ -375,6 +375,15 @@ pub(crate) fn deadline(context: &Context<'_>) {
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
 fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
+    static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let attempt = ATTEMPT.get_or_init(|| {
+        let host = relay_core::machine_name().unwrap_or_default();
+        format!(
+            "{host}:{}:{}",
+            std::process::id(),
+            crate::coordinator::now_ms()
+        )
+    });
     let (prefix, mut connection) = connect()?;
     let stream = format!(
         "{prefix}board:halt:events:v1:{}",
@@ -383,7 +392,7 @@ fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str>
     let mut pipe = redis::pipe();
     pipe.atomic();
     for event in events {
-        let payload = json!({"v":1,"program":context.program,"lane":context.lane,
+        let payload = json!({"v":1,"attempt":attempt,"program":context.program,"lane":context.lane,
             "session":context.session,"child":context.child,
             "observed_ms":crate::coordinator::now_ms(),"event":event});
         pipe.cmd("XADD")
