@@ -3,7 +3,7 @@
 
 //! Maps the full named operation graph to the ordinary interval scheduler.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use super::{
     Constraint, Finish, OperationForecast, Scenario,
     durations::{History, missing},
     resources::Resources,
-    schedule::{Job, Reserved, Step},
+    schedule::{Job, Reserved, Step, placement_order, predecessors},
 };
 use crate::{
     factory::{error::FactoryError, model::ItemId},
@@ -80,22 +80,19 @@ pub(super) fn jobs(
                     .map(|key| (key.to_string(), Constraint::Dependency))
             })
             .collect();
-        if let Some(whole) = legacy
-            .iter()
-            .find(|job| job.id.as_str() == row.operation.change)
-        {
-            after.extend(whole.after.iter().filter_map(|(prior, kind)| {
-                plan.change(prior)
-                    .filter(|change| !change.status.ended)
-                    .map(|_| (prior.clone(), *kind))
-                    .or_else(|| {
-                        plan.batch(prior)
-                            .filter(|batch| !batch.status.ended)
-                            .map(|_| (prior.clone(), *kind))
-                    })
-            }));
-        }
-        let (paths, window) = paths(plan, projection, row, history, resources, scenario);
+        let policy = predecessors(plan, &row.operation.change).and_then(|mut required| {
+            if let Some(batch) = &row.batch {
+                required.extend(predecessors(plan, batch)?);
+            }
+            Ok(required)
+        });
+        let (paths, window) = match policy {
+            Ok(required) => {
+                after.extend(required);
+                paths(plan, projection, row, history, resources, scenario)
+            }
+            Err(hold) => (Err(hold), None),
+        };
         jobs.push(Job {
             id: key.clone(),
             after,
@@ -126,29 +123,11 @@ pub(super) fn jobs(
     }
     jobs.extend(legacy);
     jobs.sort_by_key(|job| !job.running);
-    let mut sorted = Vec::new();
-    let mut seen = BTreeSet::new();
-    while !jobs.is_empty() {
-        let next = jobs.iter().position(|job| {
-            job.after
-                .iter()
-                .map(|(name, _)| name)
-                .chain(&job.landing_after)
-                .all(|name| {
-                    seen.contains(name) || !jobs.iter().any(|prior| prior.id.as_str() == name)
-                })
-        });
-        let Some(index) = next else {
-            for mut job in jobs {
-                job.paths = Err(missing("operation scheduling dependency cycle", 0, 1));
-                sorted.push(job);
-            }
-            break;
-        };
-        let job = jobs.remove(index);
-        seen.insert(job.id.to_string());
-        sorted.push(job);
-    }
+    let aliases = operations
+        .iter()
+        .map(|(operation, id)| (id.clone(), operation.change.clone()))
+        .collect();
+    let sorted = placement_order(plan, jobs, &aliases);
     Ok(OperationJobs {
         jobs: sorted,
         reserved,

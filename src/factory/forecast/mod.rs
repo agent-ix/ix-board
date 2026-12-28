@@ -286,7 +286,6 @@ pub(super) fn forecast(
     let mut resources = resources::Resources::new(&remaining, lanes, events);
     resources.apply_scenario(capacity);
     let jobs = schedule::jobs(&remaining, &history, &mut resources, order)?;
-    let order = jobs.iter().map(|job| job.id.clone()).collect();
     let change = input.rules.of(FoldKind::Change);
     let projection = Graph::new(
         &remaining,
@@ -296,9 +295,11 @@ pub(super) fn forecast(
     )
     .with_admissions(input.rules.of(FoldKind::Batch), change)
     .projection();
-    let (items, chain, operations) = if projection.operations.is_empty() {
+    let (items, chain, operations, order) = if projection.operations.is_empty() {
+        let jobs = schedule::placement_order(&remaining, jobs, &BTreeMap::new());
+        let order = jobs.iter().map(|job| job.id.clone()).collect();
         let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
-        (items, chain, Vec::new())
+        (items, chain, Vec::new(), order)
     } else {
         let planned = operations::jobs(
             &remaining,
@@ -316,7 +317,14 @@ pub(super) fn forecast(
             runs,
         );
         let operations = operations::results(planned.operations, &projection, &mut items, starts);
-        (items, chain, operations)
+        let order = planned
+            .jobs
+            .iter()
+            .map(|job| &job.id)
+            .filter(|id| items.contains_key(*id))
+            .cloned()
+            .collect();
+        (items, chain, operations, order)
     };
     let mut record = Issued {
         format: if operations.is_empty() && scenario.is_none() {

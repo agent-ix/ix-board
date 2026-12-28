@@ -22,6 +22,12 @@ pub(in crate::factory) fn issue(
     record: &Issued,
     now: Timestamp,
 ) -> Result<(), FactoryError> {
+    if record.scenario.is_some() {
+        return Err(FactoryError::new(
+            FactoryErrorCode::Payload,
+            "capacity scenarios are previews",
+        ));
+    }
     let fact = NewEvent {
         id: EventId::forecast_issued(&record.id)?,
         host: None,

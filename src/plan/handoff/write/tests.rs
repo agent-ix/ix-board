@@ -109,6 +109,7 @@ fn handoff_loads_the_configured_factory_export_set() {
             Ok(BTreeMap::from([
                 ("merged".into(), FactValue::Boolean(true)),
                 ("closed".into(), FactValue::Boolean(self.0.get() > 0)),
+                ("cancelled".into(), FactValue::Boolean(false)),
             ]))
         }
 

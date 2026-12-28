@@ -12,7 +12,7 @@ use super::{
     PlanError,
     document::{Event, Kind},
     edit::Editor,
-    handoff::{Bindings, Effect, OperationSubject, Scope},
+    handoff::{Bindings, Effect, OperationSubject},
     queue::{container, members},
 };
 use crate::{
@@ -572,17 +572,20 @@ impl Editor<'_> {
             .iter()
             .filter(|usage| {
                 usage.operation.change == ticket
-                    && self
-                        .plan
-                        .handoffs
-                        .output(&usage.input)
+                    && usage.operation.subject.is_change()
+                    && pack
+                        .operations
+                        .get(&usage.operation.operation)
                         .is_some_and(|declared| {
-                            matches!(declared.output.scope, Scope::WitnessedProof { .. })
+                            declared
+                                .on
+                                .iter()
+                                .any(|trigger| trigger.event() == "tracker.ticket_closed")
                         })
             })
             .collect::<Vec<_>>();
         let governed = if named.is_empty() {
-            false
+            None
         } else {
             let binding = rules
                 .of(Kind::Change)
@@ -595,7 +598,12 @@ impl Editor<'_> {
                         let op = entry.operation(ticket);
                         named
                             .iter()
-                            .any(|usage| usage.operation == op)
+                            .all(|usage| {
+                                usage.operation == op
+                                    && self.plan.handoffs.output(&usage.input).is_some_and(
+                                        |declaration| entry.accepts(&declaration.output.scope),
+                                    )
+                            })
                             .then_some(op)
                     })
             });
@@ -609,16 +617,23 @@ impl Editor<'_> {
                         self.skip(ticket, "close ticket", reason.to_string());
                         return;
                     }
-                    true
+                    Some(operation)
                 }
-                (Ok(_), None) => false,
+                (Ok(_), None) => {
+                    self.skip(
+                        ticket,
+                        "close ticket",
+                        "the required close input lacks an exact allowed binding",
+                    );
+                    return;
+                }
             }
         };
         match rules
             .observations()
             .map(|sources| sources.closes_ticket(ticket))
         {
-            Some(Ok(true)) if governed => {
+            Some(Ok(true)) if governed.is_some() => {
                 self.skip(
                     ticket,
                     "close ticket",
@@ -627,7 +642,7 @@ impl Editor<'_> {
                 return;
             }
             Some(Ok(true)) | None => {}
-            Some(Ok(false)) if governed => {}
+            Some(Ok(false)) if governed.is_some() => {}
             Some(Ok(false)) => {
                 self.skip(
                     ticket,
@@ -661,12 +676,27 @@ impl Editor<'_> {
                     })
             });
         let said = said_in_document || said_in_log;
-        if said {
-            for (name, wanted) in &pack.closes_ticket {
-                if !wanted {
-                    observed.insert(name.clone(), FactValue::Boolean(true));
+        let mut record_closed = || {
+            let sets = governed
+                .as_ref()
+                .and_then(|operation| pack.operations.get(&operation.operation));
+            if let Some(declared) = sets {
+                observed.extend(
+                    declared
+                        .sets
+                        .iter()
+                        .map(|(name, value)| (name.clone(), FactValue::Boolean(*value))),
+                );
+            } else {
+                for (name, wanted) in &pack.closes_ticket {
+                    if !wanted {
+                        observed.insert(name.clone(), FactValue::Boolean(true));
+                    }
                 }
             }
+        };
+        if said {
+            record_closed();
             return;
         }
         let closed = rules
@@ -675,11 +705,7 @@ impl Editor<'_> {
             .and_then(|sources| sources.close_ticket(ticket));
         match closed {
             Ok(done) => {
-                for (name, wanted) in &pack.closes_ticket {
-                    if !wanted {
-                        observed.insert(name.clone(), FactValue::Boolean(true));
-                    }
-                }
+                record_closed();
                 self.plan.history.push(Event {
                     reason: Some(match done {
                         Completion::Now => {

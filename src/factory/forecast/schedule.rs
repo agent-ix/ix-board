@@ -190,11 +190,19 @@ pub(super) fn jobs(
         });
         (!job.running, rank.copied().unwrap_or(usize::MAX))
     });
+    Ok(result)
+}
+
+pub(super) fn placement_order(
+    plan: &Plan,
+    mut result: Vec<Job>,
+    operations: &BTreeMap<ItemId, String>,
+) -> Vec<Job> {
     // Resolve hard precedence before ordering conflicts. A reversed dependency must
     // not create an artificial cycle between two edits of the same file.
     let mut placed = Vec::<Job>::new();
     let mut ready = BTreeSet::new();
-    let mut footprints = Vec::<(String, Footprint)>::new();
+    let mut footprints = Vec::<(String, String, Footprint)>::new();
     while !result.is_empty() {
         let next = result.iter().position(|job| {
             job.after
@@ -211,19 +219,24 @@ pub(super) fn jobs(
             break;
         };
         let mut job = result.remove(index);
-        if job.members.is_empty() {
-            let footprint = Footprint::of(plan, job.id.as_str());
-            for (other, prior) in &footprints {
-                if !footprint.shared(prior).is_empty() {
+        let ticket = operations
+            .get(&job.id)
+            .map_or_else(|| job.id.as_str(), String::as_str);
+        if job.members.is_empty()
+            && (operations.contains_key(&job.id) || plan.handoffs.path(ticket).is_none())
+        {
+            let footprint = Footprint::of(plan, ticket);
+            for (other, prior_ticket, prior) in &footprints {
+                if prior_ticket != ticket && !footprint.shared(prior).is_empty() {
                     job.after.push((other.clone(), Constraint::Dependency));
                 }
             }
-            footprints.push((job.id.to_string(), footprint));
+            footprints.push((job.id.to_string(), ticket.to_owned(), footprint));
         }
         ready.insert(job.id.to_string());
         placed.push(job);
     }
-    Ok(placed)
+    placed
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
