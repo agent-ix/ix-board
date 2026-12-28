@@ -27,6 +27,9 @@ pub struct Wave {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waves {
+    /// Additional operation waves for staged handoffs. Batch-only plans omit this field.
+    #[serde(default, skip_serializing_if = "super::handoff::Projection::is_empty")]
+    pub handoffs: super::handoff::Projection,
     /// The waves, first first.
     pub waves: Vec<Wave>,
     /// Open batches whose waits lead back to themselves, or that wait on one that does: they
@@ -135,6 +138,7 @@ pub fn waves(plan: &Plan) -> Waves {
         })
         .collect();
     Waves {
+        handoffs: super::handoff::Projection::default(),
         waves,
         cyclic,
         external,

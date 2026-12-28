@@ -146,8 +146,8 @@ struct ViewArgs {
     /// Limit the view to named sections. Repeat to combine.
     #[arg(long = "section", value_name = "NAME")]
     sections: Vec<super::view::Section>,
-    /// Include current batch grouping and activities. Uses last cached tracker evidence.
-    #[arg(long, conflicts_with_all = ["at", "known_at"])]
+    /// Include batch grouping and activities. Live views use cached tracker metadata.
+    #[arg(long)]
     gantt_details: bool,
     /// Include live batch analyses, lane evidence and open work outside batches.
     #[arg(long, conflicts_with_all = ["at", "known_at"])]
@@ -863,7 +863,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
 
 #[implements("FR-090-AC-14")]
 fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
-    use super::view::{FactoryView, derive_with_history};
+    use super::view::{FactoryView, derive_with_history_at};
     let opts = &args.replay;
     let cut = Cut {
         at: time_arg(opts.at.as_ref())?,
@@ -913,37 +913,37 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         } else {
             Ok(Vec::new())
         };
-        let mut view = derive_with_history(
+        let snapshot = (args.planning_details || args.gantt_details).then(|| {
+            if cut.at.is_some() || cut.known_at.is_some() {
+                return Err(
+                    "tracker metadata is unavailable at the requested historical cut".to_owned(),
+                );
+            }
+            crate::LinearGraphQlSource::from_env()
+                .and_then(crate::ReadService::open_default)
+                .and_then(|service| service.cached_workspace_snapshot())
+                .map_err(|error| error.to_string())
+                .and_then(|snapshot| snapshot.ok_or_else(|| "no cached tracker snapshot".into()))
+        });
+        let snapshot = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.as_ref().map_err(String::as_str));
+        let mut view = derive_with_history_at(
             &input,
             &events,
             cut,
             &args.sections,
             history.as_deref().map_err(String::as_str),
+            Some(now_ms()),
+            snapshot.filter(|_| args.gantt_details),
         );
-        if args.gantt_details || args.planning_details {
-            let snapshot = crate::LinearGraphQlSource::from_env()
-                .and_then(crate::ReadService::open_default)
-                .and_then(|service| service.cached_workspace_snapshot())
-                .map_err(|error| error.to_string())
-                .and_then(|snapshot| snapshot.ok_or_else(|| "no cached tracker snapshot".into()));
-            let builds = match &view.builds {
-                Some(super::view::SectionResult::Available { data, .. }) => Some(data),
-                _ => None,
-            };
-            let snapshot = snapshot.as_ref().map_err(String::as_str);
-            if args.gantt_details {
-                view.gantt = Some(super::view::gantt::details(
-                    input.plan, &events, builds, snapshot,
-                ));
-            }
-            if args.planning_details {
-                view.planning = Some(crate::plan::analysis::live(
-                    &program,
-                    None,
-                    Ok(&events),
-                    Some(crate::plan::unplanned::from_snapshot(&program, snapshot)),
-                ));
-            }
+        if let Some(snapshot) = snapshot.filter(|_| args.planning_details) {
+            view.planning = Some(crate::plan::analysis::live(
+                &program,
+                None,
+                Ok(&events),
+                Some(crate::plan::unplanned::from_snapshot(&program, snapshot)),
+            ));
         }
         Ok(view)
     };
@@ -988,6 +988,19 @@ mod source_tests {
         assert!(view.planning_details);
         assert!(!view.gantt_details);
         for flag in ["--at", "--known-at"] {
+            let gantt = [
+                "factory",
+                "view",
+                "--program",
+                "P",
+                "--gantt-details",
+                flag,
+                "2026-12-26T00:00:00Z",
+            ];
+            let Action::View(view) = Factory::try_parse_from(gantt).unwrap().action else {
+                unreachable!()
+            };
+            assert!(view.gantt_details);
             let err =
                 Factory::try_parse_from(base.into_iter().chain([flag, "2026-12-26T00:00:00Z"]))
                     .err()

@@ -2176,6 +2176,7 @@ struct AssignInputs {
     relay: relay_core::Relay,
     fleet: ix_board::fleet::FleetConfig,
     program: ix_board::program_registry::ProgramDefinition,
+    covered: std::collections::BTreeSet<String>,
 }
 
 /// Reads and checks what `fleet assign` and `scope set --lane --block` need: the roster program
@@ -2231,6 +2232,10 @@ fn assign_inputs(
     request.roster_lanes = Some(ix_board::program_registry::roster_lanes(&programs));
     request.block = block;
     request.assignment = program.assignment;
+    let mut covered = request.scope.members(&snapshot);
+    for explicit in request.scope.tickets() {
+        covered.remove(&explicit.to_ascii_uppercase());
+    }
     Ok(AssignInputs {
         request,
         batch,
@@ -2238,10 +2243,17 @@ fn assign_inputs(
         relay,
         fleet,
         program: definition,
+        covered,
     })
 }
 
-#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17", "FR-035-AC-19")]
+#[implements(
+    "FR-055-AC-11",
+    "FR-055-AC-23",
+    "FR-055-AC-27",
+    "FR-035-AC-17",
+    "FR-035-AC-19"
+)]
 fn run_fleet_assign(
     lane: String,
     refs: &[String],
@@ -2258,16 +2270,22 @@ fn run_fleet_assign(
         mut relay,
         fleet,
         program,
+        covered,
     } = assign_inputs(lane, refs, description, block, program)?;
-    let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
-        .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
-    let mut recording = record_in_plan(&program, &request, &writer.name, plan)?;
-    let sent = if request.block.is_some() {
-        let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
-        assign::block::assign_block(&mut relay, &mut sink, &tracker, &request, &batch, &writer)
-    } else {
-        assign::assign(&mut relay, &mut sink, &request, &batch, &writer)
-    };
+    let prepared = record_in_plan(&program, &request, &writer.name, plan, covered);
+    let (mut recording, sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
+        let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
+            .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
+        if request.block.is_some() {
+            let tracker = ix_board::tracker::LinearTracker(
+                LinearGraphQlSource::from_env()
+                    .map_err(|error| assign::AssignError::Refused(error.to_string()))?,
+            );
+            assign::block::assign_block(&mut relay, &mut sink, &tracker, &request, &batch, &writer)
+        } else {
+            assign::assign(&mut relay, &mut sink, &request, &batch, &writer)
+        }
+    })?;
     // A send whose outcome is unknown keeps the plan as recorded: the lane may hold the work.
     if let Some((store, recorded)) = recording.as_mut() {
         let outcome = match &sent {
@@ -2304,6 +2322,7 @@ fn record_in_plan(
     request: &ix_board::fleet::assign::AssignRequest,
     by: &str,
     plan: &AssignPlan,
+    covered: std::collections::BTreeSet<String>,
 ) -> Result<
     Option<(
         ix_board::program_store::RelayStore,
@@ -2313,8 +2332,8 @@ fn record_in_plan(
 > {
     use ix_board::fleet::assign::AssignError;
     use ix_board::plan::assign;
-    let unrecorded = |why: String| -> Result<_, Error> {
-        if plan.require_plan {
+    let unrecorded = |why: String, mandatory: bool| -> Result<_, Error> {
+        if mandatory || plan.require_plan {
             Err(AssignError::Refused(format!(
                 "the assignment cannot be recorded in the plan, so nothing was sent: {why}"
             ))
@@ -2324,13 +2343,6 @@ fn record_in_plan(
             Ok(None)
         }
     };
-    if !assign::configured(program, &plan.packs) {
-        return if plan.require_plan {
-            unrecorded("the program has no plan and no rule pack is named".to_owned())
-        } else {
-            Ok(None)
-        };
-    }
     let upper = |tickets: &[String]| {
         tickets
             .iter()
@@ -2339,6 +2351,8 @@ fn record_in_plan(
     };
     let wanted = assign::Wanted {
         tickets: upper(&request.scope.tickets()),
+        covered,
+        require_record: plan.require_plan,
         lane: request.lane.clone(),
         repository: plan.repository.clone(),
         batch: plan.batch.clone(),
@@ -2350,15 +2364,37 @@ fn record_in_plan(
             .zip(plan.reason.clone())
             .map(|(level, reason)| ix_board::plan::document::Risk { level, reason }),
     };
+    let actual = &program.scope().plan;
+    let mandatory = wanted.mandatory(actual);
     let mut store = match ix_board::program_registry::connect() {
         Ok(store) => store,
-        Err(error) => return unrecorded(error.to_string()),
+        Err(error) => return unrecorded(error.to_string(), mandatory),
     };
-    let outcome = assign::record(&mut store, program, &plan.packs, by, &wanted)
-        .map_err(|error| error.to_string());
-    match assign::observe(outcome, plan.require_plan) {
+    let outcome = match assign::record(&mut store, program, &plan.packs, by, &wanted) {
+        Ok(Some(recorded)) => Ok(recorded),
+        Ok(None) => return Ok(None),
+        Err(error) => Err(error),
+    };
+    match assign::observe_checked(outcome, plan.require_plan || mandatory) {
         Ok(assign::Observed::Recorded(recorded)) => Ok(Some((store, *recorded))),
-        Ok(assign::Observed::NotRecorded(why)) | Err(why) => unrecorded(why),
+        Ok(assign::Observed::NotRecorded(why)) => {
+            let latest = ix_board::program_registry::fetch(&mut store, program.name());
+            match latest {
+                Ok(latest) if latest.revision() == program.revision() => {
+                    if assign::configured(&latest, &plan.packs) {
+                        unrecorded(why, false)
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Ok(_) => unrecorded(
+                    format!("{} changed during assignment", program.name()),
+                    true,
+                ),
+                Err(error) => unrecorded(error.to_string(), true),
+            }
+        }
+        Err(why) => unrecorded(why, true),
     }
 }
 

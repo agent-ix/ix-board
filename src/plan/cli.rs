@@ -100,6 +100,11 @@ pub(super) enum Action {
         #[arg(long)]
         lane: Option<String>,
     },
+    /// Declare and inspect named handoffs between plan operations.
+    Handoff {
+        #[command(subcommand)]
+        action: super::handoff::Command,
+    },
     /// Put tickets in the plan.
     Add {
         /// Ticket identifiers.
@@ -753,6 +758,7 @@ impl Action {
             Self::BuildState { .. } => "build-state",
             Self::Queue => "queue",
             Self::Next { .. } => "next",
+            Self::Handoff { .. } => "handoff",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
                 BatchAction::Analysis(_) => "batch analysis",
@@ -796,6 +802,7 @@ impl Action {
             | Self::RestoreHistory { .. }
             | Self::Queue
             | Self::Next { .. }
+            | Self::Handoff { .. }
             | Self::BuildState { .. } => Ok(()),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
@@ -1096,17 +1103,32 @@ fn applied(
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Applied, PlanError> {
     let legacy_history = scope.plan.history.clone();
-    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms())
+    let at = now_ms();
+    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, at)
         .for_program(write.program)
         .with_factory_events(factory_events);
     change(&mut editor)?;
+    if !editor.plan.handoffs.is_empty()
+        && let Some(path) =
+            super::handoff::Graph::new(&editor.plan, &editor.plan.handoffs, None, 0).cycle()
+    {
+        return Err(PlanError::refused(format!(
+            "operation dependency cycle: {path}"
+        )));
+    }
     let events = editor.events().to_vec();
     let marks = editor.marks();
     let mut edited = scope.clone();
     edited.plan = editor.plan;
     edited.plan.history.clear();
     let archived = if write.events {
-        super::analysis::archive_superseded(&mut edited.plan)?
+        let mut activity = super::analysis::archive_superseded(&mut edited.plan)?;
+        if !scope.plan.handoffs.is_empty() || !edited.plan.handoffs.is_empty() || factory_events.iter().any(|event| {
+            matches!(&event.payload, crate::factory::event::Payload::PlanActivityRecorded(p) if super::handoff::is_activity(&p.activity))
+        }) {
+            activity.extend(super::handoff::topology_events(&scope.plan, &edited.plan, write.by, write.program, at)?);
+        }
+        activity
     } else {
         Vec::new()
     };
@@ -1468,6 +1490,10 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         Some(name) => program_registry::fetch(&mut store, name)?,
         None => program_registry::select_configured(None)?,
     };
+    if let Action::Handoff { action } = &command.action {
+        let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
+        return action.run(&program, &mut store, &rules, command.target.revision, json);
+    }
     if let Action::RestoreHistory {
         snapshot,
         expected_events,
@@ -1505,6 +1531,13 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     if let Action::Show { item } = &command.action {
         let mut report = show_with_events(&program, item.as_deref(), &events)?;
+        if !program.scope().plan.handoffs.is_empty() {
+            let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
+            let lifecycle = rules.of(Kind::Change).ok().map(|kind| &kind.lifecycle);
+            let plan = &program.scope().plan;
+            report.waves.handoffs =
+                super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, now_ms()).projection();
+        }
         report.planning = super::analysis::live(
             &program,
             item.as_deref(),

@@ -6,6 +6,7 @@
 //! moves its packs declare for an assignment.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use ix_trace_rs::implements;
 
@@ -28,6 +29,10 @@ const COMMAND: &str = "fleet assign";
 pub struct Wanted {
     /// The tickets, in the order the lane works them.
     pub tickets: Vec<String>,
+    /// Tickets covered by a scope reference without an individual assignment record.
+    pub covered: BTreeSet<String>,
+    /// Whether the caller requires an individual plan record in addition to scope eligibility.
+    pub require_record: bool,
     /// The lane the work goes to.
     pub lane: String,
     /// The repository of the tickets that are not in the plan yet, `owner/name`.
@@ -66,6 +71,25 @@ pub fn configured(program: &ProgramDefinition, dirs: &PackDirs) -> bool {
     !program.scope().plan.is_empty() || dirs.change_pack.is_some() || dirs.batch_pack.is_some()
 }
 
+impl Wanted {
+    /// Whether the requested assignment has a mandatory handoff evaluation.
+    #[must_use]
+    pub fn mandatory(&self, plan: &Plan) -> bool {
+        plan.handoffs.concerns(&self.tickets)
+            || plan.handoffs.paths.iter().any(|path| {
+                self.covered.contains(&path.change)
+                    && plan
+                        .status(&path.change)
+                        .is_some_and(|status| !status.ended)
+            })
+            || self
+                .batch
+                .as_deref()
+                .and_then(|name| plan.batch(name))
+                .is_some_and(|batch| plan.handoffs.concerns(&batch.members))
+    }
+}
+
 /// Records `wanted` in the plan of `program`, in one revision-checked write.
 ///
 /// # Errors
@@ -80,9 +104,24 @@ pub fn record(
     dirs: &PackDirs,
     by: &str,
     wanted: &Wanted,
-) -> Result<Recorded, PlanError> {
+) -> Result<Option<Recorded>, PlanError> {
+    let current = program_registry::fetch(store, program.name())?;
+    if current.revision() != program.revision() {
+        return Err(PlanError::new(
+            PlanCode::StaleRevision,
+            format!("{} changed during assignment", program.name()),
+        ));
+    }
+    if !configured(program, dirs) {
+        return Err(PlanError::refused(
+            "the program has no plan and no rule pack is named",
+        ));
+    }
     let rules = Rules::load(dirs, Box::new(Fsl(dirs.fsl.clone())))?;
-    for kind in [Kind::Change, Kind::Batch] {
+    for kind in [Kind::Change, Kind::Batch]
+        .into_iter()
+        .filter(|_| !wanted.tickets.is_empty() || wanted.batch.is_some())
+    {
         rules.of(kind).map_err(|_| {
             PlanError::new(
                 PlanCode::Rules,
@@ -102,7 +141,14 @@ pub fn record(
         i64::try_from(DEFAULT_MERGED_WITHIN_SECONDS).unwrap_or(i64::MAX),
     );
     let rules = rules.with_observations(Box::new(live));
-    record_with(store, program.name(), &rules, by, wanted, true)
+    let write = Write {
+        program: program.name(),
+        command: COMMAND,
+        by,
+        revision: Some(program.revision()),
+        events: true,
+    };
+    record_at(store, &rules, &write, wanted)
 }
 
 /// [`record`] with the rules already loaded.
@@ -110,6 +156,7 @@ pub fn record(
 /// # Errors
 ///
 /// As [`record`].
+#[cfg(test)]
 pub(super) fn record_with(
     store: &mut dyn ProgramStore,
     program: &str,
@@ -125,30 +172,68 @@ pub(super) fn record_with(
         revision: None,
         events,
     };
+    record_at(store, rules, &write, wanted)?
+        .ok_or_else(|| PlanError::refused("no individual assignment was recorded"))
+}
+
+#[implements("FR-055-AC-27")]
+pub(super) fn record_at(
+    store: &mut dyn ProgramStore,
+    rules: &Rules,
+    write: &Write<'_>,
+    wanted: &Wanted,
+) -> Result<Option<Recorded>, PlanError> {
     let seen = RefCell::new(None);
-    let changed = write_plan(store, rules, &write, |editor| {
+    let changed = write_plan(store, rules, write, |editor| {
         let before = editor.plan.clone();
-        let (batch, notes) = record_in(editor, wanted)?;
+        for ticket in &wanted.covered {
+            if editor.plan.handoffs.path(ticket).is_some()
+                && editor
+                    .plan
+                    .status(ticket)
+                    .is_some_and(|status| !status.ended)
+            {
+                editor.check_handoff_assignment(ticket, &wanted.lane)?;
+            }
+        }
+        if wanted.tickets.is_empty()
+            && wanted.batch.is_none()
+            && wanted.mandatory(&before)
+            && !wanted.require_record
+        {
+            return Ok(());
+        }
+        let (batch, notes) = record_in(editor, wanted).map_err(|error| {
+            if wanted.mandatory(&before) {
+                PlanError::new(PlanCode::Handoff, error.message)
+            } else {
+                error
+            }
+        })?;
         *seen.borrow_mut() = Some((before, editor.plan.clone(), batch, notes));
         Ok(())
     })?;
-    let (before, after, batch, notes) = seen
+    Ok(seen
         .into_inner()
-        .ok_or_else(|| PlanError::new(PlanCode::Store, "nothing was applied"))?;
-    Ok(Recorded {
-        program: program.to_owned(),
-        lane: wanted.lane.clone(),
-        batch,
-        revision: changed.revision,
-        notes,
-        before,
-        after,
-        events,
-    })
+        .map(|(before, after, batch, notes)| Recorded {
+            program: write.program.to_owned(),
+            lane: wanted.lane.clone(),
+            batch,
+            revision: changed.revision,
+            notes,
+            before,
+            after,
+            events: write.events,
+        }))
 }
 
 /// The edits of one recording, on a copy of the plan.
 fn record_in(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<(String, Vec<String>), PlanError> {
+    for ticket in &wanted.tickets {
+        if editor.plan.handoffs.path(ticket).is_some() {
+            editor.check_handoff_assignment(ticket, &wanted.lane)?;
+        }
+    }
     let missing = wanted
         .tickets
         .iter()
@@ -288,9 +373,27 @@ pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Resu
         }
         scope.plan = recorded.before.clone();
         if recorded.events {
-            taken_back(&recorded.program, revision, &recorded.batch, &recorded.lane)
-                .map(Into::into)
-                .map_err(|error| error.to_string())
+            let topology = if !current.handoffs.is_empty() || !scope.plan.handoffs.is_empty() {
+                super::handoff::topology_events(
+                    &current,
+                    &scope.plan,
+                    by,
+                    &recorded.program,
+                    crate::work_scope::now_ms(),
+                )
+                .map_err(|error| error.to_string())?
+            } else {
+                Vec::new()
+            };
+            taken_back(
+                &recorded.program,
+                revision,
+                &recorded.batch,
+                &recorded.lane,
+                &topology,
+            )
+            .map(Into::into)
+            .map_err(|error| error.to_string())
         } else {
             Ok(Default::default())
         }
@@ -413,4 +516,34 @@ pub fn observe(outcome: Result<Recorded, String>, require_plan: bool) -> Result<
         Err(why) if require_plan => Err(why),
         Err(why) => Ok(Observed::NotRecorded(why)),
     }
+}
+
+/// A named handoff refusal is mandatory even when plan recording is ordinarily optional.
+///
+/// # Errors
+///
+/// The assignment's refusal to report before sending.
+#[implements("FR-055-AC-27")]
+pub fn observe_checked(
+    outcome: Result<Recorded, PlanError>,
+    require_plan: bool,
+) -> Result<Observed, String> {
+    let required = require_plan
+        || outcome
+            .as_ref()
+            .is_err_and(|error| matches!(error.code, PlanCode::Handoff | PlanCode::StaleRevision));
+    observe(outcome.map_err(|error| error.to_string()), required)
+}
+
+/// Enter the relay and ledger effect only after the plan has authorized the assignment.
+///
+/// # Errors
+/// Returns an authorization failure before invoking the effect.
+#[implements("FR-055-AC-27")]
+pub fn dispatch_after_plan<P, E, T>(
+    prepared: Result<P, E>,
+    send: impl FnOnce() -> T,
+) -> Result<(P, T), E> {
+    let prepared = prepared?;
+    Ok((prepared, send()))
 }

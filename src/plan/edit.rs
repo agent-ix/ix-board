@@ -430,6 +430,7 @@ impl<'a> Editor<'a> {
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
+        self.check_handoff(kind, &id, &step.from, operation, &step.to)?;
         let (read, batch_read);
         let mut unavailable = BTreeMap::new();
         let observed = if observed.is_none()
@@ -488,6 +489,99 @@ impl<'a> Editor<'a> {
         let target = step.to.clone();
         self.apply_move(event, operation, target, hold, settled)?;
         self.members_follow(&id, kind, operation)
+    }
+
+    #[implements("FR-081-AC-9", "FR-088-AC-25")]
+    fn check_handoff(
+        &self,
+        kind: Kind,
+        change: &str,
+        from: &str,
+        operation: &str,
+        to: &str,
+    ) -> Result<(), PlanError> {
+        let returning = self
+            .plan
+            .status(change)
+            .and_then(|status| status.wait.as_ref())
+            .is_some_and(|wait| {
+                wait.resumes_to == to
+                    && self.rules.of(kind).is_ok_and(|rules| {
+                        rules
+                            .pack
+                            .operations
+                            .get(operation)
+                            .is_some_and(|entry| entry.returns_to_previous)
+                    })
+            });
+        if kind == Kind::Change && !returning {
+            super::handoff::check(
+                &self.plan,
+                self.rules,
+                &super::handoff::Operation {
+                    change: change.to_owned(),
+                    from: from.to_owned(),
+                    operation: operation.to_owned(),
+                    to: to.to_owned(),
+                },
+                self.base.at_ms,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[implements("FR-055-AC-27")]
+    pub(super) fn check_handoff_assignment(&self, id: &str, lane: &str) -> Result<(), PlanError> {
+        if self.plan.handoffs.is_empty() {
+            return Ok(());
+        }
+        let affected = if self.plan.change(id).is_some() {
+            vec![id.to_owned()]
+        } else {
+            members(&self.plan, id)
+        };
+        if !self.plan.handoffs.concerns(&affected) {
+            return Ok(());
+        }
+        let mut proposed = self.plan.clone();
+        for ticket in &affected {
+            if let Some(status) = proposed.status_mut(ticket) {
+                status.lane = Some(lane.to_owned());
+            }
+        }
+        let lifecycle = self
+            .rules
+            .of(Kind::Change)
+            .ok()
+            .map(|rules| &rules.lifecycle);
+        let graph =
+            super::handoff::Graph::new(&proposed, &proposed.handoffs, lifecycle, self.base.at_ms);
+        if let Some(hold) = affected
+            .iter()
+            .find_map(|ticket| graph.next_holds(ticket).into_iter().next())
+        {
+            return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
+        }
+        let evidence =
+            crate::factory::view::dispatch_evidence(&self.plan, &self.factory_events, u64::MAX);
+        let busy = super::queue::in_progress(&self.plan, self.rules)?;
+        for subject in std::iter::once(id).chain(
+            affected
+                .iter()
+                .map(String::as_str)
+                .filter(|ticket| *ticket != id),
+        ) {
+            let holds = crate::factory::view::why_not_moving::eligibility_for_lane(
+                &self.plan, subject, lane, &busy, &evidence,
+            );
+            if let Some(hold) = holds.first() {
+                return Err(PlanError::new(
+                    PlanCode::Handoff,
+                    format!("{subject} is held: {hold:?}"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Commit one checked move, including its wait, final status and recorded facts.
@@ -1558,6 +1652,7 @@ impl<'a> Editor<'a> {
             .iter()
             .find(|entry| entry.operation == operation && entry.from.contains(&status.state))
             .ok_or_else(|| undeclared(lifecycle, id, &status.state, operation))?;
+        self.check_handoff(kind, id, &status.state, operation, &entry.to)?;
         if !lifecycle.states.contains(&entry.to) {
             return Err(PlanError::new(
                 PlanCode::Rules,
@@ -1653,6 +1748,7 @@ impl<'a> Editor<'a> {
     pub fn assign_on(&mut self, id: &str, lane: &str) -> Result<(), PlanError> {
         let (kind, _) = self.open(id)?;
         let lane = checked_lane(lane)?;
+        self.check_handoff_assignment(id, &lane)?;
         let wanted: BTreeSet<String> = self
             .rules
             .of(kind)
@@ -2214,6 +2310,9 @@ impl<'a> Editor<'a> {
     pub fn assign(&mut self, id: &str, lane: Option<&str>) -> Result<(), PlanError> {
         self.open(id)?;
         let lane = lane.map(checked_lane).transpose()?;
+        if let Some(lane) = &lane {
+            self.check_handoff_assignment(id, lane)?;
+        }
         let event = Event {
             other: lane.clone(),
             ..self.event(id)
@@ -2245,6 +2344,7 @@ impl<'a> Editor<'a> {
             )));
         }
         self.refuse_structural(id, &step.operation)?;
+        self.check_handoff(kind, id, &step.from, &step.operation, &step.to)?;
         let pack = &self.rules.of(kind)?.pack;
         let mut settled = Settled::default();
         if !lifecycle.states.contains(&step.to) {

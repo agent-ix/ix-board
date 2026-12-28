@@ -8,6 +8,7 @@ use std::path::Path;
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use super::{PlanCode, PlanError};
 use crate::flow::pack::Pack;
@@ -49,6 +50,7 @@ pub struct Lifecycle {
     pub states: Vec<String>,
     moves: Vec<Move>,
     start: String,
+    fingerprint: String,
 }
 
 impl Lifecycle {
@@ -119,12 +121,19 @@ impl Lifecycle {
             ));
         };
         Ok(Self {
+            fingerprint: format!("{:x}", Sha256::digest(text.as_bytes())),
             start: start.clone(),
             id: file.id,
             title: file.title,
             states: file.states,
             moves: file.moves,
         })
+    }
+
+    /// Content identity used by named operation bindings.
+    #[must_use]
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     /// The state an item begins in: the one no other state leads to.

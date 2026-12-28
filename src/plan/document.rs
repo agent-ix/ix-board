@@ -465,6 +465,9 @@ impl Event {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    /// Named outputs, their consumers, and the observations that satisfy them.
+    #[serde(default, skip_serializing_if = "super::handoff::Handoffs::is_empty")]
+    pub handoffs: super::handoff::Handoffs,
     /// The changes.
     #[serde(default)]
     pub changes: Vec<Change>,
@@ -514,7 +517,8 @@ impl Plan {
     #[must_use]
     #[implements("FR-075-AC-1")]
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.handoffs.is_empty()
+            && self.changes.is_empty()
             && self.batches.is_empty()
             && self.landing_groups.is_empty()
             && self.history.is_empty()

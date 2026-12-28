@@ -195,6 +195,7 @@ JSON field.
 | FR-055-AC-24 | `program set P --assignment <blocks\|chunks\|ready_queue>` changes the assignment mode under the revision check, and `program show` prints the mode, `ready_queue` included. | Test |
 | FR-055-AC-25 | `program lane remove` clears the removed lane's relay scope at the revision it read, when no other program lists the lane. A failed clear exits 4 naming the lane; the roster edit stands. | Test |
 | FR-055-AC-26 | `scope set --lane <lane> --block <slug> <refs>` is refused unless the lane's program is in `blocks` mode and the caller is its orchestrator (else its coordinator), and refuses a ticket with an incomplete label list or another Block's label, all before any write. It then adds the missing `block/<slug>` labels and writes the lane scope with the description led by `block/<slug>: `. It sends no relay message, writes no ledger row and posts no comment. A relay refusal removes exactly the labels this run added. | Test |
+| FR-055-AC-27 | A mandatory handoff refusal or unavailable evaluation prevents a fleet assignment from sending, including without `--require-plan`. Legacy programs retain the warning behavior for optional plan recording. | Test |
 
 ## Dependencies
 
