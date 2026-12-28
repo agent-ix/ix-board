@@ -28,6 +28,13 @@ struct Configuration {
     required_review_methods: BTreeSet<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ready {
+    schema: u8,
+    socket: PathBuf,
+}
+
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Harness {
@@ -99,6 +106,7 @@ struct Receipt {
     event_revision: usize,
     source: String,
     artifact: String,
+    linear_review_readback: Option<LinearReadback>,
     observed_at: i64,
     controller_decision: Decision,
     result: ResultKind,
@@ -130,7 +138,7 @@ enum ResultKind {
     },
 }
 
-/// Typed native Linear readback embedded in the controller's attributed receipt.
+/// Tracker readback the controller verified independently of the workload's artifact.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LinearReadback {
@@ -220,12 +228,23 @@ pub(super) fn read(
         256 * 1024,
     )
     .ok()?;
-    let mut projection: Projection = serde_json::from_str(&output).ok()?;
+    let mut projection = decode_readback(&output, &config.directory)?;
     if !projection.matches(&config, event, work, crate::work_scope::now_ms()) {
         return None;
     }
     projection.required_review_methods = config.required_review_methods;
     Some(projection)
+}
+
+#[implements("FR-057-AC-18")]
+fn decode_readback(output: &str, directory: &Path) -> Option<Projection> {
+    let mut frames = output.lines();
+    let ready: Ready = serde_json::from_str(frames.next()?).ok()?;
+    if ready.schema != 1 || ready.socket.parent() != Some(directory) {
+        return None;
+    }
+    let projection = serde_json::from_str(frames.next()?).ok()?;
+    frames.next().is_none().then_some(projection)
 }
 
 impl Projection {
@@ -349,7 +368,7 @@ impl Projection {
             }
             seat = Some(reviewer);
             let (review_comment, disposition_comments) = linear_review(
-                &review.artifact,
+                review.linear_review_readback.as_ref()?,
                 method,
                 ticket,
                 pr,
@@ -374,7 +393,7 @@ impl Projection {
 
 #[implements("FR-057-AC-18")]
 fn linear_review(
-    artifact: &str,
+    input: &LinearReadback,
     method: &str,
     ticket: &str,
     pr: &PullRequestFact,
@@ -382,7 +401,6 @@ fn linear_review(
     since: i64,
     reviewed_at: i64,
 ) -> Option<(String, Vec<String>)> {
-    let input: LinearReadback = serde_json::from_str(artifact).ok()?;
     let repo = pr
         .url
         .strip_prefix("https://github.com/")?
@@ -462,5 +480,5 @@ fn linear_review(
     {
         return None;
     }
-    Some((input.review_comment, ids))
+    Some((input.review_comment.clone(), ids))
 }

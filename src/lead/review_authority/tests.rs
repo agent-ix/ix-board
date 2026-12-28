@@ -11,13 +11,13 @@ const NOW: i64 = 1_767_225_780_000;
 const SINCE: i64 = 1_767_225_600_000;
 const PR: &str = "https://github.com/example-org/example-repo/pull/42";
 
-fn artifact(fixed_at: Option<char>) -> String {
+fn readback(fixed_at: Option<char>) -> Value {
     let comments = recorded_review(fixed_at);
     json!({
         "schema":1,"kind":"linear_exact_head_review","pr":PR,"ticket":"EX-7",
         "review_comment":comments[0].id,
         "comments":comments.iter().map(|row|json!({"id":row.id,"createdAt":row.created_at,"body":row.body})).collect::<Vec<_>>(),
-    }).to_string()
+    })
 }
 
 fn native_readback() -> Value {
@@ -34,7 +34,8 @@ fn native_readback() -> Value {
                 "event_revision":3,"source":"test-event","artifact":"trusted-test","observed_at":NOW/1000-70,
                 "controller_decision":{"status":"accepted"},"result":{"kind":"test","passed":true}},
             {"role":"reviewer","seat":{"session":"review-scope","principal":"assigned reviewer"},"session_generation":1,
-                "candidate":head,"event_revision":4,"source":"review-event","artifact":artifact(Some('a')),
+                "candidate":head,"event_revision":4,"source":"review-event","artifact":"opaque-workload-artifact",
+                "linear_review_readback":readback(Some('a')),
                 "observed_at":NOW/1000-30,"controller_decision":{"status":"accepted"},
                 "result":{"kind":"review","method":"code-review","adapter_approved":true,"findings":[]}}
         ]
@@ -115,13 +116,16 @@ fn flow_audit_stop_uses_the_assigned_review_and_exact_head_dispositions() {
             json!({"status":"held","reason":"review blocked"}),
         ),
         (
-            "/verification_receipts/1/artifact",
-            json!("offline-evidence:sha256"),
+            "/verification_receipts/1/linear_review_readback",
+            Value::Null,
         ),
-        ("/verification_receipts/1/artifact", json!(artifact(None))),
         (
-            "/verification_receipts/1/artifact",
-            json!(artifact(Some('b'))),
+            "/verification_receipts/1/linear_review_readback",
+            readback(None),
+        ),
+        (
+            "/verification_receipts/1/linear_review_readback",
+            readback(Some('b')),
         ),
         ("/verification_receipts/0/result/passed", json!(false)),
     ] {
@@ -132,6 +136,14 @@ fn flow_audit_stop_uses_the_assigned_review_and_exact_head_dispositions() {
             "{pointer}"
         );
     }
+    let mut self_reported = valid;
+    let receipt = &mut self_reported["verification_receipts"][1];
+    receipt["artifact"] = json!(receipt["linear_review_readback"].to_string());
+    receipt
+        .as_object_mut()
+        .unwrap()
+        .remove("linear_review_readback");
+    assert!(accepted(self_reported, config.required_review_methods.clone()).is_none());
 }
 
 #[test]
@@ -154,4 +166,19 @@ fn flow_audit_reviewer_stop_requires_its_own_controller_seat() {
             .completion("reviewer", "EX-7", &pr, &pull, SINCE, NOW)
             .is_none()
     );
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn flow_audit_reads_a_ready_frame_before_the_protected_native_status() {
+    let (config, _, _, _, _) = fixture();
+    let readback = native_readback();
+    let output = format!(
+        "{}\n{readback}\n",
+        json!({"schema":1,"socket":"/private/runtime/n-0123456789abcdef"})
+    );
+    assert!(decode_readback(&output, &config.directory).is_some());
+    assert!(decode_readback(&readback.to_string(), &config.directory).is_none());
+    assert!(decode_readback(&output, Path::new("/other/controller")).is_none());
+    assert!(decode_readback(&format!("{output}{readback}"), &config.directory).is_none());
 }
