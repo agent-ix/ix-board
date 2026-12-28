@@ -310,6 +310,7 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     if args.audit {
         log::audit_snapshot(
             &report.program,
+            "live_program",
             &pack,
             &report.evaluator,
             &report.assessment,
@@ -452,7 +453,7 @@ fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
     if let (Some(program), Err(error)) = (&program, &result)
         && error.code != FlowCode::Log
     {
-        log::audit_snapshot_failure(program.name(), error);
+        log::audit_snapshot_failure(program.name(), "trace_extract", error);
     }
     result
 }
@@ -477,21 +478,18 @@ fn check_snapshots_for(
     let (pack, evaluator) = args.pack.open()?;
     let started = std::time::Instant::now();
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
-    let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
+    let report = measured::check_for_program(
+        &pack,
+        evaluator,
+        &args.metrics,
+        &args.traces,
+        observed_at,
+        audit_program,
+    )?;
     if let Some(program) = audit_program {
-        if report.assessment.subjects.iter().any(|subject| {
-            !subject
-                .subject
-                .split_once('/')
-                .is_some_and(|(scope, id)| scope.eq_ignore_ascii_case(program) && !id.is_empty())
-        }) {
-            return Err(FlowError::new(
-                FlowCode::Source,
-                "snapshot subject is outside the audited program",
-            ));
-        }
         log::audit_snapshot(
             program,
+            "trace_extract",
             &pack,
             &report.evaluator,
             &report.assessment,
@@ -539,7 +537,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 && error.code != FlowCode::Log
                 && let Ok(program) = resolve_program(&args.program)
             {
-                log::audit_snapshot_failure(program.name(), error);
+                log::audit_snapshot_failure(program.name(), "live_program", error);
             }
         }),
         Command::Report(args) => report::run(&args, json),

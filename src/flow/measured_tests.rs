@@ -180,6 +180,42 @@ fn a_trace_extract_gives_one_subject_per_trace_typed_by_the_pack() {
 }
 
 #[test]
+#[trace("FR-073-AC-5")]
+fn audited_trace_inputs_require_matching_structured_program_provenance() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = |program: Option<&str>| {
+        let mut value = json!({
+            "format": "flow-traces/1",
+            "source": "nightly extract",
+            "extracted_at": AT,
+            "traces": [{ "trace": "t1", "facts": { "merged": true } }],
+        });
+        if let Some(program) = program {
+            value["program"] = json!(program);
+        }
+        value
+    };
+    let matching = write(&dir, "matching.json", &body(Some("AIDLC")));
+    assert_eq!(
+        read_all_for_program(&example(), &[], &[matching], &mut Vec::new(), Some("aidlc"))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    for (name, program, expected) in [
+        ("missing.json", None, "no program provenance"),
+        ("different.json", Some("OTHER"), "belongs to program OTHER"),
+    ] {
+        let path = write(&dir, name, &body(program));
+        let error = read_all_for_program(&example(), &[], &[path], &mut Vec::new(), Some("AIDLC"))
+            .unwrap_err();
+        assert!(error.message.contains(expected), "{error}");
+        assert_eq!(error.code, FlowCode::Source);
+    }
+}
+
+#[test]
 #[trace("FR-073-AC-1", "FR-073-AC-3")]
 fn merged_subjects_keep_the_trace_name_and_ambiguous_samples_are_missing() {
     let dir = tempfile::tempdir().unwrap();

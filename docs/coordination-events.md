@@ -13,8 +13,13 @@ dispatch authority.
 
 Program-wide results also include `snapshot_judgements` from host-run
 `flow snapshot --audit-program` and `flow check --audit` checks. Each
-record gives the facts, rule answer, evaluator version and observation-only
-outcome. Stop answers describe the gate response. The later outcome stays
+record gives verified program provenance, the facts, rule answer, evaluator
+version and observation-only outcome. Audited trace extracts must identify the
+same registered program. Stop declaration records and their final decision
+retain bounded typed wake and handoff source facts; `cannot_decide` means a
+source was unavailable, while `refuse` means the evidence was positively
+insufficient. Both answers refuse Stop. Stop answers describe the gate
+response. The later outcome stays
 unknown until a native session or provider receipt establishes it.
 
 ## Decision points

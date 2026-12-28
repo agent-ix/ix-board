@@ -78,6 +78,8 @@ struct TracesFile {
     format: String,
     source: String,
     extracted_at: String,
+    #[serde(default)]
+    program: Option<String>,
     traces: Vec<TraceRecord>,
 }
 
@@ -223,12 +225,31 @@ pub fn read_metrics(
 /// [`FlowCode::Source`] when the file is unreadable or has another format.
 #[implements("FR-073-AC-3")]
 pub fn read_traces(pack: &Pack, path: &Path) -> Result<Vec<Subject>, FlowError> {
+    read_traces_for_program(pack, path, None)
+}
+
+fn read_traces_for_program(
+    pack: &Pack,
+    path: &Path,
+    expected_program: Option<&str>,
+) -> Result<Vec<Subject>, FlowError> {
     let file: TracesFile = read_file(path)?;
     if file.format != TRACES_FORMAT {
         return Err(invalid(
             path,
             format!("format {} is not {TRACES_FORMAT}", file.format),
         ));
+    }
+    if let Some(expected) = expected_program {
+        let Some(actual) = file.program.as_deref() else {
+            return Err(invalid(path, "trace extract has no program provenance"));
+        };
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(invalid(
+                path,
+                format!("trace extract belongs to program {actual}, not {expected}"),
+            ));
+        }
     }
     let read_at = read_time(path, &file.extracted_at)?;
     Ok(file
@@ -315,6 +336,16 @@ pub fn read_all(
     traces: &[PathBuf],
     unavailable: &mut Vec<Unavailable>,
 ) -> Result<Vec<Subject>, FlowError> {
+    read_all_for_program(pack, metrics, traces, unavailable, None)
+}
+
+fn read_all_for_program(
+    pack: &Pack,
+    metrics: &[PathBuf],
+    traces: &[PathBuf],
+    unavailable: &mut Vec<Unavailable>,
+    expected_program: Option<&str>,
+) -> Result<Vec<Subject>, FlowError> {
     let mut merged = BTreeMap::<String, Subject>::new();
     let mut add = |found: Vec<Subject>| {
         for incoming in found {
@@ -341,7 +372,7 @@ pub fn read_all(
         add(read_metrics(pack, path, unavailable)?);
     }
     for path in traces {
-        add(read_traces(pack, path)?);
+        add(read_traces_for_program(pack, path, expected_program)?);
     }
     // A fact read in one file clears the reason another file had for lacking it.
     let mut subjects = merged.into_values().collect::<Vec<_>>();
@@ -367,8 +398,19 @@ pub fn check(
     traces: &[PathBuf],
     observed_at: i64,
 ) -> Result<SnapshotReport, FlowError> {
+    check_for_program(pack, evaluator, metrics, traces, observed_at, None)
+}
+
+pub(super) fn check_for_program(
+    pack: &Pack,
+    evaluator: Evaluator,
+    metrics: &[PathBuf],
+    traces: &[PathBuf],
+    observed_at: i64,
+    expected_program: Option<&str>,
+) -> Result<SnapshotReport, FlowError> {
     let mut unavailable = Vec::new();
-    let subjects = read_all(pack, metrics, traces, &mut unavailable)?;
+    let subjects = read_all_for_program(pack, metrics, traces, &mut unavailable, expected_program)?;
     let assessment = super::evaluate::evaluate(pack, &evaluator, subjects)?;
     Ok(SnapshotReport {
         format: "flow-snapshot-check/1",

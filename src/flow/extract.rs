@@ -159,6 +159,7 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
         .unwrap_or_else(|| trace_name(&args.program, from, to));
     Ok(json!({
         "format": TRACES_FORMAT,
+        "program": args.program,
         "source": format!("check-in log of the {} coordinator and the declared obligations of role {}", args.program, args.role),
         "extracted_at": DateTime::<Utc>::from_timestamp(now, 0)
             .map_or_else(|| now.to_string(), |time| time.to_rfc3339_opts(SecondsFormat::Secs, true)),
@@ -284,6 +285,7 @@ a continuation line without a time
         let document = extract(&args(&actions), seconds("2026-12-25T00:30:00Z")).unwrap();
         let facts = &document["traces"][0]["facts"];
         assert_eq!(document["format"], "flow-traces/1");
+        assert_eq!(document["program"], "P");
         assert_eq!(document["traces"][0]["trace"], "P/night");
         assert_eq!(facts["longest_wake_gap_seconds"], 12870);
         assert_eq!(facts["obligations_done"], false);

@@ -107,11 +107,29 @@ fn snapshot_and_halt_journals_keep_missing_evidence_distinct() {
     }
 }
 
+#[test]
+#[ix_trace_rs::trace("FR-073-AC-5")]
+fn a_verified_snapshot_preflight_error_is_saved_as_cannot_decide() {
+    let error = FlowError::new(FlowCode::Source, "trace input could not be read");
+    let record = snapshot_failure_judgement("AIDLC", "trace_extract", &error, 1_767_225_600_000);
+    assert_eq!(record["input_provenance"]["program"], "AIDLC");
+    assert_eq!(record["input_provenance"]["source"], "trace_extract");
+    assert_eq!(record["input_provenance"]["verified"], true);
+    assert_eq!(record["answer"], "cannot_decide");
+    assert_eq!(record["facts"]["source_error"]["code"], "source");
+    assert_eq!(
+        record["facts"]["source_error"]["message"],
+        "trace input could not be read"
+    );
+    assert_eq!(record["as_of"], "2026-01-01T00:00:00Z");
+}
+
 /// Records each rule answer as an observation. Only a later native/provider receipt can supply
 /// the eventual effect of a response to that finding.
 #[implements("FR-073-AC-5")]
 pub(super) fn audit_snapshot(
     program: &str,
+    source: &str,
     pack: &Pack,
     evaluator: &super::fsl::Evaluator,
     assessment: &Assessment,
@@ -128,6 +146,8 @@ pub(super) fn audit_snapshot(
         child: None,
     };
     let records = snapshot_judgements(
+        program,
+        source,
         pack,
         evaluator,
         assessment,
@@ -140,6 +160,8 @@ pub(super) fn audit_snapshot(
 }
 
 pub(super) fn snapshot_judgements(
+    program: &str,
+    source: &str,
     pack: &Pack,
     evaluator: &super::fsl::Evaluator,
     assessment: &Assessment,
@@ -166,6 +188,7 @@ pub(super) fn snapshot_judgements(
         |subject: Option<&str>, rule: Option<&str>, answer: SnapshotAnswer, facts: Value| {
             json!({
                 "decision_point":"snapshot_divergence","subject":subject,"rule":rule,
+                "input_provenance":{"program":program,"source":source,"verified":true},
                 "pack":{"domain":pack.domain,"lifecycle":pack.lifecycle},
                 "facts":facts,"answer":answer,
             "decider":{"id":"fsl_snapshot","tier":"deterministic","version":evaluator.version},
@@ -205,7 +228,7 @@ pub(super) fn snapshot_judgements(
 }
 
 #[implements("FR-073-AC-5")]
-pub(super) fn audit_snapshot_failure(program: &str, error: &FlowError) {
+pub(super) fn audit_snapshot_failure(program: &str, source: &str, error: &FlowError) {
     if let Err(reason) = crate::halt::append_snapshot(
         &crate::halt::Context {
             program,
@@ -213,15 +236,34 @@ pub(super) fn audit_snapshot_failure(program: &str, error: &FlowError) {
             session: "",
             child: None,
         },
-        vec![json!({
-            "decision_point":"snapshot_divergence","facts":{"source_error":error.code},
-            "answer":SnapshotAnswer::CannotDecide,
-            "decider":{"id":"ix_board_snapshot_preflight","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
-            "outcome":"observation_failed","later_outcome":null
-        })],
+        vec![snapshot_failure_judgement(
+            program,
+            source,
+            error,
+            crate::work_scope::now_ms(),
+        )],
     ) {
         eprintln!("snapshot judgement could not be recorded: {reason}");
     }
+}
+
+fn snapshot_failure_judgement(
+    program: &str,
+    source: &str,
+    error: &FlowError,
+    observed_ms: i64,
+) -> Value {
+    json!({
+        "decision_point":"snapshot_divergence",
+        "input_provenance":{"program":program,"source":source,"verified":true},
+        "facts":{"source_error":{"code":error.code,"message":error.message}},
+        "answer":SnapshotAnswer::CannotDecide,
+        "decider":{"id":"ix_board_snapshot_preflight","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
+        "as_of":super::pack::time_text(observed_ms.div_euclid(1000)),
+        "run_elapsed_ms":0,
+        "outcome":"observation_failed",
+        "later_outcome":null
+    })
 }
 
 /// The lines of one assessment read at `at` (Unix seconds), in subject order.

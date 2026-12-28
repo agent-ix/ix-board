@@ -180,6 +180,105 @@ struct Receipt {
     observed_at_ms: i64,
 }
 
+#[derive(Clone, Default, Serialize)]
+struct HandoffSourceEvidence {
+    recipient_valid: Option<bool>,
+    recipient_is_current_lane: Option<bool>,
+    recipient_in_scope: Option<bool>,
+    recipient_session_verified: Option<bool>,
+    receipt_page_complete: Option<bool>,
+    receipt_page_has_more: Option<bool>,
+    matching_receipt: Option<ReceiptEvidence>,
+    verified: Option<bool>,
+}
+
+#[derive(Clone, Serialize)]
+struct ReceiptEvidence {
+    outcome: String,
+    sender: String,
+    target: String,
+    expect_ticket: Option<String>,
+    session: Option<String>,
+    delivered_at_ms: Option<i64>,
+    event_time_ms: Option<i64>,
+    observed_at_ms: i64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SourceEvidence {
+    Declaration {
+        parsed: bool,
+    },
+    Assignment {
+        ticket_in_scope: bool,
+        duplicate: bool,
+    },
+    Completion {
+        reference: String,
+        current: bool,
+    },
+    Blocker {
+        ticket: String,
+        reference: String,
+        current: bool,
+    },
+    Wake {
+        job: JobEvidence,
+        registry: WakeRegistryEvidence,
+        verified: Option<bool>,
+    },
+    Handoff {
+        recipient: String,
+        receipt_id: String,
+        relay: HandoffSourceEvidence,
+    },
+}
+
+#[derive(Clone, Serialize)]
+struct JobEvidence {
+    id: String,
+    live: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct WakeRegistryEvidence {
+    available: bool,
+    requested_id: String,
+    matching_entries: Vec<WakeEntryEvidence>,
+}
+
+#[derive(Clone, Serialize)]
+struct WakeEntryEvidence {
+    id: String,
+    schedule: String,
+    recurring: bool,
+    prompt_matches: bool,
+    bounded_recurring: bool,
+}
+
+impl ReceiptEvidence {
+    fn from_receipt(receipt: &Receipt) -> Self {
+        Self {
+            outcome: bounded(&receipt.outcome, 32),
+            sender: bounded(&receipt.sender, 128),
+            target: bounded(&receipt.target, 256),
+            expect_ticket: receipt
+                .expect_ticket
+                .as_deref()
+                .map(|text| bounded(text, 128)),
+            session: receipt.session.as_deref().map(|text| bounded(text, 128)),
+            delivered_at_ms: receipt.delivered_at_ms,
+            event_time_ms: receipt.event_time_ms,
+            observed_at_ms: receipt.observed_at_ms,
+        }
+    }
+}
+
+fn bounded(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
 fn connect() -> Result<(String, redis::Connection), &'static str> {
     let settings = relay_core::config::load_core(Default::default())
         .map_err(|_| "relay settings unavailable")?;
@@ -205,27 +304,53 @@ fn acted(
     recipient: &str,
     id: &str,
     since_ms: i64,
-) -> Option<bool> {
-    if recipient.parse::<relay_core::Address>().is_err()
-        || recipient.eq_ignore_ascii_case(context.lane)
-    {
-        return Some(false);
+) -> (Option<bool>, HandoffSourceEvidence) {
+    let mut evidence = HandoffSourceEvidence::default();
+    let valid = recipient.parse::<relay_core::Address>().is_ok();
+    evidence.recipient_valid = Some(valid);
+    if !valid {
+        evidence.verified = Some(false);
+        return (Some(false), evidence);
     }
-    let settings = relay_core::config::load_core(Default::default()).ok()?;
-    let relay = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(350)).ok()?;
+    let current_lane = recipient.eq_ignore_ascii_case(context.lane);
+    evidence.recipient_is_current_lane = Some(current_lane);
+    if current_lane {
+        evidence.verified = Some(false);
+        return (Some(false), evidence);
+    }
+    let Some(settings) = relay_core::config::load_core(Default::default()).ok() else {
+        return (None, evidence);
+    };
+    let Ok(relay) = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(350))
+    else {
+        return (None, evidence);
+    };
     let mut relay = relay.with_prefix(settings.prefix.value);
     let now = crate::coordinator::now_ms();
-    let scope = relay.lane_scope(recipient).ok()??;
-    if !scope.refs.iter().any(|reference| {
+    let Ok(Some(scope)) = relay.lane_scope(recipient) else {
+        return (None, evidence);
+    };
+    let in_scope = scope.refs.iter().any(|reference| {
         reference.kind == relay_core::scope::ScopeRefKind::Ticket
             && reference.id.eq_ignore_ascii_case(ticket)
-    }) {
-        return Some(false);
+    });
+    evidence.recipient_in_scope = Some(in_scope);
+    if !in_scope {
+        evidence.verified = Some(false);
+        return (Some(false), evidence);
     }
-    let registrations = relay.agents().ok()?;
-    let registration =
-        crate::relay_identity::verified_registration(&registrations.registrations, recipient, now)?;
-    let session = registration.session_id.as_ref()?;
+    let Ok(registrations) = relay.agents() else {
+        return (None, evidence);
+    };
+    let Some(registration) =
+        crate::relay_identity::verified_registration(&registrations.registrations, recipient, now)
+    else {
+        return (None, evidence);
+    };
+    let Some(session) = registration.session_id.as_ref() else {
+        return (None, evidence);
+    };
+    evidence.recipient_session_verified = Some(true);
     let target = relay_core::AgentName::for_session(&registration.machine, session);
     let mut command = std::process::Command::new("agent-msg");
     command.args([
@@ -237,14 +362,19 @@ fn acted(
         "--max",
         "200",
     ]);
-    let output = crate::agents::run_with_output_limit(
+    let Ok(output) = crate::agents::run_with_output_limit(
         &mut command,
         None,
         Duration::from_millis(700),
         512 * 1024,
-    )
-    .ok()?;
-    let page = serde_json::from_str::<ReceiptPage>(&output).ok()?;
+    ) else {
+        return (None, evidence);
+    };
+    let Ok(page) = serde_json::from_str::<ReceiptPage>(&output) else {
+        return (None, evidence);
+    };
+    evidence.receipt_page_complete = Some(page.complete);
+    evidence.receipt_page_has_more = Some(page.has_more);
     let interval = since_ms.max(scope.set_at_ms)..=now;
     let matching = |event: &Receipt| {
         event.original_id == id
@@ -252,6 +382,12 @@ fn acted(
             && event.target == target.as_str()
             && interval.contains(&event.observed_at_ms)
     };
+    let matching_event = page
+        .events
+        .iter()
+        .map(|row| &row.event)
+        .find(|event| matching(event));
+    evidence.matching_receipt = matching_event.map(ReceiptEvidence::from_receipt);
     let accepted = page
         .events
         .iter()
@@ -271,7 +407,8 @@ fn acted(
                             .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
                 })
         });
-    (accepted || (page.complete && !page.has_more)).then_some(accepted)
+    evidence.verified = (accepted || (page.complete && !page.has_more)).then_some(accepted);
+    (evidence.verified, evidence)
 }
 
 impl Input {
@@ -300,38 +437,103 @@ impl Input {
         context: &Context<'_>,
         declaration: &Declaration,
         facts: &Facts,
+        source_evidence: &mut Option<SourceEvidence>,
     ) -> Result<(), EvidenceFailure> {
         let ticket = declaration.ticket.to_ascii_uppercase();
-        let facts_for_ticket = facts.tickets.get(&ticket).ok_or(EvidenceFailure::Refused(
-            "ticket is outside the verified assignment",
-        ))?;
+        let Some(facts_for_ticket) = facts.tickets.get(&ticket) else {
+            *source_evidence = Some(SourceEvidence::Assignment {
+                ticket_in_scope: false,
+                duplicate: false,
+            });
+            return Err(EvidenceFailure::Refused(
+                "ticket is outside the verified assignment",
+            ));
+        };
         let accepted = match &declaration.disposition {
-            Disposition::Done { evidence } => facts_for_ticket.done.contains(evidence),
+            Disposition::Done { evidence } => {
+                let current = facts_for_ticket.done.contains(evidence);
+                *source_evidence = Some(SourceEvidence::Completion {
+                    reference: bounded(evidence, 128),
+                    current,
+                });
+                current
+            }
             Disposition::Blocked { blocker, evidence } => {
-                facts_for_ticket.blockers.get(&blocker.to_ascii_uppercase()) == Some(evidence)
+                let current =
+                    facts_for_ticket.blockers.get(&blocker.to_ascii_uppercase()) == Some(evidence);
+                *source_evidence = Some(SourceEvidence::Blocker {
+                    ticket: bounded(blocker, 128),
+                    reference: bounded(evidence, 128),
+                    current,
+                });
+                current
             }
             Disposition::Waiting { job, wake } => {
                 let live = context.child.is_none() && facts_for_ticket.builds.contains(job);
-                live && self
-                    .session_crons
-                    .as_ref()
-                    .ok_or(EvidenceFailure::Unknown("native wake registry unavailable"))?
+                let Some(crons) = self.session_crons.as_ref() else {
+                    *source_evidence = Some(SourceEvidence::Wake {
+                        job: JobEvidence {
+                            id: bounded(job, 128),
+                            live,
+                        },
+                        registry: WakeRegistryEvidence {
+                            available: false,
+                            requested_id: bounded(wake, 128),
+                            matching_entries: Vec::new(),
+                        },
+                        verified: None,
+                    });
+                    return Err(EvidenceFailure::Unknown("native wake registry unavailable"));
+                };
+                let prefix = format!("RESUME {ticket} {job}");
+                let matching = crons
                     .iter()
-                    .any(|entry| {
-                        let prefix = format!("RESUME {ticket} {job}");
-                        entry.id == *wake
-                            && entry.bounded_recurring()
-                            && (entry.prompt == prefix
-                                || entry
-                                    .prompt
-                                    .strip_prefix(&prefix)
-                                    .is_some_and(|tail| tail.starts_with(char::is_whitespace)))
+                    .filter(|entry| entry.id == *wake)
+                    .take(8)
+                    .map(|entry| {
+                        let prompt_matches = entry.prompt == prefix
+                            || entry
+                                .prompt
+                                .strip_prefix(&prefix)
+                                .is_some_and(|tail| tail.starts_with(char::is_whitespace));
+                        WakeEntryEvidence {
+                            id: bounded(&entry.id, 128),
+                            schedule: bounded(&entry.schedule, 128),
+                            recurring: entry.recurring,
+                            prompt_matches,
+                            bounded_recurring: entry.bounded_recurring(),
+                        }
                     })
+                    .collect::<Vec<_>>();
+                let accepted = live
+                    && matching.iter().any(|entry| {
+                        entry.bounded_recurring && entry.prompt_matches
+                    });
+                *source_evidence = Some(SourceEvidence::Wake {
+                    job: JobEvidence {
+                        id: bounded(job, 128),
+                        live,
+                    },
+                    registry: WakeRegistryEvidence {
+                        available: true,
+                        requested_id: bounded(wake, 128),
+                        matching_entries: matching,
+                    },
+                    verified: Some(accepted),
+                });
+                accepted
             }
             Disposition::HandedOff { recipient, receipt } => {
-                acted(context, &ticket, recipient, receipt, facts.since_ms).ok_or(
-                    EvidenceFailure::Unknown("recipient or relay receipt evidence unavailable"),
-                )?
+                let (accepted, evidence) =
+                    acted(context, &ticket, recipient, receipt, facts.since_ms);
+                *source_evidence = Some(SourceEvidence::Handoff {
+                    recipient: bounded(recipient, 128),
+                    receipt_id: bounded(receipt, 128),
+                    relay: evidence,
+                });
+                accepted.ok_or(EvidenceFailure::Unknown(
+                    "recipient or relay receipt evidence unavailable",
+                ))?
             }
         };
         accepted.then_some(()).ok_or(EvidenceFailure::Refused(
@@ -349,6 +551,7 @@ impl Input {
     ) -> Option<String> {
         let mut seen = BTreeSet::new();
         let mut events = Vec::new();
+        let mut source_summary = Vec::new();
         let message = self.last_assistant_message.as_deref().unwrap_or_default();
         let mut failures: Vec<_> = open_obligation.into_iter().collect();
         let mut unknown = facts.is_none();
@@ -362,15 +565,31 @@ impl Input {
             } else {
                 None
             };
+            let ticket = parsed
+                .as_ref()
+                .map(|declaration| bounded(&declaration.ticket, 128));
+            let mut source_evidence = Some(SourceEvidence::Declaration {
+                parsed: parsed.is_some(),
+            });
             let failure = match &parsed {
                 Some(declaration) if !seen.insert(declaration.ticket.to_ascii_uppercase()) => {
+                    source_evidence = Some(SourceEvidence::Assignment {
+                        ticket_in_scope: facts.is_some_and(|facts| {
+                            facts
+                                .tickets
+                                .contains_key(&declaration.ticket.to_ascii_uppercase())
+                        }),
+                        duplicate: true,
+                    });
                     Some(EvidenceFailure::Refused("duplicate declaration for ticket"))
                 }
                 Some(declaration) => facts
                     .ok_or(EvidenceFailure::Unknown(
                         "assignment evidence is unavailable",
                     ))
-                    .and_then(|facts| self.verify(context, declaration, facts))
+                    .and_then(|facts| {
+                        self.verify(context, declaration, facts, &mut source_evidence)
+                    })
                     .err(),
                 None => Some(EvidenceFailure::Refused("invalid halt declaration")),
             };
@@ -378,12 +597,14 @@ impl Input {
             let reason = failure.as_ref().map(EvidenceFailure::reason);
             events.push(
                 json!({"declaration":parsed,"digest":format!("{:x}", Sha256::digest(payload)),
+                "source_evidence":source_evidence.clone(),
                 "outcome":match failure {
                     None => "accepted",
                     Some(EvidenceFailure::Refused(_)) => "rejected",
                     Some(EvidenceFailure::Unknown(_)) => "cannot_decide",
                 },"reason":reason}),
             );
+            source_summary.push(json!({"ticket":ticket,"source_evidence":source_evidence}));
             if let Some(reason) = reason {
                 failures.push(reason);
             }
@@ -420,7 +641,8 @@ impl Input {
         };
         events.push(json!({
             "decision_point":"stop_legitimacy",
-            "facts":{"decision_inputs":decision_facts,"assignment":facts,"open_obligation":open_obligation},
+            "facts":{"decision_inputs":decision_facts,"assignment":facts,
+                "source_evidence":source_summary,"open_obligation":open_obligation},
             "answer":answer,
             "action":decision,
             "stage":"computed",
@@ -578,10 +800,23 @@ mod tests {
             r#"{"ticket":"SWM-9","state":"waiting","job":"job-1","wake":"wake-1"}"#,
         )
         .unwrap();
+        let mut source_evidence = None;
         assert!(matches!(
-            Input::default().verify(&context, &waiting, &facts),
+            Input::default().verify(&context, &waiting, &facts, &mut source_evidence),
             Err(EvidenceFailure::Unknown(_))
         ));
+        let source_evidence = serde_json::to_value(source_evidence).unwrap();
+        assert_eq!(source_evidence["kind"], "wake");
+        assert_eq!(source_evidence["job"]["live"], true);
+        assert_eq!(source_evidence["registry"]["available"], false);
+        let mut available_evidence = None;
+        input
+            .verify(&context, &waiting, &facts, &mut available_evidence)
+            .expect("registered live wake");
+        let available_evidence = serde_json::to_value(available_evidence).unwrap();
+        assert_eq!(available_evidence["kind"], "wake");
+        assert_eq!(available_evidence["registry"]["available"], true);
+        assert_eq!(available_evidence["registry"]["matching_entries"][0]["prompt_matches"], true);
         assert!(
             STOP_DECIDER(&StopDecisionFacts {
                 refusal_present: true,
@@ -589,10 +824,39 @@ mod tests {
             }) == StopAnswer::CannotDecide
         );
         assert!(
+            STOP_DECIDER(&StopDecisionFacts {
+                refusal_present: true,
+                evidence_unavailable: false,
+            }) == StopAnswer::Refuse
+        );
+        assert!(
             serde_json::from_str::<Declaration>(
                 r#"{"ticket":"SWM-9","state":"done","evidence":"pr@current-head","override":true}"#
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-26", "FR-057-AC-18")]
+    fn handoff_source_receipts_are_bounded_and_typed() {
+        let receipt = Receipt {
+            original_id: "r-1".into(),
+            outcome: "acted".into(),
+            sender: "titan:dev:lead".into(),
+            target: "titan:dev:worker/session-1".into(),
+            expect_ticket: Some("SWM-9".into()),
+            session: Some("session-1".into()),
+            delivered_at_ms: Some(100),
+            event_time_ms: Some(101),
+            observed_at_ms: 102,
+        };
+        let evidence = ReceiptEvidence::from_receipt(&receipt);
+        let value = serde_json::to_value(evidence).unwrap();
+        assert_eq!(value["outcome"], "acted");
+        assert_eq!(value["expect_ticket"], "SWM-9");
+        assert_eq!(value["delivered_at_ms"], 100);
+        assert_eq!(value["event_time_ms"], 101);
+        assert_eq!(bounded(&"x".repeat(512), 128).len(), 128);
     }
 }
