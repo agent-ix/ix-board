@@ -377,7 +377,8 @@ pub(crate) fn deadline(context: &Context<'_>) {
 fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let attempt = ATTEMPT.get_or_init(|| {
-        let host = relay_core::machine_name().unwrap_or_default();
+        let host = relay_core::machine_name()
+            .map_or_else(|_| "unverified".to_owned(), |host| host.to_string());
         format!(
             "{host}:{}:{}",
             std::process::id(),
