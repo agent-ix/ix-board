@@ -484,8 +484,8 @@ impl Input {
                     reference: bounded(evidence, 128),
                     current,
                 });
-                current.ok_or(EvidenceFailure::Unknown(
-                    "assigned reviewer authority is unavailable",
+                current.ok_or(EvidenceFailure::Refused(
+                    "assigned reviewer authority is unavailable; refused until verified",
                 ))?
             }
             Disposition::Blocked { blocker, evidence } => {
@@ -781,6 +781,44 @@ fn append_to(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn reviewer_done_is_refused_until_authority_is_verified() {
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:reviewer",
+            session: "fixture",
+            child: None,
+        };
+        let input = Input::default();
+        let declaration: Declaration = serde_json::from_str(
+            r#"{"ticket":"SWM-1380","state":"done","evidence":"pr@current-head"}"#,
+        )
+        .unwrap();
+        let facts = Facts {
+            tickets: BTreeMap::from([(
+                "SWM-1380".into(),
+                TicketFacts {
+                    completion_unavailable: true,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+
+        let mut source_evidence = None;
+        assert!(matches!(
+            input.verify(&context, &declaration, &facts, &mut source_evidence),
+            Err(EvidenceFailure::Refused(
+                "assigned reviewer authority is unavailable; refused until verified"
+            ))
+        ));
+        assert!(matches!(
+            source_evidence,
+            Some(SourceEvidence::Completion { current: None, .. })
+        ));
+    }
 
     #[test]
     #[trace("FR-054-AC-26", "FR-057-AC-18")]
