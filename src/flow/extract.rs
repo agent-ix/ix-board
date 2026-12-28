@@ -133,6 +133,7 @@ fn home_checkins(program: &str) -> Result<PathBuf, FlowError> {
 
 #[implements("FR-073-AC-5", "FR-080-AC-3")]
 fn checkins_program(path: &Path) -> Option<String> {
+    let path = path.canonicalize().ok()?;
     (path.file_name()?.to_str()? == "checkins.md"
         && path.parent()?.parent()?.file_name()?.to_str()? == "dev-team")
         .then(|| path.parent()?.file_name()?.to_str().map(str::to_owned))?
@@ -140,6 +141,7 @@ fn checkins_program(path: &Path) -> Option<String> {
 
 #[implements("FR-073-AC-5", "FR-080-AC-3")]
 fn actions_program(path: &Path) -> Option<String> {
+    let path = path.canonicalize().ok()?;
     (path.parent()?.file_name()?.to_str()? == "obligations")
         .then(|| path.file_stem()?.to_str().map(str::to_owned))?
 }
@@ -233,14 +235,15 @@ a continuation line without a time
     #[test]
     #[trace("FR-080-AC-3", "FR-073-AC-5")]
     fn audited_input_provenance_is_derived_from_each_source_path() {
-        assert_eq!(
-            checkins_program(Path::new("/state/dev-team/AIDLC/checkins.md")).as_deref(),
-            Some("AIDLC")
-        );
-        assert_eq!(
-            actions_program(Path::new("/state/obligations/AIDLC.jsonl")).as_deref(),
-            Some("AIDLC")
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let checkins = dir.path().join("dev-team/AIDLC/checkins.md");
+        std::fs::create_dir_all(checkins.parent().unwrap()).unwrap();
+        std::fs::write(&checkins, "wake").unwrap();
+        let actions = dir.path().join("obligations/AIDLC.jsonl");
+        std::fs::create_dir_all(actions.parent().unwrap()).unwrap();
+        std::fs::write(&actions, "{}").unwrap();
+        assert_eq!(checkins_program(&checkins).as_deref(), Some("AIDLC"));
+        assert_eq!(actions_program(&actions).as_deref(), Some("AIDLC"));
         assert_eq!(checkins_program(Path::new("/tmp/checkins.md")), None);
         assert_eq!(actions_program(Path::new("/tmp/actions.jsonl")), None);
     }

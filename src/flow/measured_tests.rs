@@ -188,6 +188,7 @@ fn audited_trace_inputs_require_matching_structured_program_provenance() {
             "format": "flow-traces/1",
             "source": "nightly extract",
             "extracted_at": AT,
+            "provenance": {"checkins_program":"AIDLC","actions_program":"AIDLC"},
             "traces": [{ "trace": "t1", "facts": { "merged": true } }],
         });
         if let Some(program) = program {
@@ -213,6 +214,17 @@ fn audited_trace_inputs_require_matching_structured_program_provenance() {
         assert!(error.message.contains(expected), "{error}");
         assert_eq!(error.code, FlowCode::Source);
     }
+
+    let mut mismatched_source = body(Some("AIDLC"));
+    mismatched_source["provenance"]["checkins_program"] = json!("OTHER");
+    let path = write(&dir, "mismatched-source.json", &mismatched_source);
+    let error =
+        read_all_for_program(&example(), &[], &[path], &mut Vec::new(), Some("AIDLC")).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("trace check-in source belongs to program OTHER")
+    );
 }
 
 #[test]
