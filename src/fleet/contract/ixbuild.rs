@@ -111,6 +111,7 @@ pub(crate) struct AttributedRequest {
 /// Decoded `ix-build status` rows.
 pub(crate) struct Status {
     pub(crate) rows: Vec<AttributedRequest>,
+    pub(crate) observed_at_ms: Option<i64>,
     /// Ignored producer fields counted by record type and field shape.
     pub(crate) ignored: BTreeMap<String, usize>,
 }
@@ -140,6 +141,9 @@ pub(crate) fn status(text: &str) -> Result<Status, Violation> {
         ))
     })?;
     let ignored = prepared.ignored_counts();
+    let observed_at_ms = prepared.value["observed_at_ms"]
+        .as_i64()
+        .filter(|at| *at > 0);
     let rows = prepared
         .value
         .get("requests")
@@ -157,7 +161,11 @@ pub(crate) fn status(text: &str) -> Result<Status, Violation> {
             Ok(row)
         })
         .collect::<Result<Vec<_>, Violation>>()?;
-    Ok(Status { rows, ignored })
+    Ok(Status {
+        rows,
+        ignored,
+        observed_at_ms,
+    })
 }
 
 /// Contract summary of one `ix-build status` read.

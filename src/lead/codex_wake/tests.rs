@@ -65,7 +65,7 @@ impl Fixture {
     }
 
     fn register(&self, report: &Report) -> CodexWakeLease {
-        let request = running_request(report, NOW, NOW, None).unwrap().unwrap();
+        let request = running_request(report, NOW, None).unwrap().unwrap();
         let recipient = work_binding(&report.binding).unwrap();
         let mut watcher = recipient.clone();
         watcher.address = WATCHER.into();
@@ -94,6 +94,21 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
                 "registry":{"available":true,"requested_id":wake.wake,"codex":LeaseEvidence::new(lease, true)}}
         }]}}),
     }
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn registration_uses_the_exact_producer_clock_and_refuses_later_running_transitions() {
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    assert!(
+        running_request(&report, NOW - 1001, None)
+            .unwrap()
+            .is_none()
+    );
+    let request = running_request(&report, NOW - 999, None).unwrap().unwrap();
+    assert_eq!(request.running_at_ms, NOW - 1000);
+    assert_eq!(request.observed_at_ms, NOW - 999);
 }
 
 #[test]

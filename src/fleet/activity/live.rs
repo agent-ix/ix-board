@@ -225,15 +225,34 @@ fn result<T>(value: Result<T, String>) -> Observation<T> {
 /// Parses one owner's build evidence from a producer status document.
 #[implements("FR-034-AC-25", "FR-034-AC-39")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
-    let (rows, diagnostics) = build_rows(text)?;
-    builds_for(&rows, &diagnostics, lane, policy, now)
+    let status = build_status(text)?;
+    builds_for(&status.rows, &status.ignored, lane, policy, now)
 }
 
 /// Decodes `ix-build status` through its source adapter; a violation names its rule.
 #[implements("FR-034-AC-25", "FR-053-AC-1")]
-fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, usize>), String> {
-    let status = crate::fleet::contract::ixbuild::status(text).map_err(|e| e.to_string())?;
-    Ok((status.rows, status.ignored))
+fn build_status(text: &str) -> Result<crate::fleet::contract::ixbuild::Status, String> {
+    crate::fleet::contract::ixbuild::status(text).map_err(|error| error.to_string())
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+fn observed_builds(
+    status: &Result<crate::fleet::contract::ixbuild::Status, String>,
+    lane: &str,
+    policy: &Policy,
+    fleet_now: u64,
+    exact: bool,
+) -> Result<Builds, String> {
+    let status = status.as_ref().map_err(Clone::clone)?;
+    let now = if exact {
+        status
+            .observed_at_ms
+            .and_then(|at| u64::try_from(at / 1000).ok())
+            .ok_or("ix-build status observation time unavailable")?
+    } else {
+        fleet_now
+    };
+    builds_for(&status.rows, &status.ignored, lane, policy, now)
 }
 
 #[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4", "FR-062-AC-2")]
@@ -664,6 +683,23 @@ fn reports(policy: &Policy) -> BTreeMap<String, Observation<Option<u64>>> {
 /// Collect current observations regardless of relay registration lease age.
 #[implements("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28")]
 pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, Input> {
+    collect_activity(config, report, None)
+}
+
+#[implements("FR-058-AC-2", "FR-058-AC-4")]
+pub(in crate::fleet) fn collect_exact_lane(
+    config: &FleetConfig,
+    report: &FleetReport,
+    lane: &str,
+) -> BTreeMap<String, Input> {
+    collect_activity(config, report, Some(lane))
+}
+
+fn collect_activity(
+    config: &FleetConfig,
+    report: &FleetReport,
+    exact_lane: Option<&str>,
+) -> BTreeMap<String, Input> {
     if config.hosts.is_empty() && config.activity.hosts.is_empty() && report.rows.is_empty() {
         return BTreeMap::new();
     }
@@ -673,6 +709,12 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
         .map(|host| host.to_lowercase())
         .chain(config.activity.hosts.keys().map(|host| host.to_lowercase()))
         .chain(report.rows.iter().map(|row| row.host.to_lowercase()))
+        .filter(|host| {
+            exact_lane.is_none_or(|lane| {
+                lane.split_once(':')
+                    .is_some_and(|(label, _)| label.eq_ignore_ascii_case(host))
+            })
+        })
         .collect::<BTreeSet<_>>();
     let deadline = Instant::now() + config.host_timeout;
     let (comment_tx, comment_rx) = std::sync::mpsc::channel();
@@ -684,6 +726,7 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     for host in &hosts {
         let (mut config, mut report, tx, host) =
             (config.clone(), report.clone(), tx.clone(), host.clone());
+        let exact_lane = exact_lane.map(str::to_owned);
         config.hosts = vec![host.clone()];
         config.host_timeout = config.host_timeout.mul_f64(0.9);
         config
@@ -702,7 +745,13 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
             let reader = SystemReader {
                 command_output_limit_bytes: config.command_output_limit_bytes,
             };
-            let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+            let inputs = collect_for(
+                &reader,
+                &config,
+                &report,
+                &BTreeMap::new(),
+                exact_lane.as_deref(),
+            );
             let _ = tx.send((host, inputs));
         });
     }
@@ -719,7 +768,9 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
         inputs.extend(observed);
     }
     for row in &report.rows {
-        if !completed.contains(&row.host.to_lowercase()) {
+        if exact_lane.is_none_or(|lane| lane.eq_ignore_ascii_case(&row.lane))
+            && !completed.contains(&row.host.to_lowercase())
+        {
             inputs.insert(
                 row.lane.to_lowercase(),
                 Input {
@@ -752,11 +803,12 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     "FR-053-AC-1",
     "FR-057-AC-9"
 )]
-fn collect_with(
+fn collect_for(
     reader: &dyn Reader,
     config: &FleetConfig,
     report: &FleetReport,
     comments: &BTreeMap<String, Observation<Option<u64>>>,
+    exact_lane: Option<&str>,
 ) -> BTreeMap<String, Input> {
     let deadline = Instant::now() + config.host_timeout;
     let policy = &config.activity;
@@ -817,6 +869,7 @@ fn collect_with(
                     })
                     .map(|s| s.to_lowercase()),
             )
+            .filter(|lane| exact_lane.is_none_or(|exact| exact.eq_ignore_ascii_case(lane)))
             .collect::<BTreeSet<_>>();
         let Some(target) = targets.get(&host) else {
             for lane in lanes {
@@ -850,7 +903,7 @@ fn collect_with(
             let status_task = host_scope.spawn(|| {
                 status_read
                     .read(&["ix-build", "status"])
-                    .and_then(|text| build_rows(&text))
+                    .and_then(|text| build_status(&text))
             });
             // Build clients attributed by process environment, so a lane's build counts
             // whatever owner string it used and whichever host it runs on.
@@ -887,11 +940,17 @@ fn collect_with(
                             workers: Observation::unknown(format!(
                                 "worker session topology unavailable: {error}"
                             )),
-                            builds: result(status.as_ref().map_err(Clone::clone).and_then(
-                                |(rows, diagnostics)| {
-                                    builds_for(rows, diagnostics, &lane, policy, now)
-                                },
+                            builds: result(observed_builds(
+                                &status,
+                                &lane,
+                                policy,
+                                now,
+                                exact_lane.is_some(),
                             )),
+                            builds_observed_at_ms: status
+                                .as_ref()
+                                .ok()
+                                .and_then(|sample| sample.observed_at_ms),
                             unattributed_builds: Observation::unknown(
                                 "host_lane_topology_unavailable",
                             ),
@@ -901,28 +960,58 @@ fn collect_with(
                     }
                 }
                 Ok((agents, tabs, workspaces)) => {
-                    let mut host_lanes = lanes.clone();
-                    for agent in &agents {
-                        if let (Some(tab), Some(workspace)) = (
-                            tabs.iter().find(|tab| {
+                    let agent_lanes: Vec<_> = agents
+                        .iter()
+                        .map(|agent| {
+                            let tab = tabs.iter().find(|tab| {
                                 tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
-                            }),
-                            workspaces
+                            })?;
+                            let workspace = workspaces
                                 .iter()
-                                .find(|workspace| workspace.workspace_id == agent.workspace_id),
-                        ) {
-                            host_lanes.insert(
+                                .find(|workspace| workspace.workspace_id == agent.workspace_id)?;
+                            Some(
                                 format!("{}:{}:{}", host, workspace.label, tab.label)
                                     .to_lowercase(),
-                            );
-                        }
-                    }
+                            )
+                        })
+                        .collect();
+                    let mut host_lanes = lanes.clone();
+                    host_lanes.extend(agent_lanes.iter().flatten().cloned());
+                    let selected_agents = || {
+                        agents.iter().zip(&agent_lanes).filter(|(_, lane)| {
+                            exact_lane.is_none_or(|exact| {
+                                lane.as_deref()
+                                    .is_some_and(|lane| lane.eq_ignore_ascii_case(exact))
+                            })
+                        })
+                    };
+                    let exact_session = exact_lane.and_then(|exact| {
+                        let mut matching_rows = report
+                            .rows
+                            .iter()
+                            .filter(|row| row.lane.eq_ignore_ascii_case(exact));
+                        let session = matching_rows.next()?.session_id.as_deref()?;
+                        let mut selected = selected_agents();
+                        let (agent, _) = selected.next()?;
+                        (matching_rows.next().is_none()
+                            && selected.next().is_none()
+                            && agent.session_id() == Some(session)
+                            && agents
+                                .iter()
+                                .filter(|a| a.session_id() == Some(session))
+                                .count()
+                                == 1)
+                            .then_some(session)
+                    });
                     let request = crate::agents::ProbeRequest {
                         worker_record_limit_bytes: policy.worker_record_limit_bytes,
-                        sessions: agents
-                            .iter()
+                        sessions: selected_agents()
                             .take(128)
-                            .filter_map(|agent| {
+                            .filter_map(|(agent, _)| {
+                                let session = agent.session_id()?;
+                                if exact_lane.is_some() && exact_session != Some(session) {
+                                    return None;
+                                }
                                 let kind = match agent.agent.as_str() {
                                     "codex" => crate::agents::HarnessKind::Codex,
                                     "claude" => crate::agents::HarnessKind::Claude,
@@ -930,18 +1019,22 @@ fn collect_with(
                                 };
                                 Some(crate::agents::SessionQuery {
                                     kind,
-                                    session_id: agent.session_id()?.to_owned(),
+                                    session_id: session.to_owned(),
                                 })
                             })
                             .collect(),
                         cwds: Vec::new(),
                     };
                     // The build status read runs while the worker probe waits.
-                    let probe = reader.probe(
-                        read.target,
-                        &request,
-                        read.deadline.saturating_duration_since(Instant::now()),
-                    );
+                    let probe = if exact_lane.is_some() && request.sessions.is_empty() {
+                        Err("selected lane lacks a unique scoped native session".into())
+                    } else {
+                        reader.probe(
+                            read.target,
+                            &request,
+                            read.deadline.saturating_duration_since(Instant::now()),
+                        )
+                    };
                     let status = status_task
                         .join()
                         .unwrap_or_else(|_| Err("build reader panicked".into()));
@@ -949,26 +1042,16 @@ fn collect_with(
                         .join()
                         .unwrap_or_else(|_| Err("build client reader panicked".into()));
                     let unattributed_builds =
-                        result(status.as_ref().map_err(Clone::clone).and_then(|(rows, _)| {
-                            unattributed_build_owners(rows, &host, &host_lanes, policy)
+                        result(status.as_ref().map_err(Clone::clone).and_then(|sample| {
+                            unattributed_build_owners(&sample.rows, &host, &host_lanes, policy)
                         }));
                     let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
                     let mut discovered = BTreeSet::new();
                     let mut branches = Vec::new();
-                    for agent in agents.iter().take(256) {
-                        let Some(tab) = tabs.iter().find(|tab| {
-                            tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
-                        }) else {
+                    for (agent, lane) in selected_agents().take(256) {
+                        let Some(lane) = lane.clone() else {
                             continue;
                         };
-                        let Some(workspace) = workspaces
-                            .iter()
-                            .find(|workspace| workspace.workspace_id == agent.workspace_id)
-                        else {
-                            continue;
-                        };
-                        let lane =
-                            format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
                         let relay_session_id = report
                             .rows
                             .iter()
@@ -1051,13 +1134,11 @@ fn collect_with(
                             })
                             .unwrap_or_default(),
                         builds: result(with_build_clients(
-                            status
-                                .as_ref()
-                                .map_err(Clone::clone)
-                                .and_then(|(rows, diagnostics)| builds_for(rows, diagnostics, &lane, policy, now)),
+                                observed_builds(&status, &lane, policy, now, exact_lane.is_some()),
                             &clients,
                             &agent.tab_id,
                         )),
+                            builds_observed_at_ms: status.as_ref().ok().and_then(|sample| sample.observed_at_ms),
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
                             if policy.linear_users.keys().any(|key| key.eq_ignore_ascii_case(&lane)) {
                                 Observation::unknown("configured Linear lookup did not return before the collection deadline")
@@ -1083,11 +1164,17 @@ fn collect_with(
                             host_probe: host_probe.clone(),
                             unattributed_builds: unattributed_builds.clone(),
                             turn: Observation::unknown("no live pane for registered lane"),
-                            builds: result(status.as_ref().map_err(Clone::clone).and_then(
-                                |(rows, diagnostics)| {
-                                    builds_for(rows, diagnostics, lane, policy, now)
-                                },
+                            builds: result(observed_builds(
+                                &status,
+                                lane,
+                                policy,
+                                now,
+                                exact_lane.is_some(),
                             )),
+                            builds_observed_at_ms: status
+                                .as_ref()
+                                .ok()
+                                .and_then(|sample| sample.observed_at_ms),
                             ..Input::default()
                         };
                         inputs.insert(lane.clone(), input);
@@ -2120,7 +2207,7 @@ mod tests {
             {"owner":"user@host-b:SWM-605", "request_id":"other-host", "lifecycle_state":"running", "running_at_ms":9000},
             {"owner":"user@host-a:old-ticket", "request_id":"finished", "lifecycle_state":"succeeded", "finished_at_ms":9000}
         ]});
-        let (rows, _) = build_rows(&requests.to_string()).unwrap();
+        let rows = build_status(&requests.to_string()).unwrap().rows;
         let lanes = BTreeSet::from(["host-a:team:lane".to_owned()]);
         let mut policy = Policy::default();
         policy.owners.insert(
@@ -2222,7 +2309,7 @@ mod host_tests {
             inner: Fixture(Mutex::new(Vec::new())),
             status_started: (Mutex::new(false), std::sync::Condvar::new()),
         };
-        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        let inputs = collect_for(&reader, &config, &report, &BTreeMap::new(), None);
         assert_eq!(inputs.len(), 4);
         for input in inputs.values() {
             assert!(input.workers.unknown.is_none(), "{:?}", input.workers);
@@ -2314,7 +2401,7 @@ mod host_tests {
             limit: config.command_output_limit_bytes,
             topology: Fixture(Mutex::new(Vec::new())),
         };
-        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        let inputs = collect_for(&reader, &config, &report, &BTreeMap::new(), None);
         let source = &inputs["host-a:team:lane-1"].builds;
         assert_eq!(source.unknown, None);
         let builds = source.value.as_ref().unwrap();
@@ -2337,7 +2424,7 @@ mod host_tests {
             limit: text.len() - 1,
             ..reader
         };
-        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        let inputs = collect_for(&reader, &config, &report, &BTreeMap::new(), None);
         assert!(inputs["host-a:team:lane-1"].builds.value.is_none());
         let mut exceeded = report;
         enrich(&mut exceeded, &config, inputs);
@@ -2383,7 +2470,7 @@ mod host_tests {
             },
             1000,
         );
-        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        let inputs = collect_for(&reader, &config, &report, &BTreeMap::new(), None);
         assert_eq!(inputs["host-a:team:lane"].host_probe.value, None);
         assert!(
             inputs["host-a:team:lane"]
@@ -2449,6 +2536,161 @@ mod host_tests {
         }
     }
 
+    struct ExactFixture {
+        inner: Fixture,
+        home: std::path::PathBuf,
+        duplicate: bool,
+        observed_at_ms: Option<u64>,
+        queried: Mutex<Vec<String>>,
+    }
+
+    impl Reader for ExactFixture {
+        fn read(
+            &self,
+            target: Option<&str>,
+            argv: &[&str],
+            timeout: Duration,
+        ) -> Result<String, String> {
+            if argv == ["ix-build", "status"] {
+                return Ok(serde_json::json!({"observed_at_ms":self.observed_at_ms,"requests":[
+                    {"owner":"host-a:team:lane-2","ticket":"SWM-1443","request_id":"selected",
+                        "lifecycle_state":"running","queued_at_ms":120_100,"running_at_ms":120_200},
+                    {"owner":"host-a:team:lane-3","ticket":"SWM-1442","request_id":"other",
+                        "lifecycle_state":"running","queued_at_ms":120_100,"running_at_ms":120_200}
+                ]}).to_string());
+            }
+            let text = self.inner.read(target, argv, timeout)?;
+            if argv != ["herdr", "agent", "list"] {
+                return Ok(text);
+            }
+            let mut topology: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for (index, agent) in topology["result"]["agents"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                agent["cwd"] = serde_json::json!(format!("/work/repo-{}", index + 1));
+            }
+            if self.duplicate {
+                topology["result"]["agents"][2]["agent_session"]["value"] = serde_json::json!("s2");
+            }
+            Ok(topology.to_string())
+        }
+
+        fn probe(
+            &self,
+            _: Option<&str>,
+            request: &crate::agents::ProbeRequest,
+            _: Duration,
+        ) -> Result<crate::agents::Probe, String> {
+            self.queried.lock().unwrap().extend(
+                request
+                    .sessions
+                    .iter()
+                    .map(|query| query.session_id.clone()),
+            );
+            crate::agents::collect_probe(&self.home, request).map_err(|error| error.to_string())
+        }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-4", "FR-057-AC-9", "FR-062-AC-2")]
+    fn exact_watch_probes_one_verified_root_and_retains_its_child_and_producer_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcripts = dir.path().join(".codex/sessions");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(transcripts.join("root.jsonl"), concat!(
+            r#"{"timestamp":"2026-10-18T10:00:00Z","type":"session_meta","payload":{"id":"s2","source":"cli"}}"#, "\n",
+            r#"{"timestamp":"2026-10-18T10:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}"#, "\n",
+        )).unwrap();
+        std::fs::write(transcripts.join("child.jsonl"), concat!(
+            r#"{"timestamp":"2026-10-18T10:00:00Z","type":"session_meta","payload":{"id":"child-s2","parent_thread_id":"s2","source":{"subagent":{"thread_spawn":{"parent_thread_id":"s2","depth":1}}}}}"#, "\n",
+            r#"{"timestamp":"2026-10-18T10:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"child-turn"}}"#, "\n",
+        )).unwrap();
+        let lane = "host-a:team:lane-2";
+        let config = FleetConfig {
+            hosts: vec!["host-a".into()],
+            scope_lanes: Some(vec![lane.into()]),
+            activity: Policy {
+                hosts: BTreeMap::from([("host-a".into(), "ssh-a".into())]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut reader = ExactFixture {
+            inner: Fixture(Mutex::new(Vec::new())),
+            home: dir.path().to_owned(),
+            duplicate: false,
+            observed_at_ms: Some(120_750),
+            queried: Mutex::new(Vec::new()),
+        };
+        let mut report = FleetReport {
+            open_prs_observed_ms: None,
+            schema_version: 3,
+            evidence_complete: true,
+            run_ms: 100_000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let ordinary = collect_for(&reader, &config, &report, &BTreeMap::new(), None);
+        assert_eq!(*reader.queried.get_mut().unwrap(), ["s1", "s2", "s3", "s4"]);
+        assert_eq!(ordinary.len(), 4);
+        assert!(
+            ordinary[lane]
+                .builds
+                .value
+                .as_ref()
+                .unwrap()
+                .tickets
+                .is_empty()
+        );
+        enrich(&mut report, &config, ordinary);
+        let row = report.rows.iter_mut().find(|row| row.lane == lane).unwrap();
+        row.session_id = Some("s2".into());
+        reader.inner.0.get_mut().unwrap().clear();
+        reader.queried.get_mut().unwrap().clear();
+
+        let selected = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert_eq!(*reader.queried.get_mut().unwrap(), ["s2"]);
+        assert_eq!(selected.len(), 1);
+        let input = &selected[lane];
+        assert!(input.native.is_some());
+        let children = input.workers.value.as_ref().unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].id.0, "child-s2");
+        assert_eq!(children[0].parent_id.as_ref().unwrap().0, "s2");
+        assert_eq!(input.builds_observed_at_ms, Some(120_750));
+        assert_eq!(input.builds.value.as_ref().unwrap().tickets.len(), 1);
+        assert!(input.unattributed_builds.value.as_ref().unwrap().is_empty());
+        let branches: Vec<_> = reader
+            .inner
+            .0
+            .get_mut()
+            .unwrap()
+            .iter()
+            .filter(|call| call.contains("rev-parse"))
+            .collect();
+        assert_eq!(branches.len(), 1);
+        assert!(branches[0].contains("/work/repo-2"));
+
+        reader.observed_at_ms = None;
+        let missing_clock = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert!(missing_clock[lane].builds.value.is_none());
+        assert_eq!(missing_clock[lane].builds_observed_at_ms, None);
+        reader.observed_at_ms = Some(120_750);
+        reader.duplicate = true;
+        reader.queried.get_mut().unwrap().clear();
+        let duplicate = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert!(reader.queried.get_mut().unwrap().is_empty());
+        assert!(duplicate[lane].native.is_none());
+        assert!(duplicate[lane].turn.unknown.is_some());
+    }
+
     #[test]
     #[trace("FR-034-AC-27", "FR-034-AC-28")]
     fn configured_stale_host_reads_herdr_over_ssh_and_keeps_healthy_lanes_when_a_host_fails() {
@@ -2492,7 +2734,7 @@ mod host_tests {
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
-        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        let inputs = collect_for(&reader, &config, &report, &BTreeMap::new(), None);
         assert_eq!(inputs.len(), 5);
         assert!(
             inputs["host-b:team:lane"]
@@ -2783,7 +3025,7 @@ mod worker_regression {
             ..Default::default()
         };
         let comments = BTreeMap::from([("host-a:team:lane".into(), Observation::known(None))]);
-        let inputs = collect_with(&reader, &config, &report(), &comments);
+        let inputs = collect_for(&reader, &config, &report(), &comments, None);
         let input = &inputs["host-a:team:lane"];
         assert_eq!(
             input.builds.value.as_ref().map(|b| (b.running, b.queued)),
@@ -2837,7 +3079,7 @@ mod worker_regression {
                 .any(|p| p.starts_with("child_unknown:"))
         );
         config.activity.worker_record_limit_bytes = 1024 * 1024;
-        let inputs = collect_with(&reader, &config, &report(), &comments);
+        let inputs = collect_for(&reader, &config, &report(), &comments, None);
         let input = &inputs["host-a:team:lane"];
         assert!(input.workers.unknown.is_none());
         assert_eq!(input.worker_partial, vec!["record_size_limit"]);
@@ -2873,7 +3115,7 @@ mod worker_regression {
             .unwrap();
         writeln!(child, "{}", serde_json::json!({"type":"response_item","payload":{"type":"message","content":"x".repeat(2 * 1024 * 1024)}})).unwrap();
         drop(child);
-        let inputs = collect_with(&reader, &config, &report(), &comments);
+        let inputs = collect_for(&reader, &config, &report(), &comments, None);
         let input = &inputs["host-a:team:lane"];
         assert!(input.workers.unknown.is_none());
         assert_eq!(input.worker_partial, vec!["record_size_limit"]);
@@ -2898,7 +3140,7 @@ mod worker_regression {
             .activity
             .linear_users
             .insert("host-a:team:lane".into(), "author-one".into());
-        let inputs = collect_with(&reader, &config, &report(), &BTreeMap::new());
+        let inputs = collect_for(&reader, &config, &report(), &BTreeMap::new(), None);
         assert!(
             inputs["host-a:team:lane"]
                 .last_report

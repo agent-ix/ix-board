@@ -5,6 +5,7 @@
 
 pub(super) mod live;
 use ix_trace_rs::implements;
+pub(super) use live::collect_exact_lane;
 #[cfg(test)]
 pub(crate) use live::refresh_state_defects;
 pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
@@ -190,6 +191,9 @@ pub struct Input {
     pub turn: Observation<super::evidence::TurnFacts>,
     /// Owner-attributed ix-build snapshot.
     pub builds: Observation<Builds>,
+    /// Producer clock of live status evidence. Cached fleet reports cannot authorize a wake.
+    #[serde(skip)]
+    pub(crate) builds_observed_at_ms: Option<i64>,
     /// Active build owners on this host that match none of its known lanes or configured aliases.
     #[serde(default)]
     pub unattributed_builds: Observation<Vec<crate::fleet::contract::ixbuild::BuildOwner>>,
