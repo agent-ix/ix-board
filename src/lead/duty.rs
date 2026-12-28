@@ -265,50 +265,59 @@ pub(super) fn codex_wake_tickets(
     pulls: &Pulls,
     now: i64,
 ) -> BTreeSet<String> {
-    let built: BTreeSet<_> = report
+    report
         .builds
         .iter()
         .flatten()
         .map(|build| build.ticket.as_str())
-        .collect();
-    if built.is_empty() {
-        return BTreeSet::new();
-    }
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|ticket| codex_ticket_current(report, entry, snapshot, pulls, now, ticket))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+pub(super) fn codex_ticket_current(
+    report: &Report,
+    entry: &LaneRef,
+    snapshot: &WorkspaceSnapshot,
+    pulls: &Pulls,
+    now: i64,
+    ticket: &str,
+) -> bool {
+    let Some(issue) = snapshot
+        .issues
+        .iter()
+        .find(|issue| issue.identifier.eq_ignore_ascii_case(ticket))
+    else {
+        return false;
+    };
     let issues: HashMap<_, _> = snapshot
         .issues
         .iter()
         .map(|issue| (&issue.id, issue))
         .collect();
-    snapshot
-        .issues
-        .iter()
-        .filter_map(|issue| {
-            let ticket = issue.identifier.to_ascii_uppercase();
-            if !built.contains(ticket.as_str())
-                || issue.state_type != WorkflowStateType::Started
-                || !issue.attachments_complete
-                || !project_active(issue, snapshot)
-                || !crate::unresolved_blockers(issue, &issues)
-                    .is_ok_and(|blockers| blockers.is_empty())
-            {
-                return None;
-            }
-            let verified = if let Some(binding) = &entry.binding {
-                binding.request.as_ref().is_some_and(|request| {
-                    request.ticket.eq_ignore_ascii_case(&ticket)
-                        && request.scope_set_at_ms == report.scope_set_at_ms
-                        && service(issue, binding, pulls, now).is_ok()
-                })
-            } else {
-                match issue.pull_requests.as_slice() {
-                    [] => true,
-                    [pr] => pull_task(issue, pr, pulls, now).is_ok(),
-                    _ => sole_open_pr(issue, pulls, now).is_ok(),
-                }
-            };
-            verified.then_some(ticket)
-        })
-        .collect()
+    if !report.assigned.iter().any(|id| id == ticket)
+        || issue.state_type != WorkflowStateType::Started
+        || !issue.attachments_complete
+        || !project_active(issue, snapshot)
+        || !crate::unresolved_blockers(issue, &issues).is_ok_and(|blockers| blockers.is_empty())
+    {
+        return false;
+    }
+    if let Some(binding) = &entry.binding {
+        return binding.request.as_ref().is_some_and(|request| {
+            request.ticket.eq_ignore_ascii_case(ticket)
+                && request.scope_set_at_ms == report.scope_set_at_ms
+                && service(issue, binding, pulls, now).is_ok()
+        });
+    }
+    match issue.pull_requests.as_slice() {
+        [] => true,
+        [pr] => pull_task(issue, pr, pulls, now).is_ok(),
+        _ => sole_open_pr(issue, pulls, now).is_ok(),
+    }
 }
 
 #[implements(

@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 pub(super) mod journal;
 pub(super) use journal::{Args, events, guarded, record};
 
-/// Read the same attributed ix-build source for a local Stop that has no fleet row.
-#[implements("FR-057-AC-18", "FR-062-AC-2")]
-pub(super) fn stop_builds(lane: &str, deadline: Instant) -> Option<Vec<Build>> {
+/// Read the attributed ix-build source for the verified local native session.
+#[implements("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
+pub(super) fn local_builds(lane: &str, deadline: Instant) -> Option<Vec<Build>> {
     use crate::fleet::activity::{Reader, SystemReader, parse_builds};
     let settings = crate::settings_value().ok()?;
     let config = crate::fleet::FleetConfig::from_toml(settings.as_ref(), None).ok()?;

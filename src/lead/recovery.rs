@@ -161,6 +161,50 @@ pub(super) fn project(report: &mut Report, spent: Option<Vec<String>>) {
     }
 }
 
+#[implements("FR-057-AC-8", "FR-058-AC-2")]
+pub(super) fn present_recipient_wake(report: &mut Report) {
+    let Some(task) = report.recipient_wake.take() else {
+        return;
+    };
+    report
+        .candidates
+        .retain(|candidate| candidate.ticket != task.ticket);
+    report.gaps.retain(|gap| {
+        gap.split_once(": ").is_none_or(|(ticket, reason)| {
+            ticket != task.ticket
+                || !matches!(
+                    reason,
+                    "started ticket has no confirmed next duty"
+                        | "open PR has no confirmed next duty"
+                )
+        })
+    });
+    report.candidates.insert(
+        0,
+        CandidateDuty {
+            ticket: task.ticket,
+            action: task.action,
+            subject: Some(task.subject),
+            already_prompted: Some(true),
+        },
+    );
+    if let Some(next) = report
+        .candidates
+        .iter()
+        .find(|candidate| candidate.already_prompted == Some(false))
+    {
+        report.next = Some(next.ticket.clone());
+        report.action = Some(next.action);
+        report.subject = next.subject.clone();
+        report.status = "CONTINUE";
+    } else {
+        report.next = None;
+        report.action = None;
+        report.subject = None;
+        report.status = "ALREADY_PROMPTED";
+    }
+}
+
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn request_body(report: &Report, ticket: Option<&str>, mode: Mode, key: &str) -> serde_json::Value {
     serde_json::json!({

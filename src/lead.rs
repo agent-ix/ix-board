@@ -154,6 +154,10 @@ pub(crate) struct Report {
     executing: BTreeSet<String>,
     #[serde(skip)]
     wake_tickets: BTreeSet<String>,
+    #[serde(skip)]
+    codex_delivery_known: bool,
+    #[serde(skip)]
+    recipient_wake: Option<duty::Task>,
     pub(crate) completed: usize,
     pub(crate) canceled: usize,
     pub(crate) remaining: usize,
@@ -399,6 +403,8 @@ fn decide_with_workers(
         epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
         executing: BTreeSet::new(),
         wake_tickets: BTreeSet::new(),
+        codex_delivery_known: false,
+        recipient_wake: None,
         assigned,
         completed,
         canceled,
@@ -447,7 +453,9 @@ fn decide_with_workers(
             sources::protect(&report, &mut executing, &mut active);
         }
     }
-    if report.native_complete && !reconciled.uncertain && report.binding.kind == "codex" {
+    report.codex_delivery_known =
+        report.native_complete && !reconciled.uncertain && report.binding.kind == "codex";
+    if report.codex_delivery_known {
         report.wake_tickets = duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now);
     }
     duty::collect(
@@ -754,7 +762,7 @@ pub(super) fn inspect_with_native(
                 .as_ref()
                 .is_some_and(|event| event.halt.requests_codex_wake())
         {
-            sample.builds = sources::stop_builds(&work.binding.address, mode.deadline);
+            sample.builds = sources::local_builds(&work.binding.address, mode.deadline);
         }
         sample.with_epochs(&work)
     });
@@ -797,6 +805,18 @@ pub(super) fn inspect_with_native(
             native,
         )?;
         report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
+        report.program_revision = program.revision();
+        if row.is_none()
+            && let Some(entry) = program
+                .scope()
+                .lanes
+                .iter()
+                .find(|entry| entry.address.eq_ignore_ascii_case(&report.lane))
+        {
+            report.recipient_wake = codex_wake::read_recipient(&report, |ticket| {
+                duty::codex_ticket_current(&report, entry, &snapshot, &pulls, now, ticket)
+            });
+        }
         report
     };
     report.program_revision = program.revision();
@@ -1080,6 +1100,9 @@ pub fn run(command: Command) -> ExitCode {
         let result = result.map(|mut report| {
             if !enforce {
                 recovery::annotate(&mut report);
+                if !stop {
+                    recovery::present_recipient_wake(&mut report);
+                }
             }
             let answer = response(&mut report, stop && enforce);
             (Some(report), answer)

@@ -46,8 +46,12 @@ impl Fixture {
     }
 
     fn classify(&self, phase: &str) -> Report {
+        self.classify_with(Some(status_for(LANE, TICKET, phase, NOW - 2000, ORIGINAL)))
+    }
+
+    fn classify_with(&self, builds: Option<Vec<super::super::sources::Build>>) -> Report {
         let mut sample = native::fixture(&self.work, vec![]);
-        sample.builds = Some(status_for(LANE, TICKET, phase, NOW - 2000, ORIGINAL));
+        sample.builds = builds;
         decide_with_workers(
             LANE,
             &self.program,
@@ -86,7 +90,7 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
         observed_at_ms: NOW - 750,
         decision: json!({"decision_point":"stop_legitimacy","outcome":"allowed","action":"allow",
         "facts":{"assignment":{"since_ms":report.scope_set_at_ms},"source_evidence":[{
-            "ticket":TICKET,"source_evidence":{"kind":"wake","verified":true,"job":{"id":wake.job,"live":true},
+                "ticket":TICKET.to_ascii_lowercase(),"source_evidence":{"kind":"wake","verified":true,"job":{"id":wake.job,"live":true},
                 "registry":{"available":true,"requested_id":wake.wake,"codex":LeaseEvidence::new(lease, true)}}
         }]}}),
     }
@@ -181,6 +185,7 @@ fn linked_and_bound_deliveries_resume_the_registered_attempt_after_a_restart() {
         assert!(report.wake_tickets.contains(TICKET));
         let record = stop_record(&report, &lease);
         let accepted = accepted_wait(&record, &report).unwrap();
+        assert_eq!(accepted.ticket, TICKET);
         let restored = restore_wait(None, Some(&accepted), |id| {
             assert_eq!(id, lease.id);
             Ok(Some(lease.clone()))
@@ -295,4 +300,121 @@ fn terminal_resume_refuses_missing_stop_replaced_attempt_busy_and_inactive_deliv
     fixture.pulls.clear();
     let stale = fixture.classify("succeeded");
     assert!(!stale.wake_tickets.contains(TICKET));
+}
+
+#[test]
+#[trace("FR-057-AC-8", "FR-058-AC-1", "FR-058-AC-2")]
+fn recipient_lead_check_reads_only_the_current_spent_build_continuation() {
+    for role in [None, Some("coder")] {
+        let mut fixture = Fixture::delivery(role);
+        if role.is_none() {
+            let sibling = serde_json::from_value(json!({"kind":"ticket","id":"QSL-3"})).unwrap();
+            fixture.work.scope.as_mut().unwrap().refs.push(sibling);
+        }
+        let lease = fixture.register(&fixture.classify("running"));
+        let mut report = fixture.classify_with(None);
+        assert!(report.builds.is_none());
+        assert!(super::super::duty::codex_ticket_current(
+            &report,
+            &fixture.program.lanes[0],
+            &fixture.tracker,
+            &fixture.pulls,
+            NOW,
+            TICKET
+        ));
+        let accepted = accepted_wait(&stop_record(&report, &lease), &report).unwrap();
+        assert_eq!(accepted.ticket, TICKET);
+        let results = status_for(LANE, TICKET, "succeeded", NOW - 2000, ORIGINAL);
+        let completion = completion_for(&results, &lease, NOW).unwrap();
+        let task = terminal_duty(&lease, &completion);
+        let claim = recovery::wake_request(&report, &task.ticket, task.action, &task.subject)
+            .unwrap()
+            .claim;
+        assert!(
+            recipient_task(
+                &report,
+                &lease,
+                &accepted,
+                &lease.recipient,
+                &results,
+                &[],
+                NOW
+            )
+            .is_none()
+        );
+        let spent = vec![claim];
+        assert!(
+            recipient_task(
+                &report,
+                &lease,
+                &accepted,
+                &lease.recipient,
+                &results,
+                &spent,
+                lease.expires_at_ms
+            )
+            .is_none()
+        );
+        let foreign = WorkBinding {
+            process_id: lease.recipient.process_id + 1,
+            ..lease.recipient.clone()
+        };
+        assert!(
+            recipient_task(&report, &lease, &accepted, &foreign, &results, &spent, NOW).is_none()
+        );
+        let replacement = status_for(
+            LANE,
+            TICKET,
+            "succeeded",
+            NOW - 2000,
+            "not-the-registered-attempt",
+        );
+        assert!(
+            recipient_task(
+                &report,
+                &lease,
+                &accepted,
+                &lease.recipient,
+                &replacement,
+                &spent,
+                NOW
+            )
+            .is_none()
+        );
+
+        report.recipient_wake = recipient_task(
+            &report,
+            &lease,
+            &accepted,
+            &lease.recipient,
+            &results,
+            &spent,
+            NOW,
+        );
+        recovery::project(&mut report, Some(spent));
+        recovery::present_recipient_wake(&mut report);
+        let view = json!(report);
+        assert_eq!(
+            view["candidates"][0],
+            json!({"ticket":TICKET,"action":"CHECK_WORK",
+            "subject":task.subject,"already_prompted":true})
+        );
+        assert_eq!(
+            view["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|candidate| candidate["ticket"] == TICKET)
+                .count(),
+            1
+        );
+        if role.is_none() {
+            assert_eq!(view["status"], "CONTINUE");
+            assert_eq!(view["next"], "QSL-3");
+            assert_eq!(view["candidates"][1]["ticket"], "QSL-3");
+        } else {
+            assert_eq!(view["status"], "ALREADY_PROMPTED");
+            assert!(view["next"].is_null());
+        }
+    }
 }
