@@ -3,7 +3,7 @@
 
 //! Stop, event and reconciliation consumers of the same scoped decision.
 
-use super::{Report, Target, inspect_with_native};
+use super::{Report, Target, codex_wake, inspect_with_native};
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, WhenRelayUnreachable};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,9 @@ pub struct Args {
     /// Allow a verified wake. The default observes without sending.
     #[arg(long)]
     enforce: bool,
+    /// Register an authenticated wait and wake for an exact running build on this Codex lane.
+    #[arg(long, requires_all = ["lane", "watch", "enforce"])]
+    codex_wake: bool,
     /// Append eligible fixed approvals as the verified orchestrator, independent of wakes.
     #[arg(long)]
     replenish: bool,
@@ -67,6 +70,16 @@ struct Reply {
 pub(super) fn fingerprint(report: &Report) -> Result<String, &'static str> {
     let ticket = report.next.as_deref().ok_or("missing duty ticket")?;
     let action = report.action.ok_or("missing duty action")?;
+    fingerprint_for(report, ticket, action, report.subject.as_deref())
+}
+
+#[implements("FR-058-AC-1", "FR-057-AC-13")]
+fn fingerprint_for(
+    report: &Report,
+    ticket: &str,
+    action: &str,
+    subject: Option<&str>,
+) -> Result<String, &'static str> {
     // Preserve the original v1 claim bytes on ordinary assignments and each
     // retained prefix, including keys spent before the watcher upgrade.
     let since = report.epochs.since(ticket, report.scope_set_at_ms);
@@ -82,7 +95,7 @@ pub(super) fn fingerprint(report: &Report) -> Result<String, &'static str> {
         since,
         ticket,
         action,
-        &report.subject,
+        subject,
     ))
     .map_err(|_| "invalid duty key")?;
     Ok(format!("{:x}", Sha256::digest(key)))
@@ -148,14 +161,75 @@ pub(super) fn project(report: &mut Report, spent: Option<Vec<String>>) {
     }
 }
 
+#[implements("FR-057-AC-8", "FR-058-AC-2")]
+pub(super) fn present_recipient_wake(report: &mut Report) {
+    let Some(task) = report.recipient_wake.take() else {
+        return;
+    };
+    report
+        .candidates
+        .retain(|candidate| candidate.ticket != task.ticket);
+    report.gaps.retain(|gap| {
+        gap.split_once(": ").is_none_or(|(ticket, reason)| {
+            ticket != task.ticket
+                || !matches!(
+                    reason,
+                    "started ticket has no confirmed next duty"
+                        | "open PR has no confirmed next duty"
+                )
+        })
+    });
+    report.candidates.insert(
+        0,
+        CandidateDuty {
+            ticket: task.ticket,
+            action: task.action,
+            subject: Some(task.subject),
+            already_prompted: Some(true),
+        },
+    );
+    if let Some(next) = report
+        .candidates
+        .iter()
+        .find(|candidate| candidate.already_prompted == Some(false))
+    {
+        report.next = Some(next.ticket.clone());
+        report.action = Some(next.action);
+        report.subject = next.subject.clone();
+        report.status = "CONTINUE";
+    } else {
+        report.next = None;
+        report.action = None;
+        report.subject = None;
+        report.status = "ALREADY_PROMPTED";
+    }
+}
+
+#[implements("FR-058-AC-1", "FR-058-AC-2")]
+fn request_body(report: &Report, ticket: Option<&str>, mode: Mode, key: &str) -> serde_json::Value {
+    serde_json::json!({
+        "version":1,"mode":mode,"program":report.program,"program_revision":report.program_revision,
+        "lane":report.lane,"session":report.binding.session,"pane":report.binding.pane,"process_id":report.binding.process_id,
+        "assigned":report.assigned,"scope_set_at_ms":report.scope_set_at_ms,"ticket":ticket,
+        "observed_at_ms":report.observed_at_ms,"claim":key,
+    })
+}
+
+#[implements("FR-058-AC-1", "FR-058-AC-2")]
+pub(super) fn wake_request(
+    report: &Report,
+    ticket: &str,
+    action: &str,
+    subject: &str,
+) -> Result<relay_core::RecoveryRequest, &'static str> {
+    let key = fingerprint_for(report, ticket, action, Some(subject))?;
+    serde_json::from_value(request_body(report, Some(ticket), Mode::Wake, &key))
+        .map_err(|_| "invalid wake request")
+}
+
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
-    let input=serde_json::json!({
-        "version":1,"mode":mode,"program":report.program,"program_revision":report.program_revision,
-        "lane":report.lane,"session":report.session,"pane":report.pane,"process_id":report.process_id,
-        "assigned":report.assigned,"scope_set_at_ms":report.scope_set_at_ms,"ticket":report.next,
-        "observed_at_ms":report.observed_at_ms,"claim":key,
-    }).to_string();
+    let input = request_body(report, report.next.as_deref(), mode, key).to_string();
     if input.len() > 65_536 {
         return Err("recovery request too large");
     }
@@ -245,16 +319,20 @@ pub struct RecoveryRow {
     pub action: Option<&'static str>,
     /// Missing evidence or a refusal.
     pub reason: Option<String>,
+    /// Registration and producer evidence for an opt-in Codex build wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_wake: Option<codex_wake::RegisteredWake>,
 }
 
 impl RecoveryRow {
-    fn state(lane: &str, outcome: &str, reason: Option<&str>) -> Self {
+    pub(super) fn state(lane: &str, outcome: &str, reason: Option<&str>) -> Self {
         Self {
             lane: lane.into(),
             outcome: outcome.into(),
             ticket: None,
             action: None,
             reason: reason.map(String::from),
+            codex_wake: None,
         }
     }
 }
@@ -282,6 +360,23 @@ fn candidate(row: &LaneRow) -> Result<Candidate<'_>, &'static str> {
     })
 }
 
+fn same_candidate(candidate: &Candidate<'_>, report: &Report) -> bool {
+    report.binding.session == candidate.session
+        && report.lane.eq_ignore_ascii_case(candidate.lane)
+        && report.scope_set_at_ms == candidate.scope.set_at_ms
+        && candidate
+            .scope
+            .refs
+            .iter()
+            .map(|r| r.id.to_ascii_uppercase())
+            .eq(report.assigned.iter().cloned())
+}
+
+#[implements("FR-058-AC-2")]
+pub(super) fn eligible_row(row: &LaneRow, report: &Report) -> bool {
+    candidate(row).is_ok_and(|candidate| same_candidate(&candidate, report))
+}
+
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn reconcile(
     candidate: &Candidate<'_>,
@@ -290,16 +385,7 @@ fn reconcile(
     send: impl FnMut(&Report, Mode, &str) -> Result<Reply, &'static str>,
 ) -> Result<RecoveryRow, &'static str> {
     let lane = candidate.lane;
-    if report.session != candidate.session
-        || !report.lane.eq_ignore_ascii_case(lane)
-        || report.scope_set_at_ms != candidate.scope.set_at_ms
-        || !candidate
-            .scope
-            .refs
-            .iter()
-            .map(|r| r.id.to_ascii_uppercase())
-            .eq(report.assigned.iter().cloned())
-    {
+    if !same_candidate(candidate, &report) {
         return Err("session or assignment changed");
     }
     let status = if report.status == "CONTINUE" {
@@ -327,6 +413,7 @@ fn reconcile(
         ticket: report.next,
         action: report.action,
         reason: (!report.gaps.is_empty()).then(|| report.gaps.join(", ")),
+        codex_wake: None,
     })
 }
 
@@ -383,6 +470,30 @@ fn recover_one(
 
 /// Scheduled and event callers use one selected lane set and one bounded tracker refresh.
 /// A failed refresh must never donate a last-good snapshot to an enforced recovery.
+#[implements("FR-058-AC-2", "FR-062-AC-3")]
+pub(super) fn refresh_tracker(selected: &[&LaneRow]) -> Option<crate::WorkspaceSnapshot> {
+    let newest = selected
+        .iter()
+        .filter(|r| r.session_id.is_some() && r.pause.is_none())
+        .filter_map(|r| r.scope.as_ref().map(|s| s.set_at_ms))
+        .max();
+    newest.and_then(|stamp| {
+        let age = crate::coordinator::now_ms()
+            .saturating_sub(stamp)
+            .clamp(0, 60_000) as u64;
+        crate::LinearGraphQlSource::from_env()
+            .and_then(crate::ReadService::open_default)
+            .and_then(|mut service| {
+                service.workspace_snapshot_bounded(&crate::ReadPolicy {
+                    max_age: Duration::from_secs((age / 1000).saturating_sub(1)),
+                    deadline: Duration::from_secs(15),
+                })
+            })
+            .ok()
+            .filter(|s| s.fetched_at >= stamp / 1000)
+    })
+}
+
 #[implements("FR-058-AC-2", "FR-058-AC-3", "FR-062-AC-3")]
 pub(crate) fn recover_rows(
     fleet: &FleetReport,
@@ -402,26 +513,7 @@ pub(crate) fn recover_rows(
             Some("no matching registered lane"),
         )];
     }
-    let newest = selected
-        .iter()
-        .filter(|r| r.session_id.is_some() && r.pause.is_none())
-        .filter_map(|r| r.scope.as_ref().map(|s| s.set_at_ms))
-        .max();
-    let snapshot = newest.and_then(|stamp| {
-        let age = crate::coordinator::now_ms()
-            .saturating_sub(stamp)
-            .clamp(0, 60_000) as u64;
-        crate::LinearGraphQlSource::from_env()
-            .and_then(crate::ReadService::open_default)
-            .and_then(|mut service| {
-                service.workspace_snapshot_bounded(&crate::ReadPolicy {
-                    max_age: Duration::from_secs((age / 1000).saturating_sub(1)),
-                    deadline: Duration::from_secs(15),
-                })
-            })
-            .ok()
-            .filter(|s| s.fetched_at >= stamp / 1000)
-    });
+    let snapshot = refresh_tracker(&selected);
     let refreshed = snapshot.is_some();
     let mut rows = vec![RecoveryRow::state("", "UNKNOWN", None); selected.len()];
     let size = selected.len().div_ceil(4);
@@ -478,7 +570,11 @@ fn narrow(config: &mut FleetConfig, affected: &BTreeSet<String>) -> Result<bool,
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-3", "FR-058-AC-4", "FR-061-AC-5")]
-fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscription, &'static str> {
+fn replay(
+    args: &Args,
+    affected: Option<&BTreeSet<String>>,
+    codex: Option<&mut codex_wake::Watch>,
+) -> Result<Subscription, &'static str> {
     let file = crate::settings_value().map_err(|_| "invalid configuration")?;
     let (mut config, definition) = FleetConfig::for_program(
         file.as_ref(),
@@ -497,9 +593,21 @@ fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscripti
             .ok_or("unregistered lane")?;
         config.scope_lanes = Some(vec![registered.address.clone()]);
     }
+    if codex.is_some() {
+        let lane = args
+            .lane
+            .as_deref()
+            .ok_or("Codex wake requires one exact lane")?;
+        narrow(&mut config, &BTreeSet::from([lane.to_ascii_lowercase()]))?;
+    }
+    let interval = config.tick_interval.max(Duration::from_secs(1));
     let subscription = Subscription {
         lanes: config.scope_lanes.clone().unwrap_or_default(),
-        interval: config.tick_interval.max(Duration::from_secs(1)),
+        interval: if codex.is_some() {
+            interval.min(codex_wake::RECHECK_INTERVAL)
+        } else {
+            interval
+        },
     };
     let fleet = if let Some(affected) = affected {
         if !narrow(&mut config, affected)? {
@@ -527,16 +635,24 @@ fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscripti
         args.activate_projects,
         selected,
     );
-    let rows = recover_rows(
-        &fleet,
-        &args.program,
-        args.lane.as_deref(),
-        if args.enforce {
-            RecoveryMode::Wake
-        } else {
-            RecoveryMode::Observe
-        },
-    );
+    let rows = if let Some(watcher) = codex {
+        let lane = args
+            .lane
+            .as_deref()
+            .ok_or("Codex wake requires one exact lane")?;
+        vec![watcher.reconcile(&program, &fleet, lane)]
+    } else {
+        recover_rows(
+            &fleet,
+            &args.program,
+            args.lane.as_deref(),
+            if args.enforce {
+                RecoveryMode::Wake
+            } else {
+                RecoveryMode::Observe
+            },
+        )
+    };
     let complete = rows.iter().all(|r| r.outcome != "UNKNOWN")
         && automation
             .as_ref()
@@ -635,7 +751,10 @@ impl Changes {
 }
 
 #[implements("FR-058-AC-3", "FR-058-AC-4")]
-fn watch_connection(args: &Args) -> Result<(), &'static str> {
+fn watch_connection(
+    args: &Args,
+    codex: &mut Option<codex_wake::Watch>,
+) -> Result<(), &'static str> {
     use redis::streams::{StreamRangeReply, StreamReadReply};
     let settings = relay_core::config::load_core(Default::default())
         .map_err(|_| "relay configuration unavailable")?;
@@ -665,7 +784,7 @@ fn watch_connection(args: &Args) -> Result<(), &'static str> {
             .next()
             .map_or_else(|| "0-0".to_owned(), |id| id.id);
     }
-    let mut subscription = replay(args, None)?;
+    let mut subscription = replay(args, None, codex.as_mut())?;
     let mut reconciled = Instant::now();
     let mut pending = Changes::default();
     let mut last_event = Instant::now();
@@ -701,7 +820,7 @@ fn watch_connection(args: &Args) -> Result<(), &'static str> {
                 && last_event.elapsed() >= Duration::from_secs(5))
         {
             let full = due || pending.full;
-            subscription = replay(args, (!full).then_some(&pending.lanes))?;
+            subscription = replay(args, (!full).then_some(&pending.lanes), codex.as_mut())?;
             last_event = Instant::now();
             if full {
                 reconciled = last_event;
@@ -713,8 +832,9 @@ fn watch_connection(args: &Args) -> Result<(), &'static str> {
 
 #[implements("FR-058-AC-4")]
 fn watch(args: &Args) -> Result<(), &'static str> {
+    let mut codex = args.codex_wake.then(codex_wake::Watch::default);
     loop {
-        match watch_connection(args) {
+        match watch_connection(args, &mut codex) {
             Err(
                 reason @ ("relay connection failed"
                 | "relay event cursor unavailable"
@@ -737,7 +857,7 @@ pub(super) fn run(args: Args) -> ExitCode {
     let result = if args.watch {
         watch(&args)
     } else {
-        replay(&args, None).map(|_| ())
+        replay(&args, None, None).map(|_| ())
     };
     if let Err(reason) = result {
         println!(
@@ -759,6 +879,49 @@ mod tests {
     use ix_trace_rs::trace;
     use std::{collections::BTreeSet, sync::Mutex};
 
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn codex_watch_is_opt_in_and_requires_one_enforced_lane() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct TestCommand {
+            #[command(flatten)]
+            args: Args,
+        }
+
+        let ordinary =
+            TestCommand::try_parse_from(["test", "--program", "QSL", "--watch"]).unwrap();
+        assert!(!ordinary.args.codex_wake);
+        let complete = [
+            "test",
+            "--program",
+            "QSL",
+            "--lane",
+            LANE,
+            "--watch",
+            "--enforce",
+            "--codex-wake",
+        ];
+        assert!(
+            TestCommand::try_parse_from(complete)
+                .unwrap()
+                .args
+                .codex_wake
+        );
+        for missing in [&[3, 4][..], &[5], &[6]] {
+            assert!(
+                TestCommand::try_parse_from(
+                    complete
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(index, arg)| (!missing.contains(&index)).then_some(arg))
+                )
+                .is_err()
+            );
+        }
+    }
+
     fn reply(outcome: Outcome) -> Result<Reply, &'static str> {
         Ok(Reply {
             version: 1,
@@ -774,7 +937,7 @@ mod tests {
         let mut r = evaluate(LANE, &p, &w, &d, NOW).unwrap();
         let key = fingerprint(&r).unwrap();
         r.observed_at_ms += 100;
-        r.session = "new".into();
+        r.binding.session = "new".into();
         r.lane = r.lane.to_uppercase();
         assert_eq!(key, fingerprint(&r).unwrap());
         r.subject = Some("review-5697".into());

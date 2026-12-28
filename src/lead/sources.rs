@@ -9,9 +9,34 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 pub(super) mod journal;
 pub(super) use journal::{Args, events, guarded, record};
+
+/// Read the attributed ix-build source for the verified local native session.
+#[implements("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
+pub(super) fn local_builds(lane: &str, deadline: Instant) -> Option<Vec<Build>> {
+    use crate::fleet::activity::{Reader, SystemReader, parse_builds};
+    let settings = crate::settings_value().ok()?;
+    let config = crate::fleet::FleetConfig::from_toml(settings.as_ref(), None).ok()?;
+    let timeout = deadline
+        .checked_duration_since(Instant::now())?
+        .min(Duration::from_millis(500));
+    if timeout.is_zero() {
+        return None;
+    }
+    let reader = SystemReader {
+        command_output_limit_bytes: config.command_output_limit_bytes,
+    };
+    let source = reader.read(None, &["ix-build", "status"], timeout).ok()?;
+    let now = u64::try_from(crate::work_scope::now_ms() / 1000).ok()?;
+    Some(
+        parse_builds(&source, lane, &config.activity, now)
+            .ok()?
+            .tickets,
+    )
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
 pub(crate) struct Build {
@@ -20,11 +45,68 @@ pub(crate) struct Build {
     state: String,
     pub(super) finished: Option<i64>,
     attempt: String,
+    #[serde(skip)]
+    attempt_sha256: String,
+    #[serde(skip)]
+    running_at_ms: Option<i64>,
+}
+
+/// Immutable producer identity of a build observed running in this assignment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunningAttempt {
+    pub(crate) attempt_sha256: String,
+    pub(crate) queued_at_ms: i64,
+    pub(crate) running_at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct TerminalAttempt<'a> {
+    pub(super) finished_at_ms: i64,
+    pub(super) terminal_state: &'a str,
 }
 
 impl Build {
     pub(super) fn attempt(&self) -> &str {
         &self.attempt
+    }
+
+    #[implements("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
+    pub(crate) fn running_attempt(&self, epoch_ms: i64, now_ms: i64) -> Option<RunningAttempt> {
+        let running_at_ms = self.running_at_ms?;
+        (self.state == "running"
+            && self.finished.is_none()
+            && self.attempt_sha256.len() == 64
+            && epoch_ms <= self.queued
+            && self.queued <= running_at_ms
+            && running_at_ms <= now_ms)
+            .then(|| RunningAttempt {
+                attempt_sha256: self.attempt_sha256.clone(),
+                queued_at_ms: self.queued,
+                running_at_ms,
+            })
+    }
+
+    #[implements("FR-058-AC-2", "FR-062-AC-2")]
+    pub(super) fn terminal_attempt(
+        &self,
+        running: &RunningAttempt,
+        now_ms: i64,
+    ) -> Option<TerminalAttempt<'_>> {
+        let finished_at_ms = self.finished?;
+        (self.attempt_sha256 == running.attempt_sha256
+            && self.queued == running.queued_at_ms
+            && self.running_at_ms == Some(running.running_at_ms)
+            && (running.running_at_ms..=now_ms).contains(&finished_at_ms)
+            && fresh_ms(now_ms, finished_at_ms, REPORT_AGE_MS)
+            && matches!(
+                self.state.as_str(),
+                "succeeded" | "failed" | "timed_out" | "cancelled" | "refused" | "supervisor_lost"
+            ))
+        .then_some(TerminalAttempt {
+            finished_at_ms,
+            terminal_state: &self.state,
+        })
     }
 
     #[implements("FR-062-AC-2")]
@@ -50,13 +132,15 @@ impl Build {
         {
             return None;
         }
+        let attempt_sha256 = format!("{:x}", Sha256::digest(row.request.request_id.as_bytes()));
         Some(Self {
             ticket,
             queued: i64::try_from(queued).ok()?,
             state: trace.lifecycle_state.clone(),
             finished: finished.and_then(|at| i64::try_from(at).ok()),
-            attempt: format!("{:x}", Sha256::digest(row.request.request_id.as_bytes()))[..16]
-                .to_owned(),
+            attempt: attempt_sha256[..16].to_owned(),
+            attempt_sha256,
+            running_at_ms: trace.running_at_ms.and_then(|at| i64::try_from(at).ok()),
         })
     }
 }
@@ -112,4 +196,4 @@ pub(super) fn disposition(report: &Report, ticket: &str) -> Option<Task> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

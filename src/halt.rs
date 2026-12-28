@@ -83,6 +83,10 @@ pub(crate) struct TicketFacts {
     pub(crate) blockers: BTreeMap<String, String>,
     pub(crate) builds: BTreeSet<String>,
     pub(crate) builds_available: bool,
+    #[serde(skip)]
+    pub(crate) codex_epoch_ms: Option<i64>,
+    #[serde(skip)]
+    pub(crate) running_attempts: Vec<crate::lead::sources::RunningAttempt>,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,6 +124,15 @@ pub(crate) struct ReviewerTurnProof {
 pub(crate) struct Facts {
     pub(crate) since_ms: i64,
     pub(crate) tickets: BTreeMap<String, TicketFacts>,
+    #[serde(skip)]
+    pub(crate) codex: Option<CodexStop>,
+}
+
+#[derive(Debug)]
+pub(crate) struct CodexStop {
+    pub(crate) recipient: relay_work_wire::Binding,
+    pub(crate) program_revision: u64,
+    pub(crate) coordinator: Option<String>,
 }
 
 impl TicketFacts {
@@ -282,6 +295,8 @@ struct WakeRegistryEvidence {
     available: bool,
     requested_id: String,
     matching_entries: Vec<WakeEntryEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex: Option<crate::lead::codex_wake::LeaseEvidence>,
 }
 
 #[derive(Clone, Serialize)]
@@ -291,6 +306,94 @@ struct WakeEntryEvidence {
     recurring: bool,
     prompt_matches: bool,
     bounded_recurring: bool,
+}
+
+#[implements("FR-057-AC-18")]
+fn verify_codex_wait(
+    context: &Context<'_>,
+    facts: &Facts,
+    ticket: &str,
+    item: &TicketFacts,
+    (job, wake): (&str, &str),
+    source_evidence: &mut Option<SourceEvidence>,
+) -> Result<(), EvidenceFailure> {
+    use crate::lead::codex_wake::{self, StopExpected};
+    let mut attempts = item
+        .running_attempts
+        .iter()
+        .filter(|attempt| attempt.attempt_sha256.get(..16) == Some(job));
+    let running = attempts.next().filter(|_| attempts.next().is_none());
+    let live = item
+        .builds_available
+        .then(|| context.child.is_none() && running.is_some());
+    let mut registry = WakeRegistryEvidence {
+        available: false,
+        requested_id: bounded(wake, 128),
+        matching_entries: Vec::new(),
+        codex: None,
+    };
+    let result = (|| {
+        if !live.ok_or(EvidenceFailure::Unknown("build inventory unavailable"))? {
+            return Err(EvidenceFailure::Refused(
+                "the exact build attempt is not running",
+            ));
+        }
+        let id = codex_wake::lease_id(wake).ok_or(EvidenceFailure::Refused(
+            "Codex waiting requires a registered build wake",
+        ))?;
+        let codex = facts.codex.as_ref().ok_or(EvidenceFailure::Unknown(
+            "native Codex identity unavailable",
+        ))?;
+        let epoch = item.codex_epoch_ms.ok_or(EvidenceFailure::Unknown(
+            "ticket assignment epoch unavailable",
+        ))?;
+        let watcher = codex
+            .coordinator
+            .as_deref()
+            .ok_or(EvidenceFailure::Unknown("program coordinator unavailable"))?;
+        let attempt = running.ok_or(EvidenceFailure::Refused("missing running build attempt"))?;
+        if codex.recipient.session != context.session
+            || !codex.recipient.address.eq_ignore_ascii_case(context.lane)
+        {
+            return Err(EvidenceFailure::Refused(
+                "Codex wait is outside the current session",
+            ));
+        }
+        let expected = StopExpected {
+            program: context.program,
+            program_revision: codex.program_revision,
+            watcher,
+            recipient: &codex.recipient,
+            scope_set_at_ms: facts.since_ms,
+            ticket,
+            ticket_epoch_ms: epoch,
+            attempt,
+        };
+        let observation =
+            codex_wake::read_stop_lease(id, &expected).map_err(EvidenceFailure::Unknown)?;
+        registry.available = true;
+        let verified = observation
+            .as_ref()
+            .is_some_and(|evidence| evidence.matches);
+        registry.codex = observation;
+        verified.then_some(()).ok_or(EvidenceFailure::Refused(
+            "the registered Codex wake does not match the running build and assignment",
+        ))
+    })();
+    let verified = match result.as_ref() {
+        Ok(()) => Some(true),
+        Err(EvidenceFailure::Refused(_)) => Some(false),
+        Err(EvidenceFailure::Unknown(_)) => None,
+    };
+    *source_evidence = Some(SourceEvidence::Wake {
+        job: JobEvidence {
+            id: bounded(job, 128),
+            live,
+        },
+        registry,
+        verified,
+    });
+    result
 }
 
 impl ReceiptEvidence {
@@ -332,6 +435,69 @@ fn connect() -> Result<(String, redis::Connection), &'static str> {
         .set_write_timeout(Some(limit))
         .map_err(|_| "relay unavailable")?;
     Ok((settings.prefix.value, connection))
+}
+
+pub(crate) struct StopRecord {
+    pub(crate) stream_id: String,
+    pub(crate) observed_at_ms: i64,
+    pub(crate) decision: Value,
+}
+
+/// Read the latest complete decision for this genuine main session in the live lease window.
+#[implements("FR-057-AC-18", "FR-058-AC-2")]
+pub(crate) fn recent_stop(
+    context: &Context<'_>,
+    earliest_ms: i64,
+) -> Result<Option<StopRecord>, &'static str> {
+    let (prefix, mut connection) = connect()?;
+    let stream = format!(
+        "{prefix}board:halt:events:v1:{}",
+        context.program.to_ascii_lowercase()
+    );
+    let page: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
+        .arg(stream)
+        .arg("+")
+        .arg(format!("{}-0", earliest_ms.max(0)))
+        .arg("COUNT")
+        .arg(256)
+        .query(&mut connection)
+        .map_err(|_| "halt journal unavailable")?;
+    latest_stop(page.ids, context)
+}
+
+#[implements("FR-057-AC-18", "FR-058-AC-2")]
+fn latest_stop(
+    newest_first: Vec<redis::streams::StreamId>,
+    context: &Context<'_>,
+) -> Result<Option<StopRecord>, &'static str> {
+    for entry in newest_first {
+        let raw = entry
+            .get::<String>("data")
+            .ok_or("invalid halt journal entry")?;
+        let mut row: Value =
+            serde_json::from_str(&raw).map_err(|_| "invalid halt journal entry")?;
+        if row["v"] != 1
+            || row["program"]
+                .as_str()
+                .is_none_or(|p| !p.eq_ignore_ascii_case(context.program))
+            || row["lane"]
+                .as_str()
+                .is_none_or(|lane| !lane.eq_ignore_ascii_case(context.lane))
+            || row["session"] != context.session
+            || !row["child"].is_null()
+            || row["event"]["decision_point"] != "stop_legitimacy"
+        {
+            continue;
+        }
+        return Ok(Some(StopRecord {
+            stream_id: entry.id,
+            observed_at_ms: row["observed_ms"]
+                .as_i64()
+                .ok_or("invalid halt journal clock")?,
+            decision: row["event"].take(),
+        }));
+    }
+    Ok(None)
 }
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
@@ -438,6 +604,19 @@ fn acted(
 }
 
 impl Input {
+    pub(crate) fn requests_codex_wake(&self) -> bool {
+        self.last_assistant_message
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "))
+            .take(65)
+            .filter(|line| line.len() <= 2048)
+            .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
+            .any(|declaration| matches!(declaration.disposition,
+                Disposition::Waiting { wake, .. } if crate::lead::codex_wake::lease_id(&wake).is_some()))
+    }
+
     #[implements("FR-054-AC-26", "FR-057-AC-18")]
     pub(crate) fn observe(&self, context: &Context<'_>) -> Result<(), &'static str> {
         let payloads = self
@@ -499,6 +678,16 @@ impl Input {
                 current
             }
             Disposition::Waiting { job, wake } => {
+                if facts.codex.is_some() {
+                    return verify_codex_wait(
+                        context,
+                        facts,
+                        &ticket,
+                        facts_for_ticket,
+                        (job, wake),
+                        source_evidence,
+                    );
+                }
                 let live = facts_for_ticket
                     .builds_available
                     .then(|| context.child.is_none() && facts_for_ticket.builds.contains(job));
@@ -540,6 +729,7 @@ impl Input {
                         available: wake_available,
                         requested_id: bounded(wake, 128),
                         matching_entries: matching,
+                        codex: None,
                     },
                     verified: accepted,
                 });
@@ -781,6 +971,110 @@ fn append_to(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-2")]
+    fn latest_main_stop_refusal_supersedes_an_earlier_wait() {
+        use redis::streams::StreamId;
+
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "fixture",
+            child: None,
+        };
+        let row = |time, session, child: Option<&str>, outcome| StreamId {
+            id: format!("{time}-0"),
+            map: [(
+                "data".into(),
+                redis::Value::BulkString(
+                    json!({
+                        "v":1,"program":context.program,"lane":context.lane,"session":session,
+                        "child":child,"observed_ms":time,
+                        "event":{"decision_point":"stop_legitimacy","outcome":outcome}
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let records = vec![
+            row(4, "replacement", None, "allowed"),
+            row(3, "fixture", Some("worker"), "allowed"),
+            row(2, "fixture", None, "blocked"),
+            row(1, "fixture", None, "allowed"),
+        ];
+        let decision = latest_stop(records, &context).unwrap().unwrap();
+        assert_eq!(decision.stream_id, "2-0");
+        assert_eq!(decision.observed_at_ms, 2);
+        assert_eq!(decision.decision["outcome"], "blocked");
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-2")]
+    fn codex_wait_refuses_a_legacy_cron_even_when_the_attempt_is_running() {
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "fixture",
+            child: None,
+        };
+        let job = "a".repeat(16);
+        let input: Input = serde_json::from_value(json!({"session_crons":[{
+            "id":"wake-1","schedule":"*/15 * * * *","recurring":true,
+            "prompt": format!("RESUME SWM-1380 {job}")
+        }]}))
+        .unwrap();
+        let declaration: Declaration = serde_json::from_value(json!({
+            "ticket":"SWM-1380","state":"waiting","job":job,"wake":"wake-1"
+        }))
+        .unwrap();
+        let facts = Facts {
+            since_ms: 100,
+            tickets: BTreeMap::from([(
+                "SWM-1380".into(),
+                TicketFacts {
+                    builds: BTreeSet::from([job]),
+                    builds_available: true,
+                    running_attempts: vec![crate::lead::sources::RunningAttempt {
+                        attempt_sha256: "a".repeat(64),
+                        queued_at_ms: 200,
+                        running_at_ms: 300,
+                    }],
+                    codex_epoch_ms: Some(100),
+                    ..Default::default()
+                },
+            )]),
+            codex: Some(CodexStop {
+                recipient: relay_work_wire::Binding {
+                    machine: "titan".into(),
+                    pane: "pane".into(),
+                    session: context.session.into(),
+                    process_id: 10,
+                    kind: "codex".into(),
+                    address: context.lane.into(),
+                },
+                program_revision: 1,
+                coordinator: Some("titan:dev:coordinator".into()),
+            }),
+        };
+        let mut evidence = None;
+        assert!(matches!(
+            input.verify(&context, &declaration, &facts, &mut evidence),
+            Err(EvidenceFailure::Refused(
+                "Codex waiting requires a registered build wake"
+            ))
+        ));
+        assert!(matches!(
+            evidence,
+            Some(SourceEvidence::Wake {
+                verified: Some(false),
+                ..
+            })
+        ));
+    }
 
     #[test]
     #[trace("FR-057-AC-18")]

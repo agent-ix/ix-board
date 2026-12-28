@@ -1193,6 +1193,7 @@ fn receipt(id: &str, outcome: ReceiptOutcome, queue: &str) -> ReceiptEvent {
         observed_at_ms: 1,
         evidence: None,
         reason: None,
+        handoff: None,
     }
 }
 
@@ -1274,7 +1275,7 @@ fn receipt_coverage_reasons_split_into_failures_and_gaps() {
         assert!(error.0.contains(&format!("{strict:?}")), "{}", error.0);
     }
     let (_, gaps) = live::collect_receipts(|_| {
-        Ok(page(
+        let mut instrumented = page(
             vec![],
             vec![
                 BeforeInstrumentation,
@@ -1283,18 +1284,24 @@ fn receipt_coverage_reasons_split_into_failures_and_gaps() {
                 Retention,
             ],
             None,
-        ))
+        );
+        instrumented.instrumentation_start_ms = Some(1);
+        Ok(instrumented)
     })
     .unwrap();
     assert_eq!(gaps.len(), 4);
-    assert!(gaps[0].starts_with("before_instrumentation: requested_since_ms=0"));
+    assert!(
+        gaps[0].starts_with(
+            "before_instrumentation: requested_since_ms=0, instrumentation_start_ms=1"
+        )
+    );
     assert!(gaps[1].contains("recording_gap: start_ms=Some(10), end_ms=Some(20)"));
     assert!(gaps[2].contains("observation_pending: pending_observations=3"));
     assert!(gaps[3].contains("retention: requested_since_ms=0, retention_boundary_ms=0"));
     let (_, none) =
         live::collect_receipts(|_| Ok(page(vec![], vec![BeforeInstrumentation], None))).unwrap();
     assert_eq!(none.len(), 1);
-    assert!(none[0].starts_with("before_instrumentation:"));
+    assert!(none[0].starts_with("no_instrumentation_start:"));
 }
 
 #[trace("FR-034-AC-9")]

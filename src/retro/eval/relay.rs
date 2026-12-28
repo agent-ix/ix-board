@@ -995,6 +995,7 @@ mod tests {
                 observed_at_ms: 1_500,
                 evidence: None,
                 reason: None,
+                handoff: None,
             },
         }
     }

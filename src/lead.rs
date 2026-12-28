@@ -10,6 +10,7 @@ use ix_trace_rs::implements;
 use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) mod codex_wake;
 mod duty;
 mod epochs;
 mod evidence;
@@ -149,6 +150,14 @@ pub(crate) struct Report {
     pub(crate) scope_set_at_ms: i64,
     #[serde(skip)]
     epochs: epochs::Epochs,
+    #[serde(skip)]
+    executing: BTreeSet<String>,
+    #[serde(skip)]
+    wake_tickets: BTreeSet<String>,
+    #[serde(skip)]
+    codex_delivery_known: bool,
+    #[serde(skip)]
+    recipient_wake: Option<duty::Task>,
     pub(crate) completed: usize,
     pub(crate) canceled: usize,
     pub(crate) remaining: usize,
@@ -167,11 +176,7 @@ pub(crate) struct Report {
     pub(crate) program_revision: u64,
     pub(crate) observed_at_ms: i64,
     #[serde(skip)]
-    pub(crate) session: String,
-    #[serde(skip)]
-    pub(crate) pane: String,
-    #[serde(skip)]
-    pub(crate) process_id: u32,
+    pub(crate) binding: relay_work_wire::Binding,
     /// The time of the oldest PR head record the decision used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence_observed_ms: Option<i64>,
@@ -396,6 +401,10 @@ fn decide_with_workers(
         blockers: BTreeSet::new(),
         scope_set_at_ms: scope.set_at_ms,
         epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
+        executing: BTreeSet::new(),
+        wake_tickets: BTreeSet::new(),
+        codex_delivery_known: false,
+        recipient_wake: None,
         assigned,
         completed,
         canceled,
@@ -409,9 +418,7 @@ fn decide_with_workers(
         slots,
         next: None,
         status: "NO_START",
-        session: work.binding.session.clone(),
-        pane: work.binding.pane.clone(),
-        process_id: work.binding.process_id,
+        binding: work.binding.clone(),
         observed_at_ms: work.observed_at_ms,
         program_revision: 0,
         role: entry
@@ -445,6 +452,11 @@ fn decide_with_workers(
         if entry.binding.is_none() {
             sources::protect(&report, &mut executing, &mut active);
         }
+    }
+    report.codex_delivery_known =
+        report.native_complete && !reconciled.uncertain && report.binding.kind == "codex";
+    if report.codex_delivery_known {
+        report.wake_tickets = duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now);
     }
     duty::collect(
         &mut report,
@@ -512,6 +524,7 @@ fn decide_with_workers(
             "NO_START"
         };
     }
+    report.executing = executing;
     Ok(report)
 }
 
@@ -743,6 +756,14 @@ pub(super) fn inspect_with_native(
         {
             sample.guarded = ids;
         }
+        if work.binding.kind == "codex"
+            && let Some(mode) = &halt_mode
+            && event
+                .as_ref()
+                .is_some_and(|event| event.halt.requests_codex_wake())
+        {
+            sample.builds = sources::local_builds(&work.binding.address, mode.deadline);
+        }
         sample.with_epochs(&work)
     });
     let native = local.as_ref();
@@ -784,6 +805,18 @@ pub(super) fn inspect_with_native(
             native,
         )?;
         report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
+        report.program_revision = program.revision();
+        if row.is_none()
+            && let Some(entry) = program
+                .scope()
+                .lanes
+                .iter()
+                .find(|entry| entry.address.eq_ignore_ascii_case(&report.lane))
+        {
+            report.recipient_wake = codex_wake::read_recipient(&report, |ticket| {
+                duty::codex_ticket_current(&report, entry, &snapshot, &pulls, now, ticket)
+            });
+        }
         report
     };
     report.program_revision = program.revision();
@@ -847,6 +880,11 @@ fn halt_facts(
         .collect();
     let mut facts = crate::halt::Facts {
         since_ms: report.scope_set_at_ms,
+        codex: (work.binding.kind == "codex").then(|| crate::halt::CodexStop {
+            recipient: work.binding.clone(),
+            program_revision: report.program_revision,
+            coordinator: program.coordinator.clone(),
+        }),
         ..Default::default()
     };
     for ticket in &report.assigned {
@@ -881,6 +919,17 @@ fn halt_facts(
                 .map(|build| build.attempt().to_owned()),
         );
         item.builds_available = report.builds.is_some();
+        if facts.codex.is_some() {
+            let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
+            item.codex_epoch_ms = Some(epoch);
+            item.running_attempts = report
+                .builds
+                .iter()
+                .flatten()
+                .filter(|build| build.ticket == *ticket)
+                .filter_map(|build| build.running_attempt(epoch, now))
+                .collect();
+        }
         if !issue.attachments_complete {
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
@@ -1051,6 +1100,9 @@ pub fn run(command: Command) -> ExitCode {
         let result = result.map(|mut report| {
             if !enforce {
                 recovery::annotate(&mut report);
+                if !stop {
+                    recovery::present_recipient_wake(&mut report);
+                }
             }
             let answer = response(&mut report, stop && enforce);
             (Some(report), answer)

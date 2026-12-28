@@ -13,6 +13,16 @@ use ix_trace_rs::trace;
 use serde_json::json;
 
 fn status(owner: &str, ticket: &str, phase: &str, queued: i64) -> Vec<super::Build> {
+    status_for(owner, ticket, phase, queued, "redacted-running")
+}
+
+pub(in crate::lead) fn status_for(
+    owner: &str,
+    ticket: &str,
+    phase: &str,
+    queued: i64,
+    id: &str,
+) -> Vec<super::Build> {
     let mut data: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/fleet-state/ixbuild/running-qsl.json"
     ))
@@ -20,11 +30,18 @@ fn status(owner: &str, ticket: &str, phase: &str, queued: i64) -> Vec<super::Bui
     let row = &mut data["requests"][0];
     row["owner"] = json!(owner);
     row["ticket"] = json!(ticket);
+    row["request_id"] = json!(id);
     row["lifecycle_state"] = json!(phase);
     row["queued_at_ms"] = json!(queued);
-    row["running_at_ms"] = json!(NOW - 1000);
-    if phase != "running" {
-        row["finished_at_ms"] = json!(NOW - 500);
+    match phase {
+        "queued" | "admitted" => {
+            row.as_object_mut().unwrap().remove("running_at_ms");
+        }
+        "running" => row["running_at_ms"] = json!(NOW - 1000),
+        _ => {
+            row["running_at_ms"] = json!(NOW - 1000);
+            row["finished_at_ms"] = json!(NOW - 500);
+        }
     }
     parse_builds(
         &data.to_string(),
@@ -34,6 +51,33 @@ fn status(owner: &str, ticket: &str, phase: &str, queued: i64) -> Vec<super::Bui
     )
     .unwrap()
     .tickets
+}
+
+#[test]
+#[trace("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
+fn codex_wait_uses_running_attribution_and_only_the_same_terminal_attempt() {
+    let epoch = NOW - 2500;
+    let queued_at = NOW - 2000;
+    let rows = status(LANE, "QSL-3", "running", queued_at);
+    let running = rows[0].running_attempt(epoch, NOW).unwrap();
+    assert_eq!(&running.attempt_sha256[..16], rows[0].attempt());
+    assert_eq!(running.running_at_ms, NOW - 1000);
+    assert!(rows[0].running_attempt(queued_at + 1, NOW).is_none());
+    assert!(rows[0].running_attempt(epoch, NOW - 1001).is_none());
+    assert!(status("draco:other:code", "QSL-3", "running", queued_at).is_empty());
+    for phase in ["queued", "admitted"] {
+        let parked = status(LANE, "QSL-3", phase, queued_at);
+        assert!(parked[0].running_attempt(epoch, NOW).is_none());
+        assert!(parked[0].terminal_attempt(&running, NOW).is_none());
+    }
+
+    let done = status(LANE, "QSL-3", "succeeded", queued_at);
+    let terminal = done[0].terminal_attempt(&running, NOW).unwrap();
+    assert_eq!(terminal.finished_at_ms, NOW - 500);
+    assert_eq!(terminal.terminal_state, "succeeded");
+    assert!(done[0].terminal_attempt(&running, NOW - 501).is_none());
+    let other = status_for(LANE, "QSL-3", "succeeded", queued_at + 1, "other-attempt");
+    assert!(other[0].terminal_attempt(&running, NOW).is_none());
 }
 
 #[test]

@@ -328,6 +328,7 @@ mod tests {
                 observed_at_ms: 3,
                 evidence: None,
                 reason: None,
+                handoff: None,
             };
             Ok((vec![receipt], self.gaps.clone()))
         }
@@ -441,6 +442,7 @@ mod tests {
             observed_at_ms: 3,
             evidence: None,
             reason: None,
+            handoff: None,
         };
         let registry = RegistryView {
             now_ms: 4,

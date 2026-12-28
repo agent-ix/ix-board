@@ -375,7 +375,7 @@ pub fn annotate(
                                 native_complete: r.native_complete,
                                 occupied: r.native_complete.then_some(r.occupied),
                                 slots: r.native_complete.then_some(r.slots),
-                                session: r.native_complete.then_some(r.session),
+                                session: r.native_complete.then_some(r.binding.session),
                                 worker_reconciliation: r.worker_reconciliation,
                                 status: r.status.to_owned(),
                                 action: r.action.map(str::to_owned),
