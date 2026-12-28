@@ -102,7 +102,7 @@ fn assert_empty(output: &HookOutput) {
 
 #[test]
 #[trace("FR-054-AC-25")]
-fn strict_stop_blocks_verified_callers_even_after_source_prompt_and_timeout() {
+fn strict_stop_continuation_blocks_after_source_prompt_and_timeout() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
     let at = crate::coordinator::now_ms();
@@ -114,6 +114,13 @@ fn strict_stop_blocks_verified_callers_even_after_source_prompt_and_timeout() {
         refresh: &refresh,
         verify: &verify,
     };
+    let prompt = claim_for_caller(PROGRAM, &config, &entry, &caller(), None, &reads, &|| at)
+        .expect("claim initial source prompt");
+    assert!(matches!(prompt.decision, Some(HookDecision::Block)));
+    assert_empty(
+        &claim_for_caller(PROGRAM, &config, &entry, &caller(), None, &reads, &|| at)
+            .expect("source prompt already spent"),
+    );
     for time in [at, at + 1, at + super::super::CACHE_MAX_AGE_MS + 1] {
         now.set(time);
         let output = require_completion(

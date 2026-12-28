@@ -363,7 +363,7 @@ fn is_main_stop(input: &HookInput) -> bool {
             .is_none_or(|id| id.trim().is_empty())
 }
 
-#[implements("FR-054-AC-5", "FR-054-AC-7")]
+#[implements("FR-054-AC-5", "FR-054-AC-7", "FR-054-AC-25")]
 fn hook(
     program: Option<String>,
     refresh: bool,
@@ -390,6 +390,11 @@ fn hook(
         }
         Err(error) => return Err(error),
     };
+    // A continuation of a scoped refresh has a verified completion check even
+    // when its first Stop used the reminder path. A spent reminder cannot
+    // authorize that continuation to end.
+    let require_complete =
+        require_complete || (input.stop_hook_active && refresh && program.is_some());
     if !is_main_stop(&input) || (input.stop_hook_active && !require_complete) {
         return Ok(HookOutput::default());
     }
