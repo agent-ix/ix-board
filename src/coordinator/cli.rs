@@ -661,6 +661,14 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
                     .find(|issue| issue.identifier.eq_ignore_ascii_case(&ticket))
             {
                 item.record_dependencies(issue, issues);
+                if issue.state_type == crate::WorkflowStateType::Completed
+                    && report.inventory.terminal_tickets.get(&ticket) == Some(&issue.state_type)
+                    && issue.attachments_complete
+                    && issue.pull_requests.is_empty()
+                    && issue.attachment_urls.is_empty()
+                {
+                    item.done.insert(format!("linear:{ticket}"));
+                }
             }
             if lane.unavailable.is_none()
                 && lane.class == crate::fleet::ClassKind::Working
@@ -675,11 +683,6 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
                 && let Some(session) = &continuation.session
             {
                 item.builds.insert(format!("session:{session}"));
-            }
-            if report.inventory.terminal_tickets.get(&ticket)
-                == Some(&crate::WorkflowStateType::Completed)
-            {
-                item.done.insert(format!("linear:{ticket}"));
             }
             if let Some(pause) = &lane.pause
                 && pause.at_ms <= now

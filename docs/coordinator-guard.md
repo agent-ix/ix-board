@@ -159,7 +159,10 @@ Add `--require-halt` to a factory coordinator's scoped
 `--program P --refresh --require-complete` launch when the role instructions
 use halt declarations. The final assistant response carries a plain
 `HALT {"ticket":"SWM-123","state":"done","evidence":"linear:SWM-123"}`
-line for each assigned ticket. The other states are `blocked` with
+line for each assigned ticket. Tracker-only completion requires a closed
+ticket with a complete attachment inventory and no attached evidence.
+PR-backed completion needs process evidence before it can verify `done`.
+The other states are `blocked` with
 `blocker` and `evidence`, `waiting` with `job` and `wake`, and
 `handed_off` with `recipient` and `receipt`. Missing, stale or incompatible
 evidence keeps Stop blocked. Use the session's native configuration in
