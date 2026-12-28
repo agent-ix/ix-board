@@ -42,6 +42,8 @@ An empty start queue carries no claim that the lead has completed its duties.
 
 For review-backed completion under FR-057-AC-18, use a fresh protected controller projection for the same native Stop identity, assignment and PR candidate. Use accepted review evidence attributed to the assigned reviewer and require exact-head Linear evidence for every configured review method, with no open findings. For a code lead's PR-backed completion, also require the current candidate's earlier accepted test receipt and independent provider merge evidence. An offline projection, inaccessible authority, stale or mismatched review, or incomplete disposition set cannot authorize Stop. The hook reads the controller's protected Linear readback and makes no tracker request.
 
+A provider-verified current-head reviewer disposition may close an older review when the controller explicitly links its prior assignment and verifies the full disposition history before committing the current receipt. A protected `record_with_findings` outcome can complete the assigned reviewer turn while delivery remains held. The managed launcher mediates Ready and Readback under one bounded deadline.
+
 ## Dependencies
 
 - [FR-055](./FR-055-one-scope.md) supplies the program roster and lane scopes.
