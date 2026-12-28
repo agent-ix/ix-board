@@ -8,15 +8,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use super::archive::Span;
-use super::durations::{History, missing};
-use super::resources::{Choices, Demand, Resources};
-use super::{Binding, Constraint, Finish, invalid};
-use crate::factory::error::FactoryError;
-use crate::factory::model::ItemId;
-use crate::factory::view::{Evidence, Hold, eligibility};
-use crate::plan::document::{Batch, Plan};
-use crate::plan::queue::Footprint;
+use super::{
+    Binding, Constraint, Finish,
+    archive::Span,
+    durations::{History, missing},
+    invalid,
+    resources::{Choices, Demand, Resources},
+};
+use crate::{
+    factory::{
+        error::FactoryError,
+        model::ItemId,
+        view::{Evidence, Hold, eligibility},
+    },
+    plan::{
+        document::{Batch, Plan},
+        queue::Footprint,
+    },
+};
 
 #[derive(Clone)]
 pub(super) struct Step {
@@ -32,6 +41,7 @@ pub(super) struct Job {
     pub paths: Result<Vec<Vec<Step>>, Finish>,
     pub members: Vec<String>,
     pub running: bool,
+    pub window: Option<(i64, i64)>,
 }
 
 fn open_members(plan: &Plan, batch: &Batch) -> Vec<String> {
@@ -169,6 +179,7 @@ pub(super) fn jobs(
             paths,
             members,
             running: lane.is_some(),
+            window: None,
         });
     }
     result.sort_by_key(|job| {
@@ -219,6 +230,14 @@ pub(super) fn jobs(
 struct End {
     at: i64,
     chain: Vec<Binding>,
+    started: Option<i64>,
+}
+
+pub(super) struct Reserved {
+    pub resource: usize,
+    pub owner: ItemId,
+    pub from: i64,
+    pub until: i64,
 }
 
 struct Booking<'a> {
@@ -269,7 +288,9 @@ fn earliest(
                     .map(|b| b.start)
                     .filter(|t| *t > start.at && *t < finish),
             ) {
-                let busy = slots.iter().filter(|b| b.start <= at && at < b.end.at);
+                let busy = slots
+                    .iter()
+                    .filter(|b| b.owner != item && b.start <= at && at < b.end.at);
                 let used = busy
                     .clone()
                     .try_fold(demand.amount, |sum, b| sum.checked_add(b.amount))?;
@@ -327,9 +348,13 @@ fn place<'a>(
     let mut end = End {
         at: now,
         chain: Vec::new(),
+        started: None,
     };
     for (on, kind) in &job.after {
         depend(&mut end, &job.id, on, *kind, done)?;
+    }
+    if let Some((from, _)) = job.window {
+        end.at = end.at.max(from);
     }
     let mut landing = job.landing_after.as_deref();
     for stage in path {
@@ -351,9 +376,17 @@ fn place<'a>(
             .min_by_key(|(start, _)| start.at)
             .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
         let at = start.at;
+        start.started = Some(end.started.unwrap_or(at));
         start.at = at
             .checked_add(stage.ms)
             .ok_or_else(|| missing("finish out of range", 0, 1))?;
+        if job.window.is_some_and(|(_, until)| start.at > until) {
+            return Err(missing(
+                "operation cannot fit within its booked environment window",
+                0,
+                1,
+            ));
+        }
         end = start;
         for demand in demands {
             calendar.entry(demand.index).or_default().push(Booking {
@@ -400,14 +433,40 @@ fn summary(mut ends: Vec<End>, samples: usize) -> Finish {
 pub(super) fn simulate(
     jobs: &[Job],
     now: i64,
-    mut seed: u64,
+    seed: u64,
     runs: u32,
 ) -> (BTreeMap<ItemId, Finish>, Vec<Binding>) {
+    let (results, _, chain) = simulate_reserved(jobs, &[], now, seed, runs);
+    (results, chain)
+}
+
+pub(super) fn simulate_reserved(
+    jobs: &[Job],
+    reserved: &[Reserved],
+    now: i64,
+    mut seed: u64,
+    runs: u32,
+) -> (
+    BTreeMap<ItemId, Finish>,
+    BTreeMap<ItemId, Span>,
+    Vec<Binding>,
+) {
     let mut finishes = BTreeMap::<ItemId, Vec<End>>::new();
     let mut failures = BTreeMap::new();
     let mut last = Vec::new();
     for _ in 0..runs {
         let mut calendar = Calendar::new();
+        for booking in reserved {
+            calendar.entry(booking.resource).or_default().push(Booking {
+                start: booking.from,
+                end: End {
+                    at: booking.until,
+                    ..End::default()
+                },
+                owner: &booking.owner,
+                amount: 1,
+            });
+        }
         let mut done = Run::new();
         for job in jobs {
             let result = match &job.paths {
@@ -440,20 +499,31 @@ pub(super) fn simulate(
             last.push(end.clone());
         }
     }
+    let mut starts = BTreeMap::new();
     for job in jobs {
         if failures.contains_key(&job.id) {
             continue;
         }
         let samples = job.paths.as_ref().map_or(0, Vec::len);
-        failures.insert(
-            job.id.clone(),
-            summary(finishes.remove(&job.id).unwrap_or_default(), samples),
-        );
+        let results = finishes.remove(&job.id).unwrap_or_default();
+        let mut times: Vec<_> = results.iter().filter_map(|result| result.started).collect();
+        times.sort_unstable();
+        if let Some(last) = times.len().checked_sub(1) {
+            starts.insert(
+                job.id.clone(),
+                Span {
+                    low_ms: times[last / 10],
+                    median_ms: times[last / 2],
+                    high_ms: times[last * 9 / 10],
+                },
+            );
+        }
+        failures.insert(job.id.clone(), summary(results, samples));
     }
     last.sort_by_key(|e| e.at);
     let chain = last
         .get(last.len().saturating_sub(1) / 2)
         .map(|e| e.chain.clone())
         .unwrap_or_default();
-    (failures, chain)
+    (failures, starts, chain)
 }

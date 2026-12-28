@@ -3,16 +3,17 @@
 
 //! Queues: which items are worked next to each other, and what a lane takes next.
 
-use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::{cmp::Reverse, collections::BTreeSet};
 
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-use super::document::{Kind, Plan, Status, Wait};
-use super::edit::ASSIGN;
-use super::rules::Rules;
-use super::{PlanCode, PlanError};
+use super::{
+    PlanCode, PlanError,
+    document::{Kind, Plan, Status, Wait},
+    edit::ASSIGN,
+    rules::Rules,
+};
 use crate::factory::view::{Evidence, Hold};
 
 /// The kind and status of `id`.
@@ -373,6 +374,7 @@ pub(crate) fn next_with_factory_events(
     let lifecycle = rules.of(Kind::Change).ok().map(|kind| &kind.lifecycle);
     let handoffs =
         super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, crate::work_scope::now_ms())
+            .with_admissions(rules.of(Kind::Batch).ok(), rules.of(Kind::Change).ok())
             .projection();
     let mut evidence = evidence.clone();
     evidence.include_handoffs(&handoffs);

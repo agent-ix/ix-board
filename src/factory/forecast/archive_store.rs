@@ -3,8 +3,10 @@
 
 //! Append-only records of issued factory forecasts.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -175,11 +177,15 @@ pub(crate) fn append(path: &Path, entries: &[Entry]) -> Result<(), ForecastError
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::factory::forecast::{Availability, Finish, Issued};
-    use crate::factory::model::{Coverage, ForecastId, ItemId, ProgramId, Resource, Timestamp};
     use std::collections::BTreeMap;
+
     use tempfile::NamedTempFile;
+
+    use super::*;
+    use crate::factory::{
+        forecast::{Availability, Finish, Issued},
+        model::{Coverage, ForecastId, ItemId, ProgramId, Resource, Timestamp},
+    };
 
     fn issued() -> Issued {
         let item = ItemId::new("ticket-a").unwrap();
@@ -213,6 +219,8 @@ mod tests {
                 },
             )]),
             chain: vec![],
+            operations: vec![],
+            scenario: None,
         }
     }
 

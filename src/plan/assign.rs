@@ -452,8 +452,19 @@ pub(super) fn dispatched_with(
         revision: None,
         events: recorded.events,
     };
+    let batch = recorded
+        .after
+        .batch(&recorded.batch)
+        .ok_or_else(|| PlanError::refused("committing assignment has no batch"))?;
+    let stage = super::handoff::assignment_stage(&recorded.after, rules, &batch.members)?;
     write_plan(store, rules, &write, |editor| {
-        editor.batch_dispatched(&recorded.batch, lane, assignment_ms, recorded.revision)
+        editor.batch_dispatched_for(
+            &recorded.batch,
+            lane,
+            assignment_ms,
+            recorded.revision,
+            stage,
+        )
     })
     .map(|_| ())
 }

@@ -8,10 +8,14 @@ use std::collections::BTreeMap;
 use ix_trace_rs::implements;
 
 use super::{Availability, Constraint};
-use crate::factory::event::{Event, Payload};
-use crate::factory::model::{Coverage, Resource, Subject};
-use crate::plan::document::{Batch, Plan};
-use crate::program_review::{DutyRole, LaneRef};
+use crate::{
+    factory::{
+        event::{Event, Payload},
+        model::{Coverage, Resource, Subject},
+    },
+    plan::document::{Batch, Plan},
+    program_review::{DutyRole, LaneRef},
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct Demand {
@@ -153,6 +157,7 @@ impl Resources {
             Resource::Reviewer => Constraint::Reviewer,
             Resource::MergeSlot => Constraint::MergeSlot,
             Resource::TokenBudget => Constraint::Hold,
+            Resource::Environment => Constraint::Environment,
         };
         capacity
             .map(|capacity| Demand {
@@ -164,6 +169,24 @@ impl Resources {
             })
             .into_iter()
             .collect()
+    }
+
+    pub(super) fn environment(&mut self, name: &str, capacity: Option<u64>) -> Vec<Demand> {
+        self.demand(
+            Resource::Environment,
+            name,
+            capacity,
+            "environment booking calendar",
+            1,
+        )
+    }
+
+    pub(super) fn apply_scenario(&mut self, scenario: &super::Scenario) {
+        for (lane, slots) in &scenario.lane_slots {
+            if let Some(current) = self.lanes.get_mut(lane) {
+                *current = u64::from(*slots);
+            }
+        }
     }
 
     fn build(&mut self, batch: Option<&Batch>) -> Choices {

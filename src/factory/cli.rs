@@ -3,30 +3,31 @@
 
 //! `ix-board factory ingest|log|replay` (FR-088).
 
-use std::process::ExitCode;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Subcommand};
 use ix_trace_rs::implements;
 
-use super::error::{FactoryError, FactoryErrorCode};
-use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
-use super::ingest::repo::RepoEvents;
-use super::ingest::tracker::TrackerEvents;
-use super::ingest::{
-    Adapter, BuildEvents, BuildRecords, ControllerRecords, HostCapacity, IngestReport, LaneRecords,
-    ReviewRecords, TokenRecords, ingest,
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay},
+    ingest::{
+        Adapter, BuildEvents, BuildRecords, ControllerRecords, HostCapacity, IngestReport,
+        LaneRecords, ReviewRecords, TokenRecords, ingest, repo::RepoEvents, tracker::TrackerEvents,
+    },
+    log::FactoryLog,
+    model::{BatchName, GroupName, ProgramId, Repository, Source, Subject, Ticket, Timestamp},
 };
-use super::log::FactoryLog;
-use super::model::{
-    BatchName, GroupName, ProgramId, Repository, Source, Subject, Ticket, Timestamp,
+use crate::{
+    flow::pack::Pack,
+    plan::{
+        lifecycle::Lifecycle,
+        rules::{Fsl, KindRules, PackDirs, RuleRunner},
+    },
+    program_registry,
+    program_store::RelayStore,
+    work_scope::now_ms,
 };
-use crate::flow::pack::Pack;
-use crate::plan::lifecycle::Lifecycle;
-use crate::plan::rules::{Fsl, KindRules, PackDirs, RuleRunner};
-use crate::program_registry;
-use crate::program_store::RelayStore;
-use crate::work_scope::now_ms;
 
 const EXIT_HELP: &str = "\
 Exit status:
@@ -66,11 +67,14 @@ struct ForecastArgs {
     #[arg(long)]
     program: String,
     /// Save the immutable forecast and append its id to the log.
-    #[arg(long, conflicts_with = "order")]
+    #[arg(long, conflicts_with_all = ["order", "scenario"])]
     issue: bool,
     /// Replay a priority order (a JSON list of item ids). Repeat for alternatives.
     #[arg(long, value_name = "FILE")]
     order: Vec<PathBuf>,
+    /// Replay alternative capacity from a JSON scenario without issuing a forecast.
+    #[arg(long, value_name = "FILE")]
+    scenario: Option<PathBuf>,
     /// Seed of the bootstrap.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -770,8 +774,10 @@ pub(crate) fn round_stalls(
 
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
-    use super::forecast::{forecast, issue};
-    use super::model::ItemId;
+    use super::{
+        forecast::{forecast, issue},
+        model::ItemId,
+    };
     let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
@@ -793,6 +799,16 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
         .max()
         .unwrap_or(Timestamp::EPOCH);
     let now = Timestamp::from_millis(now_ms())?;
+    let scenario = args
+        .scenario
+        .as_ref()
+        .map(|path| {
+            let bytes = std::fs::read(path)
+                .map_err(|err| FactoryError::store(format!("{}: {err}", path.display())))?;
+            serde_json::from_slice::<super::forecast::Scenario>(&bytes)
+                .map_err(|err| Failure::unknown(format!("{}: {err}", path.display())))
+        })
+        .transpose()?;
     let mut orders = Vec::new();
     for path in &args.order {
         let bytes = std::fs::read(path)
@@ -813,7 +829,7 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
             as_of,
             args.seed,
             args.runs,
-            &order,
+            (&order, scenario.as_ref()),
         )?;
         if args.issue {
             let path = crate::factory::forecast::archive_store::default_path()
@@ -968,14 +984,16 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
 
 #[cfg(test)]
 mod source_tests {
-    use super::{Source, ingest_sources};
     use ix_trace_rs::trace;
+
+    use super::{Source, ingest_sources};
 
     #[test]
     #[trace("FR-090-AC-1", "FR-090-AC-12")]
     fn planning_evidence_cli_only_accepts_the_live_view() {
-        use super::Action;
         use clap::Parser;
+
+        use super::Action;
         #[derive(Parser)]
         struct Factory {
             #[command(subcommand)]
@@ -1012,8 +1030,9 @@ mod source_tests {
     #[test]
     #[trace("FR-088-AC-11")]
     fn ingest_accepts_seven_days_as_one_week() {
-        use super::Action;
         use clap::Parser;
+
+        use super::Action;
 
         #[derive(Parser)]
         struct Factory {
@@ -1044,11 +1063,12 @@ mod source_tests {
     #[test]
     #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-23", "FR-089-AC-1")]
     fn controller_cli_records_a_single_gap_and_recovers_in_the_program_log() {
-        use super::{Action, FactoryLog, ProgramId, ingest_into};
-        use crate::factory::event::Payload;
-        use crate::program_review::ProgramScope;
-        use crate::program_store::MemoryStore;
         use clap::Parser;
+
+        use super::{Action, FactoryLog, ProgramId, ingest_into};
+        use crate::{
+            factory::event::Payload, program_review::ProgramScope, program_store::MemoryStore,
+        };
 
         #[derive(Parser)]
         struct Factory {

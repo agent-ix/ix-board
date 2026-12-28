@@ -7,18 +7,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use super::controller::{ALL_MEMBERS_MERGED, Request, Skipped};
-use super::document::{
-    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan,
-    RELEASE_ACTIVITY, Radius, ReleaseActivity, Risk, Status, Verification, Wait,
+use super::{
+    PlanCode, PlanError,
+    controller::{ALL_MEMBERS_MERGED, Request, Skipped},
+    document::{
+        Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan,
+        RELEASE_ACTIVITY, Radius, ReleaseActivity, Risk, Status, Verification, Wait,
+    },
+    lifecycle::{Lifecycle, Move},
+    queue::{container, item, members, queue_of, repository},
+    rules::{Rules, Untold},
 };
-use super::lifecycle::{Lifecycle, Move};
-use super::queue::{container, item, members, queue_of, repository};
-use super::rules::{Rules, Untold};
-use super::{PlanCode, PlanError};
-use crate::factory::model::Timestamp;
-use crate::flow::fsl::Verdict;
-use crate::flow::pack::{FactValue, Pack};
+use crate::{
+    factory::model::Timestamp,
+    flow::{
+        fsl::Verdict,
+        pack::{FactValue, Pack},
+    },
+};
 
 fn merge_activity_time(
     first: Option<Timestamp>,
@@ -160,7 +166,7 @@ pub(super) enum Mark {
     /// A lane was given to the item or taken from it.
     Assigned,
     /// A batch dispatch was linked to the batch.
-    Dispatched,
+    Dispatched(crate::factory::event::Stage),
     /// The item was added to the plan.
     Added,
     /// The batch's waits were set.
@@ -492,7 +498,7 @@ impl<'a> Editor<'a> {
     }
 
     #[implements("FR-081-AC-9", "FR-088-AC-25")]
-    fn check_handoff(
+    pub(super) fn check_handoff(
         &self,
         kind: Kind,
         change: &str,
@@ -520,6 +526,7 @@ impl<'a> Editor<'a> {
                 self.rules,
                 &super::handoff::Operation {
                     change: change.to_owned(),
+                    subject: super::handoff::OperationSubject::Change,
                     from: from.to_owned(),
                     operation: operation.to_owned(),
                     to: to.to_owned(),
@@ -527,6 +534,39 @@ impl<'a> Editor<'a> {
                 self.base.at_ms,
             )?;
         }
+        if kind == Kind::Batch
+            && !returning
+            && let Some(batch) = self.plan.batch(change)
+        {
+            super::handoff::check_members(
+                &self.plan,
+                self.rules,
+                &batch.members,
+                self.base.at_ms,
+                |op| op.from == from && op.operation == operation && op.to == to,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_close_effect(
+        &self,
+        ticket: &str,
+        op: &super::handoff::Operation,
+        facts: &BTreeMap<String, FactValue>,
+    ) -> Result<(), PlanError> {
+        let (_, status) = item(&self.plan, ticket)?;
+        let lifecycle = self.rules.lifecycle(Kind::Change, ticket, status)?;
+        let step = declared(lifecycle, ticket, status, &op.operation, Some(&op.to))?;
+        self.check_handoff(Kind::Change, ticket, &step.from, &op.operation, &step.to)?;
+        self.settle(
+            ticket,
+            Kind::Change,
+            step,
+            &op.operation,
+            Some(facts),
+            &BTreeMap::new(),
+        )?;
         Ok(())
     }
 
@@ -549,13 +589,43 @@ impl<'a> Editor<'a> {
                 status.lane = Some(lane.to_owned());
             }
         }
+        let stage = super::handoff::assignment_stage(&proposed, self.rules, &affected)?;
+        let bindings = self
+            .rules
+            .of(Kind::Batch)
+            .ok()
+            .and_then(|rules| super::handoff::Bindings::load(rules).ok());
+        super::handoff::check_members(&proposed, self.rules, &affected, self.base.at_ms, |op| {
+            let selects_stage = bindings.as_ref().is_none_or(|model| {
+                model.matching(op).and_then(|entry| entry.dispatch_stage()) == Some(stage)
+            });
+            if !selects_stage {
+                return false;
+            }
+            if let Some(batch) = proposed
+                .batches
+                .iter()
+                .find(|batch| !batch.status.ended && batch.members.contains(&op.change))
+            {
+                op.from == batch.status.state
+            } else {
+                self.rules
+                    .of(Kind::Batch)
+                    .is_ok_and(|rules| op.from == rules.lifecycle.start())
+                    || self.rules.of(Kind::Batch).is_err()
+            }
+        })?;
         let lifecycle = self
             .rules
             .of(Kind::Change)
             .ok()
             .map(|rules| &rules.lifecycle);
         let graph =
-            super::handoff::Graph::new(&proposed, &proposed.handoffs, lifecycle, self.base.at_ms);
+            super::handoff::Graph::new(&proposed, &proposed.handoffs, lifecycle, self.base.at_ms)
+                .with_admissions(
+                    self.rules.of(Kind::Batch).ok(),
+                    self.rules.of(Kind::Change).ok(),
+                );
         if let Some(hold) = affected
             .iter()
             .find_map(|ticket| graph.next_holds(ticket).into_iter().next())
@@ -1566,27 +1636,84 @@ impl<'a> Editor<'a> {
         assignment_ms: i64,
         plan_revision: u64,
     ) -> Result<(), PlanError> {
+        let batch = self
+            .plan
+            .batch(name)
+            .ok_or_else(|| PlanError::refused(format!("unknown batch {name}")))?;
+        let stage = super::handoff::assignment_stage(&self.plan, self.rules, &batch.members)?;
+        self.batch_dispatched_for(name, lane, assignment_ms, plan_revision, stage)
+    }
+
+    pub(super) fn batch_dispatched_for(
+        &mut self,
+        name: &str,
+        lane: &str,
+        assignment_ms: i64,
+        plan_revision: u64,
+        stage: crate::factory::event::Stage,
+    ) -> Result<(), PlanError> {
         let lane = checked_lane(lane)?;
+        let batch = self
+            .plan
+            .batch(name)
+            .ok_or_else(|| PlanError::refused(format!("unknown batch {name}")))?;
+        let entries = self
+            .rules
+            .of(Kind::Batch)
+            .ok()
+            .and_then(|rules| super::handoff::Bindings::load(rules).ok());
+        super::handoff::check_members(
+            &self.plan,
+            self.rules,
+            &batch.members,
+            self.base.at_ms,
+            |op| {
+                op.from == batch.status.state
+                    && entries.as_ref().is_none_or(|bindings| {
+                        bindings
+                            .matching(op)
+                            .is_some_and(|binding| binding.dispatch_stage() == Some(stage))
+                    })
+            },
+        )?;
+        let typed = batch.members.iter().any(|member| {
+            self.plan
+                .handoffs
+                .path(member)
+                .is_some_and(|path| !path.admissions.is_empty())
+        });
+        let already_recorded = typed && self.factory_events.iter().any(|record| {
+            record.event_time.is_some_and(|at| at.millis() == assignment_ms)
+                && matches!(&record.payload, crate::factory::event::Payload::PlanDispatchRecorded(dispatch)
+                    if dispatch.item.as_str() == name && dispatch.stage == stage && dispatch.lane.as_str() == lane)
+        });
         let batch = self.batch_mut(name)?;
         // The baseline is kept from the first dispatch: a retry of the same assignment adds
         // nothing, and another lane is not a retry.
         if let Some(first) = &batch.dispatch {
-            return if first.lane == lane {
-                Ok(())
-            } else {
-                Err(PlanError::refused(format!(
+            if first.lane != lane {
+                return Err(PlanError::refused(format!(
                     "batch {name} was dispatched to {} as assignment {}; its baseline is kept",
                     first.lane, first.assignment_ms
-                )))
-            };
+                )));
+            }
+            if !typed || already_recorded {
+                return Ok(());
+            }
+        } else {
+            batch.dispatch = Some(Dispatch {
+                lane: lane.clone(),
+                assignment_ms,
+                plan_revision,
+                members: batch.members.clone(),
+            });
         }
-        batch.dispatch = Some(Dispatch {
-            lane: lane.clone(),
-            assignment_ms,
-            plan_revision,
-            members: batch.members.clone(),
-        });
         let event = Event {
+            at_ms: if typed {
+                assignment_ms
+            } else {
+                self.base.at_ms
+            },
             other: Some(lane),
             reason: Some(format!(
                 "dispatched as assignment {assignment_ms} from plan revision {plan_revision}"
@@ -1594,7 +1721,7 @@ impl<'a> Editor<'a> {
             ..self.event(name)
         };
         self.plan.history.push(event);
-        self.mark_last(Mark::Dispatched);
+        self.mark_last(Mark::Dispatched(stage));
         Ok(())
     }
 

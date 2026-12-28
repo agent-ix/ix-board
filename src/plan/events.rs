@@ -7,22 +7,26 @@
 
 use ix_trace_rs::implements;
 
-use super::document::{Event, Kind, Plan};
-use super::edit::{Mark, RADIUS_SET};
-use super::rules::Rules;
-use super::{PlanCode, PlanError};
-use crate::factory::error::FactoryError;
-use crate::factory::event::{
-    ActivityRecorded, Assigned, DispatchRecorded, EventId, ForecastVoided, HoldReleased, HoldSet,
-    ItemAdded, Moved, NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled, Stage, TakenBack,
-    VerifySet, WaitsSet,
+use super::{
+    PlanCode, PlanError,
+    document::{Event, Kind, Plan},
+    edit::{Mark, RADIUS_SET},
+    rules::Rules,
 };
-use crate::factory::log::candidate;
-use crate::factory::model::{
-    BatchName, ForecastId, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket,
-    Timestamp,
+use crate::factory::{
+    error::FactoryError,
+    event::{
+        ActivityRecorded, Assigned, DispatchRecorded, EventId, ForecastVoided, HoldReleased,
+        HoldSet, ItemAdded, Moved, NewEvent, OrderSet, Origin, Payload, RadiusSet, Reconciled,
+        TakenBack, VerifySet, WaitsSet,
+    },
+    log::candidate,
+    model::{
+        BatchName, ForecastId, GroupName, ItemId, LaneName, ProgramId, Source, Subject, Ticket,
+        Timestamp,
+    },
+    stream::Candidate,
 };
-use crate::factory::stream::Candidate;
 
 /// The plan's former document history, read from its durable factory events.
 #[must_use]
@@ -340,12 +344,12 @@ fn plan_events(
                     item_kind: plan.kind(&entry.item).unwrap_or(Kind::Change),
                     repository: None,
                 })),
-                Mark::Dispatched => {
+                Mark::Dispatched(stage) => {
                     if let Some(lane) = entry.other.as_deref() {
                         payloads.push(Payload::PlanDispatchRecorded(DispatchRecorded {
                             revision,
                             item: item.clone(),
-                            stage: Stage::Code,
+                            stage: *stage,
                             lane: LaneName::new(lane)?,
                         }));
                     }
@@ -429,10 +433,16 @@ fn plan_events(
             related: vec![Subject::Program(program.clone())],
             event_time: Some(Timestamp::from_millis(entry.at_ms)?),
             time_quality: crate::factory::model::TimeQuality::Exact,
-            payload: Payload::PlanActivityRecorded(ActivityRecorded {
-                revision,
-                activity: entry.clone(),
-            }),
+            payload: if super::handoff::is_activity(entry) {
+                Payload::PlanHandoffRecorded(Box::new(super::handoff::typed_activity(
+                    entry, revision,
+                )?))
+            } else {
+                Payload::PlanActivityRecorded(ActivityRecorded {
+                    revision,
+                    activity: entry.clone(),
+                })
+            },
         });
     }
     out.extend(voided);

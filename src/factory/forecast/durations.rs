@@ -8,17 +8,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use super::Finish;
-use crate::factory::error::FactoryErrorCode;
-use crate::factory::event::Event;
-use crate::factory::fold::{FoldKind, Replay, ReplayReport, Stay};
-use crate::factory::model::TimeQuality;
-use crate::flow::round::MIN_SAMPLES;
-use crate::plan::document::{Change, Status};
+use crate::{
+    factory::{
+        error::FactoryErrorCode,
+        event::Event,
+        fold::{FoldKind, Replay, ReplayReport, Stay},
+        model::TimeQuality,
+    },
+    flow::round::MIN_SAMPLES,
+    plan::document::{Change, Status},
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct Stage {
     pub name: String,
     pub ms: i64,
+    movement: Option<(String, String)>,
 }
 
 pub(super) type Samples = Result<Vec<Vec<Stage>>, Finish>;
@@ -57,6 +62,7 @@ pub(super) fn exact_stay(stay: &Stay, next: &Stay) -> Option<Stage> {
     (ms >= 0).then(|| Stage {
         name: stay.state.clone(),
         ms,
+        movement: None,
     })
 }
 
@@ -120,8 +126,9 @@ impl<'a> History<'a> {
                 // Only the contiguous, exact suffix is safe to bootstrap. A bad earlier
                 // endpoint need not discard evidence for a later stage.
                 if let [stay, next] = pair
-                    && let Some(stage) = exact_stay(stay, next)
+                    && let Some(mut stage) = exact_stay(stay, next)
                 {
+                    stage.movement = Some((movement.operation.clone(), movement.to.clone()));
                     path.push(stage);
                 } else {
                     path.clear();
@@ -136,6 +143,44 @@ impl<'a> History<'a> {
             input,
             minimum,
         }
+    }
+
+    pub(super) fn operation_samples(
+        &self,
+        op: &crate::factory::model::handoff::Operation,
+    ) -> Result<Vec<i64>, Finish> {
+        use crate::factory::model::handoff::OperationSubject;
+        let plan = self.input.plan;
+        let change = plan.change(&op.change);
+        let samples: Vec<_> = self
+            .journeys
+            .iter()
+            .filter(|(id, _)| {
+                **id != op.change
+                    && match op.subject {
+                        OperationSubject::BatchMember => plan.batch(id).is_some(),
+                        OperationSubject::Change => change
+                            .zip(plan.change(id))
+                            .is_some_and(|(a, b)| comparable(a, b)),
+                    }
+            })
+            .filter_map(|(_, stages)| {
+                stages
+                    .iter()
+                    .filter(|stage| {
+                        stage.name == op.from
+                            && stage.movement.as_ref().is_some_and(|(operation, to)| {
+                                *operation == op.operation && *to == op.to
+                            })
+                    })
+                    .map(|stage| stage.ms)
+                    .reduce(i64::saturating_add)
+            })
+            .collect();
+        if samples.len() < self.minimum {
+            return Err(missing(op.to_string(), samples.len(), self.minimum));
+        }
+        Ok(samples)
     }
 
     #[implements("FR-091-AC-1", "FR-091-AC-2")]

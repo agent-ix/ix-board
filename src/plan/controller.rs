@@ -3,18 +3,22 @@
 
 //! The controller: makes the moves a pack declares due, with no judgement (FR-076).
 
-use crate::tracker::Completion;
 use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use super::PlanError;
-use super::document::{Event, Kind};
-use super::edit::Editor;
-use super::queue::{container, members};
-use crate::flow::fsl::Verdict;
-use crate::flow::pack::FactValue;
+use super::{
+    PlanError,
+    document::{Event, Kind},
+    edit::Editor,
+    handoff::{Bindings, Effect, OperationSubject, Scope},
+    queue::{container, members},
+};
+use crate::{
+    flow::{fsl::Verdict, pack::FactValue},
+    tracker::Completion,
+};
 
 fn unavailable_reason(missing: &[String], unavailable: &BTreeMap<String, String>) -> String {
     let reasons = missing
@@ -550,7 +554,7 @@ impl Editor<'_> {
 
     /// Closes the ticket in the tracker when the facts the pack names for it hold. A close is
     /// recorded once: a ticket whose history already has its close line is not asked again.
-    #[implements("FR-076-AC-17")]
+    #[implements("FR-076-AC-17", "FR-075-AC-33")]
     fn close_when_due(
         &mut self,
         ticket: &str,
@@ -561,11 +565,69 @@ impl Editor<'_> {
         if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
             return;
         }
+        let named = self
+            .plan
+            .handoffs
+            .uses
+            .iter()
+            .filter(|usage| {
+                usage.operation.change == ticket
+                    && self
+                        .plan
+                        .handoffs
+                        .output(&usage.input)
+                        .is_some_and(|declared| {
+                            matches!(declared.output.scope, Scope::WitnessedProof { .. })
+                        })
+            })
+            .collect::<Vec<_>>();
+        let governed = if named.is_empty() {
+            false
+        } else {
+            let binding = rules
+                .of(Kind::Change)
+                .map_err(|error| error.to_string())
+                .and_then(Bindings::load);
+            let closure = binding.as_ref().ok().and_then(|model| {
+                model
+                    .for_effect(Effect::Close, OperationSubject::Change)
+                    .find_map(|entry| {
+                        let op = entry.operation(ticket);
+                        named
+                            .iter()
+                            .any(|usage| usage.operation == op)
+                            .then_some(op)
+                    })
+            });
+            match (binding, closure) {
+                (Err(reason), _) => {
+                    self.skip(ticket, "close ticket", reason);
+                    return;
+                }
+                (Ok(_), Some(operation)) => {
+                    if let Err(reason) = self.check_close_effect(ticket, &operation, observed) {
+                        self.skip(ticket, "close ticket", reason.to_string());
+                        return;
+                    }
+                    true
+                }
+                (Ok(_), None) => false,
+            }
+        };
         match rules
             .observations()
             .map(|sources| sources.closes_ticket(ticket))
         {
+            Some(Ok(true)) if governed => {
+                self.skip(
+                    ticket,
+                    "close ticket",
+                    "witnessed acceptance requires a reference-only pull request",
+                );
+                return;
+            }
             Some(Ok(true)) | None => {}
+            Some(Ok(false)) if governed => {}
             Some(Ok(false)) => {
                 self.skip(
                     ticket,

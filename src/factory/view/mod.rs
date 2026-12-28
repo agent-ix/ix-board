@@ -5,7 +5,7 @@
 pub mod builds;
 pub mod coverage;
 pub mod gantt;
-mod intent;
+pub(crate) mod intent;
 pub mod merge_queue;
 mod readings;
 pub mod reports;
@@ -14,19 +14,22 @@ pub mod timeline;
 pub mod waves;
 pub mod why_not_moving;
 
-use super::error::{FactoryError, FactoryErrorCode};
-use super::event::{Event, EventId, Payload};
-use super::fold::{self, Cut, LateRecord, Replay, ReplayReport};
-use super::model::{BuildRef, PullRequestRef, Source, Subject, Timestamp};
-use crate::flow::log::Observation;
-use crate::plan::document::Plan;
+use std::collections::BTreeMap;
+
 use builds::Builds;
 use coverage::{CoverageReport, Freshness};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 pub(crate) use why_not_moving::{Evidence, eligibility};
 pub use why_not_moving::{Hold, Holds};
+
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    event::{Event, EventId, Payload},
+    fold::{self, Cut, LateRecord, Replay, ReplayReport},
+    model::{BuildRef, PullRequestRef, Source, Subject, Timestamp},
+};
+use crate::{flow::log::Observation, plan::document::Plan};
 
 /// The name on the wire.
 pub const FORMAT: &str = "factory-view/1";
@@ -427,8 +430,51 @@ pub(crate) fn derive_with_history_at(
         .map(Timestamp::millis)
         .or(live_clock)
         .unwrap_or(at.millis());
-    let handoffs =
-        crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, clock).projection();
+    let graph = crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, clock)
+        .with_admissions(
+            input.rules.of(fold::FoldKind::Batch),
+            input.rules.of(fold::FoldKind::Change),
+        );
+    let mut handoffs = graph.projection();
+    if !handoffs.is_empty()
+        && let Ok(program) = super::model::ProgramId::new(input.program)
+    {
+        let cut_at = Timestamp::from_millis(clock).unwrap_or(at);
+        handoffs.identity = Some(graph.identity(program, revision, cut_at, cut.known_at));
+    }
+    for row in &mut handoffs.operations {
+        let (kind, id) = if row.operation.subject.is_change() {
+            (fold::FoldKind::Change, Some(row.operation.change.as_str()))
+        } else {
+            (fold::FoldKind::Batch, row.batch.as_deref())
+        };
+        row.observed_state = fold
+            .items
+            .iter()
+            .find(|item| {
+                item.kind == kind
+                    && Some(item.id.as_str()) == id
+                    && item.stays.iter().any(|stay| stay.entered.is_some())
+            })
+            .map(|item| item.state.clone());
+        row.forecasts = issued
+            .iter()
+            .filter(|forecast| Some(forecast.plan_revision) == revision)
+            .filter_map(|forecast| {
+                let placement = forecast
+                    .operations
+                    .iter()
+                    .find(|entry| entry.operation == row.operation)?
+                    .clone();
+                Some(super::forecast::OperationForecastLink {
+                    id: forecast.id.clone(),
+                    revision: forecast.plan_revision,
+                    as_of: forecast.as_of,
+                    placement,
+                })
+            })
+            .collect();
+    }
     let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
     evidence.include_handoffs(&handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
@@ -559,8 +605,10 @@ fn forecast_scoreboard(
     rules: &super::fold::FoldRules,
     events: &[&Event],
 ) -> Result<super::forecast::Scoreboard, FactoryError> {
-    use super::fold::FoldKind;
-    use super::forecast::{score, scoreboard};
+    use super::{
+        fold::FoldKind,
+        forecast::{score, scoreboard},
+    };
 
     let mut scores = Vec::new();
     for forecast in issued {

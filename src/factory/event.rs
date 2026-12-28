@@ -4,15 +4,16 @@
 //! `factory-event/1` (FR-088): one JSON object on one line, with a typed payload for each kind.
 
 use ix_trace_rs::implements;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use super::error::{FactoryError, FactoryErrorCode};
-use super::model::{
-    BuildRef, CommitId, EventKind, ForecastId, HostName, InterventionId, ItemId, LaneName,
-    PullRequestRef, Repository, RequestId, ReviewMethod, Source, StoreId, Subject, Ticket,
-    TimeQuality, Timestamp, TokenSeries,
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    model::{
+        BuildRef, CommitId, EventKind, ForecastId, HostName, InterventionId, ItemId, LaneName,
+        PullRequestRef, Repository, RequestId, ReviewMethod, Source, StoreId, Subject, Ticket,
+        TimeQuality, Timestamp, TokenSeries,
+    },
 };
 use crate::plan::document::{Kind as ItemKind, LandingGroup, Radius, Verification};
 
@@ -506,12 +507,38 @@ payloads! {
     SourceConflict { conflicting: EventId, first: Value, other: Value }
 }
 
+/// A revision-checked handoff record and its prior value for historical replay.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffRecorded {
+    /// Revision of the plan transaction.
+    pub revision: u64,
+    /// Verified editor identity.
+    pub issuer: String,
+    pub(crate) before: crate::plan::handoff::HandoffRecord,
+    pub(crate) after: crate::plan::handoff::HandoffRecord,
+}
+
+impl HandoffRecorded {
+    pub(crate) fn apply(&self, plan: &mut crate::plan::document::Plan, forward: bool) {
+        if forward { &self.after } else { &self.before }
+            .clone()
+            .apply(plan);
+    }
+}
+
+impl Fields for HandoffRecorded {
+    const FIELDS: &'static [&'static str] = &["revision", "issuer", "before", "after"];
+}
+
 /// The typed payload of an event; each variant is the payload of one kind.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Payload {
     /// `plan.activity_recorded`.
     PlanActivityRecorded(ActivityRecorded),
+    /// `plan.handoff_recorded`.
+    PlanHandoffRecorded(Box<HandoffRecorded>),
     /// `plan.item_added`.
     PlanItemAdded(ItemAdded),
     /// `plan.moved`.
@@ -642,6 +669,7 @@ impl Payload {
     pub fn kind(&self) -> EventKind {
         match self {
             Self::PlanActivityRecorded(_) => EventKind::PlanActivityRecorded,
+            Self::PlanHandoffRecorded(_) => EventKind::PlanHandoffRecorded,
             Self::PlanItemAdded(_) => EventKind::PlanItemAdded,
             Self::PlanMoved(_) => EventKind::PlanMoved,
             Self::PlanAssigned(_) => EventKind::PlanAssigned,
@@ -706,6 +734,7 @@ impl Payload {
     pub fn parse(kind: EventKind, value: Value) -> Result<Self, FactoryError> {
         Ok(match kind {
             EventKind::PlanActivityRecorded => Self::PlanActivityRecorded(typed(value)?),
+            EventKind::PlanHandoffRecorded => Self::PlanHandoffRecorded(Box::new(typed(value)?)),
             EventKind::PlanItemAdded => Self::PlanItemAdded(typed(value)?),
             EventKind::PlanMoved => Self::PlanMoved(typed(value)?),
             EventKind::PlanAssigned => Self::PlanAssigned(typed(value)?),

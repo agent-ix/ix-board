@@ -4,11 +4,15 @@
 use ix_trace_rs::trace;
 use serde_json::json;
 
-use super::resources::{Demand, Resources};
-use super::schedule::{Job, Step, simulate};
-use super::{Constraint, Finish, forecast, issue};
-use crate::factory::event::{CapacitySampled, Event, NewEvent, Payload};
-use crate::factory::fold::{FoldRules, Replay, Stay};
+use super::{
+    Constraint, Finish, forecast, issue,
+    resources::{Demand, Resources},
+    schedule::{Job, Step, simulate},
+};
+use crate::factory::{
+    event::{CapacitySampled, Event, NewEvent, Payload},
+    fold::{FoldRules, Replay, Stay},
+};
 
 #[test]
 #[trace("FR-091-AC-2")]
@@ -36,12 +40,15 @@ fn a_gap_or_a_late_endpoint_disqualifies_a_stay() {
     next.observed_after = true;
     assert!(super::durations::exact_stay(&stay, &next).is_none());
 }
-use crate::factory::log::FactoryLog;
-use crate::factory::model::{Coverage, HostName, ItemId, ProgramId, Resource, Subject, Timestamp};
-use crate::plan::document::Plan;
-use crate::plan::rules::Fsl;
-use crate::program_review::LaneRef;
-use crate::program_store::MemoryStore;
+use crate::{
+    factory::{
+        log::FactoryLog,
+        model::{Coverage, HostName, ItemId, ProgramId, Resource, Subject, Timestamp},
+    },
+    plan::{document::Plan, rules::Fsl},
+    program_review::LaneRef,
+    program_store::MemoryStore,
+};
 
 #[test]
 #[ix_trace_rs::trace("FR-090-AC-5", "FR-083-AC-4")]
@@ -82,6 +89,7 @@ fn work(name: &str, choices: Vec<Vec<Demand>>) -> Job {
         paths: Ok(vec![vec![Step { ms: 10, choices }]; 3]),
         members: vec![],
         running: false,
+        window: None,
     }
 }
 
@@ -90,6 +98,41 @@ fn median(finish: &Finish) -> i64 {
         panic!("missing range: {finish:?}")
     };
     range.median_ms
+}
+
+#[test]
+#[trace("FR-091-AC-14")]
+fn handoff_capacity_scenario_retains_the_booked_calendar() {
+    use super::schedule::{Reserved, simulate_reserved};
+    let held = Finish::NoEstimate {
+        code: crate::factory::error::FactoryErrorCode::NoEstimate,
+        reason: "external evidence absent".into(),
+        found: 0,
+        needed: 1,
+    };
+    for capacity in [1, 2] {
+        let mut pool = Resources::default();
+        let demand = pool.environment("lab", Some(capacity));
+        let mut blocked = work("held", vec![demand.clone()]);
+        blocked.paths = Err(held.clone());
+        let jobs = [work("independent", vec![demand.clone()]), blocked];
+        let reserved = [Reserved {
+            resource: demand[0].index,
+            owner: id("hidden"),
+            from: 0,
+            until: 30,
+        }];
+        let (results, starts, _) = simulate_reserved(&jobs, &reserved, 0, 1, 4);
+        assert_eq!(
+            median(&results[&id("independent")]),
+            if capacity == 1 { 40 } else { 10 }
+        );
+        assert_eq!(
+            starts[&id("independent")].median_ms,
+            if capacity == 1 { 30 } else { 0 }
+        );
+        assert_eq!(results[&id("held")], held);
+    }
 }
 
 #[test]
@@ -244,7 +287,7 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
         rules: &rules,
         runner: &runner,
     };
-    let issued = forecast(&input, &[], &[], Timestamp::EPOCH, 7, 1000, &[]).unwrap();
+    let issued = forecast(&input, &[], &[], Timestamp::EPOCH, 7, 1000, (&[], None)).unwrap();
     let unseen = Event {
         fact: NewEvent::exact(
             "later",
@@ -262,13 +305,22 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
     };
     assert_eq!(
         issued,
-        forecast(&input, &[], &[unseen], Timestamp::EPOCH, 7, 1000, &[]).unwrap()
+        forecast(
+            &input,
+            &[],
+            &[unseen],
+            Timestamp::EPOCH,
+            7,
+            1000,
+            (&[], None)
+        )
+        .unwrap()
     );
     assert_eq!(issued.seed, 7);
     assert_eq!(issued.runs, 1000);
     assert_eq!(
         issued,
-        forecast(&input, &[], &[], Timestamp::EPOCH, 7, 1000, &[]).unwrap()
+        forecast(&input, &[], &[], Timestamp::EPOCH, 7, 1000, (&[], None)).unwrap()
     );
     for name in ["A", "B"] {
         assert!(matches!(
@@ -292,7 +344,7 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
         Timestamp::EPOCH,
         7,
         1000,
-        &[id("B"), id("A")],
+        (&[id("B"), id("A")], None),
     )
     .unwrap();
     assert!(log.read().unwrap().is_empty());
@@ -308,7 +360,7 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
         plan_revision: 2,
         ..input
     };
-    let new = forecast(&later, &[], &events, Timestamp::EPOCH, 7, 1000, &[]).unwrap();
+    let new = forecast(&later, &[], &events, Timestamp::EPOCH, 7, 1000, (&[], None)).unwrap();
     assert_ne!(new.id, issued.id);
     assert_eq!(std::fs::read(path).unwrap(), before);
     assert_eq!(plan.changes.len(), 2);
@@ -325,7 +377,7 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
         Timestamp::EPOCH,
         7,
         1000,
-        &[id("B"), id("A")],
+        (&[id("B"), id("A")], None),
     )
     .unwrap();
     assert_eq!(reverse.order, vec![id("B"), id("A")]);

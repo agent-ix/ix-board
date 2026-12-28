@@ -2,18 +2,22 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Rewind recorded intent to the same event and knowledge limits as replay (FR-090).
-use crate::factory::{
-    event::{Event, Payload},
-    fold::{self, Cut},
-};
-use crate::plan::document::{Plan, Wait};
-use ix_trace_rs::implements;
 use std::borrow::Cow;
+
+use ix_trace_rs::implements;
+
+use crate::{
+    factory::{
+        event::{Event, Payload},
+        fold::{self, Cut},
+    },
+    plan::document::{Plan, Wait},
+};
 
 /// Intent present before logging began stays visible. For a field with a logged write,
 /// rewind the first excluded change and then play the selected writes forward.
 #[implements("FR-090-AC-12")]
-pub(super) fn intent<'a>(
+pub(crate) fn intent<'a>(
     current: &'a Plan,
     log: &[Event],
     events: &[&Event],
@@ -40,6 +44,7 @@ pub(super) fn intent<'a>(
         .filter(|e| !events.iter().any(|taken| taken.id == e.id))
     {
         match &event.payload {
+            Payload::PlanHandoffRecorded(p) => p.apply(&mut plan, false),
             Payload::PlanActivityRecorded(p) => {
                 crate::plan::handoff::apply_activity(&mut plan, &p.activity, false)
             }
@@ -125,6 +130,7 @@ pub(super) fn intent<'a>(
     }
     for event in events {
         match &event.payload {
+            Payload::PlanHandoffRecorded(p) => p.apply(&mut plan, true),
             Payload::PlanActivityRecorded(p) => {
                 crate::plan::handoff::apply_activity(&mut plan, &p.activity, true)
             }
