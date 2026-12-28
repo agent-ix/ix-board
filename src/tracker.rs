@@ -364,17 +364,28 @@ impl<G: GraphQl> LinearTracker<G> {
         if ticket.id != issue.id || !ticket.identifier.eq_ignore_ascii_case(expected.ticket) {
             return Err("protected review issue history does not match the recorded issue".into());
         }
-        let mut originals = ticket
+        let invalid_ids = {
+            let mut seen = BTreeSet::new();
+            ticket.comments.iter().any(|entry| {
+                entry
+                    .id
+                    .as_deref()
+                    .is_none_or(|id| id.is_empty() || !seen.insert(id))
+            })
+        };
+        if invalid_ids {
+            return Err(
+                "protected review issue history has missing or duplicate comment IDs".into(),
+            );
+        }
+        let original = ticket
             .comments
             .iter()
-            .filter(|entry| entry.id.as_deref() == Some(expected.comment_id));
-        let original = originals
-            .next()
+            .find(|entry| entry.id.as_deref() == Some(expected.comment_id))
             .filter(|entry| {
                 entry.body == comment.body
                     && entry.created_at.as_deref() == Some(comment.created_at.as_str())
             })
-            .filter(|_| originals.next().is_none())
             .ok_or("protected review comment has missing or inconsistent issue history")?
             .clone();
         Ok(ReviewCommentHistory {

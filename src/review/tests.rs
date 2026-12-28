@@ -1933,6 +1933,7 @@ fn protected_review_readback_requires_exact_identity_and_complete_consistent_his
     wrong_author["comment"]["user"]["id"] = json!("shared-other-author");
     let mut changed_body = proof.clone();
     changed_body["comment"]["body"] = json!("edited review");
+    let other = json!({"id": "comment-2", "createdAt": created, "body": "another review"});
     for responses in [
         vec![wrong_author],
         vec![changed_body],
@@ -1945,6 +1946,12 @@ fn protected_review_readback_requires_exact_identity_and_complete_consistent_his
             proof.clone(),
             first.clone(),
             page(expected.issue_id, vec![original], false, None),
+        ],
+        vec![
+            proof.clone(),
+            first.clone(),
+            page(expected.issue_id, vec![other.clone()], true, Some("last")),
+            page(expected.issue_id, vec![other], false, None),
         ],
         vec![proof, first.clone(), first],
     ] {
