@@ -8,6 +8,8 @@ mod diff;
 mod gate;
 mod post;
 mod profile;
+#[cfg(any(target_os = "linux", test))]
+mod protected;
 pub(crate) mod ready;
 pub(crate) mod record;
 mod sr_file;
@@ -279,6 +281,14 @@ pub enum Command {
     /// Count review methods, rounds and findings per ticket from the review records.
     #[command(long_about = STATS_HELP)]
     Stats(StatsArgs),
+    /// Serve one host-pinned protected review operation from a private configuration.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    ProtectedProvider {
+        /// Owner-only JSON file defining the socket, runtime peer, mode and review scope.
+        #[arg(long)]
+        config: PathBuf,
+    },
 }
 
 const STATS_HELP: &str = "\
@@ -675,6 +685,14 @@ pub(crate) fn run_with(
         },
         Command::Gate(args) => (env.gate)(&args, err),
         Command::Stats(args) => run_stats(&args, env, out, err),
+        #[cfg(target_os = "linux")]
+        Command::ProtectedProvider { config } => match protected::serve(&config) {
+            Ok(()) => 0,
+            Err(error) => {
+                let _ = writeln!(err, "{error}");
+                4
+            }
+        },
     }
 }
 

@@ -161,6 +161,14 @@ query ProtectedReviewComment($id: String!) {
   }
 }"#;
 
+#[cfg(any(target_os = "linux", test))]
+const REVIEW_POST_TARGET: &str = r#"
+query ProtectedReviewPostTarget($id: String!) {
+  organization { id }
+  viewer { id }
+  issue(id: $id) { id identifier }
+}"#;
+
 const LABEL_FIND: &str = r#"
 query ReviewLabel($name: String!) {
   issueLabels(first: 50, filter: { name: { eq: $name } }) { nodes { id team { id } } }
@@ -256,6 +264,13 @@ struct ReviewProofData {
     organization: Option<IdNode>,
     comment: Option<ProtectedComment>,
 }
+#[cfg(any(target_os = "linux", test))]
+#[derive(Deserialize)]
+struct ReviewPostTarget {
+    organization: Option<IdNode>,
+    viewer: Option<IdNode>,
+    issue: Option<CommentIssue>,
+}
 #[derive(Deserialize)]
 struct LabelNode {
     id: String,
@@ -328,6 +343,30 @@ impl<G: GraphQl> LinearTracker<G> {
     ) -> Result<T, String> {
         serde_json::from_value(self.0.call(query, variables)?)
             .map_err(|e| format!("unexpected tracker response: {e}"))
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[implements("FR-066-AC-12")]
+    pub(crate) fn verify_review_post_target(
+        &self,
+        workspace_id: &str,
+        issue_id: &str,
+        ticket: &str,
+        author_id: &str,
+    ) -> Result<(), String> {
+        let found: ReviewPostTarget = self.call(REVIEW_POST_TARGET, json!({"id": issue_id}))?;
+        if found
+            .organization
+            .is_some_and(|node| node.id == workspace_id)
+            && found.viewer.is_some_and(|node| node.id == author_id)
+            && found
+                .issue
+                .is_some_and(|issue| issue.id == issue_id && issue.identifier == ticket)
+        {
+            Ok(())
+        } else {
+            Err("protected review post target or viewer differs from scope".into())
+        }
     }
 
     /// Read a protected post's exact provider identity, then its full issue history.
