@@ -484,8 +484,8 @@ impl Input {
                     reference: bounded(evidence, 128),
                     current,
                 });
-                current.ok_or(EvidenceFailure::Unknown(
-                    "assigned reviewer authority is unavailable",
+                current.ok_or(EvidenceFailure::Refused(
+                    "assigned reviewer authority is unavailable; refused until verified",
                 ))?
             }
             Disposition::Blocked { blocker, evidence } => {
@@ -550,16 +550,27 @@ impl Input {
                 }))?
             }
             Disposition::HandedOff { recipient, receipt } => {
-                let (accepted, evidence) =
-                    acted(context, &ticket, recipient, receipt, facts.since_ms);
+                let (accepted, evidence, unavailable) = if context.child.is_some() {
+                    (
+                        None,
+                        HandoffSourceEvidence::default(),
+                        "direct child handoff authority is unavailable",
+                    )
+                } else {
+                    let (accepted, evidence) =
+                        acted(context, &ticket, recipient, receipt, facts.since_ms);
+                    (
+                        accepted,
+                        evidence,
+                        "recipient or relay receipt evidence unavailable",
+                    )
+                };
                 *source_evidence = Some(SourceEvidence::Handoff {
                     recipient: bounded(recipient, 128),
                     receipt_id: bounded(receipt, 128),
                     relay: evidence,
                 });
-                accepted.ok_or(EvidenceFailure::Unknown(
-                    "recipient or relay receipt evidence unavailable",
-                ))?
+                accepted.ok_or(EvidenceFailure::Unknown(unavailable))?
             }
         };
         accepted.then_some(()).ok_or(EvidenceFailure::Refused(
@@ -772,6 +783,44 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-057-AC-18")]
+    fn reviewer_done_is_refused_until_authority_is_verified() {
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:reviewer",
+            session: "fixture",
+            child: None,
+        };
+        let input = Input::default();
+        let declaration: Declaration = serde_json::from_str(
+            r#"{"ticket":"SWM-1380","state":"done","evidence":"pr@current-head"}"#,
+        )
+        .unwrap();
+        let facts = Facts {
+            tickets: BTreeMap::from([(
+                "SWM-1380".into(),
+                TicketFacts {
+                    completion_unavailable: true,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+
+        let mut source_evidence = None;
+        assert!(matches!(
+            input.verify(&context, &declaration, &facts, &mut source_evidence),
+            Err(EvidenceFailure::Refused(
+                "assigned reviewer authority is unavailable; refused until verified"
+            ))
+        ));
+        assert!(matches!(
+            source_evidence,
+            Some(SourceEvidence::Completion { current: None, .. })
+        ));
+    }
+
+    #[test]
     #[trace("FR-054-AC-26", "FR-057-AC-18")]
     fn halt_claims_require_exact_evidence_and_a_live_wake() {
         let input: Input = serde_json::from_value(json!({
@@ -897,6 +946,44 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn direct_child_handoff_requires_child_attribution() {
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "parent-session",
+            child: Some("child-session"),
+        };
+        let declaration = Declaration {
+            ticket: "SWM-9".into(),
+            disposition: Disposition::HandedOff {
+                recipient: "titan:dev:recipient".into(),
+                receipt: "parent-receipt".into(),
+            },
+        };
+        let facts = Facts {
+            tickets: BTreeMap::from([("SWM-9".into(), TicketFacts::default())]),
+            ..Default::default()
+        };
+        let mut evidence = None;
+        assert!(matches!(
+            Input::default().verify(&context, &declaration, &facts, &mut evidence),
+            Err(EvidenceFailure::Unknown(
+                "direct child handoff authority is unavailable"
+            ))
+        ));
+        let Some(SourceEvidence::Handoff {
+            receipt_id, relay, ..
+        }) = evidence
+        else {
+            panic!("missing handoff audit evidence");
+        };
+        assert_eq!(receipt_id, "parent-receipt");
+        assert!(relay.matching_receipt.is_none());
+        assert!(relay.verified.is_none());
     }
 
     #[test]
