@@ -586,9 +586,17 @@ fn require_completion(
                 session: caller.session_id,
                 child: None,
             };
-            let facts = coordinator_halt_facts(&report, now);
-            let obligation = coordinator_open_obligation(&report, now);
-            let reason = input.check(&context, facts.as_ref(), obligation.as_deref());
+            let evidence = coordinator_halt_evidence(&report, now);
+            let obligation = coordinator_open_obligation(
+                &report,
+                now,
+                evidence.as_ref().map(|(_, eligible)| eligible),
+            );
+            let reason = input.check(
+                &context,
+                evidence.as_ref().map(|(facts, _)| facts),
+                obligation.as_deref(),
+            );
             return Ok(reason.map_or_else(HookOutput::default, HookOutput::block));
         }
         let Some(mut reason) = report.completion_hold(now) else {
@@ -620,18 +628,23 @@ fn require_completion(
 }
 
 #[implements("FR-054-AC-26")]
-fn coordinator_open_obligation(report: &Report, now: i64) -> Option<String> {
-    if report.result == super::ResultKind::Unknown
-        || !report.evidence_complete
-        || !report.inventory.evidence_complete
-        || !(0..=super::CACHE_MAX_AGE_MS)
-            .contains(&now.saturating_sub(report.inventory.observed_ms))
-        || report.lanes.iter().any(|lane| lane.assignments.is_none())
-    {
+fn coordinator_open_obligation(
+    report: &Report,
+    now: i64,
+    eligible: Option<&std::collections::BTreeSet<String>>,
+) -> Option<String> {
+    let Some(eligible) = eligible.filter(|_| {
+        report.result != super::ResultKind::Unknown
+            && report.evidence_complete
+            && report.inventory.evidence_complete
+            && (0..=super::CACHE_MAX_AGE_MS)
+                .contains(&now.saturating_sub(report.inventory.observed_ms))
+            && report.lanes.iter().all(|lane| lane.assignments.is_some())
+    }) else {
         return Some("Coordinator staffing evidence is unavailable. Run the current coordinator check and resolve its source findings.".into());
-    }
+    };
     if let Some(ticket) = report.inventory.ready.first().or_else(|| {
-        report.inventory.actionable_tickets.iter().find(|ticket| {
+        eligible.iter().find(|ticket| {
             !report.lanes.iter().any(|lane| {
                 lane.assignments.as_ref().is_some_and(|assigned| {
                     assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
@@ -646,7 +659,14 @@ fn coordinator_open_obligation(report: &Report, now: i64) -> Option<String> {
     report
         .findings
         .iter()
-        .find(|finding| finding.eligible || finding.escalated)
+        .find(|finding| {
+            (finding.eligible || finding.escalated)
+                && (finding.kind != super::ConditionKind::AssignedIdle
+                    || finding
+                        .ticket
+                        .as_ref()
+                        .is_none_or(|ticket| eligible.contains(&ticket.to_ascii_uppercase())))
+        })
         .map(|finding| {
             format!(
                 "Coordinator action remains open for {}. {}",
@@ -676,7 +696,10 @@ fn working_session<'a>(lane: &'a super::LaneObservation, ticket: &str) -> Option
 }
 
 #[implements("FR-054-AC-26")]
-fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Facts> {
+fn coordinator_halt_evidence(
+    report: &Report,
+    now: i64,
+) -> Option<(crate::halt::Facts, std::collections::BTreeSet<String>)> {
     if !report.evidence_complete || !report.inventory.evidence_complete {
         return None;
     }
@@ -686,14 +709,37 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
         .and_then(|service| service.cached_workspace_snapshot().ok().flatten())
         .filter(|snapshot| {
             snapshot.fetched_at.saturating_mul(1000) == report.inventory.observed_ms
+        })?;
+    let issues = snapshot
+        .issues
+        .iter()
+        .map(|issue| (&issue.id, issue))
+        .collect();
+    // The dispatch inventory retains all started duties for their owners.
+    // Stop staffing must distinguish eligible work from a recorded dependency.
+    let mut eligible = report.inventory.actionable_tickets.clone();
+    for issue in &snapshot.issues {
+        let ticket = issue.identifier.to_ascii_uppercase();
+        if !eligible.contains(&ticket) {
+            continue;
+        }
+        let paused = issue.project_id.as_ref().is_some_and(|id| {
+            snapshot
+                .projects
+                .iter()
+                .any(|project| &project.id == id && project.status.eq_ignore_ascii_case("paused"))
         });
-    let issues = snapshot.as_ref().map(|snapshot| {
-        snapshot
-            .issues
+        let blockers = crate::unresolved_blockers(issue, &issues).ok()?;
+        if blockers
             .iter()
-            .map(|issue| (&issue.id, issue))
-            .collect()
-    });
+            .any(|blocker| !crate::work_scope::is_ticket_identifier(blocker))
+        {
+            return None;
+        }
+        if paused || !blockers.is_empty() {
+            eligible.remove(&ticket);
+        }
+    }
     let mut facts = crate::halt::Facts::default();
     for lane in &report.lanes {
         let tickets = lane.assignments.as_ref()?;
@@ -703,13 +749,12 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
         for ticket in tickets {
             let ticket = ticket.to_ascii_uppercase();
             let item = facts.tickets.entry(ticket.clone()).or_default();
-            if let (Some(snapshot), Some(issues)) = (&snapshot, &issues)
-                && let Some(issue) = snapshot
-                    .issues
-                    .iter()
-                    .find(|issue| issue.identifier.eq_ignore_ascii_case(&ticket))
+            if let Some(issue) = snapshot
+                .issues
+                .iter()
+                .find(|issue| issue.identifier.eq_ignore_ascii_case(&ticket))
             {
-                item.record_dependencies(issue, issues);
+                item.record_dependencies(issue, &issues);
                 if issue.state_type == crate::WorkflowStateType::Completed
                     && report.inventory.terminal_tickets.get(&ticket) == Some(&issue.state_type)
                     && issue.attachments_complete
@@ -736,7 +781,7 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
             }
         }
     }
-    Some(facts)
+    Some((facts, eligible))
 }
 
 #[implements("FR-054-AC-7", "FR-054-AC-8", "FR-054-AC-12")]

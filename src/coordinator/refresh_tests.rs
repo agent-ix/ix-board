@@ -199,9 +199,10 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
     observation.lanes[0].idle_epoch = Some("quiet-wake-idle-epoch".into());
     let mut store = Store::open(&config.state_path).unwrap();
     let mut report = store.observe(PROGRAM, &entry, observation).unwrap();
+    let eligible = BTreeSet::from(["SWM-1".to_owned()]);
     assert!(report.findings.iter().all(|finding| !finding.eligible));
     assert!(
-        coordinator_open_obligation(&report, at)
+        coordinator_open_obligation(&report, at, Some(&eligible))
             .unwrap()
             .contains("SWM-1")
     );
@@ -227,7 +228,7 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
         ..Default::default()
     });
     assert!(
-        coordinator_open_obligation(&report, at)
+        coordinator_open_obligation(&report, at, Some(&eligible))
             .unwrap()
             .contains("SWM-1")
     );
@@ -235,16 +236,19 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
     report.lanes[0].signals.as_mut().unwrap().turn_open = Some(true);
     report.lanes[0].observed = Some("SWM-2".into());
     assert!(
-        coordinator_open_obligation(&report, at)
+        coordinator_open_obligation(&report, at, Some(&eligible))
             .unwrap()
             .contains("SWM-1")
     );
     report.lanes[0].observed = Some("SWM-1".into());
-    assert!(coordinator_open_obligation(&report, at).is_none());
+    assert!(coordinator_open_obligation(&report, at, Some(&eligible)).is_none());
+    report.lanes[0].signals.as_mut().unwrap().turn_open = Some(false);
+    assert!(coordinator_open_obligation(&report, at, Some(&BTreeSet::new())).is_none());
+    assert!(coordinator_open_obligation(&report, at, None).is_some());
 
     report.inventory.evidence_complete = false;
     assert!(
-        coordinator_open_obligation(&report, at)
+        coordinator_open_obligation(&report, at, Some(&eligible))
             .unwrap()
             .contains("unavailable")
     );
