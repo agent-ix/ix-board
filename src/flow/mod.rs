@@ -319,7 +319,8 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         )?;
     }
     print(&report, report.render_text(), json);
-    Ok(report.clean())
+    Ok(report.clean()
+        && (!args.audit || (!pack.rules.is_empty() && !report.assessment.subjects.is_empty())))
 }
 
 fn resolve_program(name: &str) -> Result<crate::program_registry::ProgramDefinition, FlowError> {
@@ -442,17 +443,53 @@ pub(crate) fn observe_changes_with_events(
 
 #[implements("FR-073-AC-4")]
 fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
+    let program = args
+        .audit_program
+        .as_deref()
+        .map(resolve_program)
+        .transpose()?;
+    let result = check_snapshots_for(args, program.as_ref().map(|value| value.name()), json);
+    if let (Some(program), Err(error)) = (&program, &result)
+        && error.code != FlowCode::Log
+    {
+        log::audit_snapshot_failure(program.name(), error);
+    }
+    result
+}
+
+fn check_snapshots_for(
+    args: &SnapshotArgs,
+    audit_program: Option<&str>,
+    json: bool,
+) -> Result<bool, FlowError> {
     if args.metrics.is_empty() && args.traces.is_empty() {
         return Err(FlowError::new(
             FlowCode::Source,
             "no snapshot: name one with --metrics or --traces",
         ));
     }
+    if audit_program.is_some() && !args.metrics.is_empty() {
+        return Err(FlowError::new(
+            FlowCode::Source,
+            "audited snapshots require program-scoped trace subjects",
+        ));
+    }
     let (pack, evaluator) = args.pack.open()?;
     let started = std::time::Instant::now();
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
-    if let Some(program) = &args.audit_program {
+    if let Some(program) = audit_program {
+        if report.assessment.subjects.iter().any(|subject| {
+            !subject
+                .subject
+                .split_once('/')
+                .is_some_and(|(scope, id)| scope.eq_ignore_ascii_case(program) && !id.is_empty())
+        }) {
+            return Err(FlowError::new(
+                FlowCode::Source,
+                "snapshot subject is outside the audited program",
+            ));
+        }
         log::audit_snapshot(
             program,
             &pack,
@@ -464,7 +501,9 @@ fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
         )?;
     }
     print(&report, report.render_text(), json);
-    Ok(report.clean())
+    Ok(report.clean()
+        && (audit_program.is_none()
+            || (!pack.rules.is_empty() && !report.assessment.subjects.is_empty())))
 }
 
 fn extract_traces(args: &extract::ExtractArgs) -> Result<bool, FlowError> {
@@ -495,7 +534,14 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 print(&report, report.render_text(), json);
                 report.mismatched == 0
             }),
-        Command::Check(args) => check_live(&args, json),
+        Command::Check(args) => check_live(&args, json).inspect_err(|error| {
+            if args.audit
+                && error.code != FlowCode::Log
+                && let Ok(program) = resolve_program(&args.program)
+            {
+                log::audit_snapshot_failure(program.name(), error);
+            }
+        }),
         Command::Report(args) => report::run(&args, json),
         Command::TicketReport(args) => ticket_report::run(&args, json),
         Command::BatchReport(args) => batch_report::run(&args, json),

@@ -2708,10 +2708,11 @@ that could not be used is listed as not used.
 [FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.
 
 For a host-scheduled observation use `flow snapshot --audit-program PROG`
-with its snapshot inputs, or run `flow check --program PROG --audit` for
-current change evidence. Both read a rule pack and append private judgement
-records. A broken rule stays an observation. The timer runs independently
-of agent turns; it can see an overdue artifact even when no Stop fires.
+with program-scoped trace inputs, or run `flow check --program PROG --audit`
+for current change evidence. Both read a rule pack and append private
+judgement records. A broken rule stays an observation. The timer runs
+independently of agent turns and can see an overdue artifact even when no
+Stop fires.
 
 ## ix-board flow extract-traces
 

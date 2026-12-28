@@ -16,7 +16,7 @@ pub(crate) struct Input {
     #[serde(default)]
     last_assistant_message: Option<String>,
     #[serde(default)]
-    session_crons: Vec<Wake>,
+    session_crons: Option<Vec<Wake>>,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +119,48 @@ pub(crate) struct Context<'a> {
 #[derive(Deserialize)]
 struct ReceiptPage {
     events: Vec<ReceiptRow>,
+    complete: bool,
+    has_more: bool,
 }
+
+enum EvidenceFailure {
+    Refused(&'static str),
+    Unknown(&'static str),
+}
+
+impl EvidenceFailure {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Refused(reason) | Self::Unknown(reason) => reason,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StopAnswer {
+    Allow,
+    Refuse,
+    CannotDecide,
+}
+
+#[derive(Serialize)]
+struct StopDecisionFacts {
+    refusal_present: bool,
+    evidence_unavailable: bool,
+}
+
+// This boundary only classifies verified evidence. Hook enforcement and journaling
+// stay at the call site.
+const STOP_DECIDER: fn(&StopDecisionFacts) -> StopAnswer = |facts| {
+    if facts.evidence_unavailable {
+        StopAnswer::CannotDecide
+    } else if facts.refusal_present {
+        StopAnswer::Refuse
+    } else {
+        StopAnswer::Allow
+    }
+};
 
 #[derive(Deserialize)]
 struct ReceiptRow {
@@ -158,41 +199,33 @@ fn connect() -> Result<(String, redis::Connection), &'static str> {
 }
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
-fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_ms: i64) -> bool {
+fn acted(
+    context: &Context<'_>,
+    ticket: &str,
+    recipient: &str,
+    id: &str,
+    since_ms: i64,
+) -> Option<bool> {
     if recipient.parse::<relay_core::Address>().is_err()
         || recipient.eq_ignore_ascii_case(context.lane)
     {
-        return false;
+        return Some(false);
     }
-    let Ok(settings) = relay_core::config::load_core(Default::default()) else {
-        return false;
-    };
-    let Ok(relay) = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(350))
-    else {
-        return false;
-    };
+    let settings = relay_core::config::load_core(Default::default()).ok()?;
+    let relay = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(350)).ok()?;
     let mut relay = relay.with_prefix(settings.prefix.value);
     let now = crate::coordinator::now_ms();
-    let Ok(Some(scope)) = relay.lane_scope(recipient) else {
-        return false;
-    };
+    let scope = relay.lane_scope(recipient).ok()??;
     if !scope.refs.iter().any(|reference| {
         reference.kind == relay_core::scope::ScopeRefKind::Ticket
             && reference.id.eq_ignore_ascii_case(ticket)
     }) {
-        return false;
+        return Some(false);
     }
-    let Ok(registrations) = relay.agents() else {
-        return false;
-    };
-    let Some(registration) =
-        crate::relay_identity::verified_registration(&registrations.registrations, recipient, now)
-    else {
-        return false;
-    };
-    let Some(session) = registration.session_id.as_ref() else {
-        return false;
-    };
+    let registrations = relay.agents().ok()?;
+    let registration =
+        crate::relay_identity::verified_registration(&registrations.registrations, recipient, now)?;
+    let session = registration.session_id.as_ref()?;
     let target = relay_core::AgentName::for_session(&registration.machine, session);
     let mut command = std::process::Command::new("agent-msg");
     command.args([
@@ -204,17 +237,14 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
         "--max",
         "200",
     ]);
-    let Ok(output) = crate::agents::run_with_output_limit(
+    let output = crate::agents::run_with_output_limit(
         &mut command,
         None,
         Duration::from_millis(700),
         512 * 1024,
-    ) else {
-        return false;
-    };
-    let Ok(page) = serde_json::from_str::<ReceiptPage>(&output) else {
-        return false;
-    };
+    )
+    .ok()?;
+    let page = serde_json::from_str::<ReceiptPage>(&output).ok()?;
     let interval = since_ms.max(scope.set_at_ms)..=now;
     let matching = |event: &Receipt| {
         event.original_id == id
@@ -222,7 +252,8 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
             && event.target == target.as_str()
             && interval.contains(&event.observed_at_ms)
     };
-    page.events
+    let accepted = page
+        .events
         .iter()
         .map(|row| &row.event)
         .filter(|event| matching(event))
@@ -239,7 +270,8 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
                             .event_time_ms
                             .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
                 })
-        })
+        });
+    (accepted || (page.complete && !page.has_more)).then_some(accepted)
 }
 
 impl Input {
@@ -268,12 +300,11 @@ impl Input {
         context: &Context<'_>,
         declaration: &Declaration,
         facts: &Facts,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), EvidenceFailure> {
         let ticket = declaration.ticket.to_ascii_uppercase();
-        let facts_for_ticket = facts
-            .tickets
-            .get(&ticket)
-            .ok_or("ticket is outside the verified assignment")?;
+        let facts_for_ticket = facts.tickets.get(&ticket).ok_or(EvidenceFailure::Refused(
+            "ticket is outside the verified assignment",
+        ))?;
         let accepted = match &declaration.disposition {
             Disposition::Done { evidence } => facts_for_ticket.done.contains(evidence),
             Disposition::Blocked { blocker, evidence } => {
@@ -281,24 +312,31 @@ impl Input {
             }
             Disposition::Waiting { job, wake } => {
                 let live = context.child.is_none() && facts_for_ticket.builds.contains(job);
-                live && self.session_crons.iter().any(|entry| {
-                    let prefix = format!("RESUME {ticket} {job}");
-                    entry.id == *wake
-                        && entry.bounded_recurring()
-                        && (entry.prompt == prefix
-                            || entry
-                                .prompt
-                                .strip_prefix(&prefix)
-                                .is_some_and(|tail| tail.starts_with(char::is_whitespace)))
-                })
+                live && self
+                    .session_crons
+                    .as_ref()
+                    .ok_or(EvidenceFailure::Unknown("native wake registry unavailable"))?
+                    .iter()
+                    .any(|entry| {
+                        let prefix = format!("RESUME {ticket} {job}");
+                        entry.id == *wake
+                            && entry.bounded_recurring()
+                            && (entry.prompt == prefix
+                                || entry
+                                    .prompt
+                                    .strip_prefix(&prefix)
+                                    .is_some_and(|tail| tail.starts_with(char::is_whitespace)))
+                    })
             }
             Disposition::HandedOff { recipient, receipt } => {
-                acted(context, &ticket, recipient, receipt, facts.since_ms)
+                acted(context, &ticket, recipient, receipt, facts.since_ms).ok_or(
+                    EvidenceFailure::Unknown("recipient or relay receipt evidence unavailable"),
+                )?
             }
         };
-        accepted
-            .then_some(())
-            .ok_or("the named evidence does not verify this disposition")
+        accepted.then_some(()).ok_or(EvidenceFailure::Refused(
+            "the named evidence does not verify this disposition",
+        ))
     }
 
     /// Returns a blocking reason. Event storage failures also hold Stop.
@@ -313,6 +351,7 @@ impl Input {
         let mut events = Vec::new();
         let message = self.last_assistant_message.as_deref().unwrap_or_default();
         let mut failures: Vec<_> = open_obligation.into_iter().collect();
+        let mut unknown = facts.is_none();
         for payload in message
             .lines()
             .filter_map(|line| line.strip_prefix("HALT "))
@@ -323,19 +362,27 @@ impl Input {
             } else {
                 None
             };
-            let reason = match &parsed {
+            let failure = match &parsed {
                 Some(declaration) if !seen.insert(declaration.ticket.to_ascii_uppercase()) => {
-                    Some("duplicate declaration for ticket")
+                    Some(EvidenceFailure::Refused("duplicate declaration for ticket"))
                 }
                 Some(declaration) => facts
-                    .ok_or("assignment evidence is unavailable")
+                    .ok_or(EvidenceFailure::Unknown(
+                        "assignment evidence is unavailable",
+                    ))
                     .and_then(|facts| self.verify(context, declaration, facts))
                     .err(),
-                None => Some("invalid halt declaration"),
+                None => Some(EvidenceFailure::Refused("invalid halt declaration")),
             };
+            unknown |= matches!(&failure, Some(EvidenceFailure::Unknown(_)));
+            let reason = failure.as_ref().map(EvidenceFailure::reason);
             events.push(
                 json!({"declaration":parsed,"digest":format!("{:x}", Sha256::digest(payload)),
-                "outcome":if reason.is_none() {"accepted"} else {"rejected"},"reason":reason}),
+                "outcome":match failure {
+                    None => "accepted",
+                    Some(EvidenceFailure::Refused(_)) => "rejected",
+                    Some(EvidenceFailure::Unknown(_)) => "cannot_decide",
+                },"reason":reason}),
             );
             if let Some(reason) = reason {
                 failures.push(reason);
@@ -358,6 +405,14 @@ impl Input {
         if events.len() >= 65 {
             failures.push("halt declaration count exceeds the supported limit");
         }
+        let decision_facts = StopDecisionFacts {
+            refusal_present: !failures.is_empty(),
+            evidence_unavailable: unknown,
+        };
+        let answer = STOP_DECIDER(&decision_facts);
+        if answer != StopAnswer::Allow && failures.is_empty() {
+            failures.push("Stop legitimacy could not be established");
+        }
         let decision = if failures.is_empty() {
             "allow"
         } else {
@@ -365,11 +420,12 @@ impl Input {
         };
         events.push(json!({
             "decision_point":"stop_legitimacy",
-            "facts":{"assignment":facts,"open_obligation":open_obligation},
-            "answer":if facts.is_none() {"cannot_decide"} else {decision},
+            "facts":{"decision_inputs":decision_facts,"assignment":facts,"open_obligation":open_obligation},
+            "answer":answer,
             "action":decision,
+            "stage":"computed",
             "reason":failures.first(),
-            "decider":{"tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
+            "decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":if !failures.is_empty() {"blocked"} else if unassigned {"no_assignment"} else {"allowed"},
             "later_outcome":null
         }));
@@ -390,8 +446,9 @@ pub(crate) fn deadline(context: &Context<'_>) {
         context,
         vec![json!({
             "decision_point":"stop_legitimacy","facts":null,
-            "answer":"cannot_decide","action":"refuse","reason":"verification_deadline",
-            "decider":{"tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
+            "answer":StopAnswer::CannotDecide,"action":"refuse","reason":"verification_deadline",
+            "stage":"supervisor_refusal",
+            "decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":"blocked","later_outcome":null
         })],
     );
@@ -517,6 +574,20 @@ mod tests {
                 "{claim}"
             );
         }
+        let waiting = serde_json::from_str(
+            r#"{"ticket":"SWM-9","state":"waiting","job":"job-1","wake":"wake-1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            Input::default().verify(&context, &waiting, &facts),
+            Err(EvidenceFailure::Unknown(_))
+        ));
+        assert!(
+            STOP_DECIDER(&StopDecisionFacts {
+                refusal_present: true,
+                evidence_unavailable: true,
+            }) == StopAnswer::CannotDecide
+        );
         assert!(
             serde_json::from_str::<Declaration>(
                 r#"{"ticket":"SWM-9","state":"done","evidence":"pr@current-head","override":true}"#
