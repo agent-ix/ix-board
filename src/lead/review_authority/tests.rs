@@ -50,6 +50,7 @@ fn fixture() -> (
     Pull,
 ) {
     let config = Configuration {
+        launcher: "/private/bin/launcher".into(),
         aidlc: "/private/bin/aidlc".into(),
         directory: "/private/runtime".into(),
         case: "case-7".into(),
@@ -153,19 +154,82 @@ fn flow_audit_reviewer_stop_requires_its_own_controller_seat() {
     let mut value = native_readback();
     value["binding"]["target"]["role"] = json!("reviewer");
     value["binding"]["target"]["controller_session"] = json!("review-scope");
+    value["hold"] = json!("independent review blocked");
+    let receipt = &mut value["verification_receipts"][1];
+    let original = readback(None);
+    receipt["linear_review_readback"] = original.clone();
+    receipt["controller_decision"] = json!({"status":"held","reason":"review blocked"});
+    receipt["reviewer_turn"] = json!({"schema":1,"outcome":"record_with_findings",
+        "review_comment":original["review_comment"],"findings":["FND-001","FND-002"]});
     let mut projection: Projection = serde_json::from_value(value).unwrap();
     projection.required_review_methods = config.required_review_methods;
+    let turns = projection
+        .reviewer_turns("EX-7", &pr, &pull, SINCE, NOW)
+        .unwrap();
+    assert_eq!(turns[0].outcome, ReviewerOutcome::RecordWithFindings);
+    assert_eq!(turns[0].findings.len(), 2);
     assert!(
         projection
-            .completion("reviewer", "EX-7", &pr, &pull, SINCE, NOW)
-            .is_some()
+            .completion("code-lead", "EX-7", &pr, &pull, SINCE, NOW)
+            .is_none()
     );
+    let turn = projection.verification_receipts[1]
+        .reviewer_turn
+        .take()
+        .unwrap();
+    assert!(
+        projection
+            .reviewer_turns("EX-7", &pr, &pull, SINCE, NOW)
+            .is_none()
+    );
+    projection.verification_receipts[1].reviewer_turn = Some(turn);
     projection.binding.target.controller_session = "other-reviewer".into();
     assert!(
         projection
-            .completion("reviewer", "EX-7", &pr, &pull, SINCE, NOW)
+            .reviewer_turns("EX-7", &pr, &pull, SINCE, NOW)
             .is_none()
     );
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn flow_audit_current_head_disposition_closes_linked_older_review() {
+    let (config, _, _, pr, pull) = fixture();
+    let current_since = SINCE + 90_000;
+    let mut value = native_readback();
+    value["binding"]["target"]["assignment_generation"] = json!(2);
+    let mut readback = readback(Some('a'));
+    let prior_head = "b".repeat(40);
+    let first = &mut readback["comments"][0];
+    first["body"] = json!(first["body"].as_str().unwrap().replacen(
+        &format!("head={}", pull.head),
+        &format!("head={prior_head}"),
+        1
+    ));
+    let old_comment = first["id"].clone();
+    let accept = |readback: Value, observed_at: i64| {
+        let mut value = value.clone();
+        value["verification_receipts"][1]["linear_review_readback"] = readback;
+        value["verification_receipts"][1]["observed_at"] = json!(observed_at);
+        let mut projection: Projection = serde_json::from_value(value).unwrap();
+        projection.required_review_methods = config.required_review_methods.clone();
+        projection.completion("code-lead", "EX-7", &pr, &pull, current_since, NOW)
+    };
+    assert!(accept(readback.clone(), NOW / 1000 - 30).is_none());
+    readback["schema"] = json!(2);
+    readback["prior_assignments"] = json!([{
+        "case":"prior-case","plan_revision":"prior-plan","assignment_generation":1,"controller_generation":1,
+        "seat":{"session":"review-scope","principal":"assigned reviewer"}, "candidate":prior_head,
+        "from_ms":SINCE,"until_ms":current_since,"comment_ids":[old_comment]
+    }]);
+    let approved = accept(readback.clone(), NOW / 1000 - 30).unwrap();
+    assert_eq!(approved.reviews[0].disposition_comments.len(), 1);
+    assert!(accept(readback.clone(), SINCE / 1000 + 119).is_none());
+    let mut wrong_seat = readback.clone();
+    wrong_seat["prior_assignments"][0]["seat"]["session"] = json!("foreign");
+    assert!(accept(wrong_seat, NOW / 1000 - 30).is_none());
+    readback["comments"].as_array_mut().unwrap().pop();
+    assert!(accept(readback, NOW / 1000 - 30).is_none());
 }
 
 #[test]
@@ -177,8 +241,12 @@ fn flow_audit_reads_a_ready_frame_before_the_protected_native_status() {
         "{}\n{readback}\n",
         json!({"schema":1,"socket":"/private/runtime/n-0123456789abcdef"})
     );
-    assert!(decode_readback(&output, &config.directory).is_some());
-    assert!(decode_readback(&readback.to_string(), &config.directory).is_none());
-    assert!(decode_readback(&output, Path::new("/other/controller")).is_none());
-    assert!(decode_readback(&format!("{output}{readback}"), &config.directory).is_none());
+    let mut stream = std::io::Cursor::new(output.as_bytes());
+    let ready = read_frame(&mut stream).unwrap();
+    assert!(read_ready(&ready, &config.directory).is_some());
+    assert!(read_ready(&ready, Path::new("/other/controller")).is_none());
+    let final_frame = read_frame(&mut stream).unwrap();
+    assert!(serde_json::from_slice::<Projection>(&final_frame).is_ok());
+    assert!(read_ready(&final_frame, &config.directory).is_none());
+    assert!(read_frame(&mut std::io::Cursor::new(readback.to_string())).is_none());
 }

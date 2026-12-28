@@ -79,6 +79,7 @@ pub(crate) struct TicketFacts {
     pub(crate) done: BTreeSet<String>,
     pub(crate) completion_unavailable: bool,
     pub(crate) review: Option<ReviewProof>,
+    pub(crate) reviewer_turns: Option<Vec<ReviewerTurnProof>>,
     pub(crate) blockers: BTreeMap<String, String>,
     pub(crate) builds: BTreeSet<String>,
     pub(crate) builds_available: bool,
@@ -97,6 +98,22 @@ pub(crate) struct ReviewArtifact {
     pub(crate) method: String,
     pub(crate) review_comment: String,
     pub(crate) disposition_comments: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReviewerOutcome {
+    RecordClean,
+    RecordWithFindings,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ReviewerTurnProof {
+    pub(crate) event_revision: usize,
+    pub(crate) method: String,
+    pub(crate) outcome: ReviewerOutcome,
+    pub(crate) review_comment: String,
+    pub(crate) findings: BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Serialize)]

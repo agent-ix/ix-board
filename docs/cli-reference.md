@@ -1116,9 +1116,10 @@ harness has no verifiable wake, the claim is held. Read decisions with
 `lead events --program P`.
 
 Review-backed completion requires `--halt-authority /absolute/path/to/config.json`.
-The managed launcher supplies a private file owned by the hook caller containing
-`aidlc` (the absolute executable path), `directory` (the protected controller
-directory), `case`, `binding_id`, `harness`, and `required_review_methods`.
+The managed host supplies a private file owned by the hook caller containing
+`launcher` and `aidlc` (absolute executable paths), `directory` (the protected
+controller directory), `case`, `binding_id`, `harness`, and the complete,
+nonempty `required_review_methods` set from the pinned policy.
 Stop uses the controller's native session read, including fresh relay and pane
 placement. A review receipt requires a separate `linear_review_readback` field
 supplied by the controller after independent Linear verification. It contains a
@@ -1128,12 +1129,27 @@ Each comment carries `id`, `createdAt`, and `body`. The workload's opaque
 `artifact` field and offline status cannot release Stop. Code leads also need the accepted test
 receipt and fresh provider evidence that the exact candidate merged.
 
-Live use requires the managed host to pass each controller Ready socket to
-the approved relay hook before the final readback. The runtime must attest the
-complete required review method set and independently verify the Linear
-records. The guard holds when that readback is absent or its dispositions
-belong to an earlier head. Earlier-head dispositions need independently
-verified coverage to the current candidate before the guard can use them.
+The launcher receives the `aidlc` command as its argument vector and the
+original native hook event on stdin. It passes the Ready socket to the approved
+relay hook while the controller waits, forwards exactly Ready and Readback as
+newline-terminated JSON frames, and returns the runtime command's status. The
+guard shares one deadline across the invocation and both frames.
+
+Schema 1 accepts reviews and disposition rounds at the current head. The
+proposed schema 2 additionally accepts a current-head reviewer disposition of
+an older review when independent controller readback supplies its exact prior
+assignment and all findings are resolved. The `prior_assignments` entries bind
+the original `case`, `plan_revision`, `assignment_generation`,
+`controller_generation`, reviewer `seat`, `candidate`, authorized `from_ms`
+and `until_ms`, and immutable `comment_ids` to the envelope's ticket, PR and
+method. A lead-based coverage chain still requires a separate versioned proof.
+All comments must exist by the current receipt observation time.
+
+The assigned reviewer's `record_clean` or `record_with_findings` turn is a
+separate schema 1 `reviewer_turn` outcome tied to the independently verified
+original comment and its finding IDs. It does not clear delivery. The current
+runtime does not emit the independent readback or reviewer-turn fields. Missing
+provider verification, required methods or launcher rendezvous holds Stop.
 
 For native coder and reviewer children, configure a `SubagentStop` entry
 for the factory role in the parent session with the same lead Stop command.

@@ -666,16 +666,17 @@ pub(super) fn inspect_with_native(
     event: &mut Option<Event>,
 ) -> Result<Report, &'static str> {
     let require_halt = halt_mode.is_some();
+    let mut raw_event = Vec::new();
     if stop {
-        let mut bytes = Vec::new();
         std::io::stdin()
             .take(1_048_577)
-            .read_to_end(&mut bytes)
+            .read_to_end(&mut raw_event)
             .map_err(|_| "stdin unavailable")?;
-        if bytes.len() > 1_048_576 {
+        if raw_event.len() > 1_048_576 {
             return Err("input too large");
         }
-        let mut parsed: Event = serde_json::from_slice(&bytes).map_err(|_| "invalid hook input")?;
+        let mut parsed: Event =
+            serde_json::from_slice(&raw_event).map_err(|_| "invalid hook input")?;
         parsed.allow_continuation = require_halt;
         if require_halt
             && (parsed.hook_event_name == "Stop" && parsed.agent_id.is_none()
@@ -808,7 +809,7 @@ pub(super) fn inspect_with_native(
             .and_then(|mode| mode.authority)
             .zip(event.as_ref())
             .filter(|_| matches!(report.role, "code-lead" | "reviewer"))
-            .and_then(|(config, event)| review_authority::read(config, event, &work));
+            .and_then(|(config, event)| review_authority::read(config, event, &work, &raw_event));
         let decided_at = crate::work_scope::now_ms();
         report.halt = Some(halt_facts(
             program.scope(),
@@ -896,7 +897,19 @@ fn halt_facts(
                                 crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
                             )
                     }
-                    ("reviewer" | "code-lead", Some(pull)) => {
+                    ("reviewer", Some(pull)) => {
+                        item.reviewer_turns = authority.and_then(|authority| {
+                            authority.reviewer_turns(ticket, pr, pull, report.scope_set_at_ms, now)
+                        });
+                        item.completion_unavailable = item.reviewer_turns.is_none();
+                        item.reviewer_turns.is_some()
+                            && pull.state == "OPEN"
+                            && matches!(
+                                pr.status,
+                                crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
+                            )
+                    }
+                    ("code-lead", Some(pull)) => {
                         let review = authority.and_then(|authority| {
                             authority.completion(
                                 role,
@@ -910,21 +923,9 @@ fn halt_facts(
                         item.completion_unavailable = review.is_none();
                         item.review = review;
                         item.review.is_some()
-                            && match role {
-                                "reviewer" => {
-                                    pull.state == "OPEN"
-                                        && matches!(
-                                            pr.status,
-                                            crate::PullRequestStatus::Open
-                                                | crate::PullRequestStatus::Draft
-                                        )
-                                }
-                                _ => {
-                                    terminal
-                                        && pull.state == "MERGED"
-                                        && pr.status == crate::PullRequestStatus::Merged
-                                }
-                            }
+                            && terminal
+                            && pull.state == "MERGED"
+                            && pr.status == crate::PullRequestStatus::Merged
                     }
                     ("reviewer" | "code-lead", None) => {
                         item.completion_unavailable = true;

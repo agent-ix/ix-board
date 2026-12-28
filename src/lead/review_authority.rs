@@ -4,22 +4,24 @@
 //! Read the protected native controller status for this Stop. Offline case status and
 //! tracker comments unattested by the controller cannot supply reviewer authority.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::{Event, evidence::Pull};
-use crate::halt::{ReviewArtifact, ReviewProof};
+use crate::halt::{ReviewArtifact, ReviewProof, ReviewerOutcome, ReviewerTurnProof};
 use crate::review::record::{self, Outcome};
 use crate::{MarkerComment, PullRequestFact};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Configuration {
+    launcher: PathBuf,
     aidlc: PathBuf,
     directory: PathBuf,
     case: String,
@@ -107,12 +109,13 @@ struct Receipt {
     source: String,
     artifact: String,
     linear_review_readback: Option<LinearReadback>,
+    reviewer_turn: Option<ReviewerTurn>,
     observed_at: i64,
     controller_decision: Decision,
     result: ResultKind,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Seat {
     principal: String,
     session: String,
@@ -148,12 +151,36 @@ struct LinearReadback {
     ticket: String,
     review_comment: String,
     comments: Vec<MarkerComment>,
+    #[serde(default)]
+    prior_assignments: Vec<PriorAssignment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PriorAssignment {
+    case: String,
+    plan_revision: String,
+    assignment_generation: u16,
+    controller_generation: u16,
+    seat: Seat,
+    candidate: String,
+    from_ms: i64,
+    until_ms: i64,
+    comment_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewerTurn {
+    schema: u8,
+    outcome: crate::halt::ReviewerOutcome,
+    review_comment: String,
+    findings: BTreeSet<String>,
 }
 
 #[cfg(unix)]
 fn configuration(path: &Path) -> Option<Configuration> {
     use rustix::fs::{Mode, OFlags, open};
-    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
 
     if !path.is_absolute() {
@@ -177,6 +204,7 @@ fn configuration(path: &Path) -> Option<Configuration> {
     }
     let config: Configuration = serde_json::from_reader(file.take(8193)).ok()?;
     if !config.aidlc.is_absolute()
+        || !config.launcher.is_absolute()
         || !config.directory.is_absolute()
         || config.required_review_methods.is_empty()
         || config.required_review_methods.len() > 32
@@ -186,10 +214,16 @@ fn configuration(path: &Path) -> Option<Configuration> {
     {
         return None;
     }
-    let executable = config.aidlc.metadata().ok()?;
-    (executable.is_file()
-        && (executable.uid() == 0 || executable.uid() == info.uid())
-        && executable.mode() & 0o022 == 0)
+    [&config.aidlc, &config.launcher]
+        .iter()
+        .all(|path| {
+            path.metadata().is_ok_and(|file| {
+                file.is_file()
+                    && (file.uid() == 0 || file.uid() == info.uid())
+                    && file.mode() & 0o022 == 0
+                    && file.mode() & 0o111 != 0
+            })
+        })
         .then_some(config)
 }
 
@@ -206,29 +240,32 @@ pub(super) fn read(
     path: &Path,
     event: &Event,
     work: &relay_work_wire::Snapshot,
+    raw_event: &[u8],
 ) -> Option<Projection> {
     let config = configuration(path)?;
-    let mut command = Command::new(&config.aidlc);
-    command.arg("session").arg(&config.directory).args([
-        "process",
-        &config.case,
-        "status",
-        "--native",
-        &config.binding_id,
-        config.harness.arg(),
-        &event.session_id,
-    ]);
+    let mut command = Command::new(&config.launcher);
+    command
+        .arg(&config.aidlc)
+        .arg("session")
+        .arg(&config.directory)
+        .args([
+            "process",
+            &config.case,
+            "status",
+            "--native",
+            &config.binding_id,
+            config.harness.arg(),
+            &event.session_id,
+        ]);
     if let Some(agent) = &event.agent_id {
         command.arg(agent);
     }
-    let output = crate::agents::run_with_output_limit(
+    let mut projection = framed_readback(
         &mut command,
-        None,
+        &config.directory,
+        raw_event,
         Duration::from_millis(1250),
-        256 * 1024,
-    )
-    .ok()?;
-    let mut projection = decode_readback(&output, &config.directory)?;
+    )?;
     if !projection.matches(&config, event, work, crate::work_scope::now_ms()) {
         return None;
     }
@@ -237,14 +274,93 @@ pub(super) fn read(
 }
 
 #[implements("FR-057-AC-18")]
-fn decode_readback(output: &str, directory: &Path) -> Option<Projection> {
-    let mut frames = output.lines();
-    let ready: Ready = serde_json::from_str(frames.next()?).ok()?;
-    if ready.schema != 1 || ready.socket.parent() != Some(directory) {
+fn read_ready(frame: &[u8], directory: &Path) -> Option<()> {
+    let ready: Ready = serde_json::from_slice(frame).ok()?;
+    (ready.schema == 1 && ready.socket.parent() == Some(directory)).then_some(())
+}
+
+struct Invocation(Child);
+
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[implements("FR-057-AC-18")]
+fn framed_readback(
+    command: &mut Command,
+    directory: &Path,
+    raw_event: &[u8],
+    timeout: Duration,
+) -> Option<Projection> {
+    let deadline = Instant::now() + timeout;
+    let mut invocation = Invocation(
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?,
+    );
+    let mut stdin = invocation.0.stdin.take()?;
+    let stdout = invocation.0.stdout.take()?;
+    let input = raw_event.to_vec();
+    let (written, input_status) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = stdin.write_all(&input);
+        drop(stdin);
+        let _ = written.send(result);
+    });
+    let (send, receive) = std::sync::mpsc::sync_channel(3);
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout).take(256 * 1024 + 1);
+        for _ in 0..2 {
+            let Some(frame) = read_frame(&mut stdout) else {
+                return;
+            };
+            if send.send(frame).is_err() {
+                return;
+            }
+        }
+        let mut extra = [0_u8; 1];
+        if stdout.limit() > 0 && matches!(stdout.read(&mut extra), Ok(0)) {
+            let _ = send.send(Vec::new());
+        }
+    });
+    let next = || {
+        receive
+            .recv_timeout(deadline.checked_duration_since(Instant::now())?)
+            .ok()
+    };
+    read_ready(&next()?, directory)?;
+    let projection = serde_json::from_slice(&next()?).ok()?;
+    if !next()?.is_empty() {
         return None;
     }
-    let projection = serde_json::from_str(frames.next()?).ok()?;
-    frames.next().is_none().then_some(projection)
+    input_status
+        .recv_timeout(deadline.checked_duration_since(Instant::now())?)
+        .ok()?
+        .ok()?;
+    loop {
+        if let Some(status) = invocation.0.try_wait().ok()? {
+            return status.success().then_some(projection);
+        }
+        std::thread::sleep(
+            deadline
+                .checked_duration_since(Instant::now())?
+                .min(Duration::from_millis(5)),
+        );
+    }
+}
+
+fn read_frame(stream: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut frame = Vec::new();
+    stream.read_until(b'\n', &mut frame).ok()?;
+    (frame.pop() == Some(b'\n')).then_some(frame)
 }
 
 impl Projection {
@@ -294,50 +410,31 @@ impl Projection {
         now: i64,
     ) -> Option<ReviewProof> {
         let target = &self.binding.target;
-        let native_role = match role {
-            "reviewer" => "reviewer",
-            "code-lead" => "lead",
-            _ => return None,
-        };
-        if !self.fresh(now)
+        if role != "code-lead"
+            || !self.fresh(now)
             || self.hold.is_some()
-            || target.role != native_role
+            || target.role != "lead"
             || !target.ticket.eq_ignore_ascii_case(ticket)
             || target.candidate != pull.head
         {
             return None;
         }
-        let current = |receipt: &Receipt| {
-            receipt.candidate == pull.head
-                && receipt.session_generation == target.controller_generation
-                && receipt.event_revision > 0
-                && receipt.event_revision <= self.case_revision
-                && receipt.observed_at.saturating_mul(1000) >= since
-                && receipt.observed_at <= self.observed_at_ms.div_euclid(1000)
-                && !receipt.seat.principal.is_empty()
-                && !receipt.seat.session.is_empty()
-                && !receipt.source.is_empty()
-                && matches!(receipt.controller_decision, Decision::Accepted)
-        };
-        let test = if role == "code-lead" {
-            let mut tests = self
-                .verification_receipts
-                .iter()
-                .filter(|r| r.role == "runner");
-            let test = tests.next()?;
-            if tests.next().is_some()
-                || !current(test)
-                || !matches!(test.result, ResultKind::Test { passed: true })
-                || test.artifact.is_empty()
-                || test.seat.session == target.controller_session
-            {
-                return None;
-            }
-            Some(test)
-        } else {
-            None
-        };
+        let mut tests = self
+            .verification_receipts
+            .iter()
+            .filter(|r| r.role == "runner");
+        let test = tests.next()?;
+        if tests.next().is_some()
+            || !self.current(test, since)
+            || !matches!(test.controller_decision, Decision::Accepted)
+            || !matches!(test.result, ResultKind::Test { passed: true })
+            || test.artifact.is_empty()
+            || test.seat.session == target.controller_session
+        {
+            return None;
+        }
         let mut methods = BTreeSet::new();
+        let mut revisions = BTreeSet::new();
         let mut artifacts = Vec::new();
         let mut seat = None;
         for review in self
@@ -354,33 +451,35 @@ impl Projection {
                 return None;
             };
             let reviewer = (&review.seat.session, &review.seat.principal);
-            if !current(review)
+            if !self.current(review, since)
+                || !matches!(review.controller_decision, Decision::Accepted)
                 || !findings.is_empty()
                 || !methods.insert(method.clone())
+                || !revisions.insert(review.event_revision)
                 || seat.is_some_and(|seat| seat != reviewer)
-                || (review.seat.session == target.controller_session) != (role == "reviewer")
-                || test.is_some_and(|test| {
-                    test.event_revision >= review.event_revision
-                        || test.seat.session == review.seat.session
-                })
+                || review.seat.session == target.controller_session
+                || test.event_revision >= review.event_revision
+                || test.seat.session == review.seat.session
             {
                 return None;
             }
             seat = Some(reviewer);
-            let (review_comment, disposition_comments) = linear_review(
+            let authority = linear_review(
                 review.linear_review_readback.as_ref()?,
-                method,
-                ticket,
+                ReviewContext {
+                    receipt: review,
+                    method,
+                    target,
+                    since,
+                    delivery: true,
+                },
                 pr,
-                &pull.head,
-                since,
-                review.observed_at,
             )?;
             artifacts.push(ReviewArtifact {
                 event_revision: review.event_revision,
                 method: method.clone(),
-                review_comment,
-                disposition_comments,
+                review_comment: authority.review_comment,
+                disposition_comments: authority.disposition_comments,
             });
         }
         (!artifacts.is_empty() && methods == self.required_review_methods).then(|| ReviewProof {
@@ -389,27 +488,120 @@ impl Projection {
             reviews: artifacts,
         })
     }
+
+    fn current(&self, receipt: &Receipt, since: i64) -> bool {
+        let target = &self.binding.target;
+        receipt.candidate == target.candidate
+            && receipt.session_generation == target.controller_generation
+            && receipt.event_revision > 0
+            && receipt.event_revision <= self.case_revision
+            && receipt.observed_at.saturating_mul(1000) >= since
+            && receipt.observed_at <= self.observed_at_ms.div_euclid(1000)
+            && !receipt.seat.principal.is_empty()
+            && !receipt.seat.session.is_empty()
+            && !receipt.source.is_empty()
+    }
+
+    #[implements("FR-057-AC-18")]
+    pub(super) fn reviewer_turns(
+        &self,
+        ticket: &str,
+        pr: &PullRequestFact,
+        pull: &Pull,
+        since: i64,
+        now: i64,
+    ) -> Option<Vec<ReviewerTurnProof>> {
+        let target = &self.binding.target;
+        if !self.fresh(now)
+            || target.role != "reviewer"
+            || !target.ticket.eq_ignore_ascii_case(ticket)
+            || target.candidate != pull.head
+        {
+            return None;
+        }
+        let mut methods = BTreeSet::new();
+        let mut revisions = BTreeSet::new();
+        let mut turns = Vec::new();
+        let mut seat = None;
+        for receipt in self
+            .verification_receipts
+            .iter()
+            .filter(|record| record.role == "reviewer")
+        {
+            let ResultKind::Review { method, .. } = &receipt.result else {
+                return None;
+            };
+            if !self.current(receipt, since)
+                || receipt.seat.session != target.controller_session
+                || seat.is_some_and(|other| other != &receipt.seat)
+                || !methods.insert(method.clone())
+                || !revisions.insert(receipt.event_revision)
+            {
+                return None;
+            }
+            seat = Some(&receipt.seat);
+            let turn = receipt.reviewer_turn.as_ref()?;
+            let authority = linear_review(
+                receipt.linear_review_readback.as_ref()?,
+                ReviewContext {
+                    receipt,
+                    method,
+                    target,
+                    since,
+                    delivery: false,
+                },
+                pr,
+            )?;
+            if turn.schema != 1
+                || turn.review_comment != authority.review_comment
+                || turn.findings != authority.findings
+                || (turn.outcome == ReviewerOutcome::RecordClean) != turn.findings.is_empty()
+            {
+                return None;
+            }
+            turns.push(ReviewerTurnProof {
+                event_revision: receipt.event_revision,
+                method: method.clone(),
+                outcome: turn.outcome,
+                review_comment: turn.review_comment.clone(),
+                findings: turn.findings.clone(),
+            });
+        }
+        (!turns.is_empty() && methods == self.required_review_methods).then_some(turns)
+    }
+}
+
+struct ReviewContext<'a> {
+    receipt: &'a Receipt,
+    method: &'a str,
+    target: &'a CaseBinding,
+    since: i64,
+    delivery: bool,
+}
+
+struct ReadbackProof {
+    review_comment: String,
+    disposition_comments: Vec<String>,
+    findings: BTreeSet<String>,
 }
 
 #[implements("FR-057-AC-18")]
 fn linear_review(
     input: &LinearReadback,
-    method: &str,
-    ticket: &str,
+    context: ReviewContext<'_>,
     pr: &PullRequestFact,
-    head: &str,
-    since: i64,
-    reviewed_at: i64,
-) -> Option<(String, Vec<String>)> {
+) -> Option<ReadbackProof> {
     let repo = pr
         .url
         .strip_prefix("https://github.com/")?
         .strip_suffix(&format!("/pull/{}", pr.number))?;
     let mut comment_ids = BTreeSet::new();
-    if input.schema != 1
+    if !matches!(input.schema, 1 | 2)
+        || (input.schema == 1 && !input.prior_assignments.is_empty())
+        || (input.schema == 2 && (!context.delivery || input.prior_assignments.is_empty()))
         || input.kind != "linear_exact_head_review"
         || input.pr != pr.url
-        || !input.ticket.eq_ignore_ascii_case(ticket)
+        || !input.ticket.eq_ignore_ascii_case(&context.target.ticket)
         || input.comments.len() > 100
         || input.comments.iter().any(|comment| {
             !comment
@@ -429,11 +621,8 @@ fn linear_review(
         || !records.lead.is_empty()
         || review.stamp.comment_id != input.review_comment
         || review.repo != repo
-        || review.method != method
+        || review.method != context.method
         || review.pr != format!("{}#{}", pr.repo, pr.number)
-        || review.head != head
-        || !(since..=reviewed_at.saturating_mul(1000).saturating_add(999))
-            .contains(&review.stamp.at_ms)
         || record::check_review(&review.data).is_err()
     {
         return None;
@@ -443,6 +632,10 @@ fn linear_review(
         return None;
     }
     rounds.sort_by_key(|round| round.round);
+    let mut history = History::new(input, &context)?;
+    if !history.observed(&review.head, &review.stamp) {
+        return None;
+    }
     let mut seen = review
         .data
         .findings
@@ -453,9 +646,8 @@ fn linear_review(
     let mut ids = Vec::new();
     for (index, round) in rounds.iter().enumerate() {
         if round.round != u64::try_from(index).ok()?.checked_add(1)?
-            || round.head != head
             || round.stamp.at_ms < previous
-            || round.stamp.at_ms.div_euclid(1000) > reviewed_at
+            || !history.observed(&round.head, &round.stamp)
             || record::check_dispositions(&round.data).is_err()
             || round
                 .data
@@ -473,12 +665,84 @@ fn linear_review(
         previous = round.stamp.at_ms;
         ids.push(round.stamp.comment_id.clone());
     }
-    if rounds.last().is_some_and(|round| !round.mergeable)
-        || record::latest_outcomes(review, &rounds, None)
-            .values()
-            .any(|outcome| matches!(outcome, None | Some(Outcome::StillOpen)))
+    if !history.unused.is_empty()
+        || (input.schema == 2
+            && !rounds
+                .last()
+                .is_some_and(|round| round.head == context.target.candidate))
+        || (context.delivery
+            && (rounds.last().is_some_and(|round| !round.mergeable)
+                || record::latest_outcomes(review, &rounds, None)
+                    .values()
+                    .any(|outcome| matches!(outcome, None | Some(Outcome::StillOpen)))))
     {
         return None;
     }
-    Some((input.review_comment.clone(), ids))
+    Some(ReadbackProof {
+        review_comment: input.review_comment.clone(),
+        disposition_comments: ids,
+        findings: review
+            .data
+            .findings
+            .iter()
+            .map(|finding| finding.fnd.clone())
+            .collect(),
+    })
+}
+
+struct History<'a> {
+    unused: BTreeMap<&'a str, &'a PriorAssignment>,
+    candidate: &'a str,
+    since: i64,
+    observed_at_ms: i64,
+}
+
+impl<'a> History<'a> {
+    fn new(input: &'a LinearReadback, context: &ReviewContext<'a>) -> Option<Self> {
+        let mut unused = BTreeMap::new();
+        let mut generations = BTreeSet::new();
+        for assignment in &input.prior_assignments {
+            if assignment.case.is_empty()
+                || assignment.plan_revision.is_empty()
+                || !(1..context.target.assignment_generation)
+                    .contains(&assignment.assignment_generation)
+                || !generations.insert(assignment.assignment_generation)
+                || assignment.controller_generation != context.receipt.session_generation
+                || assignment.seat != context.receipt.seat
+                || !record::is_full_hash(&assignment.candidate)
+                || assignment.candidate == context.target.candidate
+                || assignment.from_ms <= 0
+                || assignment.from_ms >= assignment.until_ms
+                || assignment.until_ms > context.since
+                || assignment.comment_ids.is_empty()
+            {
+                return None;
+            }
+            for id in &assignment.comment_ids {
+                if unused.insert(id.as_str(), assignment).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            unused,
+            candidate: &context.target.candidate,
+            since: context.since,
+            observed_at_ms: context.receipt.observed_at.checked_mul(1000)?,
+        })
+    }
+
+    fn observed(&mut self, head: &str, stamp: &record::Stamp) -> bool {
+        if stamp.at_ms > self.observed_at_ms {
+            return false;
+        }
+        if head == self.candidate {
+            return stamp.at_ms >= self.since;
+        }
+        self.unused
+            .remove(stamp.comment_id.as_str())
+            .is_some_and(|old| {
+                old.candidate == head && (old.from_ms..old.until_ms).contains(&stamp.at_ms)
+            })
+    }
 }
