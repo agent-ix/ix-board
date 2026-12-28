@@ -343,7 +343,27 @@ pub(super) fn basis(plan: &Plan, batch: &Batch, kind: Analysis) -> Result<String
             let radius = member.and_then(|c| c.radius.as_ref());
             let dependencies = radius.map(|r| &r.depends_on);
             match kind {
-                Analysis::Dependencies => serde_json::json!((id, dependencies)),
+                Analysis::Dependencies => {
+                    let uses: Vec<_> = plan
+                        .handoffs
+                        .uses
+                        .iter()
+                        .filter(|usage| usage.operation.change == *id)
+                        .collect();
+                    if uses.is_empty() {
+                        serde_json::json!((id, dependencies))
+                    } else {
+                        let outputs: Vec<_> = plan
+                            .handoffs
+                            .outputs
+                            .iter()
+                            .filter(|output| {
+                                uses.iter().any(|usage| usage.input == output.output.id)
+                            })
+                            .collect();
+                        serde_json::json!((id, dependencies, uses, outputs))
+                    }
+                }
                 Analysis::Impact => serde_json::json!((
                     id,
                     member.map(|c| &c.repository),

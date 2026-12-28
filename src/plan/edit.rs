@@ -430,6 +430,7 @@ impl<'a> Editor<'a> {
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
+        self.check_handoff(kind, &id, &step.from, operation, &step.to)?;
         let (read, batch_read);
         let mut unavailable = BTreeMap::new();
         let observed = if observed.is_none()
@@ -488,6 +489,57 @@ impl<'a> Editor<'a> {
         let target = step.to.clone();
         self.apply_move(event, operation, target, hold, settled)?;
         self.members_follow(&id, kind, operation)
+    }
+
+    #[implements("FR-081-AC-9", "FR-088-AC-25")]
+    fn check_handoff(
+        &self,
+        kind: Kind,
+        change: &str,
+        from: &str,
+        operation: &str,
+        to: &str,
+    ) -> Result<(), PlanError> {
+        if kind == Kind::Change {
+            super::handoff::check(
+                &self.plan,
+                self.rules,
+                &super::handoff::Operation {
+                    change: change.to_owned(),
+                    from: from.to_owned(),
+                    operation: operation.to_owned(),
+                    to: to.to_owned(),
+                },
+                self.base.at_ms,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[implements("FR-055-AC-27")]
+    fn check_handoff_assignment(&self, id: &str) -> Result<(), PlanError> {
+        if self.plan.handoffs.is_empty() {
+            return Ok(());
+        }
+        let lifecycle = self
+            .rules
+            .of(Kind::Change)
+            .ok()
+            .map(|rules| &rules.lifecycle);
+        let graph =
+            super::handoff::Graph::new(&self.plan, &self.plan.handoffs, lifecycle, self.base.at_ms);
+        let affected = if self.plan.change(id).is_some() {
+            vec![id.to_owned()]
+        } else {
+            members(&self.plan, id)
+        };
+        if let Some(hold) = affected
+            .iter()
+            .find_map(|ticket| graph.next_holds(ticket).into_iter().next())
+        {
+            return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
+        }
+        Ok(())
     }
 
     /// Commit one checked move, including its wait, final status and recorded facts.
@@ -1652,6 +1704,7 @@ impl<'a> Editor<'a> {
     #[implements("FR-075-AC-23")]
     pub fn assign_on(&mut self, id: &str, lane: &str) -> Result<(), PlanError> {
         let (kind, _) = self.open(id)?;
+        self.check_handoff_assignment(id)?;
         let lane = checked_lane(lane)?;
         let wanted: BTreeSet<String> = self
             .rules
@@ -2213,6 +2266,9 @@ impl<'a> Editor<'a> {
     #[implements("FR-075-AC-14")]
     pub fn assign(&mut self, id: &str, lane: Option<&str>) -> Result<(), PlanError> {
         self.open(id)?;
+        if lane.is_some() {
+            self.check_handoff_assignment(id)?;
+        }
         let lane = lane.map(checked_lane).transpose()?;
         let event = Event {
             other: lane.clone(),
@@ -2245,6 +2301,7 @@ impl<'a> Editor<'a> {
             )));
         }
         self.refuse_structural(id, &step.operation)?;
+        self.check_handoff(kind, id, &step.from, &step.operation, &step.to)?;
         let pack = &self.rules.of(kind)?.pack;
         let mut settled = Settled::default();
         if !lifecycle.states.contains(&step.to) {

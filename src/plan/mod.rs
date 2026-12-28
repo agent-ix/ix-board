@@ -17,6 +17,7 @@ pub mod document;
 pub mod edit;
 pub(crate) mod events;
 pub mod facts;
+pub mod handoff;
 mod landing_test;
 pub mod lifecycle;
 pub mod observe;
@@ -46,6 +47,8 @@ pub enum PlanCode {
     StaleRevision,
     /// The plan as it is does not allow the command.
     Refused,
+    /// Mandatory named handoff evidence is unavailable.
+    Handoff,
     /// The plan has no such item.
     UnknownItem,
     /// A pack, a lifecycle or the evaluator is missing or malformed.
@@ -67,7 +70,11 @@ impl PlanCode {
     #[must_use]
     pub fn exit(self) -> u8 {
         match self {
-            Self::UndeclaredMove | Self::Limit | Self::StaleRevision | Self::Refused => 2,
+            Self::UndeclaredMove
+            | Self::Limit
+            | Self::StaleRevision
+            | Self::Refused
+            | Self::Handoff => 2,
             Self::UnknownItem | Self::Rules | Self::Program => 3,
             Self::Store | Self::Run => 4,
             Self::TestFailed => 1,

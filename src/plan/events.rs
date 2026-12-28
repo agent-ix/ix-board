@@ -221,7 +221,11 @@ fn plan_events(
     let mut out = Vec::new();
     let mut voided = Vec::new();
     for (at, entry) in history.iter().enumerate() {
-        let Ok(subject) = subject_of(plan, &entry.item) else {
+        let subject = if super::handoff::is_activity(entry) {
+            Subject::Program(program.clone())
+        } else if let Ok(subject) = subject_of(plan, &entry.item) {
+            subject
+        } else {
             continue;
         };
         let item = ItemId::new(entry.item.clone())?;

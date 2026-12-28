@@ -40,6 +40,9 @@ pub(super) fn intent<'a>(
         .filter(|e| !events.iter().any(|taken| taken.id == e.id))
     {
         match &event.payload {
+            Payload::PlanActivityRecorded(p) => {
+                crate::plan::handoff::apply_activity(&mut plan, &p.activity, false)
+            }
             Payload::PlanItemAdded(p) => {
                 let id = p.item.as_str();
                 plan.changes.retain(|c| c.ticket != id);
@@ -122,6 +125,9 @@ pub(super) fn intent<'a>(
     }
     for event in events {
         match &event.payload {
+            Payload::PlanActivityRecorded(p) => {
+                crate::plan::handoff::apply_activity(&mut plan, &p.activity, true)
+            }
             Payload::PlanMoved(p) => {
                 if let Some(s) = plan.status_mut(p.item.as_str()) {
                     s.state.clone_from(&p.to);

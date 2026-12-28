@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "hold", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Hold {
+    /// The exact operation's named input is still unmet.
+    NamedHandoff { handoff: crate::plan::handoff::Hold },
     /// A prerequisite and the source declaring it.
     DependencyOpen {
         ticket: String,
@@ -62,20 +64,44 @@ pub enum Hold {
 pub type Holds = BTreeMap<String, Vec<Hold>>;
 
 /// Input shared by dispatch and the read model.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Evidence {
     pub(super) holds: Holds,
     pub(super) pulls: BTreeMap<String, BTreeSet<PullRequestRef>>,
 }
 
 impl Evidence {
+    #[implements("FR-090-AC-15")]
+    pub(crate) fn include_handoffs(
+        &mut self,
+        plan: &Plan,
+        projection: &crate::plan::handoff::Projection,
+    ) {
+        for row in &projection.operations {
+            let change = &row.operation.change;
+            if !row.holds.is_empty()
+                && plan
+                    .status(change)
+                    .is_some_and(|status| !status.ended && status.state == row.operation.from)
+            {
+                self.holds.entry(change.clone()).or_default().extend(
+                    row.holds
+                        .iter()
+                        .cloned()
+                        .map(|handoff| Hold::NamedHandoff { handoff }),
+                );
+            }
+        }
+    }
+
     pub(crate) fn partial_batch(&self, plan: &Plan, id: &str) -> bool {
         plan.batch(id).is_some_and(|b| {
             b.members.iter().any(|t| {
                 plan.status(t).is_some_and(|s| !s.ended && s.wait.is_some())
                     || self.holds.get(t).is_some_and(|list| {
-                        list.iter()
-                            .any(|h| matches!(h, Hold::DependencyOpen { .. }))
+                        list.iter().any(|h| {
+                            matches!(h, Hold::DependencyOpen { .. } | Hold::NamedHandoff { .. })
+                        })
                     })
             }) || b.members.iter().any(|t| {
                 plan.change(t)
@@ -219,7 +245,7 @@ pub(crate) fn eligibility(
             .map(|(_, wait)| Hold::ManualHold { wait: wait.clone() }),
     );
     holds.sort_by_key(|hold| match hold {
-        Hold::DependencyOpen { .. } => 0,
+        Hold::DependencyOpen { .. } | Hold::NamedHandoff { .. } => 0,
         Hold::WaitsOnBatch { .. } => 1,
         Hold::FileConflict { .. } => 2,
         Hold::LaneBusy { .. } => 3,

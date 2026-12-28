@@ -405,7 +405,14 @@ pub fn derive_with_history(
     if coverage.sources[&Source::Build].freshness != Freshness::Fresh {
         builds.hosts.clear();
     }
-    let evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
+    let lifecycle = input
+        .rules
+        .of(fold::FoldKind::Change)
+        .map(|kind| &kind.lifecycle);
+    let handoffs =
+        crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, at.millis()).projection();
+    let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
+    evidence.include_handoffs(plan, &handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
     let mut lane_items: BTreeMap<&EventId, Vec<&str>> = BTreeMap::new();
     stalls::assigned_activity(events.iter().copied(), |id, event| {
@@ -455,11 +462,9 @@ pub fn derive_with_history(
         gantt: None,
         planning: None,
         waves: selected(Section::Waves).then(|| {
-            section(
-                waves::schedule(plan, &events, &builds, &holds),
-                &coverage,
-                dispatch,
-            )
+            let mut schedule = waves::schedule(plan, &events, &builds, &holds);
+            schedule.plan.handoffs = handoffs;
+            section(schedule, &coverage, dispatch)
         }),
         why_not_moving: selected(Section::WhyNotMoving)
             .then(|| section(holds.clone(), &coverage, dispatch)),

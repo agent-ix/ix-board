@@ -201,6 +201,9 @@ pub struct Withheld {
 /// What a lane may take, first first, and what waits.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Queue {
+    /// The named operation decisions, including later holds that do not prevent a start.
+    #[serde(skip_serializing_if = "super::handoff::Projection::is_empty")]
+    pub handoffs: super::handoff::Projection,
     /// Items to take, in order.
     pub queue: Vec<Takeable>,
     /// Items that would be in it if they did not wait.
@@ -367,6 +370,12 @@ pub(crate) fn next_with_factory_events(
     evidence: &Evidence,
     factory_events: &[crate::factory::event::Event],
 ) -> Result<Queue, PlanError> {
+    let lifecycle = rules.of(Kind::Change).ok().map(|kind| &kind.lifecycle);
+    let handoffs =
+        super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, crate::work_scope::now_ms())
+            .projection();
+    let mut evidence = evidence.clone();
+    evidence.include_handoffs(plan, &handoffs);
     let mut found = Vec::new();
     let mut waiting = Vec::new();
     let mut ended = Vec::new();
@@ -430,11 +439,12 @@ pub(crate) fn next_with_factory_events(
     let (queue, withheld) = withhold(
         plan,
         lane,
-        evidence,
+        &evidence,
         rules,
         found.into_iter().map(|(_, takeable)| takeable).collect(),
     )?;
     Ok(Queue {
+        handoffs,
         queue,
         waiting,
         ended,
