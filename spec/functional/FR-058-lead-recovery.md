@@ -37,6 +37,11 @@ one-shot recovery fence. The wake audit records the Stop and exact attempt
 identity, lifecycle timestamps, and queue outcome. A terminal event only
 schedules a fresh evidence read.
 
+The verified native recipient can read this continuation through `lead check`.
+Show the exact already-prompted build candidate only while the original
+assignment and lease remain current, the terminal attempt is locally verified,
+and relay records the same spent claim. Other tickets retain their own decisions.
+
 ## Dependencies
 
 - FR-057 and FR-059, declared in the frontmatter relationships.
