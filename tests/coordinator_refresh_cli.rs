@@ -40,16 +40,39 @@ fn coordinator_strict_continuation_blocks_if_the_program_cannot_be_read() {
 }
 
 #[test]
+#[trace("FR-054-AC-25")]
+fn coordinator_scoped_refresh_continuation_cannot_end_after_one_nudge() {
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
+    let output = command
+        .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
+        .args([
+            "coordinator",
+            "hook",
+            "--program",
+            "demo",
+            "--refresh",
+            "--timeout",
+            "2s",
+        ])
+        .write_stdin(
+            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
+        )
+        .timeout(Duration::from_secs(5))
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let decision: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(decision["decision"], "block");
+}
+
+#[test]
 #[trace("FR-054-AC-7", "FR-054-AC-8")]
 fn refresh_flags_keep_skip_cases_valid_json_without_creating_state_or_attempts() {
     for (name, input) in [
         (
             "non-stop",
             r#"{"hook_event_name":"UserPromptSubmit","session_id":"native-session"}"#,
-        ),
-        (
-            "continuation",
-            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
         ),
         (
             "subagent",

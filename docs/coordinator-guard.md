@@ -130,7 +130,7 @@ Run `ix-board program set QSL --enforce true` after checking that the configured
 With `--refresh`, a verified matching coordinator runs one bounded check before the hook evaluates reminders.
 If its saved identity hint is absent or belongs to an earlier session, one cheap leased-directory lookup may verify the exact configured native session and pane before that check.
 The lookup and check share the deadline; the lookup cannot claim a reminder.
-The hook skips that remote refresh for observation mode, a Stop continuation, subagent events and callers whose genuine identity cannot be verified.
+The hook skips that remote refresh for observation mode, subagent events and callers whose genuine identity cannot be verified.
 It verifies the fresh native session and pane binding before claiming a reminder.
 Without `--refresh`, the hook reads only a cached check at most two minutes old.
 A missing, stale, superseded or unreadable report allows the turn to stop and reports a diagnostic when appropriate.
@@ -139,7 +139,11 @@ Set the Claude hook timeout above the check deadline.
 Choose a bounded deadline supported by measured source reads; check deadlines can be at most 120 seconds.
 
 The hook returns one `block` decision with bounded instructions when an eligible reminder is due.
-It allows the following Stop continuation through `stop_hook_active`.
+For an explicitly scoped `--program P --refresh` launch, every subsequent
+main Stop marked `stop_hook_active` uses the completion check. Reminder
+cooldown and exhaustion do not release that continuation. Claude factory
+launches need `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0` in their session settings
+to honor refusals beyond the client's default limit.
 It also allows subagent events and mismatched coordinator sessions to stop.
 
 For a factory coordinator that must verify completion before ending the turn,
