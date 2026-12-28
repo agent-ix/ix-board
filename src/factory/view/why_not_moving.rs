@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(tag = "hold", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Hold {
     /// The exact operation's named input is still unmet.
-    NamedHandoff { handoff: crate::plan::handoff::Hold },
+    NamedHandoff {
+        handoff: Box<crate::plan::handoff::Hold>,
+    },
     /// A prerequisite and the source declaring it.
     DependencyOpen {
         ticket: String,
@@ -77,10 +79,9 @@ impl Evidence {
             let change = &row.operation.change;
             if row.next && !row.holds.is_empty() {
                 self.holds.entry(change.clone()).or_default().extend(
-                    row.holds
-                        .iter()
-                        .cloned()
-                        .map(|handoff| Hold::NamedHandoff { handoff }),
+                    row.holds.iter().cloned().map(|handoff| Hold::NamedHandoff {
+                        handoff: Box::new(handoff),
+                    }),
                 );
             }
         }

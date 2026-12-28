@@ -530,7 +530,7 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     let Some(SectionResult::Available { data, .. }) = view.why_not_moving else {
         panic!("missing why")
     };
-    assert!(data["EX-1"].iter().any(|hold| matches!(hold, crate::factory::view::Hold::NamedHandoff { handoff } if handoff == &closure.holds[0])));
+    assert!(data["EX-1"].iter().any(|hold| matches!(hold, crate::factory::view::Hold::NamedHandoff { handoff } if handoff.as_ref() == &closure.holds[0])));
 }
 
 #[test]

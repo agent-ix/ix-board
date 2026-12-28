@@ -67,7 +67,7 @@ enum Value {
     },
     Output {
         key: OutputId,
-        value: Option<Declaration>,
+        value: Option<Box<Declaration>>,
     },
     Uses {
         key: OutputId,
@@ -96,7 +96,9 @@ impl Value {
             }
             Self::Output { key, value } => {
                 handoffs.outputs.retain(|out| out.output.id != key);
-                handoffs.outputs.extend(value);
+                handoffs
+                    .outputs
+                    .extend(value.map(|declaration| *declaration));
                 handoffs
                     .outputs
                     .sort_by(|a, b| a.output.id.cmp(&b.output.id));
@@ -356,13 +358,13 @@ fn push_output_edits(
     edits.push((
         Value::Output {
             key: key.clone(),
-            value: before,
+            value: before.map(Box::new),
         },
         Value::Output {
             key: key.clone(),
             value: after
                 .cloned()
-                .map(|output| Declaration { output, revision }),
+                .map(|output| Box::new(Declaration { output, revision })),
         },
     ));
     let old = for_output(&plan.handoffs.observations, key, |o| &o.claim.output);
@@ -520,6 +522,31 @@ fn journal(
         .collect()
 }
 
+fn edit_time(store: &mut dyn ProgramStore, program: &str) -> Result<i64, PlanError> {
+    use crate::factory::event::Payload;
+    use crate::factory::log::FactoryLog;
+    use crate::factory::model::ProgramId;
+
+    let unavailable = |error: crate::factory::error::FactoryError| {
+        PlanError::new(PlanCode::Store, error.to_string())
+    };
+    let id = ProgramId::new(program).map_err(unavailable)?;
+    let events = FactoryLog::new(store, &id).read().map_err(unavailable)?;
+    // Different hosts can write successive revisions. Keep their recorded intent in that
+    // order if the second host's clock is behind the first.
+    let prior = events
+        .into_iter()
+        .filter_map(|event| match &event.payload {
+            Payload::PlanActivityRecorded(recorded) if is_activity(&recorded.activity) => {
+                Some(recorded.activity.at_ms)
+            }
+            _ => None,
+        })
+        .max();
+    let now = now_ms();
+    Ok(prior.map_or(now, |at| now.max(at.saturating_add(1))))
+}
+
 #[derive(Serialize)]
 struct Report<'a> {
     program: &'a str,
@@ -584,7 +611,7 @@ impl Command {
         .flatten()
         .any(|who| who.eq_ignore_ascii_case(&actor));
         let plan = &program.scope().plan;
-        let at = now_ms();
+        let at = edit_time(store, program.name())?;
         let edits = match self {
             Self::Set { file } if planner => {
                 let next = revision
