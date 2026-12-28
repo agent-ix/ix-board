@@ -55,7 +55,7 @@ pub(in crate::lead) fn status_for(
 
 #[test]
 #[trace("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
-fn exact_wait_uses_running_attribution_and_only_the_same_terminal_attempt() {
+fn codex_wait_uses_running_attribution_and_only_the_same_terminal_attempt() {
     let epoch = NOW - 2500;
     let queued_at = NOW - 2000;
     let rows = status(LANE, "QSL-3", "running", queued_at);
