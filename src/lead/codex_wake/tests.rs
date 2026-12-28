@@ -3,42 +3,110 @@
 
 use super::*;
 use crate::lead::{
-    evaluate,
-    sources::tests::status_for,
-    tests::{LANE, NOW, fixture},
+    decide_with_workers, native, reviews,
+    sources::{journal::event_payload, tests::status_for},
+    tests::{LANE, NOW, pr_fixture},
 };
 use ix_trace_rs::trace;
+use serde_json::json;
+use std::collections::BTreeMap;
 
 const WATCHER: &str = "draco:QSL:planner";
-const TICKET: &str = "QSL-3";
+const TICKET: &str = "QSL-2";
 const ORIGINAL: &str = "source-attempt-a";
 
-fn running_fixture() -> (Report, CodexWakeLease) {
-    let (program, work, tracker) = fixture();
-    let mut report = evaluate(LANE, &program, &work, &tracker, NOW).unwrap();
-    report.builds = Some(status_for(LANE, TICKET, "running", NOW - 2000, ORIGINAL));
-    let request = running_request(&report, NOW, NOW, None).unwrap().unwrap();
-    let recipient = work_binding(&report.binding).unwrap();
-    let mut watcher = recipient.clone();
-    watcher.address = WATCHER.into();
-    watcher.session = "watcher-session".parse().unwrap();
-    let lease = CodexWakeLease {
-        id: "a".repeat(64),
-        request,
-        watcher,
-        recipient,
-        scope_revision: 10,
-        retained_tickets: report.assigned.clone(),
-        observed_at_ms: NOW,
-        expires_at_ms: NOW + 65_000,
-    };
-    (report, lease)
+struct Fixture {
+    program: ProgramScope,
+    work: Snapshot,
+    tracker: WorkspaceSnapshot,
+    pulls: super::super::evidence::Pulls,
+}
+
+impl Fixture {
+    fn delivery(role: Option<&str>) -> Self {
+        let (mut program, mut work, tracker, pulls) = pr_fixture(5655);
+        work.scope
+            .as_mut()
+            .unwrap()
+            .refs
+            .retain(|reference| reference.id == TICKET);
+        if let Some(role) = role {
+            let mut body = program.to_body().unwrap();
+            body["lanes"][0]["binding"] = json!({"role":role,"domain":"agent-ix/example",
+                "request":{"id":"driver","ticket":TICKET,"scope_set_at_ms":42,"pr":5655}});
+            program = ProgramScope::from_body("QSL", &body).unwrap();
+        }
+        Self {
+            program,
+            work,
+            tracker,
+            pulls,
+        }
+    }
+
+    fn classify(&self, phase: &str) -> Report {
+        let mut sample = native::fixture(&self.work, vec![]);
+        sample.builds = Some(status_for(LANE, TICKET, phase, NOW - 2000, ORIGINAL));
+        decide_with_workers(
+            LANE,
+            &self.program,
+            &self.work,
+            &self.tracker,
+            NOW,
+            (&self.pulls, &reviews::Records::default()),
+            Some(&sample),
+        )
+        .unwrap()
+    }
+
+    fn scope<'a>(&'a self, report: &'a Report) -> Delivery<'a> {
+        Delivery {
+            program: &self.program,
+            tracker: &self.tracker,
+            report,
+        }
+    }
+
+    fn register(&self, report: &Report) -> CodexWakeLease {
+        let request = running_request(&self.scope(report), NOW, NOW, None)
+            .unwrap()
+            .unwrap();
+        let recipient = work_binding(&report.binding).unwrap();
+        let mut watcher = recipient.clone();
+        watcher.address = WATCHER.into();
+        watcher.session = "watcher-session".parse().unwrap();
+        CodexWakeLease {
+            id: "a".repeat(64),
+            request,
+            watcher,
+            recipient,
+            scope_revision: 10,
+            retained_tickets: report.assigned.clone(),
+            observed_at_ms: NOW - 900,
+            expires_at_ms: NOW + 65_000,
+        }
+    }
+}
+
+fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
+    let wake = RegisteredWake::new(lease, None, None);
+    StopRecord {
+        stream_id: format!("{}-0", NOW - 750),
+        observed_at_ms: NOW - 750,
+        decision: json!({"decision_point":"stop_legitimacy","outcome":"allowed","action":"allow",
+        "facts":{"assignment":{"since_ms":report.scope_set_at_ms},"source_evidence":[{
+            "ticket":TICKET,"source_evidence":{"kind":"wake","verified":true,"job":{"id":wake.job,"live":true},
+                "registry":{"available":true,"requested_id":wake.wake,"codex":LeaseEvidence::new(lease, true)}}
+        }]}}),
+    }
 }
 
 #[test]
 #[trace("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
 fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
-    let (report, lease) = running_fixture();
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    let lease = fixture.register(&report);
     let request = &lease.request;
     let attempt = report.builds.as_ref().unwrap()[0]
         .running_attempt(request.ticket_epoch_ms, NOW)
@@ -53,7 +121,7 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
         ticket_epoch_ms: request.ticket_epoch_ms,
         attempt: &attempt,
     };
-    let receipt = RegisteredWake::new(&lease, None);
+    let receipt = RegisteredWake::new(&lease, None, None);
     assert_eq!(lease_id(&receipt.wake), Some(lease.id.as_str()));
     assert!(lease_id("wake-1").is_none());
     assert!(stop_match(&lease, &expected, NOW));
@@ -110,14 +178,81 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
 
 #[test]
 #[trace("FR-058-AC-1", "FR-058-AC-2", "FR-058-AC-3", "FR-062-AC-2")]
-fn only_the_same_attributed_terminal_attempt_can_send_its_current_idle_duty() {
-    let (mut report, lease) = running_fixture();
-    assert!(same_assignment(
-        &lease,
-        &report,
-        &lease.watcher,
-        &lease.recipient
-    ));
+fn linked_and_bound_deliveries_resume_the_registered_attempt_after_a_restart() {
+    for (role, generic_action) in [(None, None), (Some("coder"), Some("CODE"))] {
+        let fixture = Fixture::delivery(role);
+        let lease = fixture.register(&fixture.classify("running"));
+        let mut report = fixture.classify("succeeded");
+        assert_eq!(report.action, generic_action);
+        let record = stop_record(&report, &lease);
+        let accepted = accepted_wait(&record, &report).unwrap();
+        let restored = restore_wait(None, Some(&accepted), |id| {
+            assert_eq!(id, lease.id);
+            Ok(Some(lease.clone()))
+        })
+        .unwrap()
+        .unwrap();
+        assert!(same_assignment(
+            &restored,
+            &report,
+            &lease.watcher,
+            &lease.recipient
+        ));
+        let completion = completion_for(report.builds.as_deref().unwrap(), &restored, NOW).unwrap();
+        assert_eq!(completion.lease_id, lease.id);
+        assert_eq!(completion.finished_at_ms, NOW - 500);
+        let result = recover(
+            true,
+            &fixture.scope(&report),
+            &restored,
+            &completion,
+            Some(&accepted),
+            |request| {
+                assert_eq!(request.session.as_str(), report.binding.session);
+                assert_eq!(request.ticket, TICKET);
+                assert_eq!(request.claim.len(), 64);
+                Ok(RecoveryOutcome::Queued)
+            },
+        )
+        .unwrap();
+        assert_eq!(result.outcome, "QUEUED");
+        assert_eq!(report.action, generic_action);
+        let (_, payload) = event_payload(report.scope_set_at_ms, BTreeMap::new(), None, &result);
+        let row: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let saved = &row["codex_wake"];
+        assert_eq!(row["outcome"], "QUEUED");
+        assert_eq!(saved["request"], json!(lease.request));
+        assert_eq!(saved["recipient"], json!(lease.recipient));
+        assert_eq!(saved["watcher"], json!(lease.watcher));
+        assert_eq!(saved["scope_revision"], lease.scope_revision);
+        assert_eq!(saved["accepted_stop"]["stream_id"], record.stream_id);
+        assert_eq!(
+            saved["accepted_stop"]["observed_at_ms"],
+            record.observed_at_ms
+        );
+        assert_eq!(saved["completion"], json!(completion));
+        assert!(payload.len() <= 16_384);
+        let large = BTreeMap::from([(TICKET.into(), Some(json!("r".repeat(20_000))))]);
+        let (_, truncated) = event_payload(report.scope_set_at_ms, large, None, &result);
+        let truncated: serde_json::Value = serde_json::from_str(&truncated).unwrap();
+        assert_eq!(truncated["codex_wake"], *saved);
+        assert_eq!(truncated["truncated"], true);
+        report.scope_set_at_ms += 1;
+        assert!(!same_assignment(
+            &restored,
+            &report,
+            &lease.watcher,
+            &lease.recipient
+        ));
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
+fn terminal_resume_refuses_missing_stop_replaced_attempt_busy_and_inactive_delivery() {
+    let mut fixture = Fixture::delivery(Some("reviewer"));
+    let lease = fixture.register(&fixture.classify("running"));
+    let mut report = fixture.classify("succeeded");
     let rejected = status_for(
         "draco:other:code",
         TICKET,
@@ -125,46 +260,50 @@ fn only_the_same_attributed_terminal_attempt_can_send_its_current_idle_duty() {
         NOW - 2000,
         ORIGINAL,
     );
-    assert!(completion_for(&rejected, &lease, NOW).is_none());
     let replaced = status_for(LANE, TICKET, "succeeded", NOW - 2000, "replacement-attempt");
+    assert!(completion_for(&rejected, &lease, NOW).is_none());
     assert!(completion_for(&replaced, &lease, NOW).is_none());
-    let terminal = status_for(LANE, TICKET, "succeeded", NOW - 2000, ORIGINAL);
-    let completion = completion_for(&terminal, &lease, NOW).unwrap();
-    assert_eq!(completion.lease_id, lease.id);
-    assert_eq!(completion.finished_at_ms, NOW - 500);
-    report.status = "CONTINUE";
-    report.next = Some(TICKET.into());
-    report.action = Some("CHECK_WORK");
-    let expected = format!("build-{}-succeeded", &completion.attempt_sha256[..16]);
-    report.subject = Some("unrelated-current-duty".into());
-    let stale = recover(true, &report, &lease, &completion, |_| {
-        panic!("stale duty sent")
-    })
-    .unwrap();
-    assert_eq!(stale.outcome, "SKIPPED");
-    report.subject = Some(expected);
-    let busy = recover(false, &report, &lease, &completion, |_| {
-        panic!("busy recipient sent")
-    })
-    .unwrap();
-    assert_eq!(busy.outcome, "SKIPPED");
-    let result = recover(true, &report, &lease, &completion, |request| {
-        assert_eq!(request.claim, recovery::fingerprint(&report).unwrap());
-        assert_eq!(request.session.as_str(), report.binding.session);
-        assert_eq!(request.ticket, TICKET);
-        Ok(RecoveryOutcome::Queued)
-    })
-    .unwrap();
-    assert_eq!(result.outcome, "QUEUED");
-    assert_eq!(
-        result.codex_wake.unwrap().completion.as_ref(),
-        Some(&completion)
-    );
-    report.scope_set_at_ms += 1;
-    assert!(!same_assignment(
+    let completion = completion_for(report.builds.as_deref().unwrap(), &lease, NOW).unwrap();
+    let mut record = stop_record(&report, &lease);
+    let accepted = accepted_wait(&record, &report).unwrap();
+    for (idle, stop) in [(false, Some(&accepted)), (true, None)] {
+        let result = recover(
+            idle,
+            &fixture.scope(&report),
+            &lease,
+            &completion,
+            stop,
+            |_| panic!("unauthorized wake"),
+        )
+        .unwrap();
+        assert_eq!(result.outcome, "SKIPPED");
+    }
+    report.executing.insert(TICKET.into());
+    let occupied = recover(
+        true,
+        &fixture.scope(&report),
         &lease,
-        &report,
-        &lease.watcher,
-        &lease.recipient
-    ));
+        &completion,
+        Some(&accepted),
+        |_| panic!("active worker woke"),
+    )
+    .unwrap();
+    assert_eq!(occupied.outcome, "SKIPPED");
+    record.decision["outcome"] = json!("blocked");
+    assert!(accepted_wait(&record, &report).is_none());
+    let mut changed = lease.clone();
+    changed.recipient.process_id += 1;
+    assert!(
+        restore_wait(None, Some(&accepted), |_| Ok(Some(changed)))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        restore_wait(None, Some(&accepted), |_| Ok(None))
+            .unwrap()
+            .is_none()
+    );
+    fixture.tracker.projects[0].status = "Paused".into();
+    let paused = fixture.classify("succeeded");
+    assert!(!fixture.scope(&paused).active_ticket(TICKET));
 }

@@ -70,6 +70,16 @@ struct Reply {
 pub(super) fn fingerprint(report: &Report) -> Result<String, &'static str> {
     let ticket = report.next.as_deref().ok_or("missing duty ticket")?;
     let action = report.action.ok_or("missing duty action")?;
+    fingerprint_for(report, ticket, action, report.subject.as_deref())
+}
+
+#[implements("FR-058-AC-1", "FR-057-AC-13")]
+fn fingerprint_for(
+    report: &Report,
+    ticket: &str,
+    action: &str,
+    subject: Option<&str>,
+) -> Result<String, &'static str> {
     // Preserve the original v1 claim bytes on ordinary assignments and each
     // retained prefix, including keys spent before the watcher upgrade.
     let since = report.epochs.since(ticket, report.scope_set_at_ms);
@@ -85,7 +95,7 @@ pub(super) fn fingerprint(report: &Report) -> Result<String, &'static str> {
         since,
         ticket,
         action,
-        &report.subject,
+        subject,
     ))
     .map_err(|_| "invalid duty key")?;
     Ok(format!("{:x}", Sha256::digest(key)))
@@ -152,24 +162,30 @@ pub(super) fn project(report: &mut Report, spent: Option<Vec<String>>) {
 }
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
-fn request_body(report: &Report, mode: Mode, key: &str) -> serde_json::Value {
+fn request_body(report: &Report, ticket: Option<&str>, mode: Mode, key: &str) -> serde_json::Value {
     serde_json::json!({
         "version":1,"mode":mode,"program":report.program,"program_revision":report.program_revision,
         "lane":report.lane,"session":report.binding.session,"pane":report.binding.pane,"process_id":report.binding.process_id,
-        "assigned":report.assigned,"scope_set_at_ms":report.scope_set_at_ms,"ticket":report.next,
+        "assigned":report.assigned,"scope_set_at_ms":report.scope_set_at_ms,"ticket":ticket,
         "observed_at_ms":report.observed_at_ms,"claim":key,
     })
 }
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
-pub(super) fn wake_request(report: &Report) -> Result<relay_core::RecoveryRequest, &'static str> {
-    serde_json::from_value(request_body(report, Mode::Wake, &fingerprint(report)?))
+pub(super) fn wake_request(
+    report: &Report,
+    ticket: &str,
+    action: &str,
+    subject: &str,
+) -> Result<relay_core::RecoveryRequest, &'static str> {
+    let key = fingerprint_for(report, ticket, action, Some(subject))?;
+    serde_json::from_value(request_body(report, Some(ticket), Mode::Wake, &key))
         .map_err(|_| "invalid wake request")
 }
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
-    let input = request_body(report, mode, key).to_string();
+    let input = request_body(report, report.next.as_deref(), mode, key).to_string();
     if input.len() > 65_536 {
         return Err("recovery request too large");
     }

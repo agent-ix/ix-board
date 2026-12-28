@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, process::ExitCode, time::Duration};
 
+const MAX_EVENT_BYTES: usize = 16_384;
+
 #[derive(Debug, clap::Args)]
 pub struct Args {
     /// Exact program name.
@@ -78,6 +80,31 @@ fn item(issue: &crate::Issue, data: &WorkspaceSnapshot, pulls: &evidence::Pulls)
         "state_revision":format!("{:x}",Sha256::digest(json!([issue.state,project.map(|p|&p.status)]).to_string())),
         "dependency_revision":format!("{:x}",Sha256::digest(json!(dependencies).to_string())),
         "attachments_complete":issue.attachments_complete,"pulls":pr})
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-3")]
+pub(in crate::lead) fn event_payload(
+    scope_set_at_ms: i64,
+    tickets: BTreeMap<String, Option<Value>>,
+    builds: Option<Vec<&super::Build>>,
+    outcome: &RecoveryRow,
+) -> (String, String) {
+    let mut full = json!({"v":1,"scope_set_at_ms":scope_set_at_ms,"tickets":tickets,
+        "builds":builds,"outcome":outcome.outcome,"action":outcome.action,"next":outcome.ticket});
+    if let Some(wake) = &outcome.codex_wake {
+        full["codex_wake"] = json!(wake);
+    }
+    let payload = full.to_string();
+    let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
+    if payload.len() <= MAX_EVENT_BYTES {
+        return (digest, payload);
+    }
+    if outcome.codex_wake.is_none() {
+        return (digest, r#"{"v":1,"truncated":true}"#.into());
+    }
+    let summary = json!({"v":1,"scope_set_at_ms":scope_set_at_ms,"outcome":outcome.outcome,
+        "action":outcome.action,"next":outcome.ticket,"truncated":true,"codex_wake":full["codex_wake"].take()});
+    (digest, summary.to_string())
 }
 
 #[implements("FR-062-AC-3")]
@@ -156,15 +183,8 @@ pub(crate) fn record(
                 .collect::<std::collections::BTreeSet<_>>()
         ])
         .to_string();
-        let payload=json!({"v":1,"scope_set_at_ms":scope.set_at_ms,"tickets":tickets,
-            "builds":builds,"outcome":outcome.outcome,"action":outcome.action,"next":outcome.ticket}).to_string();
-        let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
+        let (digest, payload) = event_payload(scope.set_at_ms, tickets, builds, outcome);
         let lane = row.lane.to_ascii_lowercase();
-        let display = if payload.len() > 16_384 {
-            r#"{"v":1,"truncated":true}"#
-        } else {
-            &payload
-        };
         writes
             .cmd("EVAL")
             .arg(APPEND)
@@ -174,7 +194,7 @@ pub(crate) fn record(
             .arg(at)
             .arg(digest)
             .arg(&row.lane)
-            .arg(display)
+            .arg(payload)
             .arg(guard)
             .ignore();
     }

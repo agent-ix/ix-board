@@ -437,6 +437,69 @@ fn connect() -> Result<(String, redis::Connection), &'static str> {
     Ok((settings.prefix.value, connection))
 }
 
+pub(crate) struct StopRecord {
+    pub(crate) stream_id: String,
+    pub(crate) observed_at_ms: i64,
+    pub(crate) decision: Value,
+}
+
+/// Read the latest complete decision for this genuine main session in the live lease window.
+#[implements("FR-057-AC-18", "FR-058-AC-2")]
+pub(crate) fn recent_stop(
+    context: &Context<'_>,
+    earliest_ms: i64,
+) -> Result<Option<StopRecord>, &'static str> {
+    let (prefix, mut connection) = connect()?;
+    let stream = format!(
+        "{prefix}board:halt:events:v1:{}",
+        context.program.to_ascii_lowercase()
+    );
+    let page: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
+        .arg(stream)
+        .arg("+")
+        .arg(format!("{}-0", earliest_ms.max(0)))
+        .arg("COUNT")
+        .arg(256)
+        .query(&mut connection)
+        .map_err(|_| "halt journal unavailable")?;
+    latest_stop(page.ids, context)
+}
+
+#[implements("FR-057-AC-18", "FR-058-AC-2")]
+fn latest_stop(
+    newest_first: Vec<redis::streams::StreamId>,
+    context: &Context<'_>,
+) -> Result<Option<StopRecord>, &'static str> {
+    for entry in newest_first {
+        let raw = entry
+            .get::<String>("data")
+            .ok_or("invalid halt journal entry")?;
+        let mut row: Value =
+            serde_json::from_str(&raw).map_err(|_| "invalid halt journal entry")?;
+        if row["v"] != 1
+            || row["program"]
+                .as_str()
+                .is_none_or(|p| !p.eq_ignore_ascii_case(context.program))
+            || row["lane"]
+                .as_str()
+                .is_none_or(|lane| !lane.eq_ignore_ascii_case(context.lane))
+            || row["session"] != context.session
+            || !row["child"].is_null()
+            || row["event"]["decision_point"] != "stop_legitimacy"
+        {
+            continue;
+        }
+        return Ok(Some(StopRecord {
+            stream_id: entry.id,
+            observed_at_ms: row["observed_ms"]
+                .as_i64()
+                .ok_or("invalid halt journal clock")?,
+            decision: row["event"].take(),
+        }));
+    }
+    Ok(None)
+}
+
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
 fn acted(
     context: &Context<'_>,
@@ -908,6 +971,45 @@ fn append_to(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-2")]
+    fn latest_main_stop_refusal_supersedes_an_earlier_wait() {
+        use redis::streams::StreamId;
+
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "fixture",
+            child: None,
+        };
+        let row = |time, session, child: Option<&str>, outcome| StreamId {
+            id: format!("{time}-0"),
+            map: [(
+                "data".into(),
+                redis::Value::BulkString(
+                    json!({
+                        "v":1,"program":context.program,"lane":context.lane,"session":session,
+                        "child":child,"observed_ms":time,
+                        "event":{"decision_point":"stop_legitimacy","outcome":outcome}
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            )]
+            .into(),
+        };
+        let records = vec![
+            row(4, "replacement", None, "allowed"),
+            row(3, "fixture", Some("worker"), "allowed"),
+            row(2, "fixture", None, "blocked"),
+            row(1, "fixture", None, "allowed"),
+        ];
+        let decision = latest_stop(records, &context).unwrap().unwrap();
+        assert_eq!(decision.stream_id, "2-0");
+        assert_eq!(decision.observed_at_ms, 2);
+        assert_eq!(decision.decision["outcome"], "blocked");
+    }
 
     #[test]
     #[trace("FR-057-AC-18", "FR-058-AC-2")]

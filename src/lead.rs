@@ -150,6 +150,8 @@ pub(crate) struct Report {
     pub(crate) scope_set_at_ms: i64,
     #[serde(skip)]
     epochs: epochs::Epochs,
+    #[serde(skip)]
+    executing: BTreeSet<String>,
     pub(crate) completed: usize,
     pub(crate) canceled: usize,
     pub(crate) remaining: usize,
@@ -393,6 +395,7 @@ fn decide_with_workers(
         blockers: BTreeSet::new(),
         scope_set_at_ms: scope.set_at_ms,
         epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
+        executing: BTreeSet::new(),
         assigned,
         completed,
         canceled,
@@ -507,6 +510,7 @@ fn decide_with_workers(
             "NO_START"
         };
     }
+    report.executing = executing;
     Ok(report)
 }
 

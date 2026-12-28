@@ -5,8 +5,11 @@
 
 use super::{Report, Target, fresh_ms, inspect_with_native, recovery, sources::RunningAttempt};
 use crate::{
+    WorkflowStateType, WorkspaceSnapshot,
     fleet::{FleetReport, LaneRow, live::caller_lane},
+    halt::{Context as StopContext, StopRecord, recent_stop},
     program_registry::ProgramDefinition,
+    program_review::ProgramScope,
 };
 use ix_trace_rs::implements;
 use relay_core::{
@@ -14,12 +17,13 @@ use relay_core::{
     work::WorkBinding,
 };
 use relay_work_wire::{Binding, Snapshot};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{process::Command, time::Duration};
 
 const ID_PREFIX: &str = "codex-wake:";
 pub(super) const RECHECK_INTERVAL: Duration = Duration::from_secs(20);
 const SOURCE_AGE_MS: i64 = 10_000;
+const STOP_HISTORY_MS: i64 = 120_000;
 
 pub(crate) fn lease_id(declared: &str) -> Option<&str> {
     let id = declared.strip_prefix(ID_PREFIX)?;
@@ -52,12 +56,17 @@ pub(crate) struct StopExpected<'a> {
     pub(crate) attempt: &'a RunningAttempt,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct LeaseEvidence {
     watcher: String,
+    recipient: WorkBinding,
+    program_revision: u64,
     scope_revision: u64,
+    scope_set_at_ms: i64,
     ticket_epoch_ms: i64,
     attempt_sha256: String,
+    queued_at_ms: i64,
+    running_at_ms: i64,
     expires_at_ms: i64,
     pub(crate) matches: bool,
 }
@@ -95,14 +104,97 @@ pub(crate) fn read_stop_lease(
     let lease = relay
         .read_codex_wake(&expected.recipient.address, id)
         .map_err(|_| "Codex wake registry unavailable")?;
-    Ok(lease.map(|lease| LeaseEvidence {
-        matches: stop_match(&lease, expected, crate::work_scope::now_ms()),
-        watcher: lease.watcher.address.chars().take(256).collect(),
-        scope_revision: lease.scope_revision,
-        ticket_epoch_ms: lease.request.ticket_epoch_ms,
-        attempt_sha256: lease.request.attempt_sha256.chars().take(64).collect(),
-        expires_at_ms: lease.expires_at_ms,
+    Ok(lease.map(|lease| {
+        LeaseEvidence::new(
+            &lease,
+            stop_match(&lease, expected, crate::work_scope::now_ms()),
+        )
     }))
+}
+
+impl LeaseEvidence {
+    fn new(lease: &CodexWakeLease, matches: bool) -> Self {
+        Self {
+            watcher: lease.watcher.address.clone(),
+            recipient: lease.recipient.clone(),
+            program_revision: lease.request.program_revision,
+            scope_revision: lease.scope_revision,
+            scope_set_at_ms: lease.request.scope_set_at_ms,
+            ticket_epoch_ms: lease.request.ticket_epoch_ms,
+            attempt_sha256: lease.request.attempt_sha256.clone(),
+            queued_at_ms: lease.request.queued_at_ms,
+            running_at_ms: lease.request.running_at_ms,
+            expires_at_ms: lease.expires_at_ms,
+            matches,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct StopReference {
+    stream_id: String,
+    observed_at_ms: i64,
+}
+
+struct AcceptedWait {
+    ticket: String,
+    id: String,
+    stop: StopReference,
+    evidence: LeaseEvidence,
+}
+
+#[implements("FR-057-AC-18", "FR-058-AC-2")]
+fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
+    let audit = &record.decision;
+    let facts = &audit["facts"];
+    if audit["outcome"] != "allowed"
+        || audit["action"] != "allow"
+        || facts["assignment"]["since_ms"].as_i64() != Some(report.scope_set_at_ms)
+    {
+        return None;
+    }
+    let mut waits = facts["source_evidence"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let ticket = item["ticket"].as_str()?;
+            let source = &item["source_evidence"];
+            let registry = &source["registry"];
+            let id = lease_id(registry["requested_id"].as_str()?)?;
+            let proof: LeaseEvidence = serde_json::from_value(registry["codex"].clone()).ok()?;
+            (source["kind"] == "wake"
+                && source["verified"] == true
+                && source["job"]["live"] == true
+                && proof.attempt_sha256.len() == 64
+                && source["job"]["id"].as_str() == proof.attempt_sha256.get(..16)
+                && registry["available"] == true
+                && proof.matches)
+                .then(|| AcceptedWait {
+                    ticket: ticket.into(),
+                    id: id.into(),
+                    stop: StopReference {
+                        stream_id: record.stream_id.clone(),
+                        observed_at_ms: record.observed_at_ms,
+                    },
+                    evidence: proof,
+                })
+        });
+    let wait = waits.next()?;
+    waits.next().is_none().then_some(wait)
+}
+
+impl AcceptedWait {
+    #[implements("FR-058-AC-2", "FR-062-AC-2")]
+    fn matches(&self, lease: &CodexWakeLease) -> bool {
+        let mut expected = LeaseEvidence::new(lease, true);
+        expected.expires_at_ms = self.evidence.expires_at_ms;
+        self.id == lease.id
+            && self.ticket == lease.request.ticket
+            && self.evidence == expected
+            && self.evidence.expires_at_ms <= lease.expires_at_ms
+            && (expected.running_at_ms..self.evidence.expires_at_ms)
+                .contains(&self.stop.observed_at_ms)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,17 +203,32 @@ pub(crate) struct RegisteredWake {
     job: String,
     attempt_sha256: String,
     expires_at_ms: i64,
+    request: CodexWakeRequest,
+    watcher: WorkBinding,
+    recipient: WorkBinding,
+    scope_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted_stop: Option<StopReference>,
     #[serde(skip_serializing_if = "Option::is_none")]
     completion: Option<CodexWakeCompletion>,
 }
 
 impl RegisteredWake {
-    fn new(lease: &CodexWakeLease, completion: Option<CodexWakeCompletion>) -> Self {
+    fn new(
+        lease: &CodexWakeLease,
+        accepted_stop: Option<StopReference>,
+        completion: Option<CodexWakeCompletion>,
+    ) -> Self {
         Self {
             wake: format!("{ID_PREFIX}{}", lease.id),
             job: lease.request.attempt_sha256.chars().take(16).collect(),
             attempt_sha256: lease.request.attempt_sha256.clone(),
             expires_at_ms: lease.expires_at_ms,
+            request: lease.request.clone(),
+            watcher: lease.watcher.clone(),
+            recipient: lease.recipient.clone(),
+            scope_revision: lease.scope_revision,
+            accepted_stop,
             completion,
         }
     }
@@ -175,7 +282,7 @@ impl Watch {
             );
         };
         let result = self
-            .observe(program, fleet.run_ms, row, &mut relay, &watcher)
+            .observe(program, &snapshot, fleet.run_ms, row, &mut relay, &watcher)
             .unwrap_or_else(|reason| recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)));
         super::sources::record(
             program.name(),
@@ -190,6 +297,7 @@ impl Watch {
     fn observe(
         &mut self,
         program: &ProgramDefinition,
+        tracker: &WorkspaceSnapshot,
         source_time: i64,
         row: &LaneRow,
         relay: &mut relay_core::Relay,
@@ -210,21 +318,50 @@ impl Watch {
             return Err("current Codex assignment and build evidence unavailable");
         }
         let recipient = work_binding(&report.binding).ok_or("invalid native Codex binding")?;
+        let scope = Delivery {
+            program: program.scope(),
+            tracker,
+            report: &report,
+        };
         let builds = report
             .builds
             .as_deref()
             .ok_or("attributed build inventory unavailable")?;
-        let previous = self.lease.as_ref().filter(|lease| {
+        let stop = recent_stop(
+            &StopContext {
+                program: &report.program,
+                lane: &report.lane,
+                session: &report.binding.session,
+                child: None,
+            },
+            now.saturating_sub(STOP_HISTORY_MS),
+        )?;
+        let accepted = stop
+            .as_ref()
+            .and_then(|record| accepted_wait(record, &report));
+        let prior = self.lease.as_ref().filter(|lease| {
             lease.expires_at_ms > now && same_assignment(lease, &report, watcher, &recipient)
         });
+        let restored = restore_wait(prior, accepted.as_ref(), |id| {
+            relay
+                .read_codex_wake(&report.lane, id)
+                .map_err(|_| "Codex wake registration unavailable")
+        })?;
+        let previous = restored
+            .as_ref()
+            .filter(|lease| {
+                lease.expires_at_ms > now && same_assignment(lease, &report, watcher, &recipient)
+            })
+            .or(prior);
         if let Some(lease) = previous
             && let Some(completion) = completion_for(builds, lease, now)
         {
             let result = recover(
                 recovery::eligible_row(row, &report),
-                &report,
+                &scope,
                 lease,
                 &completion,
+                accepted.as_ref(),
                 |request| {
                     relay
                         .recover_codex_wake(request, watcher, &recipient, true, &completion)
@@ -237,7 +374,7 @@ impl Watch {
             return Ok(result);
         }
 
-        let request = running_request(&report, source_time, now, previous)?;
+        let request = running_request(&scope, source_time, now, previous)?;
         let Some(request) = request else {
             return Ok(recovery::RecoveryRow::state(
                 &row.lane,
@@ -254,9 +391,22 @@ impl Watch {
             .ok_or("Codex wake registration refused")?;
         let mut result = recovery::RecoveryRow::state(&row.lane, "WAIT_REGISTERED", None);
         result.ticket = Some(request.ticket);
-        result.codex_wake = Some(RegisteredWake::new(lease, None));
+        result.codex_wake = Some(RegisteredWake::new(lease, None, None));
         Ok(result)
     }
+}
+
+#[implements("FR-058-AC-2", "FR-058-AC-3")]
+fn restore_wait(
+    cached: Option<&CodexWakeLease>,
+    accepted: Option<&AcceptedWait>,
+    read: impl FnOnce(&str) -> Result<Option<CodexWakeLease>, &'static str>,
+) -> Result<Option<CodexWakeLease>, &'static str> {
+    let Some(accepted) = accepted.filter(|stop| cached.is_none_or(|lease| lease.id != stop.id))
+    else {
+        return Ok(None);
+    };
+    Ok(read(&accepted.id)?.filter(|lease| accepted.matches(lease)))
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-3")]
@@ -318,17 +468,77 @@ fn same_assignment(
         && request.ticket_epoch_ms == report.epochs.since(&request.ticket, report.scope_set_at_ms)
 }
 
+struct Delivery<'a> {
+    program: &'a ProgramScope,
+    tracker: &'a WorkspaceSnapshot,
+    report: &'a Report,
+}
+
+impl Delivery<'_> {
+    #[implements("FR-058-AC-2", "FR-062-AC-2")]
+    fn active_ticket(&self, ticket: &str) -> bool {
+        let report = self.report;
+        if !report.native_complete
+            || matches!(report.status, "UNKNOWN" | "PAUSED")
+            || !report.gaps.is_empty()
+            || !report.assigned.iter().any(|id| id == ticket)
+        {
+            return false;
+        }
+        let valid_binding = self
+            .program
+            .lanes
+            .iter()
+            .find(|entry| entry.address.eq_ignore_ascii_case(&report.lane))
+            .is_some_and(|entry| {
+                entry.binding.as_ref().is_none_or(|binding| {
+                    binding.request.as_ref().is_some_and(|request| {
+                        request.ticket.eq_ignore_ascii_case(ticket)
+                            && request.scope_set_at_ms == report.scope_set_at_ms
+                    })
+                })
+            });
+        let Some(issue) = self
+            .tracker
+            .issues
+            .iter()
+            .find(|issue| issue.identifier.eq_ignore_ascii_case(ticket))
+        else {
+            return false;
+        };
+        if !valid_binding
+            || issue.state_type != WorkflowStateType::Started
+            || !issue.attachments_complete
+            || !self.tracker.projects.iter().any(|project| {
+                Some(&project.id) == issue.project_id.as_ref() && project.status == "Started"
+            })
+        {
+            return false;
+        }
+        let issues = self
+            .tracker
+            .issues
+            .iter()
+            .map(|issue| (&issue.id, issue))
+            .collect();
+        crate::unresolved_blockers(issue, &issues).is_ok_and(|blockers| blockers.is_empty())
+    }
+}
+
 #[implements("FR-058-AC-2", "FR-062-AC-2")]
 fn running_request(
-    report: &Report,
+    scope: &Delivery<'_>,
     observed_at_ms: i64,
     now: i64,
     previous: Option<&CodexWakeLease>,
 ) -> Result<Option<CodexWakeRequest>, &'static str> {
+    let report = scope.report;
     let mut running = report.builds.iter().flatten().filter_map(|build| {
         let epoch = report.epochs.since(&build.ticket, report.scope_set_at_ms);
         let attempt = build.running_attempt(epoch, now)?;
-        if previous.is_some_and(|prior| prior.request.attempt_sha256 != attempt.attempt_sha256) {
+        if !scope.active_ticket(&build.ticket)
+            || previous.is_some_and(|prior| prior.request.attempt_sha256 != attempt.attempt_sha256)
+        {
             return None;
         }
         Some(CodexWakeRequest {
@@ -378,11 +588,13 @@ fn completion_for(
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn recover(
     idle: bool,
-    report: &Report,
+    scope: &Delivery<'_>,
     lease: &CodexWakeLease,
     completion: &CodexWakeCompletion,
+    accepted: Option<&AcceptedWait>,
     send: impl FnOnce(&relay_core::RecoveryRequest) -> Result<RecoveryOutcome, &'static str>,
 ) -> Result<recovery::RecoveryRow, &'static str> {
+    let report = scope.report;
     let action = if completion.terminal_state == "succeeded" {
         "CHECK_WORK"
     } else {
@@ -393,13 +605,22 @@ fn recover(
         &completion.attempt_sha256[..16],
         completion.terminal_state
     );
-    let ready = idle
-        && report.status == "CONTINUE"
-        && report.next.as_deref() == Some(lease.request.ticket.as_str())
-        && report.action == Some(action)
-        && report.subject.as_deref() == Some(subject.as_str());
+    let accepted = accepted.filter(|wait| {
+        wait.matches(lease)
+            && completion.lease_id == lease.id
+            && completion.attempt_sha256 == lease.request.attempt_sha256
+            && wait.stop.observed_at_ms <= completion.finished_at_ms
+    });
+    let ticket = &lease.request.ticket;
+    let competing_work = report.executing.contains(ticket)
+        || report
+            .builds
+            .iter()
+            .flatten()
+            .any(|build| &build.ticket == ticket && build.finished.is_none());
+    let ready = idle && !competing_work && scope.active_ticket(ticket) && accepted.is_some();
     let (outcome, reason) = if ready {
-        let request = recovery::wake_request(report)?;
+        let request = recovery::wake_request(report, &lease.request.ticket, action, &subject)?;
         let sent = send(&request)?;
         let status = match sent {
             RecoveryOutcome::Queued => "QUEUED",
@@ -411,13 +632,17 @@ fn recover(
     } else {
         (
             "SKIPPED",
-            Some("the exact terminal build is not the current idle duty"),
+            Some("accepted Stop or current idle delivery unavailable"),
         )
     };
     let mut result = recovery::RecoveryRow::state(&report.lane, outcome, reason);
     result.ticket = Some(lease.request.ticket.clone());
     result.action = Some(action);
-    result.codex_wake = Some(RegisteredWake::new(lease, Some(completion.clone())));
+    result.codex_wake = Some(RegisteredWake::new(
+        lease,
+        accepted.map(|wait| wait.stop.clone()),
+        Some(completion.clone()),
+    ));
     Ok(result)
 }
 
