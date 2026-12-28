@@ -76,6 +76,8 @@ pub(crate) struct Event {
     stop_hook_active: bool,
     session_id: String,
     agent_id: Option<String>,
+    #[serde(default)]
+    agent_type: Option<String>,
     #[serde(flatten)]
     halt: crate::halt::Input,
     #[serde(skip)]
@@ -91,9 +93,28 @@ impl Event {
             && !self.session_id.trim().is_empty()
     }
 
+    #[implements("FR-057-AC-18")]
+    fn child_role(&self) -> Option<&'static str> {
+        if !self.allow_continuation
+            || self.hook_event_name != "SubagentStop"
+            || self
+                .agent_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+            || self.session_id.trim().is_empty()
+        {
+            return None;
+        }
+        match self.agent_type.as_deref()? {
+            "coder" | "coder-hard" | "dev-team:coder" | "dev-team:coder-hard" => Some("coder"),
+            "reviewer" | "dev-team:reviewer" => Some("reviewer"),
+            _ => None,
+        }
+    }
+
     #[implements("FR-057-AC-2")]
     fn owns(&self, work: &Snapshot, pane: &str) -> bool {
-        self.main_stop()
+        (self.main_stop() || self.child_role().is_some())
             && work.binding.session == self.session_id
             && !pane.is_empty()
             && work.binding.pane == pane
@@ -644,7 +665,10 @@ pub(super) fn inspect_with_native(
         }
         let mut parsed: Event = serde_json::from_slice(&bytes).map_err(|_| "invalid hook input")?;
         parsed.allow_continuation = require_halt;
-        if require_halt && parsed.hook_event_name == "Stop" && parsed.agent_id.is_none() {
+        if require_halt
+            && (parsed.hook_event_name == "Stop" && parsed.agent_id.is_none()
+                || parsed.child_role().is_some())
+        {
             parsed.halt.observe(&crate::halt::Context {
                 program: &target.program,
                 lane: &target.lane,
@@ -655,7 +679,7 @@ pub(super) fn inspect_with_native(
                 return Err("native Stop session unavailable");
             }
         }
-        if !parsed.main_stop() {
+        if !parsed.main_stop() && parsed.child_role().is_none() {
             return Err("ineligible event");
         }
         *event = Some(parsed);
@@ -744,6 +768,27 @@ pub(super) fn inspect_with_native(
     };
     report.program_revision = program.revision();
     if require_halt {
+        if let Some(child) = event.as_ref().filter(|event| event.child_role().is_some()) {
+            let Some(native) = native else {
+                return Err("native child evidence is unavailable");
+            };
+            let ticket = workers::halt_ticket(
+                child
+                    .agent_id
+                    .as_deref()
+                    .ok_or("native child ID unavailable")?,
+                &work,
+                native,
+                now,
+            )?;
+            report
+                .assigned
+                .retain(|assigned| assigned.eq_ignore_ascii_case(ticket));
+            if report.assigned.len() != 1 {
+                return Err("child ticket is outside the verified parent assignment");
+            }
+            report.role = child.child_role().ok_or("child role unavailable")?;
+        }
         report.halt = Some(halt_facts(program.scope(), &work, &snapshot, &report, now));
     }
     Ok(report)
