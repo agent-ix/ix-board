@@ -452,19 +452,31 @@ fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
     let result = check_snapshots_for(args, program.as_ref().map(|value| value.name()), json);
     audit_snapshot_result(
         program.as_ref().map(|value| value.name()),
+        snapshot_input_classes(args),
         result,
         log::audit_snapshot_failure,
     )
 }
 
 #[implements("FR-073-AC-5")]
+fn snapshot_input_classes(args: &SnapshotArgs) -> &'static str {
+    match (args.metrics.is_empty(), args.traces.is_empty()) {
+        (false, false) => "metrics_and_traces",
+        (false, true) => "metrics",
+        (true, false) => "traces",
+        (true, true) => "none",
+    }
+}
+
+#[implements("FR-073-AC-5")]
 fn audit_snapshot_result(
     program: Option<&str>,
+    source_class: &str,
     result: Result<bool, FlowError>,
     write_failure: impl FnOnce(&str, &str, &FlowError),
 ) -> Result<bool, FlowError> {
     if let (Some(program), Err(error)) = (program, &result) {
-        write_failure(program, "trace_extract", error);
+        write_failure(program, source_class, error);
     }
     result
 }

@@ -22,7 +22,8 @@ use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tick
 use super::pack::{FactValue, Pack, StatePattern, load_cases};
 use super::replay::replay;
 use super::{
-    Command, FlowCode, FlowError, PackArgs, PackDir, Unavailable, audit_snapshot_result, sources,
+    Command, FlowCode, FlowError, PackArgs, PackDir, SnapshotArgs, Unavailable,
+    audit_snapshot_result, snapshot_input_classes, sources,
 };
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
 use crate::fleet::pr_identity::tests::ticket;
@@ -44,6 +45,7 @@ fn snapshot_command_records_source_error_and_returns_the_same_error() {
     let error = FlowError::new(FlowCode::Log, "factory log could not be parsed");
     let returned = audit_snapshot_result(
         Some("AIDLC"),
+        "traces",
         Err(error.clone()),
         |program, source, error| {
             let record = log::snapshot_failure_judgement(program, source, error, DAY * 1000);
@@ -57,6 +59,27 @@ fn snapshot_command_records_source_error_and_returns_the_same_error() {
     assert_eq!(record["input_provenance"]["destination_verified"], true);
     assert_eq!(record["input_provenance"]["input_verified"], false);
     assert_eq!(record["answer"], "cannot_decide");
+}
+
+#[test]
+#[trace("FR-073-AC-5")]
+fn audited_snapshot_rejections_name_the_input_classes() {
+    let args = |metrics: usize, traces: usize| SnapshotArgs {
+        metrics: (0..metrics)
+            .map(|index| format!("m{index}").into())
+            .collect(),
+        traces: (0..traces)
+            .map(|index| format!("t{index}").into())
+            .collect(),
+        audit_program: Some("AIDLC".into()),
+        pack: PackArgs {
+            dir: PackDir::default(),
+            fsl: "fsl".into(),
+        },
+    };
+    assert_eq!(snapshot_input_classes(&args(1, 0)), "metrics");
+    assert_eq!(snapshot_input_classes(&args(0, 1)), "traces");
+    assert_eq!(snapshot_input_classes(&args(1, 1)), "metrics_and_traces");
 }
 
 fn example_dir() -> PathBuf {
