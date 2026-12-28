@@ -16,21 +16,14 @@ pub(crate) struct Input {
     #[serde(default)]
     last_assistant_message: Option<String>,
     #[serde(default)]
-    background_tasks: Vec<Job>,
-    #[serde(default)]
     session_crons: Vec<Wake>,
-}
-
-#[derive(Deserialize)]
-struct Job {
-    id: String,
-    status: String,
-    description: String,
 }
 
 #[derive(Deserialize)]
 struct Wake {
     id: String,
+    schedule: String,
+    recurring: bool,
     prompt: String,
 }
 
@@ -87,6 +80,8 @@ struct Receipt {
     target: String,
     expect_ticket: Option<String>,
     session: Option<String>,
+    delivered_at_ms: Option<i64>,
+    event_time_ms: Option<i64>,
     observed_at_ms: i64,
 }
 
@@ -136,12 +131,15 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
     let Ok(registrations) = relay.agents() else {
         return false;
     };
-    let Some(session) =
+    let Some(registration) =
         crate::relay_identity::verified_registration(&registrations.registrations, recipient, now)
-            .and_then(|registration| registration.session_id.as_ref())
     else {
         return false;
     };
+    let Some(session) = registration.session_id.as_ref() else {
+        return false;
+    };
+    let target = relay_core::AgentName::for_session(&registration.machine, session);
     let mut command = std::process::Command::new("agent-msg");
     command.args([
         "log",
@@ -163,23 +161,46 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
     let Ok(page) = serde_json::from_str::<ReceiptPage>(&output) else {
         return false;
     };
+    let interval = since_ms.max(scope.set_at_ms)..=crate::coordinator::now_ms();
     page.events.into_iter().any(|row| {
         let event = row.event;
         event.original_id == id
             && event.outcome == "acted"
             && event.sender.eq_ignore_ascii_case(context.lane)
-            && (event.target.eq_ignore_ascii_case(recipient) || event.target == session.as_str())
+            && event.target == target.as_str()
             && event.session.as_deref() == Some(session.as_str())
             && event
                 .expect_ticket
                 .as_deref()
                 .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
-            && (since_ms.max(scope.set_at_ms)..=crate::coordinator::now_ms())
-                .contains(&event.observed_at_ms)
+            && interval.contains(&event.observed_at_ms)
+            && event.delivered_at_ms.is_some_and(|delivered| {
+                interval.contains(&delivered)
+                    && event
+                        .event_time_ms
+                        .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
+            })
     })
 }
 
 impl Input {
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    pub(crate) fn observe(&self, context: &Context<'_>) -> Result<(), &'static str> {
+        let digests = self
+            .last_assistant_message
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "))
+            .take(65)
+            .map(|line| format!("{:x}", Sha256::digest(line)))
+            .collect::<Vec<_>>();
+        append(
+            context,
+            vec![json!({"outcome":"observed","digests":digests})],
+        )
+    }
+
     fn verify(
         &self,
         context: &Context<'_>,
@@ -191,25 +212,18 @@ impl Input {
             .tickets
             .get(&ticket)
             .ok_or("ticket is outside the verified assignment")?;
-        let matches = |text: &str, reference: &str| {
-            text.split_ascii_whitespace()
-                .any(|word| word.eq_ignore_ascii_case(reference))
-        };
         let accepted = match &declaration.disposition {
             Disposition::Done { evidence } => facts_for_ticket.done.contains(evidence),
             Disposition::Blocked { blocker, evidence } => {
                 facts_for_ticket.blockers.get(&blocker.to_ascii_uppercase()) == Some(evidence)
             }
             Disposition::Waiting { job, wake } => {
-                let live = facts_for_ticket.builds.contains(job)
-                    || self.background_tasks.iter().any(|task| {
-                        task.id == *job
-                            && task.status == "running"
-                            && matches(&task.description, &ticket)
-                    });
+                let live = facts_for_ticket.builds.contains(job);
                 live && self.session_crons.iter().any(|entry| {
                     let prefix = format!("RESUME {ticket} {job}");
                     entry.id == *wake
+                        && entry.recurring
+                        && entry.schedule.split_whitespace().count() == 5
                         && (entry.prompt == prefix
                             || entry
                                 .prompt
@@ -270,7 +284,8 @@ impl Input {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if events.is_empty() || !missing.is_empty() {
+        let unassigned = facts.is_some_and(|facts| facts.tickets.is_empty());
+        if (events.is_empty() && !unassigned) || !missing.is_empty() {
             failures.push("one HALT declaration is required for every assigned ticket");
             events.push(json!({"outcome":"missing","tickets":missing}));
         }
@@ -278,7 +293,7 @@ impl Input {
             failures.push("halt declaration count exceeds the supported limit");
         }
         events.push(
-            json!({"outcome":if failures.is_empty() {"allowed"} else {"blocked"},
+            json!({"outcome":if !failures.is_empty() {"blocked"} else if unassigned {"no_assignment"} else {"allowed"},
             "reason":failures.first()}),
         );
         if append(context, events).is_err() {
@@ -291,7 +306,10 @@ impl Input {
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
 fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
     let (prefix, mut connection) = connect()?;
-    let stream = format!("{prefix}board:halt:events:v1:{}", context.program);
+    let stream = format!(
+        "{prefix}board:halt:events:v1:{}",
+        context.program.to_ascii_lowercase()
+    );
     let mut pipe = redis::pipe();
     pipe.atomic();
     for event in events {
@@ -320,8 +338,8 @@ mod tests {
     #[trace("FR-054-AC-26", "FR-057-AC-18")]
     fn halt_claims_require_exact_evidence_and_a_live_wake() {
         let input: Input = serde_json::from_value(json!({
-            "background_tasks":[{"id":"job-1","status":"running","description":"build SWM-9"}],
-            "session_crons":[{"id":"wake-1","prompt":"RESUME SWM-9 job-1 check the result"}]
+            "session_crons":[{"id":"wake-1","schedule":"*/15 * * * *","recurring":true,
+                "prompt":"RESUME SWM-9 job-1 check the result"}]
         }))
         .unwrap();
         let context = Context {
@@ -335,7 +353,7 @@ mod tests {
                 TicketFacts {
                     done: BTreeSet::from(["pr@current-head".into()]),
                     blockers: BTreeMap::from([("SWM-8".into(), "linear:SWM-8".into())]),
-                    ..Default::default()
+                    builds: BTreeSet::from(["job-1".into()]),
                 },
             )]),
             ..Default::default()

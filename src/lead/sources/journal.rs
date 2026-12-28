@@ -267,7 +267,10 @@ fn read(args: &Args) -> Result<Value, &'static str> {
     let invalidations = scan("coord-events", false)?;
     let observations = scan(&format!("board:lead:events:v1:{}", roster.program), true)?;
     let halts: StreamRangeReply = redis::cmd("XREVRANGE")
-        .arg(format!("{prefix}board:halt:events:v1:{}", roster.program))
+        .arg(format!(
+            "{prefix}board:halt:events:v1:{}",
+            roster.program.to_ascii_lowercase()
+        ))
         .arg("+")
         .arg("-")
         .arg("COUNT")

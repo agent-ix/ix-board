@@ -418,25 +418,30 @@ fn fetch(
 
 #[implements("FR-057-AC-18")]
 pub(super) fn halt_review(
-    source: &LinearGraphQlSource,
+    program: &ProgramScope,
+    work: &Snapshot,
     issue: &Issue,
     pulls: &evidence::Pulls,
     since: i64,
     now: i64,
 ) -> bool {
-    let Some(comments) = fetch(source, &[(issue, since)], now) else {
+    let lane = &work.binding.address;
+    let entry = program
+        .lanes
+        .iter()
+        .find(|entry| entry.address.eq_ignore_ascii_case(lane));
+    let binding = entry.and_then(|entry| entry.binding.as_ref());
+    let [pr] = issue.pull_requests.as_slice() else {
         return false;
     };
-    let comments = comments
-        .iter()
-        .filter_map(|comment| {
-            let at = chrono::DateTime::parse_from_rfc3339(&comment.created_at)
-                .ok()?
-                .timestamp_millis();
-            (at >= since).then_some((at, comment.body.as_str()))
-        })
-        .collect::<Vec<_>>();
-    review(issue, &comments, pulls, now).is_some()
+    cached(&program.program, lane, since, now).is_some_and(|observation| {
+        observation.session == work.binding.session && observation.binding == json!(binding)
+            && matches!(observation.entries.get(&issue.identifier.to_ascii_uppercase()),
+                Some(Signal::Review { url, head, failed:false, since:epoch })
+                if *epoch >= since && url == &pr.url
+                    && review_label(pr, pulls, head, false, now).is_some()
+                    && pulls.get(url).is_some_and(|pull| pull.review.as_deref() == Some("APPROVED")))
+    })
 }
 
 #[implements("FR-064-AC-1", "FR-064-AC-2", "FR-064-AC-3", "FR-066-AC-9")]
@@ -624,11 +629,15 @@ pub(super) fn read(
     };
     let members = plan.members(snapshot);
     let train = queue(entry);
+    let reviewer = entry
+        .binding
+        .as_ref()
+        .filter(|binding| binding.role == DutyRole::Reviewer);
     if work.paused.is_some()
         || !fresh_ms(now, work.observed_at_ms, 10_000)
         || !(0..=crate::CACHE_TTL_SECONDS)
             .contains(&(now / 1000).saturating_sub(snapshot.fetched_at))
-        || entry.binding.is_some() && train.is_none()
+        || entry.binding.is_some() && train.is_none() && reviewer.is_none()
         || scope
             .refs
             .iter()
@@ -652,7 +661,15 @@ pub(super) fn read(
                             && r.ticket.eq_ignore_ascii_case(&i.identifier)
                     }),
                     None => {
-                        i.pull_requests.len() == 1 && pulls.contains_key(&i.pull_requests[0].url)
+                        i.pull_requests.len() == 1
+                            && pulls.contains_key(&i.pull_requests[0].url)
+                            && reviewer.is_none_or(|binding| {
+                                binding.request.as_ref().is_some_and(|r| {
+                                    r.scope_set_at_ms == scope.set_at_ms
+                                        && r.ticket.eq_ignore_ascii_case(&i.identifier)
+                                        && r.pr == Some(i.pull_requests[0].number)
+                                })
+                            })
                     }
                 }
         })
@@ -687,6 +704,10 @@ pub(super) fn read(
         observation.entries = c.entries;
     }
     for (i, since) in targets {
+        if reviewer.is_some() {
+            observation.links.extend(i.pull_requests.iter().cloned());
+            continue;
+        }
         let id = i.identifier.to_ascii_uppercase();
         let candidate = match observation.entries.get(&id) {
             Some(Signal::Train(rows))

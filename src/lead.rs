@@ -644,6 +644,17 @@ pub(super) fn inspect_with_native(
         }
         let mut parsed: Event = serde_json::from_slice(&bytes).map_err(|_| "invalid hook input")?;
         parsed.allow_continuation = require_halt;
+        if require_halt && parsed.hook_event_name == "Stop" && parsed.agent_id.is_none() {
+            parsed.halt.observe(&crate::halt::Context {
+                program: &target.program,
+                lane: &target.lane,
+                session: &parsed.session_id,
+            })?;
+            if parsed.session_id.trim().is_empty() {
+                *event = Some(parsed);
+                return Err("native Stop session unavailable");
+            }
+        }
         if !parsed.main_stop() {
             return Err("ineligible event");
         }
@@ -733,14 +744,7 @@ pub(super) fn inspect_with_native(
     };
     report.program_revision = program.revision();
     if require_halt {
-        report.halt = Some(halt_facts(
-            program.scope(),
-            &work,
-            &snapshot,
-            &report,
-            &service.source,
-            now,
-        ));
+        report.halt = Some(halt_facts(program.scope(), &work, &snapshot, &report, now));
     }
     Ok(report)
 }
@@ -751,7 +755,6 @@ fn halt_facts(
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     report: &Report,
-    source: &LinearGraphQlSource,
     now: i64,
 ) -> crate::halt::Facts {
     let candidates = evidence::candidates(program, work, snapshot, now, None);
@@ -846,7 +849,14 @@ fn halt_facts(
                         && request.scope_set_at_ms == report.scope_set_at_ms
                         && request.ticket.eq_ignore_ascii_case(ticket)
                 }) && let Some(pull) = pulls.get(&pr.url).filter(|pull| !pull.draft)
-                    && reviews::halt_review(source, issue, &pulls, report.scope_set_at_ms, now)
+                    && reviews::halt_review(
+                        program,
+                        work,
+                        issue,
+                        &pulls,
+                        report.scope_set_at_ms,
+                        now,
+                    )
                 {
                     item.done.insert(format!("{}@{}", pr.url, pull.head));
                 }

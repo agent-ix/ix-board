@@ -375,9 +375,14 @@ fn hook(
         Ok(input) => input,
         Err(error) if require_complete => {
             if require_halt {
-                let _ = crate::halt::Input::default().check(&crate::halt::Context {
-                    program: program.as_deref().unwrap_or("unverified"), lane: "", session: "",
-                }, None);
+                let _ = crate::halt::Input::default().check(
+                    &crate::halt::Context {
+                        program: program.as_deref().unwrap_or("unverified"),
+                        lane: "",
+                        session: "",
+                    },
+                    None,
+                );
             }
             return Ok(HookOutput::completion_unverified(error));
         }
@@ -391,6 +396,11 @@ fn hook(
         lane: "",
         session: &input.session_id,
     };
+    if require_halt && input.halt.observe(&unknown_context).is_err() {
+        return Ok(HookOutput::block(
+            "Halt event journal unavailable. Keep the assignment open.".into(),
+        ));
+    }
     let result = main_stop(
         program.clone(),
         refresh,
@@ -564,6 +574,17 @@ fn require_completion(
             };
             let facts = coordinator_halt_facts(&report, now);
             let reason = input.check(&context, facts.as_ref());
+            if facts.as_ref().is_some_and(|facts| facts.tickets.is_empty())
+                && let Some(hold) = report.completion_hold(now)
+            {
+                return Ok(HookOutput::block(hold));
+            }
+            if report.findings.iter().any(|finding| {
+                finding.kind == super::ConditionKind::NeedsAssignment
+                    && (finding.eligible || finding.escalated)
+            }) {
+                return Ok(HookOutput::block("Coordinator staffing remains open. Check the current assignment findings before stopping.".into()));
+            }
             return Ok(reason.map_or_else(HookOutput::default, HookOutput::block));
         }
         let Some(mut reason) = report.completion_hold(now) else {
@@ -606,6 +627,20 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
         for ticket in tickets {
             let ticket = ticket.to_ascii_uppercase();
             let item = facts.tickets.entry(ticket.clone()).or_default();
+            if lane.unavailable.is_none()
+                && lane.class == crate::fleet::ClassKind::Working
+                && lane
+                    .observed
+                    .as_deref()
+                    .is_some_and(|observed| observed.eq_ignore_ascii_case(&ticket))
+                && let Some(signals) = &lane.signals
+                && signals.turn_open == Some(true)
+                && let Some(continuation) = &signals.continuation
+                && continuation.native_complete
+                && let Some(session) = &continuation.session
+            {
+                item.builds.insert(format!("session:{session}"));
+            }
             if report.inventory.terminal_tickets.get(&ticket)
                 == Some(&crate::WorkflowStateType::Completed)
             {
