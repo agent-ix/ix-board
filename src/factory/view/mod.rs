@@ -429,7 +429,7 @@ pub(crate) fn derive_with_history_at(
     let handoffs =
         crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, clock).projection();
     let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
-    evidence.include_handoffs(plan, &handoffs);
+    evidence.include_handoffs(&handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
     let mut lane_items: BTreeMap<&EventId, Vec<&str>> = BTreeMap::new();
     stalls::assigned_activity(events.iter().copied(), |id, event| {

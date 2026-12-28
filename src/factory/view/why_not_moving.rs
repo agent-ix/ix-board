@@ -72,18 +72,10 @@ pub(crate) struct Evidence {
 
 impl Evidence {
     #[implements("FR-090-AC-15")]
-    pub(crate) fn include_handoffs(
-        &mut self,
-        plan: &Plan,
-        projection: &crate::plan::handoff::Projection,
-    ) {
+    pub(crate) fn include_handoffs(&mut self, projection: &crate::plan::handoff::Projection) {
         for row in &projection.operations {
             let change = &row.operation.change;
-            if !row.holds.is_empty()
-                && plan
-                    .status(change)
-                    .is_some_and(|status| !status.ended && status.state == row.operation.from)
-            {
+            if row.next && !row.holds.is_empty() {
                 self.holds.entry(change.clone()).or_default().extend(
                     row.holds
                         .iter()

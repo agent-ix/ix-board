@@ -609,6 +609,17 @@ impl Command {
         };
         let events = journal(edits, &actor, program.name(), at)?;
         let revision = if events.is_empty() {
+            let current = program_registry::fetch(store, program.name())?;
+            if current.revision() != revision {
+                return Err(PlanError::new(
+                    PlanCode::StaleRevision,
+                    format!(
+                        "{} is at revision {}, expected {revision}",
+                        program.name(),
+                        current.revision()
+                    ),
+                ));
+            }
             revision
         } else {
             let write = Write {

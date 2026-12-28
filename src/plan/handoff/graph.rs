@@ -125,7 +125,7 @@ impl<'a> Graph<'a> {
     /// Removes nodes in prerequisite order, then follows the stuck nodes to an actual cycle.
     #[implements("FR-075-AC-30", "FR-081-AC-9")]
     pub(crate) fn cycle(&self) -> Option<String> {
-        let (_, left) = self.levels(|_| Some(0));
+        let (_, left) = self.levels(|_| Some(0), |_| false);
         let mut node = *left.first()?;
         let mut path = Vec::new();
         while !path.contains(&node) {
@@ -148,11 +148,16 @@ impl<'a> Graph<'a> {
         )
     }
 
-    fn ancestors<'b>(&'b self, node: Node<'b>) -> BTreeSet<Node<'b>> {
+    fn ancestors<'b>(
+        &'b self,
+        node: Node<'b>,
+        traverse: impl Fn(Node<'b>) -> bool,
+    ) -> BTreeSet<Node<'b>> {
         let mut seen = BTreeSet::new();
         let mut visit = vec![node];
         while let Some(current) = visit.pop() {
             if seen.insert(current)
+                && traverse(current)
                 && let Some(needs) = self.needs.get(&current)
             {
                 visit.extend(needs.iter().copied());
@@ -266,7 +271,9 @@ impl<'a> Graph<'a> {
         if !self.bound(selected) {
             holds.push(Self::binding_hold(op));
         }
-        for need in self.ancestors(Node::Operation(selected)) {
+        for need in self.ancestors(Node::Operation(selected), |node| {
+            !self.finished_boundary(node)
+        }) {
             match need {
                 Node::Operation(upstream) if !self.bound(upstream) => {
                     let hold = Self::binding_hold(upstream);
@@ -294,18 +301,18 @@ impl<'a> Graph<'a> {
     }
 
     pub(crate) fn next_holds(&self, ticket: &str) -> Vec<Hold> {
-        let Some(status) = self.plan.status(ticket).filter(|status| !status.ended) else {
-            return Vec::new();
-        };
-        self.handoffs
-            .path(ticket)
-            .and_then(|path| {
-                path.operations
-                    .iter()
-                    .find(|op| op.from == status.state)
-                    .or_else(|| path.operations.first().filter(|op| !self.bound(op)))
-            })
+        self.next_operation(ticket)
             .map_or_else(Vec::new, |op| self.holds(op))
+    }
+
+    fn next_operation(&self, ticket: &str) -> Option<&Operation> {
+        let status = self.plan.status(ticket).filter(|status| !status.ended)?;
+        self.handoffs.path(ticket).and_then(|path| {
+            path.operations
+                .iter()
+                .find(|op| op.from == status.state)
+                .or_else(|| path.operations.first().filter(|op| !self.bound(op)))
+        })
     }
 
     fn completed(&self, op: &Operation) -> bool {
@@ -354,6 +361,7 @@ impl<'a> Graph<'a> {
     fn levels(
         &self,
         delay: impl Fn(Node<'a>) -> Option<usize>,
+        already_finished: impl Fn(Node<'a>) -> bool,
     ) -> (BTreeMap<Node<'a>, usize>, BTreeSet<Node<'a>>) {
         let mut available = BTreeMap::new();
         let mut left: BTreeSet<_> = self.needs.keys().copied().collect();
@@ -363,6 +371,10 @@ impl<'a> Graph<'a> {
                 let Some(extra) = delay(*node) else {
                     return true;
                 };
+                if already_finished(*node) {
+                    available.insert(*node, 0);
+                    return false;
+                }
                 let satisfied_output =
                     matches!(node, Node::Output(id) if self.missing(id).is_none());
                 let Some(prior) = self.needs[node]
@@ -376,7 +388,7 @@ impl<'a> Graph<'a> {
                 // state is behind. A missing ancestor must still be evaluated.
                 let level = if satisfied_output
                     && self
-                        .ancestors(*node)
+                        .ancestors(*node, |n| !already_finished(n))
                         .iter()
                         .all(|need| !matches!(need, Node::Output(id) if self.missing(id).is_some()))
                 {
@@ -395,14 +407,19 @@ impl<'a> Graph<'a> {
 
     #[implements("FR-090-AC-15")]
     pub(crate) fn projection(&self) -> Projection {
-        let (levels, _) = self.levels(|node| self.delay(node));
+        let (levels, _) = self.levels(|node| self.delay(node), |node| self.finished_boundary(node));
+        let mut seen = BTreeSet::new();
         let operations = self
             .plan
-            .changes
+            .batches
             .iter()
+            .filter(|batch| !batch.status.ended)
+            .flat_map(|batch| &batch.members)
+            .chain(self.plan.changes.iter().map(|change| &change.ticket))
+            .filter(|change| seen.insert(*change))
             .flat_map(|change| {
                 self.handoffs
-                    .path(&change.ticket)
+                    .path(change)
                     .into_iter()
                     .flat_map(|path| &path.operations)
             })
@@ -411,6 +428,7 @@ impl<'a> Graph<'a> {
                 let node = Node::Operation(op);
                 OperationRow {
                     operation: op.clone(),
+                    next: self.next_operation(&op.change) == Some(op),
                     batch: self
                         .plan
                         .batches
@@ -418,7 +436,7 @@ impl<'a> Graph<'a> {
                         .find(|batch| !batch.status.ended && batch.members.contains(&op.change))
                         .map(|b| b.name.clone()),
                     ancestors: self
-                        .ancestors(node)
+                        .ancestors(node, |_| true)
                         .into_iter()
                         .filter_map(|n| match n {
                             Node::Operation(earlier) => Some(earlier.clone()),
@@ -434,6 +452,17 @@ impl<'a> Graph<'a> {
         Projection {
             at_ms: self.at,
             operations,
+        }
+    }
+
+    fn finished_boundary(&self, node: Node<'_>) -> bool {
+        match node {
+            Node::ChangeEnd(id) => self
+                .plan
+                .change(id)
+                .is_some_and(|change| change.status.ended),
+            Node::BatchEnd(id) => self.plan.batch(id).is_some_and(|batch| batch.status.ended),
+            _ => false,
         }
     }
 

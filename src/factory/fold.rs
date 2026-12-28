@@ -323,6 +323,7 @@ struct Fold<'a, 'cache> {
     items: BTreeMap<ItemKey, Item>,
     pr_ticket: BTreeMap<PullRequestRef, Ticket>,
     merged: BTreeSet<PullRequestRef>,
+    merge_holds: BTreeSet<String>,
     closed: BTreeSet<String>,
     gaps: Vec<Gap>,
     report: ReplayReport,
@@ -498,6 +499,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             items,
             pr_ticket: BTreeMap::new(),
             merged: BTreeSet::new(),
+            merge_holds: BTreeSet::new(),
             closed: BTreeSet::new(),
             gaps: Vec::new(),
             report: ReplayReport {
@@ -638,6 +640,9 @@ impl<'a, 'cache> Fold<'a, 'cache> {
 
     #[implements("FR-088-AC-16")]
     fn ticket_merged(&self, ticket: &str) -> bool {
+        if self.merge_holds.contains(ticket) {
+            return false;
+        }
         self.items
             .get(&key(FoldKind::Change, ticket))
             .is_some_and(|item| item.facts.get("merged") == Some(&true))
@@ -1374,7 +1379,14 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             to: to.to_owned(),
         };
         let holds = graph.holds(&op);
+        let merge = matches!(
+            event.kind(),
+            EventKind::RepoPullMerged | EventKind::ControllerMergeObserved
+        );
         if let Some(hold) = holds.first() {
+            if merge {
+                self.merge_holds.insert(target.id.clone());
+            }
             self.report.disagreements.push(Disagreement {
                 item: target.clone(),
                 event: event.id.clone(),
@@ -1388,6 +1400,11 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                 hold.to_string(),
             );
             return true;
+        }
+        if merge
+            || matches!(&event.payload, Payload::PlanMoved(moved) if moved.origin == Origin::Command && moved.source.is_some())
+        {
+            self.merge_holds.remove(&target.id);
         }
         false
     }

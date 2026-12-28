@@ -2370,16 +2370,11 @@ fn record_in_plan(
         Ok(store) => store,
         Err(error) => return unrecorded(error.to_string(), mandatory),
     };
-    let outcome = match assign::record(&mut store, program, &plan.packs, by, &wanted) {
-        Ok(recorded) => Ok(recorded),
-        Err(error) if mandatory || error.code == ix_board::plan::PlanCode::Handoff => {
-            return unrecorded(error.to_string(), true);
-        }
-        Err(error) => Err(error.to_string()),
-    };
-    match assign::observe(outcome, plan.require_plan) {
+    let outcome = assign::record(&mut store, program, &plan.packs, by, &wanted);
+    match assign::observe_checked(outcome, plan.require_plan || mandatory) {
         Ok(assign::Observed::Recorded(recorded)) => Ok(Some((store, *recorded))),
-        Ok(assign::Observed::NotRecorded(why)) | Err(why) => unrecorded(why, false),
+        Ok(assign::Observed::NotRecorded(why)) => unrecorded(why, false),
+        Err(why) => unrecorded(why, true),
     }
 }
 

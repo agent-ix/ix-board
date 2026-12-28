@@ -177,7 +177,7 @@ fn handoff_stages_release_even_when_predecessor_tickets_are_open() {
         graph(&plan, &rules, 1).cycle().is_none(),
         "opposite directions at different operations are valid"
     );
-    let phase = |ticket: &str, position| path(ticket).operations[position].clone();
+    let phase = |ticket: &str, position: usize| path(ticket).operations[position].clone();
     let start = phase("EX-2", 2);
     let integration = phase("EX-1", 3);
     let close = phase("EX-1", 4);

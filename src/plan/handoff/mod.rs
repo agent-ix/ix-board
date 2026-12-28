@@ -289,6 +289,8 @@ pub struct OperationRow {
     pub operation: Operation,
     /// Current live container, when present.
     pub batch: Option<String>,
+    /// This operation matches the change's current planned stage.
+    pub next: bool,
     /// Earlier named operations, including through other inputs and waits.
     pub ancestors: Vec<Operation>,
     /// Open stage forecast. Completed and unplaced operations have no level.

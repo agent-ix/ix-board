@@ -420,3 +420,20 @@ pub fn observe(outcome: Result<Recorded, String>, require_plan: bool) -> Result<
         Err(why) => Ok(Observed::NotRecorded(why)),
     }
 }
+
+/// A named handoff refusal is mandatory even when plan recording is ordinarily optional.
+///
+/// # Errors
+///
+/// The assignment's refusal to report before sending.
+#[implements("FR-055-AC-27")]
+pub fn observe_checked(
+    outcome: Result<Recorded, PlanError>,
+    require_plan: bool,
+) -> Result<Observed, String> {
+    let required = require_plan
+        || outcome
+            .as_ref()
+            .is_err_and(|error| error.code == PlanCode::Handoff);
+    observe(outcome.map_err(|error| error.to_string()), required)
+}

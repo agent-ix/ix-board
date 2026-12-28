@@ -375,7 +375,7 @@ pub(crate) fn next_with_factory_events(
         super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, crate::work_scope::now_ms())
             .projection();
     let mut evidence = evidence.clone();
-    evidence.include_handoffs(plan, &handoffs);
+    evidence.include_handoffs(&handoffs);
     let mut found = Vec::new();
     let mut waiting = Vec::new();
     let mut ended = Vec::new();
