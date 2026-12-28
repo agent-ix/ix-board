@@ -183,6 +183,73 @@ fn strict_completion_requires_terminal_work_or_an_explicit_pause() {
 }
 
 #[test]
+#[trace("FR-054-AC-26")]
+fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let mut observation = fault_observation(at, Some(binding(at)));
+    observation.faults.clear();
+    observation.inventory.unavailable.clear();
+    observation.inventory.evidence_complete = true;
+    observation.inventory.member_tickets.insert("SWM-1".into());
+    observation.inventory.ready.push("SWM-1".into());
+    observation.lanes[0].class = ClassKind::Idle;
+    observation.lanes[0].unavailable = None;
+    let mut store = Store::open(&config.state_path).unwrap();
+    let mut report = store.observe(PROGRAM, &entry, observation).unwrap();
+    assert!(report.findings.iter().all(|finding| !finding.eligible));
+    assert!(
+        coordinator_open_obligation(&report, at)
+            .unwrap()
+            .contains("SWM-1")
+    );
+
+    let lane = &mut report.lanes[0];
+    report.inventory.ready.clear();
+    report.inventory.actionable_tickets.insert("SWM-1".into());
+    lane.assignments = Some(vec!["SWM-1".into()]);
+    lane.observed = Some("SWM-1".into());
+    lane.class = ClassKind::Working;
+    lane.signals = Some(crate::fleet::signals::Signals {
+        turn_open: Some(false),
+        relay_input: Some(crate::fleet::signals::RelayInput {
+            queued: 1,
+            in_flight: 0,
+            oldest_sent_at_ms: Some(at),
+        }),
+        continuation: Some(crate::fleet::signals::Continuation {
+            native_complete: true,
+            session: Some("worker-session".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert!(
+        coordinator_open_obligation(&report, at)
+            .unwrap()
+            .contains("SWM-1")
+    );
+
+    report.lanes[0].signals.as_mut().unwrap().turn_open = Some(true);
+    report.lanes[0].observed = Some("SWM-2".into());
+    assert!(
+        coordinator_open_obligation(&report, at)
+            .unwrap()
+            .contains("SWM-1")
+    );
+    report.lanes[0].observed = Some("SWM-1".into());
+    assert!(coordinator_open_obligation(&report, at).is_none());
+
+    report.inventory.evidence_complete = false;
+    assert!(
+        coordinator_open_obligation(&report, at)
+            .unwrap()
+            .contains("unavailable")
+    );
+}
+
+#[test]
 #[trace("FR-054-AC-25")]
 fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
     let directory = tempfile::tempdir().unwrap();

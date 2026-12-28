@@ -931,7 +931,7 @@ pub fn run(command: Command) -> ExitCode {
                 child: event.as_ref().and_then(|event| event.agent_id.as_deref()),
             };
             let facts = result.as_ref().ok().and_then(|report| report.halt.as_ref());
-            let answer = input.check(&context, facts).map_or_else(
+            let answer = input.check(&context, facts, None).map_or_else(
                 || json!({}),
                 |reason| json!({"decision":"block","reason":reason}),
             );

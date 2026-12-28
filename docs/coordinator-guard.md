@@ -170,6 +170,11 @@ Claude or Codex. For Claude factory sessions set
 `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0` in the launch settings so the client
 honors refusals beyond its default continuation limit.
 
+This mode independently checks current staffing and coordinator actions.
+A queued item, a quiet wake or a reminder cooldown cannot clear an item
+without a verified working lane. An unreadable source keeps the gate
+closed. Use the current coordinator check to route unresolved work.
+
 ## Keep one scheduled wakeup
 
 In Claude, inspect `CronList` for the program's configured wakeup and verify what its prompt runs.

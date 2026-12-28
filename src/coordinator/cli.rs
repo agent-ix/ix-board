@@ -383,6 +383,7 @@ fn hook(
                         child: None,
                     },
                     None,
+                    None,
                 );
             }
             return Ok(HookOutput::completion_unverified(error));
@@ -412,7 +413,7 @@ fn hook(
         require_halt.then_some(&input.halt),
     );
     if require_halt && result.is_err() {
-        let _ = input.halt.check(&unknown_context, None);
+        let _ = input.halt.check(&unknown_context, None, None);
     }
     if require_complete {
         return Ok(result.unwrap_or_else(HookOutput::completion_unverified));
@@ -441,12 +442,17 @@ fn main_stop(
     let (config, name, entry) =
         super::load_within(&program, timeout.saturating_sub(started.elapsed()))?;
     if !entry.enforce {
+        if halt.is_some() {
+            return Err(GuardError::Configuration(
+                "the scoped coordinator Stop hook requires program enforcement".into(),
+            ));
+        }
         return Ok(HookOutput::default());
     }
     let local_machine =
         relay_core::machine_name().map_err(|error| GuardError::Configuration(error.to_string()))?;
     if entry.coordinator.split(':').next() != Some(local_machine.as_str()) {
-        if require_complete {
+        if require_complete && halt.is_none() {
             return Ok(HookOutput::default());
         }
         return Err(GuardError::Configuration(
@@ -527,6 +533,11 @@ fn require_completion(
         })
         .ok_or_else(|| GuardError::Source("fresh coordinator identity unavailable".into()))?;
     if !matches(&binding, clock()) {
+        if caller.halt.is_some() {
+            return Err(GuardError::Source(
+                "the scoped Stop caller does not match the coordinator binding".into(),
+            ));
+        }
         return Ok(HookOutput::default());
     }
     let has_current_evidence = |report: &Report, now: i64| {
@@ -576,27 +587,8 @@ fn require_completion(
                 child: None,
             };
             let facts = coordinator_halt_facts(&report, now);
-            let staffing_open = report.findings.iter().any(|finding| {
-                finding.kind == super::ConditionKind::NeedsAssignment
-                    && (finding.eligible || finding.escalated)
-            });
-            let empty_hold = facts
-                .as_ref()
-                .is_some_and(|facts| facts.tickets.is_empty())
-                .then(|| report.completion_hold(now))
-                .flatten();
-            let disposition_facts = if staffing_open || empty_hold.is_some() {
-                None
-            } else {
-                facts.as_ref()
-            };
-            let reason = input.check(&context, disposition_facts);
-            if let Some(hold) = empty_hold {
-                return Ok(HookOutput::block(hold));
-            }
-            if staffing_open {
-                return Ok(HookOutput::block("Coordinator staffing remains open. Check the current assignment findings before stopping.".into()));
-            }
+            let obligation = coordinator_open_obligation(&report, now);
+            let reason = input.check(&context, facts.as_ref(), obligation.as_deref());
             return Ok(reason.map_or_else(HookOutput::default, HookOutput::block));
         }
         let Some(mut reason) = report.completion_hold(now) else {
@@ -620,10 +612,67 @@ fn require_completion(
                     child: None,
                 },
                 None,
+                None,
             );
         }
         HookOutput::completion_unverified(error)
     }))
+}
+
+#[implements("FR-054-AC-26")]
+fn coordinator_open_obligation(report: &Report, now: i64) -> Option<String> {
+    if report.result == super::ResultKind::Unknown
+        || !report.evidence_complete
+        || !report.inventory.evidence_complete
+        || !(0..=super::CACHE_MAX_AGE_MS)
+            .contains(&now.saturating_sub(report.inventory.observed_ms))
+        || report.lanes.iter().any(|lane| lane.assignments.is_none())
+    {
+        return Some("Coordinator staffing evidence is unavailable. Run the current coordinator check and resolve its source findings.".into());
+    }
+    if let Some(ticket) = report.inventory.ready.first().or_else(|| {
+        report.inventory.actionable_tickets.iter().find(|ticket| {
+            !report.lanes.iter().any(|lane| {
+                lane.assignments.as_ref().is_some_and(|assigned| {
+                    assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
+                }) && working_session(lane, ticket).is_some()
+            })
+        })
+    }) {
+        return Some(format!(
+            "{ticket} has eligible work without a verified working lane. Run the current coordinator check to route that duty."
+        ));
+    }
+    report
+        .findings
+        .iter()
+        .find(|finding| finding.eligible || finding.escalated)
+        .map(|finding| {
+            format!(
+                "Coordinator action remains open for {}. {}",
+                finding.lane, finding.action
+            )
+        })
+}
+
+#[implements("FR-054-AC-26")]
+fn working_session<'a>(lane: &'a super::LaneObservation, ticket: &str) -> Option<&'a str> {
+    if lane.unavailable.is_some()
+        || lane.pause.is_some()
+        || lane.class != crate::fleet::ClassKind::Working
+        || !lane
+            .observed
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(ticket))
+    {
+        return None;
+    }
+    let signals = lane.signals.as_ref()?;
+    let continuation = signals.continuation.as_ref()?;
+    (signals.turn_open == Some(true) && continuation.native_complete)
+        .then(|| continuation.session.as_deref())
+        .flatten()
+        .filter(|session| !session.trim().is_empty())
 }
 
 #[implements("FR-054-AC-26")]
@@ -670,18 +719,7 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
                     item.done.insert(format!("linear:{ticket}"));
                 }
             }
-            if lane.unavailable.is_none()
-                && lane.class == crate::fleet::ClassKind::Working
-                && lane
-                    .observed
-                    .as_deref()
-                    .is_some_and(|observed| observed.eq_ignore_ascii_case(&ticket))
-                && let Some(signals) = &lane.signals
-                && signals.turn_open == Some(true)
-                && let Some(continuation) = &signals.continuation
-                && continuation.native_complete
-                && let Some(session) = &continuation.session
-            {
+            if let Some(session) = working_session(lane, &ticket) {
                 item.builds.insert(format!("session:{session}"));
             }
             if let Some(pause) = &lane.pause

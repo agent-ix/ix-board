@@ -303,11 +303,16 @@ impl Input {
 
     /// Returns a blocking reason. Event storage failures also hold Stop.
     #[implements("FR-054-AC-26", "FR-057-AC-18")]
-    pub(crate) fn check(&self, context: &Context<'_>, facts: Option<&Facts>) -> Option<String> {
+    pub(crate) fn check(
+        &self,
+        context: &Context<'_>,
+        facts: Option<&Facts>,
+        open_obligation: Option<&str>,
+    ) -> Option<String> {
         let mut seen = BTreeSet::new();
         let mut events = Vec::new();
         let message = self.last_assistant_message.as_deref().unwrap_or_default();
-        let mut failures = Vec::new();
+        let mut failures: Vec<_> = open_obligation.into_iter().collect();
         for payload in message
             .lines()
             .filter_map(|line| line.strip_prefix("HALT "))
@@ -359,6 +364,9 @@ impl Input {
         );
         if append(context, events).is_err() {
             failures.push("halt event journal unavailable");
+        }
+        if let Some(obligation) = open_obligation {
+            return Some(format!("Halt refused. {obligation}"));
         }
         failures.first().map(|reason| format!("Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."))
     }
