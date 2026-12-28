@@ -77,9 +77,26 @@ enum Disposition {
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TicketFacts {
     pub(crate) done: BTreeSet<String>,
+    pub(crate) completion_unavailable: bool,
+    pub(crate) review: Option<ReviewProof>,
     pub(crate) blockers: BTreeMap<String, String>,
     pub(crate) builds: BTreeSet<String>,
     pub(crate) builds_available: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ReviewProof {
+    pub(crate) case_revision: usize,
+    pub(crate) head: String,
+    pub(crate) reviews: Vec<ReviewArtifact>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ReviewArtifact {
+    pub(crate) event_revision: usize,
+    pub(crate) method: String,
+    pub(crate) review_comment: String,
+    pub(crate) disposition_comments: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -218,7 +235,7 @@ enum SourceEvidence {
     },
     Completion {
         reference: String,
-        current: bool,
+        current: Option<bool>,
     },
     Blocker {
         ticket: String,
@@ -444,12 +461,15 @@ impl Input {
         };
         let accepted = match &declaration.disposition {
             Disposition::Done { evidence } => {
-                let current = facts_for_ticket.done.contains(evidence);
+                let current = (!facts_for_ticket.completion_unavailable)
+                    .then(|| facts_for_ticket.done.contains(evidence));
                 *source_evidence = Some(SourceEvidence::Completion {
                     reference: bounded(evidence, 128),
                     current,
                 });
-                current
+                current.ok_or(EvidenceFailure::Unknown(
+                    "assigned reviewer authority is unavailable",
+                ))?
             }
             Disposition::Blocked { blocker, evidence } => {
                 let current =
@@ -756,6 +776,7 @@ mod tests {
                     blockers: BTreeMap::from([("SWM-8".into(), "linear:SWM-8".into())]),
                     builds: BTreeSet::from(["job-1".into()]),
                     builds_available: true,
+                    ..Default::default()
                 },
             )]),
             ..Default::default()

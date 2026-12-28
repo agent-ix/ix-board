@@ -17,6 +17,7 @@ pub use evidence::{Freshness, prefetch_program};
 pub mod list;
 pub(crate) mod native;
 pub(crate) mod recovery;
+mod review_authority;
 mod reviews;
 pub(crate) mod sources;
 pub mod workers;
@@ -56,7 +57,14 @@ pub enum Command {
         /// Verify and record a halt declaration on every scoped Stop.
         #[arg(long, requires = "enforce")]
         require_halt: bool,
+        /// Private host configuration for reading this session's current controller authority.
+        #[arg(long, requires = "require_halt")]
+        halt_authority: Option<std::path::PathBuf>,
     },
+}
+
+pub(super) struct HaltMode<'a> {
+    authority: Option<&'a std::path::Path>,
 }
 
 /// Exact target. Only configure Stop on a delivery lane.
@@ -654,9 +662,10 @@ pub(super) fn inspect_with_native(
     stop: bool,
     row: Option<&crate::fleet::LaneRow>,
     snapshot_age_secs: &mut Option<i64>,
-    require_halt: bool,
+    halt_mode: Option<HaltMode<'_>>,
     event: &mut Option<Event>,
 ) -> Result<Report, &'static str> {
+    let require_halt = halt_mode.is_some();
     if stop {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -795,7 +804,19 @@ pub(super) fn inspect_with_native(
             }
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
-        report.halt = Some(halt_facts(program.scope(), &work, &snapshot, &report, now));
+        let authority = halt_mode
+            .and_then(|mode| mode.authority)
+            .zip(event.as_ref())
+            .filter(|_| matches!(report.role, "code-lead" | "reviewer"))
+            .and_then(|(config, event)| review_authority::read(config, event, &work));
+        report.halt = Some(halt_facts(
+            program.scope(),
+            &work,
+            &snapshot,
+            &report,
+            authority.as_ref(),
+            now,
+        ));
     }
     Ok(report)
 }
@@ -806,6 +827,7 @@ fn halt_facts(
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     report: &Report,
+    authority: Option<&review_authority::Projection>,
     now: i64,
 ) -> crate::halt::Facts {
     let candidates = evidence::candidates(program, work, snapshot, now, None);
@@ -826,6 +848,7 @@ fn halt_facts(
             .iter()
             .find(|issue| issue.identifier.eq_ignore_ascii_case(ticket))
         else {
+            item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
         };
         item.record_dependencies(issue, &issues);
@@ -851,6 +874,7 @@ fn halt_facts(
         );
         item.builds_available = report.builds.is_some();
         if !issue.attachments_complete {
+            item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
         }
         let terminal = issue.state_type == WorkflowStateType::Completed;
@@ -858,28 +882,60 @@ fn halt_facts(
             ("code-lead", []) if terminal && issue.attachment_urls.is_empty() => {
                 item.done.insert(format!("linear:{ticket}"));
             }
-            (role @ ("code-lead" | "coder"), [pr]) => {
-                let valid = pulls.get(&pr.url).filter(|pull| {
-                    pull.fresh(now)
-                        && pull.draft == pr.draft
-                        && pull.checks.as_deref() == Some("SUCCESS")
-                });
-                if let Some(pull) = valid
-                    && ((role == "code-lead"
-                        && terminal
-                        && pull.state == "MERGED"
-                        && pr.status == crate::PullRequestStatus::Merged
-                        && pull.review.as_deref() == Some("APPROVED"))
-                        || (role == "coder"
-                            && pull.state == "OPEN"
+            (role @ ("code-lead" | "coder" | "reviewer"), [pr]) => {
+                let valid = pulls
+                    .get(&pr.url)
+                    .filter(|pull| pull.fresh(now) && pull.draft == pr.draft);
+                let completed = match (role, valid) {
+                    ("coder", Some(pull)) => {
+                        pull.state == "OPEN"
+                            && pull.checks.as_deref() == Some("SUCCESS")
                             && matches!(
                                 pr.status,
                                 crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
-                            )))
-                {
+                            )
+                    }
+                    ("reviewer" | "code-lead", Some(pull)) => {
+                        let review = authority.and_then(|authority| {
+                            authority.completion(
+                                role,
+                                ticket,
+                                pr,
+                                pull,
+                                report.scope_set_at_ms,
+                                crate::work_scope::now_ms(),
+                            )
+                        });
+                        item.completion_unavailable = review.is_none();
+                        item.review = review;
+                        item.review.is_some()
+                            && match role {
+                                "reviewer" => {
+                                    pull.state == "OPEN"
+                                        && matches!(
+                                            pr.status,
+                                            crate::PullRequestStatus::Open
+                                                | crate::PullRequestStatus::Draft
+                                        )
+                                }
+                                _ => {
+                                    terminal
+                                        && pull.state == "MERGED"
+                                        && pr.status == crate::PullRequestStatus::Merged
+                                }
+                            }
+                    }
+                    ("reviewer" | "code-lead", None) => {
+                        item.completion_unavailable = true;
+                        false
+                    }
+                    _ => false,
+                };
+                if completed && let Some(pull) = valid {
                     item.done.insert(format!("{}@{}", pr.url, pull.head));
                 }
             }
+            ("code-lead" | "reviewer", [_, _, ..]) => item.completion_unavailable = true,
             _ => {}
         }
     }
@@ -903,16 +959,17 @@ fn response(report: &mut Report, enforce: bool) -> Value {
     "FR-062-AC-4"
 )]
 pub fn run(command: Command) -> ExitCode {
-    let (target, stop, enforce, require_halt) = match command {
+    let (target, stop, enforce, require_halt, halt_authority) = match command {
         Command::List(args) => return list::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
-        Command::Check(target) => (target, false, false, false),
+        Command::Check(target) => (target, false, false, false, None),
         Command::Stop {
             target,
             enforce,
             require_halt,
-        } => (target, true, enforce, require_halt),
+            halt_authority,
+        } => (target, true, enforce, require_halt, halt_authority),
     };
     let audit_target = require_halt.then(|| (target.program.clone(), target.lane.clone()));
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -920,7 +977,10 @@ pub fn run(command: Command) -> ExitCode {
     std::thread::spawn(move || {
         let mut age = None;
         let mut event = None;
-        let result = inspect_with_native(&target, stop, None, &mut age, require_halt, &mut event);
+        let mode = require_halt.then(|| HaltMode {
+            authority: halt_authority.as_deref(),
+        });
+        let result = inspect_with_native(&target, stop, None, &mut age, mode, &mut event);
         let _ = age_sender.send(age);
         if require_halt && !matches!(result, Err("ineligible event")) {
             let fallback = crate::halt::Input::default();

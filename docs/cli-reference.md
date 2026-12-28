@@ -1115,6 +1115,18 @@ and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
 harness has no verifiable wake, the claim is held. Read decisions with
 `lead events --program P`.
 
+Review-backed completion requires `--halt-authority /absolute/path/to/config.json`.
+The managed launcher supplies a private file owned by the hook caller containing
+`aidlc` (the absolute executable path), `directory` (the protected controller
+directory), `case`, `binding_id`, `harness`, and `required_review_methods`.
+Stop uses the controller's native session read, including fresh relay and pane
+placement. A review receipt's artifact must contain the controller-attested
+`linear_exact_head_review` document (schema 1), with `ticket`, exact `pr` URL,
+`review_comment` ID, and its Linear review and disposition `comments`.
+Each comment carries `id`, `createdAt`, and `body`. Non-Linear fixture artifacts
+and offline status cannot release Stop. Code leads also need the accepted test
+receipt and fresh provider evidence that the exact candidate merged.
+
 For native coder and reviewer children, configure a `SubagentStop` entry
 for the factory role in the parent session with the same lead Stop command.
 The guard verifies the native child ID against that parent and resolves
