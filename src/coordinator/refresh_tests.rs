@@ -45,6 +45,7 @@ fn caller() -> HookCaller<'static> {
         session_id: SESSION,
         pane: PANE,
         revision: REVISION,
+        halt: None,
     }
 }
 
@@ -382,6 +383,7 @@ fn a_mismatching_hint_never_authorizes_remote_refresh() {
         session_id: "other-session",
         pane: PANE,
         revision: REVISION,
+        halt: None,
     };
     let output = claim_for_caller(
         PROGRAM,
@@ -463,6 +465,7 @@ fn a_verified_current_native_caller_bootstraps_missing_or_old_session_hints() {
             session_id: "new-native-session",
             pane: PANE,
             revision: REVISION,
+            halt: None,
         };
         let verifies = Cell::new(0);
         let refreshes = Cell::new(0);

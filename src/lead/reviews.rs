@@ -416,6 +416,29 @@ fn fetch(
     Some(data.comments.nodes)
 }
 
+#[implements("FR-057-AC-18")]
+pub(super) fn halt_review(
+    source: &LinearGraphQlSource,
+    issue: &Issue,
+    pulls: &evidence::Pulls,
+    since: i64,
+    now: i64,
+) -> bool {
+    let Some(comments) = fetch(source, &[(issue, since)], now) else {
+        return false;
+    };
+    let comments = comments
+        .iter()
+        .filter_map(|comment| {
+            let at = chrono::DateTime::parse_from_rfc3339(&comment.created_at)
+                .ok()?
+                .timestamp_millis();
+            (at >= since).then_some((at, comment.body.as_str()))
+        })
+        .collect::<Vec<_>>();
+    review(issue, &comments, pulls, now).is_some()
+}
+
 #[implements("FR-064-AC-1", "FR-064-AC-2", "FR-064-AC-3", "FR-066-AC-9")]
 fn signals(
     comments: &[Comment],

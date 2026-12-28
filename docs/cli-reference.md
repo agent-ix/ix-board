@@ -1104,6 +1104,16 @@ continuation once per program, lane, ticket assignment, action and subject.
 An approved queue append preserves the original assignment time and reminder
 history for retained tickets. Delivery still checks the latest full scope.
 
+Factory code-lead, coder and reviewer sessions may add `--require-halt` to
+`lead stop --enforce` in their session-scoped Claude or Codex settings.
+The guard checks each final `HALT` declaration against the same assignment
+and available native evidence. For PR-backed done evidence use the exact
+PR URL followed by `@` and the full head SHA. For a handoff use a
+ticket-bound acted receipt. A waiting declaration requires a verified job
+and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
+harness has no verifiable wake, the claim is held. Read decisions with
+`lead events --program P`.
+
 ```text
 ix-board lead recover --program P --lane host:workspace:tab
 ix-board lead recover --program P --watch

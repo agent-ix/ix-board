@@ -223,7 +223,22 @@ fn read(args: &Args) -> Result<Value, &'static str> {
                 .as_deref()
                 .is_none_or(|a| a.eq_ignore_ascii_case(lane))
     };
-    if args.lane.as_deref().is_some_and(|lane| !includes(lane)) {
+    let includes_halt = |lane: &str| {
+        includes(lane)
+            || (roster
+                .coordinator
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(lane))
+                && args
+                    .lane
+                    .as_deref()
+                    .is_none_or(|requested| requested.eq_ignore_ascii_case(lane)))
+    };
+    if args
+        .lane
+        .as_deref()
+        .is_some_and(|lane| !includes_halt(lane))
+    {
         return Err("unregistered lane");
     }
     let (prefix, mut conn) = connect().ok_or("relay unavailable")?;
@@ -249,9 +264,30 @@ fn read(args: &Args) -> Result<Value, &'static str> {
             }
         }).take(args.limit as usize).collect())
     };
+    let invalidations = scan("coord-events", false)?;
+    let observations = scan(&format!("board:lead:events:v1:{}", roster.program), true)?;
+    let halts: StreamRangeReply = redis::cmd("XREVRANGE")
+        .arg(format!("{prefix}board:halt:events:v1:{}", roster.program))
+        .arg("+")
+        .arg("-")
+        .arg("COUNT")
+        .arg(256)
+        .query(&mut conn)
+        .map_err(|_| "halt event stream unavailable")?;
+    let halts = halts
+        .ids
+        .into_iter()
+        .filter_map(|event| {
+            let data: Value = serde_json::from_str(&event.get::<String>("data")?).ok()?;
+            let lane = data["lane"].as_str()?;
+            (includes_halt(lane) || (lane.is_empty() && args.lane.is_none()))
+                .then(|| json!({"id":event.id,"data":data}))
+        })
+        .take(args.limit as usize)
+        .collect::<Vec<_>>();
     Ok(
-        json!({"program":roster.program,"invalidations":scan("coord-events",false)?,
-        "observations":scan(&format!("board:lead:events:v1:{}",roster.program),true)?}),
+        json!({"program":roster.program,"invalidations":invalidations,
+        "observations":observations,"halt_declarations":halts}),
     )
 }
 

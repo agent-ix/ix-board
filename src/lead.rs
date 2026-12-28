@@ -53,6 +53,9 @@ pub enum Command {
         /// Permit one continuation per ordered assignment and actionable transition.
         #[arg(long)]
         enforce: bool,
+        /// Verify and record a halt declaration on every scoped Stop.
+        #[arg(long, requires = "enforce")]
+        require_halt: bool,
     },
 }
 
@@ -73,13 +76,17 @@ pub(crate) struct Event {
     stop_hook_active: bool,
     session_id: String,
     agent_id: Option<String>,
+    #[serde(flatten)]
+    halt: crate::halt::Input,
+    #[serde(skip)]
+    allow_continuation: bool,
 }
 
 impl Event {
     #[implements("FR-057-AC-3")]
     fn main_stop(&self) -> bool {
         self.hook_event_name == "Stop"
-            && !self.stop_hook_active
+            && (!self.stop_hook_active || self.allow_continuation)
             && self.agent_id.is_none()
             && !self.session_id.trim().is_empty()
     }
@@ -95,6 +102,8 @@ impl Event {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Report {
+    #[serde(skip)]
+    halt: Option<crate::halt::Facts>,
     pub(crate) native_complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) builds: Option<Vec<sources::Build>>,
@@ -341,6 +350,7 @@ fn decide_with_workers(
     }
     let slots = entry.slots.unwrap_or(1);
     let mut report = Report {
+        halt: None,
         builds: None,
         native_complete: native.is_some_and(|n| n.unavailable().is_none() && n.matches(work, now))
             && work.paused.is_none(),
@@ -620,8 +630,10 @@ pub(super) fn inspect_with_native(
     stop: bool,
     row: Option<&crate::fleet::LaneRow>,
     snapshot_age_secs: &mut Option<i64>,
+    require_halt: bool,
+    event: &mut Option<Event>,
 ) -> Result<Report, &'static str> {
-    let event = if stop {
+    if stop {
         let mut bytes = Vec::new();
         std::io::stdin()
             .take(1_048_577)
@@ -630,14 +642,13 @@ pub(super) fn inspect_with_native(
         if bytes.len() > 1_048_576 {
             return Err("input too large");
         }
-        let event: Event = serde_json::from_slice(&bytes).map_err(|_| "invalid hook input")?;
-        if !event.main_stop() {
+        let mut parsed: Event = serde_json::from_slice(&bytes).map_err(|_| "invalid hook input")?;
+        parsed.allow_continuation = require_halt;
+        if !parsed.main_stop() {
             return Err("ineligible event");
         }
-        Some(event)
-    } else {
-        None
-    };
+        *event = Some(parsed);
+    }
     let mut relay = connect_within(Duration::from_secs(1)).map_err(|_| "relay unavailable")?;
     let program = fetch(&mut relay, &target.program).map_err(|_| "program unavailable")?;
     let mut service = LinearGraphQlSource::from_env()
@@ -721,7 +732,129 @@ pub(super) fn inspect_with_native(
         report
     };
     report.program_revision = program.revision();
+    if require_halt {
+        report.halt = Some(halt_facts(
+            program.scope(),
+            &work,
+            &snapshot,
+            &report,
+            &service.source,
+            now,
+        ));
+    }
     Ok(report)
+}
+
+#[implements("FR-057-AC-18")]
+fn halt_facts(
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    report: &Report,
+    source: &LinearGraphQlSource,
+    now: i64,
+) -> crate::halt::Facts {
+    let candidates = evidence::candidates(program, work, snapshot, now, None);
+    let pulls = evidence::batch(candidates, now, Freshness::Decision);
+    let issues = snapshot
+        .issues
+        .iter()
+        .map(|issue| (&issue.id, issue))
+        .collect();
+    let mut facts = crate::halt::Facts {
+        since_ms: report.scope_set_at_ms,
+        ..Default::default()
+    };
+    for ticket in &report.assigned {
+        let item = facts.tickets.entry(ticket.clone()).or_default();
+        let Some(issue) = snapshot
+            .issues
+            .iter()
+            .find(|issue| issue.identifier.eq_ignore_ascii_case(ticket))
+        else {
+            continue;
+        };
+        for blocker in crate::unresolved_blockers(issue, &issues)
+            .into_iter()
+            .flatten()
+            .filter(|id| {
+                crate::work_scope::is_ticket_identifier(id) && !id.eq_ignore_ascii_case(ticket)
+            })
+        {
+            let id = blocker.to_ascii_uppercase();
+            item.blockers.insert(id.clone(), format!("linear:{id}"));
+        }
+        if let Some(pause) = &work.paused
+            && pause.at_ms <= now
+            && pause.until_ms.is_none_or(|end| end > now)
+            && !pause.by.eq_ignore_ascii_case(&report.lane)
+            && pause
+                .reason
+                .as_deref()
+                .is_some_and(|reason| !reason.trim().is_empty())
+        {
+            item.blockers
+                .insert("OPERATOR-PAUSE".into(), format!("pause:{}", pause.at_ms));
+        }
+        item.builds.extend(
+            report
+                .builds
+                .iter()
+                .flatten()
+                .filter(|build| build.ticket == *ticket && build.finished.is_none())
+                .map(|build| build.attempt().to_owned()),
+        );
+        if !issue.attachments_complete {
+            continue;
+        }
+        let terminal = issue.state_type == WorkflowStateType::Completed;
+        match (report.role, issue.pull_requests.as_slice()) {
+            ("code-lead", []) if terminal && issue.attachment_urls.is_empty() => {
+                item.done.insert(format!("linear:{ticket}"));
+            }
+            (role @ ("code-lead" | "coder"), [pr]) => {
+                let valid = pulls.get(&pr.url).filter(|pull| {
+                    pull.fresh(now)
+                        && pull.draft == pr.draft
+                        && pull.checks.as_deref() == Some("SUCCESS")
+                });
+                if let Some(pull) = valid
+                    && ((role == "code-lead"
+                        && terminal
+                        && pull.state == "MERGED"
+                        && pr.status == crate::PullRequestStatus::Merged
+                        && pull.review.as_deref() == Some("APPROVED"))
+                        || (role == "coder"
+                            && pull.state == "OPEN"
+                            && matches!(
+                                pr.status,
+                                crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
+                            )))
+                {
+                    item.done.insert(format!("{}@{}", pr.url, pull.head));
+                }
+            }
+            ("reviewer", [pr]) => {
+                let request = program
+                    .lanes
+                    .iter()
+                    .find(|lane| lane.address == report.lane)
+                    .and_then(|lane| lane.binding.as_ref())
+                    .and_then(|binding| binding.request.as_ref());
+                if request.is_some_and(|request| {
+                    request.pr == Some(pr.number)
+                        && request.scope_set_at_ms == report.scope_set_at_ms
+                        && request.ticket.eq_ignore_ascii_case(ticket)
+                }) && let Some(pull) = pulls.get(&pr.url).filter(|pull| !pull.draft)
+                    && reviews::halt_review(source, issue, &pulls, report.scope_set_at_ms, now)
+                {
+                    item.done.insert(format!("{}@{}", pr.url, pull.head));
+                }
+            }
+            _ => {}
+        }
+    }
+    facts
 }
 
 #[implements("FR-057-AC-3", "FR-057-AC-4")]
@@ -741,25 +874,46 @@ fn response(report: &mut Report, enforce: bool) -> Value {
     "FR-062-AC-4"
 )]
 pub fn run(command: Command) -> ExitCode {
-    let (target, stop, enforce) = match command {
+    let (target, stop, enforce, require_halt) = match command {
         Command::List(args) => return list::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
-        Command::Check(target) => (target, false, false),
-        Command::Stop { target, enforce } => (target, true, enforce),
+        Command::Check(target) => (target, false, false, false),
+        Command::Stop {
+            target,
+            enforce,
+            require_halt,
+        } => (target, true, enforce, require_halt),
     };
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let (age_sender, age_receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut age = None;
-        let result = inspect_with_native(&target, stop, None, &mut age);
+        let mut event = None;
+        let result = inspect_with_native(&target, stop, None, &mut age, require_halt, &mut event);
         let _ = age_sender.send(age);
+        if require_halt && !matches!(result, Err("ineligible event")) {
+            let fallback = crate::halt::Input::default();
+            let input = event.as_ref().map_or(&fallback, |event| &event.halt);
+            let context = crate::halt::Context {
+                program: &target.program,
+                lane: &target.lane,
+                session: event.as_ref().map_or("", |event| event.session_id.as_str()),
+            };
+            let facts = result.as_ref().ok().and_then(|report| report.halt.as_ref());
+            let answer = input.check(&context, facts).map_or_else(
+                || json!({}),
+                |reason| json!({"decision":"block","reason":reason}),
+            );
+            let _ = sender.send(Ok((result.ok(), answer)));
+            return;
+        }
         let result = result.map(|mut report| {
             if !enforce {
                 recovery::annotate(&mut report);
             }
             let answer = response(&mut report, stop && enforce);
-            (report, answer)
+            (Some(report), answer)
         });
         let _ = sender.send(result);
     });
@@ -767,7 +921,11 @@ pub fn run(command: Command) -> ExitCode {
         .recv_timeout(if stop { STOP_TIMEOUT } else { CHECK_TIMEOUT })
         .unwrap_or(Err("guard deadline"));
     if stop {
-        let mut output = json!({});
+        let mut output = if require_halt && !matches!(result, Err("ineligible event")) {
+            json!({"decision":"block","reason":"Halt verification did not finish. Retry the scoped declaration."})
+        } else {
+            json!({})
+        };
         if let Err(reason) = &result {
             // A stale tracker snapshot is named with its age; Stop never refreshes it.
             let age = age_receiver.try_recv().ok().flatten();

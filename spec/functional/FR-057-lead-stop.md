@@ -38,6 +38,7 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-15 | For a started general delivery ticket with multiple linked PRs, recommend a check only for the sole actionable open non-draft PR when every distinct link has fresh matching tracker and GitHub evidence and the other PRs are closed or merged. Missing, duplicate, conflicting, stale or ambiguous evidence yields no duty for that ticket. Historical links cannot supply a cleanup prompt. Bound roles still require their exact request. | Test |
 | FR-057-AC-16 | When the platform cache is selected by default, lead check and Stop use the newest complete tracker snapshot for the same source namespace across that cache and the existing private per-user fallback. An explicit IX_BOARD_CACHE_PATH selects only that path. Equal timestamps with conflicting snapshots, future timestamps and expired evidence cannot authorize a reminder. A non-Stop lead check refreshes a snapshot older than the cache TTL once within a bounded deadline before deciding. Stop makes no tracker request and its reason names the snapshot age. | Test |
 | FR-057-AC-17 | A worker bound to the lane's Block occupies one slot and marks every open ticket of the Block as executing. | Test |
+| FR-057-AC-18 | The scoped delivery Stop can require a ticket-wise halt declaration. Verify completion or blocker evidence, a live job and registered wake, or an acted handoff against the current assignment. Refuse unavailable or contradictory evidence and record declarations and refusals. | Test |
 
 ## Dependencies
 

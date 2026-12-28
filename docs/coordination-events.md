@@ -5,6 +5,11 @@ description: Inspect the observations that led to a recovery decision.
 # Inspect mechanical transitions
 
 Use `ix-board lead events` to see what changed before a lead stopped or resumed.
+For sessions launched with `--require-halt`, its `halt_declarations` list
+includes coordinator and delivery declarations, evidence decisions, and
+missed or invalid declarations. The retention limit applies to events,
+including repeated attempts. The stream records decisions and has no
+dispatch authority.
 For example, inspect the latest 20 records for the replay lane.
 
 ```sh

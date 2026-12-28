@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Evidence input to the existing coordinator and delivery Stop decisions.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+#[derive(Default, Deserialize)]
+pub(crate) struct Input {
+    #[serde(default)]
+    last_assistant_message: Option<String>,
+    #[serde(default)]
+    background_tasks: Vec<Job>,
+    #[serde(default)]
+    session_crons: Vec<Wake>,
+}
+
+#[derive(Deserialize)]
+struct Job {
+    id: String,
+    status: String,
+    description: String,
+}
+
+#[derive(Deserialize)]
+struct Wake {
+    id: String,
+    prompt: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Declaration {
+    ticket: String,
+    #[serde(flatten)]
+    disposition: Disposition,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum Disposition {
+    Done { evidence: String },
+    Blocked { blocker: String, evidence: String },
+    Waiting { job: String, wake: String },
+    HandedOff { recipient: String, receipt: String },
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TicketFacts {
+    pub(crate) done: BTreeSet<String>,
+    pub(crate) blockers: BTreeMap<String, String>,
+    pub(crate) builds: BTreeSet<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    pub(crate) since_ms: i64,
+    pub(crate) tickets: BTreeMap<String, TicketFacts>,
+}
+
+pub(crate) struct Context<'a> {
+    pub(crate) program: &'a str,
+    pub(crate) lane: &'a str,
+    pub(crate) session: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ReceiptPage {
+    events: Vec<ReceiptRow>,
+}
+
+#[derive(Deserialize)]
+struct ReceiptRow {
+    event: Receipt,
+}
+
+#[derive(Deserialize)]
+struct Receipt {
+    original_id: String,
+    outcome: String,
+    sender: String,
+    target: String,
+    expect_ticket: Option<String>,
+    session: Option<String>,
+    observed_at_ms: i64,
+}
+
+fn connect() -> Result<(String, redis::Connection), &'static str> {
+    let settings = relay_core::config::load_core(Default::default())
+        .map_err(|_| "relay settings unavailable")?;
+    let limit = Duration::from_millis(350);
+    let client =
+        redis::Client::open(settings.url.value.as_str()).map_err(|_| "relay unavailable")?;
+    let connection = client
+        .get_connection_with_timeout(limit)
+        .map_err(|_| "relay unavailable")?;
+    connection
+        .set_read_timeout(Some(limit))
+        .map_err(|_| "relay unavailable")?;
+    connection
+        .set_write_timeout(Some(limit))
+        .map_err(|_| "relay unavailable")?;
+    Ok((settings.prefix.value, connection))
+}
+
+#[implements("FR-054-AC-26", "FR-057-AC-18")]
+fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_ms: i64) -> bool {
+    if recipient.parse::<relay_core::Address>().is_err()
+        || recipient.eq_ignore_ascii_case(context.lane)
+    {
+        return false;
+    }
+    let Ok(settings) = relay_core::config::load_core(Default::default()) else {
+        return false;
+    };
+    let Ok(relay) = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(350))
+    else {
+        return false;
+    };
+    let mut relay = relay.with_prefix(settings.prefix.value);
+    let now = crate::coordinator::now_ms();
+    let Ok(Some(scope)) = relay.lane_scope(recipient) else {
+        return false;
+    };
+    if !scope.refs.iter().any(|reference| {
+        reference.kind == relay_core::scope::ScopeRefKind::Ticket
+            && reference.id.eq_ignore_ascii_case(ticket)
+    }) {
+        return false;
+    }
+    let Ok(registrations) = relay.agents() else {
+        return false;
+    };
+    let Some(session) =
+        crate::relay_identity::verified_registration(&registrations.registrations, recipient, now)
+            .and_then(|registration| registration.session_id.as_ref())
+    else {
+        return false;
+    };
+    let mut command = std::process::Command::new("agent-msg");
+    command.args([
+        "log",
+        "--receipts",
+        "--json",
+        "--since",
+        "1h",
+        "--max",
+        "200",
+    ]);
+    let Ok(output) = crate::agents::run_with_output_limit(
+        &mut command,
+        None,
+        Duration::from_millis(700),
+        512 * 1024,
+    ) else {
+        return false;
+    };
+    let Ok(page) = serde_json::from_str::<ReceiptPage>(&output) else {
+        return false;
+    };
+    page.events.into_iter().any(|row| {
+        let event = row.event;
+        event.original_id == id
+            && event.outcome == "acted"
+            && event.sender.eq_ignore_ascii_case(context.lane)
+            && (event.target.eq_ignore_ascii_case(recipient) || event.target == session.as_str())
+            && event.session.as_deref() == Some(session.as_str())
+            && event
+                .expect_ticket
+                .as_deref()
+                .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
+            && (since_ms.max(scope.set_at_ms)..=crate::coordinator::now_ms())
+                .contains(&event.observed_at_ms)
+    })
+}
+
+impl Input {
+    fn verify(
+        &self,
+        context: &Context<'_>,
+        declaration: &Declaration,
+        facts: &Facts,
+    ) -> Result<(), &'static str> {
+        let ticket = declaration.ticket.to_ascii_uppercase();
+        let facts_for_ticket = facts
+            .tickets
+            .get(&ticket)
+            .ok_or("ticket is outside the verified assignment")?;
+        let matches = |text: &str, reference: &str| {
+            text.split_ascii_whitespace()
+                .any(|word| word.eq_ignore_ascii_case(reference))
+        };
+        let accepted = match &declaration.disposition {
+            Disposition::Done { evidence } => facts_for_ticket.done.contains(evidence),
+            Disposition::Blocked { blocker, evidence } => {
+                facts_for_ticket.blockers.get(&blocker.to_ascii_uppercase()) == Some(evidence)
+            }
+            Disposition::Waiting { job, wake } => {
+                let live = facts_for_ticket.builds.contains(job)
+                    || self.background_tasks.iter().any(|task| {
+                        task.id == *job
+                            && task.status == "running"
+                            && matches(&task.description, &ticket)
+                    });
+                live && self.session_crons.iter().any(|entry| {
+                    let prefix = format!("RESUME {ticket} {job}");
+                    entry.id == *wake
+                        && (entry.prompt == prefix
+                            || entry
+                                .prompt
+                                .strip_prefix(&prefix)
+                                .is_some_and(|tail| tail.starts_with(char::is_whitespace)))
+                })
+            }
+            Disposition::HandedOff { recipient, receipt } => {
+                acted(context, &ticket, recipient, receipt, facts.since_ms)
+            }
+        };
+        accepted
+            .then_some(())
+            .ok_or("the named evidence does not verify this disposition")
+    }
+
+    /// Returns a blocking reason. Event storage failures also hold Stop.
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    pub(crate) fn check(&self, context: &Context<'_>, facts: Option<&Facts>) -> Option<String> {
+        let mut seen = BTreeSet::new();
+        let mut events = Vec::new();
+        let message = self.last_assistant_message.as_deref().unwrap_or_default();
+        let mut failures = Vec::new();
+        for payload in message
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "))
+            .take(65)
+        {
+            let parsed = if payload.len() <= 2048 {
+                serde_json::from_str::<Declaration>(payload).ok()
+            } else {
+                None
+            };
+            let reason = match &parsed {
+                Some(declaration) if !seen.insert(declaration.ticket.to_ascii_uppercase()) => {
+                    Some("duplicate declaration for ticket")
+                }
+                Some(declaration) => facts
+                    .ok_or("assignment evidence is unavailable")
+                    .and_then(|facts| self.verify(context, declaration, facts))
+                    .err(),
+                None => Some("invalid halt declaration"),
+            };
+            events.push(
+                json!({"declaration":parsed,"digest":format!("{:x}", Sha256::digest(payload)),
+                "outcome":if reason.is_none() {"accepted"} else {"rejected"},"reason":reason}),
+            );
+            if let Some(reason) = reason {
+                failures.push(reason);
+            }
+        }
+        let missing = facts
+            .map(|f| {
+                f.tickets
+                    .keys()
+                    .filter(|ticket| !seen.contains(*ticket))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if events.is_empty() || !missing.is_empty() {
+            failures.push("one HALT declaration is required for every assigned ticket");
+            events.push(json!({"outcome":"missing","tickets":missing}));
+        }
+        if events.len() >= 65 {
+            failures.push("halt declaration count exceeds the supported limit");
+        }
+        events.push(
+            json!({"outcome":if failures.is_empty() {"allowed"} else {"blocked"},
+            "reason":failures.first()}),
+        );
+        if append(context, events).is_err() {
+            failures.push("halt event journal unavailable");
+        }
+        failures.first().map(|reason| format!("Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."))
+    }
+}
+
+#[implements("FR-054-AC-26", "FR-057-AC-18")]
+fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str> {
+    let (prefix, mut connection) = connect()?;
+    let stream = format!("{prefix}board:halt:events:v1:{}", context.program);
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    for event in events {
+        let payload = json!({"v":1,"program":context.program,"lane":context.lane,
+            "session":context.session,"observed_ms":crate::coordinator::now_ms(),"event":event});
+        pipe.cmd("XADD")
+            .arg(&stream)
+            .arg("MAXLEN")
+            .arg("~")
+            .arg(10_000)
+            .arg("*")
+            .arg("data")
+            .arg(payload.to_string())
+            .ignore();
+    }
+    pipe.query(&mut connection)
+        .map_err(|_| "halt journal unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-26", "FR-057-AC-18")]
+    fn halt_claims_require_exact_evidence_and_a_live_wake() {
+        let input: Input = serde_json::from_value(json!({
+            "background_tasks":[{"id":"job-1","status":"running","description":"build SWM-9"}],
+            "session_crons":[{"id":"wake-1","prompt":"RESUME SWM-9 job-1 check the result"}]
+        }))
+        .unwrap();
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "fixture",
+        };
+        let facts = Facts {
+            tickets: BTreeMap::from([(
+                "SWM-9".into(),
+                TicketFacts {
+                    done: BTreeSet::from(["pr@current-head".into()]),
+                    blockers: BTreeMap::from([("SWM-8".into(), "linear:SWM-8".into())]),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        for (claim, expected) in [
+            (
+                r#"{"ticket":"SWM-9","state":"done","evidence":"pr@current-head"}"#,
+                true,
+            ),
+            (
+                r#"{"ticket":"SWM-9","state":"done","evidence":"pr@stale-head"}"#,
+                false,
+            ),
+            (
+                r#"{"ticket":"SWM-10","state":"done","evidence":"pr@current-head"}"#,
+                false,
+            ),
+            (
+                r#"{"ticket":"SWM-9","state":"blocked","blocker":"SWM-8","evidence":"linear:SWM-8"}"#,
+                true,
+            ),
+            (
+                r#"{"ticket":"SWM-9","state":"blocked","blocker":"SWM-8","evidence":"linear:SWM-7"}"#,
+                false,
+            ),
+            (
+                r#"{"ticket":"SWM-9","state":"waiting","job":"job-1","wake":"wake-1"}"#,
+                true,
+            ),
+            (
+                r#"{"ticket":"SWM-9","state":"waiting","job":"job-1","wake":"unknown"}"#,
+                false,
+            ),
+        ] {
+            let declaration = serde_json::from_str(claim).expect("halt protocol");
+            assert_eq!(
+                input.verify(&context, &declaration, &facts).is_ok(),
+                expected,
+                "{claim}"
+            );
+        }
+        assert!(
+            serde_json::from_str::<Declaration>(
+                r#"{"ticket":"SWM-9","state":"done","evidence":"pr@current-head","override":true}"#
+            )
+            .is_err()
+        );
+    }
+}

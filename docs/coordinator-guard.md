@@ -155,6 +155,18 @@ Reminder cooldowns and escalation limits still apply to notifications. They
 do not permit an unfinished turn to end. Wait for the existing source
 reevaluation or the owned worker while resolving the hold.
 
+Add `--require-halt` to a factory coordinator's scoped
+`--program P --refresh --require-complete` launch when the role instructions
+use halt declarations. The final assistant response carries a plain
+`HALT {"ticket":"SWM-123","state":"done","evidence":"linear:SWM-123"}`
+line for each assigned ticket. The other states are `blocked` with
+`blocker` and `evidence`, `waiting` with `job` and `wake`, and
+`handed_off` with `recipient` and `receipt`. Missing, stale or incompatible
+evidence keeps Stop blocked. Use the session's native configuration in
+Claude or Codex. For Claude factory sessions set
+`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0` in the launch settings so the client
+honors refusals beyond its default continuation limit.
+
 ## Keep one scheduled wakeup
 
 In Claude, inspect `CronList` for the program's configured wakeup and verify what its prompt runs.
