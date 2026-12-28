@@ -3,7 +3,7 @@
 
 use std::{
     fs::{self, File, OpenOptions, Permissions},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::Shutdown,
     os::{
         fd::AsRawFd,
@@ -257,8 +257,9 @@ pub(in crate::review) fn serve(path: &Path) -> Result<(), ServiceError> {
         .map_err(ServiceError::Provider)
         .and_then(|response| send(stream, &response));
         // A writer process is single use even if the provider outcome was lost.
-        // A reader may retry a refused read of the durable writer outcome.
-        if config.mode == Mode::Writer || result.is_ok() {
+        // The pinned runtime may reread its durable writer outcome if it could
+        // not commit a snapshot, even after the reader sent a successful result.
+        if config.mode == Mode::Writer {
             return result;
         }
     }
