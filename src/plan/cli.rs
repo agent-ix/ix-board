@@ -1103,7 +1103,8 @@ fn applied(
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Applied, PlanError> {
     let legacy_history = scope.plan.history.clone();
-    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms())
+    let at = now_ms();
+    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, at)
         .for_program(write.program)
         .with_factory_events(factory_events);
     change(&mut editor)?;
@@ -1121,7 +1122,13 @@ fn applied(
     edited.plan = editor.plan;
     edited.plan.history.clear();
     let archived = if write.events {
-        super::analysis::archive_superseded(&mut edited.plan)?
+        let mut activity = super::analysis::archive_superseded(&mut edited.plan)?;
+        if !scope.plan.handoffs.is_empty() || !edited.plan.handoffs.is_empty() || factory_events.iter().any(|event| {
+            matches!(&event.payload, crate::factory::event::Payload::PlanActivityRecorded(p) if super::handoff::is_activity(&p.activity))
+        }) {
+            activity.extend(super::handoff::topology_events(&scope.plan, &edited.plan, write.by, write.program, at)?);
+        }
+        activity
     } else {
         Vec::new()
     };

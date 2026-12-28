@@ -26,9 +26,11 @@ use crate::factory::stream::Candidate;
 
 /// The plan's former document history, read from its durable factory events.
 #[must_use]
-pub(crate) fn activities(events: &[crate::factory::event::Event]) -> Vec<Event> {
+pub(crate) fn activities<'a>(
+    events: impl IntoIterator<Item = &'a crate::factory::event::Event>,
+) -> Vec<Event> {
     let mut activities = events
-        .iter()
+        .into_iter()
         .filter_map(|event| match &event.payload {
             Payload::PlanActivityRecorded(activity) => {
                 let legacy_index = event
@@ -159,6 +161,7 @@ pub(super) fn taken_back(
     revision: u64,
     batch: &str,
     lane: &str,
+    topology: &[Event],
 ) -> Result<Vec<Candidate>, PlanError> {
     let fact = || -> Result<NewEvent, FactoryError> {
         Ok(NewEvent {
@@ -175,8 +178,25 @@ pub(super) fn taken_back(
             }),
         })
     };
-    let fact = fact().map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
-    candidates_of(&[fact])
+    let unavailable = |error: FactoryError| PlanError::new(PlanCode::Store, error.to_string());
+    let mut facts = vec![fact().map_err(unavailable)?];
+    let id = ProgramId::new(program).map_err(unavailable)?;
+    for (index, activity) in topology.iter().enumerate() {
+        facts.push(NewEvent {
+            id: EventId::new(Source::Plan, &format!("{program}:{revision}:{}", index + 1))
+                .map_err(unavailable)?,
+            host: None,
+            subject: Subject::Program(id.clone()),
+            related: Vec::new(),
+            event_time: Some(Timestamp::from_millis(activity.at_ms).map_err(unavailable)?),
+            time_quality: crate::factory::model::TimeQuality::Exact,
+            payload: Payload::PlanActivityRecorded(ActivityRecorded {
+                revision,
+                activity: activity.clone(),
+            }),
+        });
+    }
+    candidates_of(&facts)
 }
 
 fn subject_of(plan: &Plan, item: &str) -> Result<Subject, FactoryError> {

@@ -347,7 +347,7 @@ pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
     let late = lateness(&taken);
     taken.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     let mut verdicts = Verdicts::new();
-    let handoff_plan = handoff_baseline(input, events);
+    let handoff_plan = handoff_baseline(input.plan, input.plan_revision, events);
     let mut report = fold_all(input, &taken, &mut verdicts, &handoff_plan);
     // A late event is named when the result is not what it would be without it.
     for (id, delay_seconds) in late {
@@ -385,43 +385,57 @@ fn selected(events: &[Event], cut: Cut) -> Vec<&Event> {
 /// state and moves can skip that analysis. The view counts late arrivals separately.
 #[implements("FR-088-AC-4", "FR-088-AC-5")]
 pub(super) fn project(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
+    project_at(input, input.plan, events, cut)
+}
+
+pub(super) fn project_at(
+    input: &Replay<'_>,
+    current: &Plan,
+    events: &[Event],
+    cut: Cut,
+) -> ReplayReport {
     let mut taken = selected(events, cut);
     taken.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     fold_all(
         input,
         &taken,
         &mut Verdicts::new(),
-        &handoff_baseline(input, events),
+        &handoff_baseline(current, input.plan_revision, events),
     )
 }
 
 #[implements("FR-088-AC-25")]
-fn handoff_baseline(input: &Replay<'_>, log: &[Event]) -> Option<Plan> {
-    let mut entries = log
+fn handoff_baseline(current: &Plan, revision: u64, log: &[Event]) -> Option<Plan> {
+    let mut entries: Vec<_> = log
         .iter()
-        .filter_map(|event| match &event.payload {
-            Payload::PlanActivityRecorded(p)
-                if p.revision <= input.plan_revision && handoff::is_activity(&p.activity) =>
-            {
-                Some((p.revision, &p.activity))
-            }
-            _ => None,
+        .filter_map(|event| {
+            plan_revision(&event.payload)
+                .filter(|named| *named <= revision)
+                .map(|named| (named, &event.payload))
         })
-        .collect::<Vec<_>>();
-    if entries.is_empty() && input.plan.handoffs.is_empty() {
+        .collect();
+    if current.handoffs.is_empty() && !entries.iter().any(|(_, payload)| matches!(payload, Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity))) {
         return None;
     }
     entries.sort_by_key(|(revision, _)| *revision);
-    let mut plan = input.plan.clone();
-    for (_, entry) in entries.into_iter().rev() {
-        handoff::apply_activity(&mut plan, entry, false);
-    }
-    for event in log {
-        if let Payload::PlanAssigned(p) = &event.payload
-            && p.revision <= input.plan_revision
-            && let Some(status) = plan.status_mut(p.item.as_str())
-        {
-            status.lane = None;
+    let mut plan = current.clone();
+    for (_, payload) in entries.into_iter().rev() {
+        match payload {
+            Payload::PlanActivityRecorded(p) => {
+                handoff::apply_activity(&mut plan, &p.activity, false)
+            }
+            Payload::PlanAssigned(p) => {
+                if let Some(status) = plan.status_mut(p.item.as_str()) {
+                    status.lane = None;
+                }
+            }
+            Payload::PlanMoved(p) => {
+                if let Some(status) = plan.status_mut(p.item.as_str()) {
+                    status.state.clone_from(&p.from);
+                    status.ended = false;
+                }
+            }
+            _ => {}
         }
     }
     Some(plan)
@@ -436,6 +450,7 @@ fn fold_all(
 ) -> ReplayReport {
     let mut fold = Fold::start(input, verdicts);
     fold.handoff_plan.clone_from(handoff_plan);
+    fold.seed_topology_batches();
     fold.collect_gaps(ordered);
     for event in ordered {
         fold.step(event);
@@ -602,18 +617,32 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         };
     }
 
-    fn ticket_batch(&self, ticket: &str) -> Option<&'a str> {
-        self.input
-            .plan
+    fn effective_plan(&self) -> &Plan {
+        self.handoff_plan.as_ref().unwrap_or(self.input.plan)
+    }
+
+    fn seed_topology_batches(&mut self) {
+        if let Some(plan) = &self.handoff_plan
+            && self.input.rules.of(FoldKind::Batch).is_some()
+        {
+            for batch in &plan.batches {
+                self.items
+                    .entry(key(FoldKind::Batch, &batch.name))
+                    .or_insert_with(|| Item::new(&batch.status.state));
+            }
+        }
+    }
+
+    fn ticket_batch(&self, ticket: &str) -> Option<&str> {
+        self.effective_plan()
             .batches
             .iter()
             .find(|batch| batch.members.iter().any(|member| member == ticket))
             .map(|batch| batch.name.as_str())
     }
 
-    fn batch_group(&self, batch: &str) -> Option<&'a str> {
-        self.input
-            .plan
+    fn batch_group(&self, batch: &str) -> Option<&str> {
+        self.effective_plan()
             .landing_groups
             .iter()
             .find(|group| group.members.iter().any(|member| member.batch == batch))
@@ -621,7 +650,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
     }
 
     fn members_of(&self, key: &ItemKey) -> Vec<String> {
-        let plan = self.input.plan;
+        let plan = self.effective_plan();
         match key.kind {
             FoldKind::Batch => plan
                 .batch(&key.id)
@@ -761,6 +790,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             match &event.payload {
                 Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity) => {
                     handoff::apply_activity(plan, &p.activity, true);
+                    self.seed_topology_batches();
                     return;
                 }
                 Payload::PlanAssigned(p) => {
@@ -1361,11 +1391,17 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         if target.kind != FoldKind::Change {
             return false;
         }
-        let lifecycle = self
-            .input
-            .rules
-            .of(FoldKind::Change)
-            .map(|kind| &kind.lifecycle);
+        let rules = self.input.rules.of(FoldKind::Change);
+        if rules.is_some_and(|rules| {
+            rules
+                .pack
+                .operations
+                .get(operation)
+                .is_some_and(|entry| entry.cancels)
+        }) {
+            return false;
+        }
+        let lifecycle = rules.map(|kind| &kind.lifecycle);
         let graph = handoff::Graph::new(
             plan,
             &plan.handoffs,
@@ -1526,6 +1562,19 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             .rules
             .of(target.kind)
             .is_some_and(|rules| rules.lifecycle.return_operation(to).is_some());
+        if matches!(target.kind, FoldKind::Change | FoldKind::Batch)
+            && let Some(status) = self
+                .handoff_plan
+                .as_mut()
+                .and_then(|plan| plan.status_mut(&target.id))
+        {
+            status.state = to.to_owned();
+            status.ended = self
+                .input
+                .rules
+                .of(target.kind)
+                .is_some_and(|rules| rules.lifecycle.is_final(to));
+        }
         let at = event.event_time;
         let Some(item) = self.items.get_mut(target) else {
             return;

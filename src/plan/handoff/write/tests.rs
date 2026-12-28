@@ -438,7 +438,7 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         CommitId, ItemId, ProgramId, PullRequestRef, Repository, Source, Subject, Ticket,
         TimeQuality, Timestamp,
     };
-    use crate::factory::view::{Section, SectionResult, derive};
+    use crate::factory::view::{Section, SectionResult, derive_with_history_at};
 
     let timestamp = |ms| Timestamp::from_millis(ms).unwrap();
     let rules = rules();
@@ -532,21 +532,41 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
             .any(|row| row.item.id == "EX-1" && row.observed.contains("Withdrawn"))
     );
     assert!(!current.moves.iter().any(|step| step.item.id == "EX-1"));
-    let view_at = |at| {
-        derive(
+    let view_at = |at, sections: &[Section]| {
+        derive_with_history_at(
             &replay_input,
             &facts,
             Cut {
                 at: Some(timestamp(at)),
                 known_at: None,
             },
-            &[Section::Waves, Section::WhyNotMoving],
+            sections,
+            Ok(&[]),
+            Some(100),
+            Some(Err("no tracker snapshot at the historical cut")),
         )
     };
-    let old = view_at(4);
+    let both = &[Section::Waves, Section::WhyNotMoving];
+    let why = &[Section::WhyNotMoving];
+    let old = view_at(4, both);
+    let old_only_gantt = view_at(4, why);
     assert_eq!(old.revision, Some(3));
-    let view = view_at(6);
+    assert_eq!(old.revision, old_only_gantt.revision);
+    let old_operations = old.gantt.unwrap().handoffs;
+    assert_eq!(old_operations, old_only_gantt.gantt.unwrap().handoffs);
+    let close_operation = path("EX-1").operations[4].clone();
+    let old_closure = old_operations
+        .operations
+        .iter()
+        .find(|row| row.operation == close_operation)
+        .unwrap();
+    assert!(old_closure.holds.is_empty());
+    assert_eq!(old_operations.at_ms, 4);
+    let view = view_at(6, both);
+    let current_only_gantt = view_at(6, why);
     assert_eq!(view.revision, Some(4));
+    assert_eq!(view.revision, current_only_gantt.revision);
+    assert_eq!(view.gantt, current_only_gantt.gantt);
     let Some(SectionResult::Available { data, .. }) = view.waves else {
         panic!("missing waves")
     };
@@ -558,6 +578,7 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         .find(|row| row.operation == path("EX-1").operations[4])
         .unwrap();
     assert_eq!(closure.holds[0].reason, Missing::Withdrawn);
+    assert_eq!(view.gantt.unwrap().handoffs, data.plan.handoffs);
     let Some(SectionResult::Available { data, .. }) = view.why_not_moving else {
         panic!("missing why")
     };
@@ -607,32 +628,43 @@ fn handoff_refusal_cannot_be_downgraded_to_optional_assignment_warning() {
     let mut scope = crate::program_review::ProgramScope::new("DEMO");
     scope.plan = plan.clone();
     let mut store = MemoryStore::default();
-    let program = crate::program_registry::create(&mut store, &scope, OWNER).unwrap();
+    crate::program_registry::create(&mut store, &scope, OWNER).unwrap();
     let before = store.get("DEMO").unwrap().unwrap();
-    let wanted = Wanted {
+    let counts = std::cell::Cell::new((0, 0));
+    let send = || {
+        let (sent, ledger) = counts.get();
+        counts.set((sent + 1, ledger + 1));
+    };
+    let scope_request = Wanted {
+        covered: BTreeSet::from(["EX-2".to_owned(), "EX-3".to_owned()]),
+        lane: LANE.to_owned(),
+        ..Wanted::default()
+    };
+    let explicit_request = Wanted {
         tickets: vec!["EX-2".to_owned()],
         lane: LANE.to_owned(),
         ..Wanted::default()
     };
-    let outcome = assign::record_with(&mut store, "DEMO", &rules, OWNER, &wanted, true);
-    let error = outcome.as_ref().unwrap_err();
-    assert_eq!(error.code, PlanCode::Handoff);
-    assert!(error.message.contains("EX-1/contract"), "{error}");
-    assert!(assign::observe_checked(outcome, false).is_err());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
-    let packs = PackDirs {
-        change_pack: Some(root.join("change")),
-        batch_pack: Some(root.join("batch")),
-        landing_pack: None,
-        fsl: "fsl".into(),
+    let write = Write {
+        program: "DEMO",
+        command: "fleet assign",
+        by: OWNER,
+        revision: Some(before.revision),
+        events: true,
     };
-    let scope_refs = BTreeSet::from(["EX-2".to_owned(), "EX-3".to_owned()]);
-    assert_eq!(
-        assign::check_handoff_scope(&mut store, &program, &packs, LANE, &scope_refs)
-            .unwrap_err()
-            .code,
-        PlanCode::Handoff
-    );
+    let dispatch = |store: &mut MemoryStore, write: &Write<'_>, wanted: &Wanted| {
+        let prepared = match assign::record_at(store, &rules, write, wanted) {
+            Ok(None) => Ok(None),
+            Ok(Some(recorded)) => Ok(Some(Observed::Recorded(Box::new(recorded)))),
+            Err(error) => assign::observe_checked(Err(error), false).map(Some),
+        };
+        assign::dispatch_after_plan(prepared, send)
+    };
+    for wanted in [&explicit_request, &scope_request] {
+        let error = dispatch(&mut store, &write, wanted).unwrap_err();
+        assert!(error.contains("EX-1/contract"), "{error}");
+        assert_eq!(counts.get(), (0, 0));
+    }
     let queue = crate::plan::queue::next(&plan, &rules, LANE).unwrap();
     assert!(queue.handoffs.operations.iter().any(|row| row.next
         && row.operation.change == "EX-2"
@@ -646,4 +678,229 @@ fn handoff_refusal_cannot_be_downgraded_to_optional_assignment_warning() {
         assign::observe_checked(ordinary, false),
         Ok(Observed::NotRecorded(_))
     ));
+
+    accept(&mut plan, "contract", 2);
+    scope.plan = plan;
+    let authorized = store
+        .put(
+            "DEMO",
+            Some(before.revision),
+            &scope.to_body().unwrap(),
+            OWNER,
+        )
+        .unwrap();
+    let write = Write {
+        revision: Some(authorized.revision),
+        ..write
+    };
+    store.conflicts = 1;
+    let error = dispatch(&mut store, &write, &scope_request).unwrap_err();
+    assert!(error.contains("nothing was written"), "{error}");
+    assert_eq!(counts.get(), (0, 0));
+    let current = store.get("DEMO").unwrap().unwrap();
+    let write = Write {
+        revision: Some(current.revision),
+        ..write
+    };
+    assert!(dispatch(&mut store, &write, &scope_request).is_ok());
+    assert_eq!(counts.get(), (1, 1));
+}
+
+#[test]
+#[trace("FR-081-AC-9")]
+fn handoff_requires_the_selected_path_or_declared_recovery() {
+    let rules = rules();
+    let mut plan = plan();
+    let edits = declarations(&plan, &rules, input(), 1).unwrap();
+    apply(&mut plan, edits);
+    let mut editor = Editor::new(plan.clone(), &rules, "move", LANE, 2);
+    let error = editor.move_item("EX-1", "drop", None).unwrap_err();
+    assert_eq!(error.code, PlanCode::Handoff);
+    assert!(error.message.contains("OffPath"));
+    assert_eq!(editor.plan, plan);
+    editor.plan.status_mut("EX-1").unwrap().state = "Checking".to_owned();
+    editor.move_item("EX-1", "redo", None).unwrap();
+    assert_eq!(editor.plan.status("EX-1").unwrap().state, "Making");
+    let mut change = rules.of(Kind::Change).unwrap().clone();
+    change
+        .pack
+        .operations
+        .entry("drop".to_owned())
+        .or_default()
+        .cancels = true;
+    let rules = Rules::from_kinds([(Kind::Change, change)].into(), Box::new(GuardRunner));
+    let mut editor = Editor::new(plan, &rules, "move", LANE, 2);
+    editor.move_item("EX-1", "drop", None).unwrap();
+    assert!(editor.plan.status("EX-1").unwrap().ended);
+}
+
+#[test]
+#[trace("FR-075-AC-32")]
+fn handoff_landed_scope_requires_a_complete_commit_id() {
+    let rules = rules();
+    let plan = plan();
+    for revision in ["main", "HEAD", "a93c120", "refs/tags/v1"] {
+        let mut input = input();
+        let Scope::LandedCode {
+            revision: actual, ..
+        } = &mut input.outputs[1].scope
+        else {
+            unreachable!()
+        };
+        *actual = revision.to_owned();
+        let error = declarations(&plan, &rules, input, 1).err().unwrap();
+        assert!(error.message.contains("EX-2/landed"), "{error}");
+    }
+    for length in [40, 64] {
+        let mut input = input();
+        let Scope::LandedCode { revision, .. } = &mut input.outputs[1].scope else {
+            unreachable!()
+        };
+        *revision = "b".repeat(length);
+        assert!(declarations(&plan, &rules, input, 1).is_ok());
+    }
+}
+
+#[test]
+#[trace("FR-088-AC-25")]
+fn handoff_replay_uses_batch_membership_and_terminal_status_at_each_move() {
+    use crate::factory::event::{
+        ActivityRecorded, Event as FactoryEvent, Moved, NewEvent, Origin, Payload, PullMerged,
+    };
+    use crate::factory::fold::{Cut, FoldKind, FoldRules, Replay, replay};
+    use crate::factory::model::{
+        CommitId, ItemId, ProgramId, PullRequestRef, Repository, Subject, Ticket, Timestamp,
+    };
+
+    let rules = rules();
+    let mut change = rules.of(Kind::Change).unwrap().clone();
+    change.pack.late_discovery.push(
+        serde_json::from_value(json!({
+            "operation":"observe_finish", "from":["Listed"], "to":"Done", "on":["repo.pull_merged"]
+        }))
+        .unwrap(),
+    );
+    change
+        .pack
+        .operations
+        .entry("drop".to_owned())
+        .or_default()
+        .cancels = true;
+    let fold_rules = FoldRules::new().with(FoldKind::Change, change);
+    let mut before = plan();
+    before.batches = serde_json::from_value(json!([
+        {"name":"first", "repository":"example/repo", "members":["EX-1"], "waits_on":["second"], "status":{"lifecycle":"EXAMPLE-CRATE","state":"Named","since_ms":0}},
+        {"name":"second", "repository":"example/repo", "members":["EX-2"], "status":{"lifecycle":"EXAMPLE-CRATE","state":"Named","since_ms":0}}
+    ])).unwrap();
+    let output = OutputId {
+        provider: "supplier".to_owned(),
+        output: "receipt".to_owned(),
+    };
+    let data = Input {
+        paths: vec![path("EX-1"), path("EX-2")],
+        outputs: vec![Output {
+            id: output.clone(),
+            produced_at: None,
+            owner: OWNER.to_owned(),
+            issuer: VERIFIER.to_owned(),
+            scope: Scope::AgreedInterface {
+                contract: "v2".to_owned(),
+            },
+        }],
+        uses: vec![Use {
+            input: output,
+            operation: path("EX-2").operations[4].clone(),
+        }],
+        replace_legacy: Vec::new(),
+    };
+    let edits = declarations(&before, &rules, data, 2).unwrap();
+    let initial = journal(edits, OWNER, "DEMO", 2).unwrap();
+    for activity in &initial {
+        apply_activity(&mut before, activity, true);
+    }
+    let mut latest = before.clone();
+    latest.batches[0].waits_on.clear();
+    latest.batches[1].members.clear();
+    let changed = topology_events(&before, &latest, OWNER, "DEMO", 6).unwrap();
+    let status = latest.status_mut("EX-2").unwrap();
+    status.state = "Dropped".to_owned();
+    status.ended = true;
+    let event = |id: &str, ms, subject, payload| {
+        let ts = Timestamp::from_millis(ms).unwrap();
+        FactoryEvent {
+            fact: NewEvent::exact(id, ts, subject, payload).unwrap(),
+            observed_time: ts,
+        }
+    };
+    let mut facts = Vec::new();
+    for (revision, edits) in [(2, initial), (3, changed)] {
+        for (index, activity) in edits.into_iter().enumerate() {
+            facts.push(event(
+                &format!("DEMO:{revision}:{index}"),
+                activity.at_ms,
+                Subject::Program(ProgramId::new("DEMO").unwrap()),
+                Payload::PlanActivityRecorded(ActivityRecorded { revision, activity }),
+            ));
+        }
+    }
+    let merge = |at| {
+        let pr = PullRequestRef {
+            repository: Repository::new("example/repo").unwrap(),
+            number: 2,
+        };
+        let mut fact = event(
+            &format!("merge-{at}"),
+            at,
+            Subject::PullRequest(pr),
+            Payload::RepoPullMerged(PullMerged {
+                merge_commit: CommitId::new("result").unwrap(),
+                head: CommitId::new("head").unwrap(),
+            }),
+        );
+        fact.fact
+            .related
+            .push(Subject::Change(Ticket::new("EX-1").unwrap()));
+        fact
+    };
+    let early = merge(5);
+    facts.push(early.clone());
+    facts.push(event(
+        "DEMO:4:0",
+        7,
+        Subject::Change(Ticket::new("EX-2").unwrap()),
+        Payload::PlanMoved(Moved {
+            revision: 4,
+            item: ItemId::new("EX-2").unwrap(),
+            operation: "drop".to_owned(),
+            from: "Listed".to_owned(),
+            to: "Dropped".to_owned(),
+            guard_not_checked: None,
+            r#final: true,
+            origin: Origin::Command,
+            source: None,
+        }),
+    ));
+    let late = merge(8);
+    facts.push(late.clone());
+    let input = Replay {
+        rules: &fold_rules,
+        plan: &latest,
+        program: "DEMO",
+        plan_revision: 4,
+        runner: &GuardRunner,
+    };
+    let report = replay(&input, &facts, Cut::default());
+    assert!(
+        report
+            .disagreements
+            .iter()
+            .any(|row| row.event == early.id && row.observed.contains("supplier/receipt"))
+    );
+    assert!(
+        report
+            .moves
+            .iter()
+            .any(|row| row.event == late.id && row.item.id == "EX-1")
+    );
+    assert!(!report.moves.iter().any(|row| row.event == early.id));
 }

@@ -197,6 +197,9 @@ impl<'a> Graph<'a> {
         let Some(declared) = self.handoffs.output(id) else {
             return Some(Missing::Unverified);
         };
+        if !super::write::scope_is_valid(&declared.output.scope) {
+            return Some(Missing::Unverified);
+        }
         let mut reason = Missing::Unobserved;
         let mut current = None;
         for observation in self
@@ -253,22 +256,31 @@ impl<'a> Graph<'a> {
         // Late discoveries can jump from before a named stage to its destination. Use the
         // named destination's full prerequisites for that jump. An ordinary recovery back to
         // an earlier state does not advance along the selected path.
+        let from = path.operations.iter().position(|step| step.from == op.from);
         let direct = path.operations.iter().find(|step| *step == op);
         let Some(selected) = direct.or_else(|| {
-            let from = path
-                .operations
-                .iter()
-                .position(|step| step.from == op.from)
-                .unwrap_or(0);
             path.operations
                 .iter()
-                .skip(from)
+                .skip(from.unwrap_or(0))
                 .find(|step| step.to == op.to)
         }) else {
-            if !self.bound(op) {
-                return vec![Self::binding_hold(op)];
+            let backwards = from.is_some_and(|from| {
+                path.operations
+                    .iter()
+                    .take(from)
+                    .any(|step| step.from == op.to)
+            });
+            let waiting = self
+                .lifecycle
+                .is_some_and(|lifecycle| lifecycle.return_operation(&op.to).is_some());
+            if backwards || waiting {
+                return Vec::new();
             }
-            return Vec::new();
+            let mut hold = Self::binding_hold(op);
+            if self.bound(op) {
+                hold.reason = Missing::OffPath;
+            }
+            return vec![hold];
         };
         let mut holds = Vec::new();
         if !self.bound(selected) {

@@ -2272,15 +2272,20 @@ fn run_fleet_assign(
         program,
         covered,
     } = assign_inputs(lane, refs, description, block, program)?;
-    let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
-        .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
-    let mut recording = record_in_plan(&program, &request, &writer.name, plan, &covered)?;
-    let sent = if request.block.is_some() {
-        let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
-        assign::block::assign_block(&mut relay, &mut sink, &tracker, &request, &batch, &writer)
-    } else {
-        assign::assign(&mut relay, &mut sink, &request, &batch, &writer)
-    };
+    let prepared = record_in_plan(&program, &request, &writer.name, plan, covered);
+    let (mut recording, sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
+        let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
+            .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
+        if request.block.is_some() {
+            let tracker = ix_board::tracker::LinearTracker(
+                LinearGraphQlSource::from_env()
+                    .map_err(|error| assign::AssignError::Refused(error.to_string()))?,
+            );
+            assign::block::assign_block(&mut relay, &mut sink, &tracker, &request, &batch, &writer)
+        } else {
+            assign::assign(&mut relay, &mut sink, &request, &batch, &writer)
+        }
+    })?;
     // A send whose outcome is unknown keeps the plan as recorded: the lane may hold the work.
     if let Some((store, recorded)) = recording.as_mut() {
         let outcome = match &sent {
@@ -2317,7 +2322,7 @@ fn record_in_plan(
     request: &ix_board::fleet::assign::AssignRequest,
     by: &str,
     plan: &AssignPlan,
-    covered: &std::collections::BTreeSet<String>,
+    covered: std::collections::BTreeSet<String>,
 ) -> Result<
     Option<(
         ix_board::program_store::RelayStore,
@@ -2338,16 +2343,6 @@ fn record_in_plan(
             Ok(None)
         }
     };
-    if !assign::configured(program, &plan.packs) {
-        return if plan.require_plan {
-            unrecorded(
-                "the program has no plan and no rule pack is named".to_owned(),
-                false,
-            )
-        } else {
-            Ok(None)
-        };
-    }
     let upper = |tickets: &[String]| {
         tickets
             .iter()
@@ -2356,6 +2351,8 @@ fn record_in_plan(
     };
     let wanted = assign::Wanted {
         tickets: upper(&request.scope.tickets()),
+        covered,
+        require_record: plan.require_plan,
         lane: request.lane.clone(),
         repository: plan.repository.clone(),
         batch: plan.batch.clone(),
@@ -2368,35 +2365,35 @@ fn record_in_plan(
             .map(|(level, reason)| ix_board::plan::document::Risk { level, reason }),
     };
     let actual = &program.scope().plan;
-    let mandatory = actual.handoffs.concerns(&wanted.tickets)
-        || wanted
-            .batch
-            .as_deref()
-            .and_then(|name| actual.batch(name))
-            .is_some_and(|batch| actual.handoffs.concerns(&batch.members));
+    let mandatory = wanted.mandatory(actual);
     let mut store = match ix_board::program_registry::connect() {
         Ok(store) => store,
-        Err(error) => {
-            return unrecorded(
-                error.to_string(),
-                mandatory
-                    || actual
-                        .handoffs
-                        .paths
-                        .iter()
-                        .any(|path| covered.contains(&path.change)),
-            );
-        }
+        Err(error) => return unrecorded(error.to_string(), mandatory),
     };
-    if let Err(error) =
-        assign::check_handoff_scope(&mut store, program, &plan.packs, &request.lane, covered)
-    {
-        return unrecorded(error.to_string(), true);
-    }
-    let outcome = assign::record(&mut store, program, &plan.packs, by, &wanted);
+    let outcome = match assign::record(&mut store, program, &plan.packs, by, &wanted) {
+        Ok(Some(recorded)) => Ok(recorded),
+        Ok(None) => return Ok(None),
+        Err(error) => Err(error),
+    };
     match assign::observe_checked(outcome, plan.require_plan || mandatory) {
         Ok(assign::Observed::Recorded(recorded)) => Ok(Some((store, *recorded))),
-        Ok(assign::Observed::NotRecorded(why)) => unrecorded(why, false),
+        Ok(assign::Observed::NotRecorded(why)) => {
+            let latest = ix_board::program_registry::fetch(&mut store, program.name());
+            match latest {
+                Ok(latest) if latest.revision() == program.revision() => {
+                    if assign::configured(&latest, &plan.packs) {
+                        unrecorded(why, false)
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Ok(_) => unrecorded(
+                    format!("{} changed during assignment", program.name()),
+                    true,
+                ),
+                Err(error) => unrecorded(error.to_string(), true),
+            }
+        }
         Err(why) => unrecorded(why, true),
     }
 }

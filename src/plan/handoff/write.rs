@@ -12,7 +12,7 @@ use super::{
     Claim, Declaration, ForwardPath, Graph, Observation, Output, OutputId, Projection, Scope, Use,
 };
 use crate::plan::cli::{Write, write_plan};
-use crate::plan::document::{Event, Kind, Plan, Radius};
+use crate::plan::document::{Batch, Event, Kind, Plan, Radius, Status};
 use crate::plan::rules::Rules;
 use crate::plan::{PlanCode, PlanError};
 use crate::program_registry::{self, ProgramDefinition};
@@ -81,9 +81,37 @@ enum Value {
         key: String,
         value: Option<Box<Radius>>,
     },
+    Dependencies {
+        key: String,
+        value: Vec<String>,
+    },
+    BatchTopology {
+        key: String,
+        value: Option<Box<BatchTopology>>,
+    },
 }
 
 type Edit = (Value, Value);
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BatchTopology {
+    repository: String,
+    members: Vec<String>,
+    waits_on: Vec<String>,
+    status: Status,
+}
+
+impl From<&Batch> for BatchTopology {
+    fn from(batch: &Batch) -> Self {
+        Self {
+            repository: batch.repository.clone(),
+            members: batch.members.clone(),
+            waits_on: batch.waits_on.clone(),
+            status: batch.status.clone(),
+        }
+    }
+}
 
 impl Value {
     fn apply(self, plan: &mut Plan) {
@@ -122,6 +150,39 @@ impl Value {
                     change.radius = value.map(|radius| *radius);
                 }
             }
+            Self::Dependencies { key, value } => {
+                if let Some(change) = plan.changes.iter_mut().find(|change| change.ticket == key) {
+                    let radius = change.radius.get_or_insert_default();
+                    radius.depends_on = value;
+                    if *radius == Radius::default() {
+                        change.radius = None;
+                    }
+                }
+            }
+            Self::BatchTopology { key, value } => match value {
+                None => plan.batches.retain(|batch| batch.name != key),
+                Some(value) => {
+                    if let Some(batch) = plan.batches.iter_mut().find(|batch| batch.name == key) {
+                        batch.members = value.members;
+                        batch.waits_on = value.waits_on;
+                    } else {
+                        plan.batches.push(Batch {
+                            name: key,
+                            repository: value.repository,
+                            members: value.members,
+                            waits_on: value.waits_on,
+                            status: value.status,
+                            other_repositories: Vec::new(),
+                            builds: Vec::new(),
+                            verification: None,
+                            dispatch: None,
+                            planning: Default::default(),
+                            facts: Default::default(),
+                            heads: Default::default(),
+                        });
+                    }
+                }
+            },
         }
     }
 }
@@ -143,6 +204,65 @@ pub(crate) fn apply_activity(plan: &mut Plan, event: &Event, forward: bool) {
     }
 }
 
+/// Record reversible graph inputs alongside the existing plan activities.
+#[implements("FR-088-AC-25")]
+pub(crate) fn topology_events(
+    before: &Plan,
+    after: &Plan,
+    actor: &str,
+    program: &str,
+    at_ms: i64,
+) -> Result<Vec<Event>, PlanError> {
+    let mut edits = Vec::new();
+    let tickets: BTreeSet<_> = before
+        .changes
+        .iter()
+        .chain(&after.changes)
+        .map(|change| &change.ticket)
+        .collect();
+    for ticket in tickets {
+        let dependencies = |plan: &Plan| {
+            plan.change(ticket)
+                .and_then(|change| change.radius.as_ref())
+                .map(|radius| radius.depends_on.clone())
+                .unwrap_or_default()
+        };
+        let prev = dependencies(before);
+        let next = dependencies(after);
+        if prev != next {
+            edits.push((
+                Value::Dependencies {
+                    key: ticket.clone(),
+                    value: prev,
+                },
+                Value::Dependencies {
+                    key: ticket.clone(),
+                    value: next,
+                },
+            ));
+        }
+    }
+    let batch_names: BTreeSet<_> = before
+        .batches
+        .iter()
+        .chain(&after.batches)
+        .map(|batch| &batch.name)
+        .collect();
+    for name in batch_names {
+        let old = before.batch(name);
+        let new = after.batch(name);
+        let edges = |batch: &Batch| (batch.members.clone(), batch.waits_on.clone());
+        if old.map(edges) != new.map(edges) {
+            let value = |batch: Option<&Batch>| Value::BatchTopology {
+                key: name.clone(),
+                value: batch.map(|batch| Box::new(batch.into())),
+            };
+            edits.push((value(old), value(new)));
+        }
+    }
+    journal(edits, actor, program, at_ms)
+}
+
 fn read<T: DeserializeOwned>(path: &Path) -> Result<T, PlanError> {
     let error =
         |why: &dyn std::fmt::Display| PlanError::refused(format!("{}: {why}", path.display()));
@@ -154,7 +274,7 @@ fn exact(values: &[&str]) -> bool {
     values.iter().all(|value| !value.trim().is_empty())
 }
 
-fn scope_is_valid(scope: &Scope) -> bool {
+pub(super) fn scope_is_valid(scope: &Scope) -> bool {
     match scope {
         Scope::AgreedInterface { contract } => exact(&[contract]),
         Scope::LandedCode {
@@ -165,7 +285,8 @@ fn scope_is_valid(scope: &Scope) -> bool {
         } => {
             exact(&[contract, target])
                 && crate::factory::model::Repository::new(repository.clone()).is_ok()
-                && crate::factory::model::CommitId::new(revision.clone()).is_ok()
+                && matches!(revision.len(), 40 | 64)
+                && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
         }
         Scope::WitnessedProof {
             criterion,
@@ -433,7 +554,8 @@ fn attest(plan: &Plan, issuer: &str, claim: Claim, at: i64) -> Result<Vec<Edit>,
         .output(&key)
         .ok_or_else(|| PlanError::refused(format!("unknown output {key}")))?;
     let graph = Graph::new(plan, &plan.handoffs, None, at);
-    if !graph.may_attest(&output.output, issuer)
+    if !scope_is_valid(&output.output.scope)
+        || !graph.may_attest(&output.output, issuer)
         || output.revision != claim.revision
         || output.output.scope != claim.scope
         || claim.reference.trim().is_empty()

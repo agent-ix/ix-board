@@ -358,7 +358,7 @@ pub fn derive_with_history(
     sections: &[Section],
     history: Result<&[super::forecast::Issued], &str>,
 ) -> FactoryView {
-    derive_with_history_at(input, log, cut, sections, history, None)
+    derive_with_history_at(input, log, cut, sections, history, None, None)
 }
 
 pub(crate) fn derive_with_history_at(
@@ -368,6 +368,7 @@ pub(crate) fn derive_with_history_at(
     sections: &[Section],
     history: Result<&[super::forecast::Issued], &str>,
     live_clock: Option<i64>,
+    gantt_snapshot: Option<Result<&crate::WorkspaceSnapshot, &str>>,
 ) -> FactoryView {
     let selected = |s| sections.is_empty() || sections.contains(&s);
     let (events, late) = ordered(log, cut, input.plan_revision);
@@ -405,7 +406,7 @@ pub(crate) fn derive_with_history_at(
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
     let plan = intent.as_ref();
     let projection = Replay { plan, ..*input };
-    let fold = fold::project(&projection, log, cut);
+    let fold = fold::project_at(&projection, input.plan, log, cut);
     let at = cut
         .at
         .or(cut.known_at)
@@ -431,6 +432,11 @@ pub(crate) fn derive_with_history_at(
     let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
     evidence.include_handoffs(&handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
+    let gantt = gantt_snapshot.map(|snapshot| {
+        let mut details = gantt::details(plan, &events, Some(&builds), snapshot);
+        details.handoffs = handoffs.clone();
+        details
+    });
     let mut lane_items: BTreeMap<&EventId, Vec<&str>> = BTreeMap::new();
     stalls::assigned_activity(events.iter().copied(), |id, event| {
         lane_items.entry(&event.id).or_default().push(id);
@@ -476,7 +482,7 @@ pub(crate) fn derive_with_history_at(
         coverage: selected(Section::Coverage).then(|| section(coverage.clone(), &coverage, &[])),
         timeline: selected(Section::Timeline)
             .then(|| section(timeline::timeline(&cx), &coverage, &Source::ALL)),
-        gantt: None,
+        gantt,
         planning: None,
         waves: selected(Section::Waves).then(|| {
             let mut schedule = waves::schedule(plan, &events, &builds, &holds);

@@ -148,11 +148,11 @@ fn matches_request(build: &Build, request: &str, batch: &Batch) -> bool {
 
 pub(crate) fn details(
     plan: &Plan,
-    factory_events: &[super::super::event::Event],
+    factory_events: &[&super::super::event::Event],
     builds: Option<&Builds>,
     snapshot: Result<&WorkspaceSnapshot, &str>,
 ) -> Details {
-    let activity_history = crate::plan::events::activities(factory_events);
+    let activity_history = crate::plan::events::activities(factory_events.iter().copied());
     let issues = snapshot
         .into_iter()
         .flat_map(|snapshot| &snapshot.issues)

@@ -14,7 +14,7 @@ use super::rules::Rules;
 use super::{PlanCode, PlanError};
 
 pub(crate) use graph::Graph;
-pub(crate) use write::{Command, apply_activity, is_activity};
+pub(crate) use write::{Command, apply_activity, is_activity, topology_events};
 
 /// A stable output within the producing change and enclosing program.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -230,6 +230,8 @@ pub enum Missing {
     Unverified,
     /// The lifecycle binding cannot be validated under the supplied rules.
     LifecycleUnavailable,
+    /// The operation leaves the selected path without a declared recovery or cancellation.
+    OffPath,
 }
 
 /// A named reason for holding the operation.
@@ -306,7 +308,16 @@ pub(crate) fn check(plan: &Plan, rules: &Rules, op: &Operation, at: i64) -> Resu
     if plan.handoffs.path(&op.change).is_none() {
         return Ok(());
     }
-    let lifecycle = rules.of(Kind::Change).ok().map(|r| &r.lifecycle);
+    let kind_rules = rules.of(Kind::Change).ok();
+    if kind_rules.is_some_and(|r| {
+        r.pack
+            .operations
+            .get(&op.operation)
+            .is_some_and(|declared| declared.cancels)
+    }) {
+        return Ok(());
+    }
+    let lifecycle = kind_rules.map(|r| &r.lifecycle);
     if let Some(hold) = Graph::new(plan, &plan.handoffs, lifecycle, at)
         .holds(op)
         .first()
