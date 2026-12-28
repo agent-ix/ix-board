@@ -700,12 +700,12 @@ impl Input {
 
 /// Record the supervisor's rejection when its worker did not return an outcome.
 #[implements("FR-057-AC-18")]
-pub(crate) fn deadline(context: &Context<'_>) {
+pub(crate) fn supervisor_refusal(context: &Context<'_>, reason: &'static str) {
     let _ = append(
         context,
         vec![json!({
             "decision_point":"stop_legitimacy","facts":null,
-            "answer":StopAnswer::CannotDecide,"action":"refuse","reason":"verification_deadline",
+            "answer":StopAnswer::CannotDecide,"action":"refuse","reason":reason,
             "stage":"supervisor_refusal",
             "decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":"blocked","later_outcome":null

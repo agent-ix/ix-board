@@ -992,7 +992,8 @@ fn run_scoped_stop(target: &Target, authority: Option<&std::path::Path>, worker:
         return ExitCode::SUCCESS;
     }
 
-    let answer = std::env::current_exe().ok().and_then(|binary| {
+    use review_authority::WorkerFailure;
+    let answer = std::env::current_exe().map_err(|_| WorkerFailure::Unavailable).and_then(|binary| {
         let mut command = std::process::Command::new(binary);
         command.args(["lead", "stop", "--program", &target.program, "--lane", &target.lane,
             "--enforce", "--require-halt", "--halt-worker"]);
@@ -1000,11 +1001,15 @@ fn run_scoped_stop(target: &Target, authority: Option<&std::path::Path>, worker:
             command.arg("--halt-authority").arg(path);
         }
         review_authority::supervise_worker(&mut command, STOP_TIMEOUT)
-    }).filter(serde_json::Value::is_object).unwrap_or_else(|| {
-        crate::halt::deadline(&crate::halt::Context {
+    }).unwrap_or_else(|failure| {
+        let (reason, audit_reason) = match failure {
+            WorkerFailure::Deadline => ("guard deadline", "verification_deadline"),
+            WorkerFailure::Unavailable => ("guard worker unavailable", "worker_unavailable"),
+        };
+        crate::halt::supervisor_refusal(&crate::halt::Context {
             program: &target.program, lane: &target.lane, session: "", child: None,
-        });
-        eprintln!("{}", json!({"status":"UNKNOWN","reason":"guard deadline or worker unavailable"}));
+        }, audit_reason);
+        eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
         json!({"decision":"block","reason":"Halt verification did not finish. Retry the scoped declaration."})
     });
     println!("{answer}");

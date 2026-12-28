@@ -19,13 +19,28 @@ use relay_support::TestRelay;
 const PROGRAM: &str = "FLOW-TEST";
 const ROLE: &str = "coordinator";
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[test]
 #[trace("FR-057-AC-18")]
 fn flow_audit_scoped_stop_cli_reaps_its_worker_when_stdin_stalls() {
-    use std::process::Stdio;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Stdio};
     use std::time::{Duration, Instant};
 
+    struct Unrelated(Child);
+    impl Drop for Unrelated {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut unrelated = Unrelated(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
     let relay = TestRelay::isolated([ProgramScope::new(PROGRAM)]);
     let mut command = Command::new(env!("CARGO_BIN_EXE_ix-board"));
     relay.env(&mut command);
@@ -47,12 +62,37 @@ fn flow_audit_scoped_stop_cli_reaps_its_worker_when_stdin_stalls() {
         .spawn()
         .unwrap();
     let open_stdin = cli.stdin.take().unwrap();
+    let cli_pid = cli.id();
+    let children = format!("/proc/{cli_pid}/task/{cli_pid}/children");
+    let worker = loop {
+        let child = std::fs::read_to_string(&children).ok().and_then(|text| {
+            text.split_ascii_whitespace().find_map(|pid| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                let (_, fields) = stat.rsplit_once(')')?;
+                (fields.split_ascii_whitespace().nth(2) == Some(pid)).then(|| pid.to_owned())
+            })
+        });
+        if child.is_some() || started.elapsed() >= Duration::from_secs(3) {
+            break child;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     let output = cli.wait_with_output().unwrap();
     drop(open_stdin);
-    assert!(started.elapsed() < Duration::from_secs(8), "{output:?}");
+    let worker = worker.expect("the CLI started a worker in its own group");
+    assert!(
+        (Duration::from_millis(3500)..Duration::from_secs(8)).contains(&started.elapsed()),
+        "{output:?}"
+    );
+    assert!(
+        matches!(std::fs::metadata(format!("/proc/{worker}")), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert!(unrelated.0.try_wait().unwrap().is_none());
     assert!(output.status.success(), "{output:?}");
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(answer["decision"], "block");
+    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["reason"], "guard deadline");
 
     let mut connection = redis::Client::open(relay.url.as_str())
         .unwrap()

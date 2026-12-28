@@ -382,19 +382,29 @@ pub(super) fn worker_deadline() -> Option<Instant> {
     None
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WorkerFailure {
+    Deadline,
+    Unavailable,
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[implements("FR-057-AC-18")]
 pub(super) fn supervise_worker(
     command: &mut Command,
     timeout: Duration,
-) -> Option<serde_json::Value> {
-    let deadline = LauncherDeadline::after(timeout)?;
+) -> Result<serde_json::Value, WorkerFailure> {
+    use WorkerFailure::{Deadline, Unavailable};
+
+    let deadline = LauncherDeadline::after(timeout).ok_or(Unavailable)?;
+    deadline.remaining().ok_or(Deadline)?;
     let mut worker = Invocation::start(
         command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
         deadline,
         true,
-    )?;
-    let stdout = worker.0.stdout.take()?;
+    )
+    .ok_or(Unavailable)?;
+    let stdout = worker.0.stdout.take().ok_or(Unavailable)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -402,23 +412,38 @@ pub(super) fn supervise_worker(
         let _ = send.send(result.ok().filter(|size| *size <= 8192).map(|_| bytes));
     });
     let status = loop {
-        deadline.remaining()?;
-        if let Some(status) = worker.exited().ok()? {
+        deadline.remaining().ok_or(Deadline)?;
+        if let Some(status) = worker.exited().map_err(|_| Unavailable)? {
             break status;
         }
-        std::thread::sleep(deadline.remaining()?.min(Duration::from_millis(5)));
+        std::thread::sleep(
+            deadline
+                .remaining()
+                .ok_or(Deadline)?
+                .min(Duration::from_millis(5)),
+        );
     };
     drop(worker);
     if status.exit_status() != Some(0) {
-        return None;
+        return Err(Unavailable);
     }
-    let bytes = receive.recv_timeout(deadline.remaining()?).ok()??;
-    serde_json::from_slice(&bytes).ok()
+    let bytes = receive
+        .recv_timeout(deadline.remaining().ok_or(Deadline)?)
+        .map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => Deadline,
+            std::sync::mpsc::RecvTimeoutError::Disconnected => Unavailable,
+        })?
+        .ok_or(Unavailable)?;
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| Unavailable)?;
+    answer.is_object().then_some(answer).ok_or(Unavailable)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(super) fn supervise_worker(_: &mut Command, _: Duration) -> Option<serde_json::Value> {
-    None
+pub(super) fn supervise_worker(
+    _: &mut Command,
+    _: Duration,
+) -> Result<serde_json::Value, WorkerFailure> {
+    Err(WorkerFailure::Unavailable)
 }
 
 #[cfg(target_os = "linux")]

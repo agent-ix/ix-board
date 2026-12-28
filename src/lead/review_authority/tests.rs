@@ -169,7 +169,10 @@ fn flow_audit_outer_timeout_terminates_the_scoped_worker_group() {
         .args(["--exact", &format!("{module}::launcher_process_fixture")])
         .env(FIXTURE_PATH, &marker);
 
-    assert!(supervise_worker(&mut command, Duration::from_secs(2)).is_none());
+    assert_eq!(
+        supervise_worker(&mut command, Duration::from_secs(2)),
+        Err(WorkerFailure::Deadline)
+    );
     let marker =
         std::fs::read_to_string(marker).expect("worker started a descendant before timeout");
     let (descendant, _) = marker.split_once(' ').unwrap();
