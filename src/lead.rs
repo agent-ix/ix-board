@@ -10,6 +10,7 @@ use ix_trace_rs::implements;
 use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) mod codex_wake;
 mod duty;
 mod epochs;
 mod evidence;
@@ -167,11 +168,7 @@ pub(crate) struct Report {
     pub(crate) program_revision: u64,
     pub(crate) observed_at_ms: i64,
     #[serde(skip)]
-    pub(crate) session: String,
-    #[serde(skip)]
-    pub(crate) pane: String,
-    #[serde(skip)]
-    pub(crate) process_id: u32,
+    pub(crate) binding: relay_work_wire::Binding,
     /// The time of the oldest PR head record the decision used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence_observed_ms: Option<i64>,
@@ -409,9 +406,7 @@ fn decide_with_workers(
         slots,
         next: None,
         status: "NO_START",
-        session: work.binding.session.clone(),
-        pane: work.binding.pane.clone(),
-        process_id: work.binding.process_id,
+        binding: work.binding.clone(),
         observed_at_ms: work.observed_at_ms,
         program_revision: 0,
         role: entry
@@ -743,6 +738,14 @@ pub(super) fn inspect_with_native(
         {
             sample.guarded = ids;
         }
+        if work.binding.kind == "codex"
+            && let Some(mode) = &halt_mode
+            && event
+                .as_ref()
+                .is_some_and(|event| event.halt.requests_codex_wake())
+        {
+            sample.builds = sources::stop_builds(&work.binding.address, mode.deadline);
+        }
         sample.with_epochs(&work)
     });
     let native = local.as_ref();
@@ -847,6 +850,11 @@ fn halt_facts(
         .collect();
     let mut facts = crate::halt::Facts {
         since_ms: report.scope_set_at_ms,
+        codex: (work.binding.kind == "codex").then(|| crate::halt::CodexStop {
+            recipient: work.binding.clone(),
+            program_revision: report.program_revision,
+            coordinator: program.coordinator.clone(),
+        }),
         ..Default::default()
     };
     for ticket in &report.assigned {
@@ -881,6 +889,17 @@ fn halt_facts(
                 .map(|build| build.attempt().to_owned()),
         );
         item.builds_available = report.builds.is_some();
+        if facts.codex.is_some() {
+            let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
+            item.codex_epoch_ms = Some(epoch);
+            item.running_attempts = report
+                .builds
+                .iter()
+                .flatten()
+                .filter(|build| build.ticket == *ticket)
+                .filter_map(|build| build.running_attempt(epoch, now))
+                .collect();
+        }
         if !issue.attachments_complete {
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
