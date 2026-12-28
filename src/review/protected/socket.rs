@@ -3,7 +3,7 @@
 
 use std::{
     fs::{self, File, OpenOptions, Permissions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
     os::{
         fd::AsRawFd,
@@ -27,11 +27,12 @@ use crate::{
         capacity::github_token,
         github::{GITHUB_GRAPHQL_URL, PullRequestReads},
     },
-    tracker::LinearTracker,
+    tracker::{GraphQl, LinearTracker},
 };
 
 const MAX_CONFIG: u64 = 8192;
-const MAX_REQUEST: u64 = 128 * 1024;
+const MAX_REQUEST: u64 = 512 * 1024;
+const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -224,6 +225,9 @@ fn frame(stream: &UnixStream, peer: &RuntimePeer) -> Result<Vec<u8>, ServiceErro
 
 fn send(mut stream: UnixStream, response: &serde_json::Value) -> Result<(), ServiceError> {
     let mut bytes = serde_json::to_vec(response).map_err(|_| ServiceError::Socket)?;
+    if bytes.len() >= MAX_RESPONSE {
+        return Err(ServiceError::Socket);
+    }
     bytes.push(b'\n');
     stream
         .set_write_timeout(Some(FRAME_TIMEOUT))
@@ -243,19 +247,29 @@ pub(in crate::review) fn serve(path: &Path) -> Result<(), ServiceError> {
     let tracker =
         LinearTracker(LinearGraphQlSource::from_env().map_err(|_| ServiceError::Credential)?);
     let token = github_token().ok_or(ServiceError::Credential)?;
-    for incoming in listener.socket.incoming() {
+    serve_connections(listener.socket.incoming(), &config, &tracker, &|url| {
+        PullRequestReads::new(GITHUB_GRAPHQL_URL, Some(token.clone()), GITHUB_TIMEOUT)
+            .protected_review_head(url)
+    })
+}
+
+#[implements("FR-066-AC-12")]
+fn serve_connections(
+    incoming: impl IntoIterator<Item = io::Result<UnixStream>>,
+    config: &Config,
+    tracker: &LinearTracker<impl GraphQl>,
+    read_head: &impl Fn(&str) -> Result<String, String>,
+) -> Result<(), ServiceError> {
+    for incoming in incoming {
         let stream = incoming.map_err(|_| ServiceError::Socket)?;
         let request = match frame(&stream, &config.runtime) {
             Ok(request) => request,
             Err(ServiceError::Peer) => continue,
             Err(error) => return Err(error),
         };
-        let result = dispatch(&request, config.mode, &config.scope, &tracker, &|url| {
-            PullRequestReads::new(GITHUB_GRAPHQL_URL, Some(token.clone()), GITHUB_TIMEOUT)
-                .protected_review_head(url)
-        })
-        .map_err(ServiceError::Provider)
-        .and_then(|response| send(stream, &response));
+        let result = dispatch(&request, config.mode, &config.scope, tracker, read_head)
+            .map_err(ServiceError::Provider)
+            .and_then(|response| send(stream, &response));
         // A writer process is single use even if the provider outcome was lost.
         // The pinned runtime may reread its durable writer outcome if it could
         // not commit a snapshot, even after the reader sent a successful result.

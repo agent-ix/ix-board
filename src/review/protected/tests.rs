@@ -12,13 +12,13 @@ const PR: &str = "https://github.com/fixture/private/pull/6";
 const AT: &str = "2026-08-25T12:00:00Z";
 
 #[derive(Default)]
-struct Replies {
+pub(super) struct Replies {
     answers: RefCell<VecDeque<Value>>,
-    calls: RefCell<Vec<(String, Value)>>,
+    pub(super) calls: RefCell<Vec<(String, Value)>>,
 }
 
 impl Replies {
-    fn of<const N: usize>(answers: [Value; N]) -> LinearTracker<Self> {
+    pub(super) fn of<const N: usize>(answers: [Value; N]) -> LinearTracker<Self> {
         LinearTracker(Self {
             answers: RefCell::new(answers.into()),
             calls: RefCell::default(),
@@ -37,7 +37,7 @@ impl GraphQl for Replies {
     }
 }
 
-fn scope() -> Scope {
+pub(super) fn scope() -> Scope {
     Scope {
         workspace_id: "workspace-1".into(),
         issue_id: "issue-42".into(),
@@ -50,13 +50,13 @@ fn scope() -> Scope {
     }
 }
 
-fn body() -> String {
+pub(super) fn body() -> String {
     format!(
         "<!-- reviewer repo=fixture/private visibility=private quoin=1 module=m@1 id=SR-010 method=code-review lang=rust pr=private#6 head={HEAD} model=model-x run=run-a -->\n\n**SR-010 · #6 · PASS**\n\n+++ [reviewer data]\n\n```yaml\nclean: true\nscope: []\nfindings: []\nbindings: []\n```\n\n+++"
     )
 }
 
-fn envelope(kind: &str) -> Value {
+pub(super) fn envelope(kind: &str) -> Value {
     let expires = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -85,23 +85,23 @@ fn envelope(kind: &str) -> Value {
     request
 }
 
-fn identity(viewer: &str) -> Value {
+pub(super) fn identity(viewer: &str) -> Value {
     json!({"organization": {"id": "workspace-1"}, "viewer": {"id": viewer},
         "issue": {"id": "issue-42", "identifier": "FIX-42"}})
 }
 
-fn comment(id: &str, body: &str) -> Value {
+pub(super) fn comment(id: &str, body: &str) -> Value {
     json!({"id": id, "body": body, "createdAt": AT})
 }
 
-fn proof(author: &str) -> Value {
+pub(super) fn proof(author: &str) -> Value {
     json!({"organization": {"id": "workspace-1"}, "comment": {
         "id": "comment-original", "createdAt": AT, "updatedAt": AT, "body": body(),
         "issue": {"id": "issue-42", "identifier": "FIX-42"}, "user": {"id": author}
     }})
 }
 
-fn page(nodes: Vec<Value>, next: Option<&str>) -> Value {
+pub(super) fn page(nodes: Vec<Value>, next: Option<&str>) -> Value {
     json!({"issue": {"id": "issue-42", "identifier": "FIX-42", "team": {"id": "team-1"},
         "labels": {"nodes": []}, "comments": {
             "nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}
@@ -109,7 +109,7 @@ fn page(nodes: Vec<Value>, next: Option<&str>) -> Value {
     }})
 }
 
-fn head(url: &str) -> Result<String, String> {
+pub(super) fn head(url: &str) -> Result<String, String> {
     assert_eq!(url, PR);
     Ok(HEAD.to_owned())
 }
