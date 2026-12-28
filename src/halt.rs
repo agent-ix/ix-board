@@ -56,6 +56,28 @@ pub(crate) struct Facts {
     pub(crate) tickets: BTreeMap<String, TicketFacts>,
 }
 
+impl TicketFacts {
+    pub(crate) fn record_dependencies(
+        &mut self,
+        issue: &crate::Issue,
+        issues: &std::collections::HashMap<&crate::IssueId, &crate::Issue>,
+    ) {
+        self.blockers.extend(
+            crate::unresolved_blockers(issue, issues)
+                .into_iter()
+                .flatten()
+                .filter(|id| {
+                    crate::work_scope::is_ticket_identifier(id)
+                        && !id.eq_ignore_ascii_case(&issue.identifier)
+                })
+                .map(|id| {
+                    let id = id.to_ascii_uppercase();
+                    (id.clone(), format!("linear:{id}"))
+                }),
+        );
+    }
+}
+
 pub(crate) struct Context<'a> {
     pub(crate) program: &'a str,
     pub(crate) lane: &'a str,

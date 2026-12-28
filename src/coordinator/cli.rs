@@ -618,6 +618,20 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
     if !report.evidence_complete || !report.inventory.evidence_complete {
         return None;
     }
+    let snapshot = crate::LinearGraphQlSource::from_env()
+        .and_then(crate::ReadService::open_default)
+        .ok()
+        .and_then(|service| service.cached_workspace_snapshot().ok().flatten())
+        .filter(|snapshot| {
+            snapshot.fetched_at.saturating_mul(1000) == report.inventory.observed_ms
+        });
+    let issues = snapshot.as_ref().map(|snapshot| {
+        snapshot
+            .issues
+            .iter()
+            .map(|issue| (&issue.id, issue))
+            .collect()
+    });
     let mut facts = crate::halt::Facts::default();
     for lane in &report.lanes {
         let tickets = lane.assignments.as_ref()?;
@@ -627,6 +641,14 @@ fn coordinator_halt_facts(report: &Report, now: i64) -> Option<crate::halt::Fact
         for ticket in tickets {
             let ticket = ticket.to_ascii_uppercase();
             let item = facts.tickets.entry(ticket.clone()).or_default();
+            if let (Some(snapshot), Some(issues)) = (&snapshot, &issues)
+                && let Some(issue) = snapshot
+                    .issues
+                    .iter()
+                    .find(|issue| issue.identifier.eq_ignore_ascii_case(&ticket))
+            {
+                item.record_dependencies(issue, issues);
+            }
             if lane.unavailable.is_none()
                 && lane.class == crate::fleet::ClassKind::Working
                 && lane

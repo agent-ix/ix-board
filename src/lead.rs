@@ -777,16 +777,7 @@ fn halt_facts(
         else {
             continue;
         };
-        for blocker in crate::unresolved_blockers(issue, &issues)
-            .into_iter()
-            .flatten()
-            .filter(|id| {
-                crate::work_scope::is_ticket_identifier(id) && !id.eq_ignore_ascii_case(ticket)
-            })
-        {
-            let id = blocker.to_ascii_uppercase();
-            item.blockers.insert(id.clone(), format!("linear:{id}"));
-        }
+        item.record_dependencies(issue, &issues);
         if let Some(pause) = &work.paused
             && pause.at_ms <= now
             && pause.until_ms.is_none_or(|end| end > now)
