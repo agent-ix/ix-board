@@ -88,10 +88,12 @@ impl Adapter for RepoEvents {
                         &self.issues,
                         pushes,
                         events,
-                        checks,
-                        mergeability,
-                        since,
-                        observed_at,
+                        PullEventContext {
+                            checks,
+                            mergeability,
+                            since,
+                            observed_at,
+                        },
                     )
                     .map_err(|error| Unreadable(error.to_string()))?,
                 );
@@ -266,6 +268,13 @@ struct GitHubPullEvent {
     created_at: Option<String>,
 }
 
+struct PullEventContext {
+    checks: Option<(ChecksState, Timestamp, &'static str)>,
+    mergeability: Option<(bool, CommitId, CommitId)>,
+    since: Option<Timestamp>,
+    observed_at: Timestamp,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GitHubMergeability {
@@ -416,10 +425,7 @@ impl GitHubPull {
         issues: &[crate::Issue],
         pushes: Vec<Push>,
         mut source_events: Vec<GitHubPullEvent>,
-        checks: Option<(ChecksState, Timestamp, &'static str)>,
-        mergeability: Option<(bool, CommitId, CommitId)>,
-        since: Option<Timestamp>,
-        observed_at: Timestamp,
+        context: PullEventContext,
     ) -> Result<Vec<super::super::event::NewEvent>, FactoryError> {
         let pull_request = PullRequestRef {
             repository: repository.clone(),
@@ -473,7 +479,7 @@ impl GitHubPull {
             })
             .unwrap_or(self.draft);
         if let Some(initial_head) = initial_head
-            && since.is_none_or(|cut| created >= cut)
+            && context.since.is_none_or(|cut| created >= cut)
         {
             events.push(super::super::event::NewEvent::exact(
                 &format!("{}#{}:pull_opened", repository.as_str(), self.number),
@@ -498,7 +504,7 @@ impl GitHubPull {
             if ended.is_some_and(|end| at > end) {
                 continue;
             }
-            if since.is_some_and(|cut| at < cut) {
+            if context.since.is_some_and(|cut| at < cut) {
                 continue;
             }
             let pushed = CommitId::new(push.head)?;
@@ -515,7 +521,7 @@ impl GitHubPull {
                 continue;
             };
             let at = Timestamp::parse(native_at)?;
-            if since.is_some_and(|cut| at < cut) {
+            if context.since.is_some_and(|cut| at < cut) {
                 continue;
             }
             match event.event.as_str() {
@@ -532,51 +538,50 @@ impl GitHubPull {
                 _ => {}
             }
         }
-        if let Some((mergeable, base, conflict_head)) = mergeability
+        if let Some((mergeable, base, conflict_head)) = context.mergeability
             && let Some(event) = conflict_observation(
                 &pull_request,
                 &base,
                 &conflict_head,
                 !mergeable,
-                observed_at,
-                since,
+                context.observed_at,
+                context.since,
             )?
         {
             events.push(event);
         }
         if let Some(merged_at) = self.merged_at {
             let at = Timestamp::parse(&merged_at)?;
-            if since.is_none_or(|cut| at >= cut) {
-                if let Some(merge_commit) = self.merge_commit_sha {
-                    let merge_commit = CommitId::new(merge_commit)?;
-                    let id =
-                        super::super::event::EventId::pull_merged(&pull_request, &merge_commit)?;
-                    events.push(super::super::event::NewEvent::exact(
-                        raw_event_id(&id)?,
-                        at,
-                        Subject::PullRequest(pull_request.clone()),
-                        Payload::RepoPullMerged(PullMerged {
-                            merge_commit,
-                            head: head.clone(),
-                        }),
-                    )?);
-                }
+            if context.since.is_none_or(|cut| at >= cut)
+                && let Some(merge_commit) = self.merge_commit_sha
+            {
+                let merge_commit = CommitId::new(merge_commit)?;
+                let id = super::super::event::EventId::pull_merged(&pull_request, &merge_commit)?;
+                events.push(super::super::event::NewEvent::exact(
+                    raw_event_id(&id)?,
+                    at,
+                    Subject::PullRequest(pull_request.clone()),
+                    Payload::RepoPullMerged(PullMerged {
+                        merge_commit,
+                        head: head.clone(),
+                    }),
+                )?);
             }
-        } else if self.state.eq_ignore_ascii_case("closed") {
-            if let Some(closed_at) = self.closed_at {
-                let at = Timestamp::parse(&closed_at)?;
-                if since.is_none_or(|cut| at >= cut) {
-                    events.push(super::super::event::NewEvent::exact(
-                        &format!("{}#{}:pull_closed:{at}", repository.as_str(), self.number),
-                        at,
-                        Subject::PullRequest(pull_request.clone()),
-                        Payload::RepoPullClosed(Empty {}),
-                    )?);
-                }
+        } else if self.state.eq_ignore_ascii_case("closed")
+            && let Some(closed_at) = self.closed_at
+        {
+            let at = Timestamp::parse(&closed_at)?;
+            if context.since.is_none_or(|cut| at >= cut) {
+                events.push(super::super::event::NewEvent::exact(
+                    &format!("{}#{}:pull_closed:{at}", repository.as_str(), self.number),
+                    at,
+                    Subject::PullRequest(pull_request.clone()),
+                    Payload::RepoPullClosed(Empty {}),
+                )?);
             }
         }
-        if let Some((state, completed_at, state_name)) = checks
-            && since.is_none_or(|cut| completed_at >= cut)
+        if let Some((state, completed_at, state_name)) = context.checks
+            && context.since.is_none_or(|cut| completed_at >= cut)
         {
             let id = EventId::checks_changed(&pull_request, &head, state_name, completed_at)?;
             events.push(super::super::event::NewEvent::exact(
@@ -731,14 +736,16 @@ mod tests {
                         &[],
                         vec![],
                         vec![],
-                        Some((ChecksState::Passing, check_at, "success")),
-                        Some((
-                            false,
-                            CommitId::new("new-base").unwrap(),
-                            CommitId::new("head").unwrap(),
-                        )),
-                        since,
-                        observed,
+                        PullEventContext {
+                            checks: Some((ChecksState::Passing, check_at, "success")),
+                            mergeability: Some((
+                                false,
+                                CommitId::new("new-base").unwrap(),
+                                CommitId::new("head").unwrap(),
+                            )),
+                            since,
+                            observed_at: observed,
+                        },
                     )
                     .unwrap(),
                 );
@@ -988,14 +995,16 @@ mod tests {
                 &issues,
                 pushes.clone(),
                 source_events.clone(),
-                None,
-                Some((
-                    false,
-                    CommitId::new("base").unwrap(),
-                    CommitId::new("head").unwrap(),
-                )),
-                None,
-                Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
+                PullEventContext {
+                    checks: None,
+                    mergeability: Some((
+                        false,
+                        CommitId::new("base").unwrap(),
+                        CommitId::new("head").unwrap(),
+                    )),
+                    since: None,
+                    observed_at: Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
+                },
             )
             .unwrap();
         assert!(
@@ -1068,14 +1077,16 @@ mod tests {
             &issues,
             pushes,
             source_events,
-            None,
-            Some((
-                false,
-                CommitId::new("base").unwrap(),
-                CommitId::new("head").unwrap(),
-            )),
-            None,
-            Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
+            PullEventContext {
+                checks: None,
+                mergeability: Some((
+                    false,
+                    CommitId::new("base").unwrap(),
+                    CommitId::new("head").unwrap(),
+                )),
+                since: None,
+                observed_at: Timestamp::parse("2026-01-03T00:00:01Z").unwrap(),
+            },
         )
         .unwrap();
         assert_eq!(first, again);

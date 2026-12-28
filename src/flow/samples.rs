@@ -85,6 +85,7 @@ impl Journey {
 /// state at the time of the command that put it there and leaves it at the next command that
 /// named it.
 #[must_use]
+#[cfg(test)]
 pub fn from_plan(plan: &Plan) -> Vec<Journey> {
     from_history(plan, &plan.history)
 }

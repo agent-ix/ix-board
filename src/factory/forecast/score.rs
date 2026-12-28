@@ -124,7 +124,6 @@ fn read_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Erro
 /// Scores a recorded finish against one unchanged issued range.
 ///
 /// Items with no issued range cannot be scored and return `None`.
-#[must_use]
 #[implements("FR-091-AC-9", "FR-091-AC-11")]
 pub fn score(
     issued: &Issued,
@@ -226,7 +225,7 @@ pub fn scoreboard(scores: impl IntoIterator<Item = ForecastScore>) -> Scoreboard
 #[implements("FR-091-AC-9")]
 fn median_u64(sorted: &[u64]) -> u64 {
     let middle = sorted.len() / 2;
-    if sorted.len() % 2 == 0 {
+    if sorted.len().is_multiple_of(2) {
         ((u128::from(sorted[middle - 1]) + u128::from(sorted[middle])) / 2) as u64
     } else {
         sorted[middle]

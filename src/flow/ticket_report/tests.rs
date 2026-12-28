@@ -146,9 +146,11 @@ fn record(series: SeriesKey, counts: Counts, born: i64, last_grew: i64) -> Token
     TokenRecord {
         format: "token-record/2".to_owned(),
         host: "host-a".to_owned(),
-        tickets: (!series.ticket.is_empty())
-            .then(|| vec![series.ticket.clone()])
-            .unwrap_or_default(),
+        tickets: if series.ticket.is_empty() {
+            Vec::new()
+        } else {
+            vec![series.ticket.clone()]
+        },
         series,
         counts,
         born,

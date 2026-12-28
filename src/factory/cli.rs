@@ -561,10 +561,10 @@ fn ingest_into(
             adapters.push(&lanes);
         } else if *source == Source::Controller {
             adapters.push(&controller);
-        } else if *source == Source::Tracker {
-            if let Some(adapter) = tracker_events.as_ref() {
-                adapters.push(adapter);
-            }
+        } else if *source == Source::Tracker
+            && let Some(adapter) = tracker_events.as_ref()
+        {
+            adapters.push(adapter);
         }
     }
     let now = Timestamp::from_millis(now_ms())?;
@@ -594,151 +594,6 @@ fn ingest_into(
     } else {
         0
     })
-}
-
-#[cfg(test)]
-mod source_tests {
-    use super::{Source, ingest_sources};
-    use ix_trace_rs::trace;
-
-    #[test]
-    #[trace("FR-090-AC-1", "FR-090-AC-12")]
-    fn planning_evidence_cli_only_accepts_the_live_view() {
-        use super::Action;
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Factory {
-            #[command(subcommand)]
-            action: Action,
-        }
-        let base = ["factory", "view", "--program", "P", "--planning-details"];
-        let Action::View(view) = Factory::try_parse_from(base).unwrap().action else {
-            unreachable!()
-        };
-        assert!(view.planning_details);
-        assert!(!view.gantt_details);
-        for flag in ["--at", "--known-at"] {
-            let err =
-                Factory::try_parse_from(base.into_iter().chain([flag, "2026-12-26T00:00:00Z"]))
-                    .err()
-                    .unwrap();
-            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-        }
-    }
-
-    #[test]
-    #[trace("FR-088-AC-11")]
-    fn ingest_accepts_seven_days_as_one_week() {
-        use super::Action;
-        use clap::Parser;
-
-        #[derive(Parser)]
-        struct Factory {
-            #[command(subcommand)]
-            action: Action,
-        }
-
-        fn parse(duration: &str) -> Result<Option<u64>, clap::Error> {
-            let cli = Factory::try_parse_from([
-                "factory",
-                "ingest",
-                "--program",
-                "FPC",
-                "--since",
-                duration,
-            ])?;
-            let Action::Ingest(args) = cli.action else {
-                unreachable!()
-            };
-            Ok(args.since)
-        }
-        assert_eq!(parse("7d").unwrap(), Some(604_800));
-        assert_eq!(parse("168h").unwrap(), Some(604_800));
-        assert!(parse("0d").is_err());
-        assert!(parse("18446744073709551615d").is_err());
-    }
-
-    #[test]
-    #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-23", "FR-089-AC-1")]
-    fn controller_cli_records_a_single_gap_and_recovers_in_the_program_log() {
-        use super::{Action, FactoryLog, ProgramId, ingest_into};
-        use crate::factory::event::Payload;
-        use crate::program_review::ProgramScope;
-        use crate::program_store::MemoryStore;
-        use clap::Parser;
-
-        #[derive(Parser)]
-        struct Factory {
-            #[command(subcommand)]
-            action: Action,
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("controller.jsonl");
-        let cli = Factory::try_parse_from([
-            "factory",
-            "ingest",
-            "--program",
-            "DEMO",
-            "--source",
-            "controller",
-            "--controller-records",
-            path.to_str().unwrap(),
-        ])
-        .unwrap();
-        let Action::Ingest(args) = cli.action else {
-            panic!("expected ingest");
-        };
-        let program = ProgramId::new("DEMO").unwrap();
-        let mut store = MemoryStore::default();
-        crate::program_registry::create(&mut store, &ProgramScope::new("DEMO"), "test").unwrap();
-        for _ in 0..2 {
-            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 1);
-        }
-        std::fs::write(
-            &path,
-            r#"{"format":"controller-observation/1","program":"DEMO","ticket":"T-1","at":"2026-01-01T00:00:00Z","fact":{"kind":"close_observed"}}"#,
-        )
-        .unwrap();
-        for _ in 0..2 {
-            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 0);
-        }
-        let events = FactoryLog::new(&mut store, &program).read().unwrap();
-        assert_eq!(events.len(), 3);
-        assert!(
-            matches!(&events[0].payload, Payload::LogSourceGap(g) if g.source == Source::Controller)
-        );
-        assert!(
-            matches!(&events[1].payload, Payload::ControllerCloseObserved(c) if c.ticket.as_str() == "T-1")
-        );
-        assert!(
-            matches!(&events[2].payload, Payload::LogSourceResumed(r) if r.source == Source::Controller)
-        );
-    }
-
-    #[trace("FR-088-AC-23", "FR-088-AC-6")]
-    #[test]
-    fn optional_sources_are_selected_when_configured_or_explicitly_requested() {
-        let defaults = ingest_sources(&[], false, false).ok().unwrap();
-        assert!(!defaults.contains(&Source::Lane));
-        assert!(!defaults.contains(&Source::Controller));
-        let configured = ingest_sources(&[], true, true).ok().unwrap();
-        assert!(configured.contains(&Source::Lane));
-        assert!(configured.contains(&Source::Controller));
-        assert_eq!(
-            ingest_sources(
-                &["lane".into(), "controller".into(), "lane".into()],
-                false,
-                false
-            )
-            .ok(),
-            Some(vec![Source::Lane, Source::Controller])
-        );
-        assert_eq!(
-            ingest_sources(&["build".into()], true, true).ok(),
-            Some(vec![Source::Build])
-        );
-        assert!(ingest_sources(&["plan".into()], true, true).is_err());
-    }
 }
 
 fn print_report(report: &IngestReport, json: bool) {
@@ -1109,4 +964,149 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
         output.map_err(|error| FactoryError::store(error.to_string()))?
     );
     Ok(exit)
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::{Source, ingest_sources};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-090-AC-1", "FR-090-AC-12")]
+    fn planning_evidence_cli_only_accepts_the_live_view() {
+        use super::Action;
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+        let base = ["factory", "view", "--program", "P", "--planning-details"];
+        let Action::View(view) = Factory::try_parse_from(base).unwrap().action else {
+            unreachable!()
+        };
+        assert!(view.planning_details);
+        assert!(!view.gantt_details);
+        for flag in ["--at", "--known-at"] {
+            let err =
+                Factory::try_parse_from(base.into_iter().chain([flag, "2026-12-26T00:00:00Z"]))
+                    .err()
+                    .unwrap();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
+    #[trace("FR-088-AC-11")]
+    fn ingest_accepts_seven_days_as_one_week() {
+        use super::Action;
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+
+        fn parse(duration: &str) -> Result<Option<u64>, clap::Error> {
+            let cli = Factory::try_parse_from([
+                "factory",
+                "ingest",
+                "--program",
+                "FPC",
+                "--since",
+                duration,
+            ])?;
+            let Action::Ingest(args) = cli.action else {
+                unreachable!()
+            };
+            Ok(args.since)
+        }
+        assert_eq!(parse("7d").unwrap(), Some(604_800));
+        assert_eq!(parse("168h").unwrap(), Some(604_800));
+        assert!(parse("0d").is_err());
+        assert!(parse("18446744073709551615d").is_err());
+    }
+
+    #[test]
+    #[trace("FR-088-AC-2", "FR-088-AC-6", "FR-088-AC-23", "FR-089-AC-1")]
+    fn controller_cli_records_a_single_gap_and_recovers_in_the_program_log() {
+        use super::{Action, FactoryLog, ProgramId, ingest_into};
+        use crate::factory::event::Payload;
+        use crate::program_review::ProgramScope;
+        use crate::program_store::MemoryStore;
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controller.jsonl");
+        let cli = Factory::try_parse_from([
+            "factory",
+            "ingest",
+            "--program",
+            "DEMO",
+            "--source",
+            "controller",
+            "--controller-records",
+            path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Action::Ingest(args) = cli.action else {
+            panic!("expected ingest");
+        };
+        let program = ProgramId::new("DEMO").unwrap();
+        let mut store = MemoryStore::default();
+        crate::program_registry::create(&mut store, &ProgramScope::new("DEMO"), "test").unwrap();
+        for _ in 0..2 {
+            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 1);
+        }
+        std::fs::write(
+            &path,
+            r#"{"format":"controller-observation/1","program":"DEMO","ticket":"T-1","at":"2026-01-01T00:00:00Z","fact":{"kind":"close_observed"}}"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(ingest_into(&args, true, &program, &mut store).unwrap(), 0);
+        }
+        let events = FactoryLog::new(&mut store, &program).read().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(
+            matches!(&events[0].payload, Payload::LogSourceGap(g) if g.source == Source::Controller)
+        );
+        assert!(
+            matches!(&events[1].payload, Payload::ControllerCloseObserved(c) if c.ticket.as_str() == "T-1")
+        );
+        assert!(
+            matches!(&events[2].payload, Payload::LogSourceResumed(r) if r.source == Source::Controller)
+        );
+    }
+
+    #[trace("FR-088-AC-23", "FR-088-AC-6")]
+    #[test]
+    fn optional_sources_are_selected_when_configured_or_explicitly_requested() {
+        let defaults = ingest_sources(&[], false, false).ok().unwrap();
+        assert!(!defaults.contains(&Source::Lane));
+        assert!(!defaults.contains(&Source::Controller));
+        let configured = ingest_sources(&[], true, true).ok().unwrap();
+        assert!(configured.contains(&Source::Lane));
+        assert!(configured.contains(&Source::Controller));
+        assert_eq!(
+            ingest_sources(
+                &["lane".into(), "controller".into(), "lane".into()],
+                false,
+                false
+            )
+            .ok(),
+            Some(vec![Source::Lane, Source::Controller])
+        );
+        assert_eq!(
+            ingest_sources(&["build".into()], true, true).ok(),
+            Some(vec![Source::Build])
+        );
+        assert!(ingest_sources(&["plan".into()], true, true).is_err());
+    }
 }

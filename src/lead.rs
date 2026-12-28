@@ -1032,7 +1032,7 @@ pub fn run(command: Command) -> ExitCode {
         Command::Check(target) => (target, false, false),
         Command::Stop {
             target,
-            enforce,
+            enforce: _,
             require_halt: true,
             halt_authority,
             halt_worker,

@@ -1299,7 +1299,10 @@ fn ordinary_program_edits_preserve_inline_history_and_recovery_keeps_the_current
     })
     .unwrap();
     assert_eq!(edited.revision(), seeded.revision() + 1);
-    assert_eq!(stored(&mut ordinary).1.history, [legacy.clone()]);
+    assert_eq!(
+        stored(&mut ordinary).1.history,
+        std::slice::from_ref(&legacy)
+    );
     write_plan(
         &mut ordinary,
         &rules(),
