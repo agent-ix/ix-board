@@ -2712,6 +2712,8 @@ with traces extracted from the program's default check-in log and actions file.
 Set `IX_BOARD_OBLIGATIONS` to the configured obligations note and
 `IX_BOARD_TRACE_ROLE` to its role. The audit reads the configured inputs again
 to check the extract's facts and records the source paths, window and role.
+Paths that are valid UTF-8 are JSON strings. Other paths retain their native
+units in a tagged object such as `{"unix_bytes":[...]}`.
 Run `flow check --program PROG --audit` for current change evidence. Both commands append private
 judgement records. A broken rule stays an observation. The timer runs
 independently of agent turns and can see an overdue artifact even when no

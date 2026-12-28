@@ -22,6 +22,7 @@ mod measured_tests;
 pub mod measures;
 pub(crate) mod observe;
 pub mod pack;
+mod path_evidence;
 pub mod replay;
 pub mod report;
 pub mod round;
@@ -262,13 +263,25 @@ impl PackArgs {
     }
 }
 
-#[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
+#[implements(
+    "FR-071-AC-1",
+    "FR-071-AC-8",
+    "FR-071-AC-9",
+    "FR-073-AC-5",
+    "FR-075-AC-15"
+)]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let started = std::time::Instant::now();
-    let pack = if args.audit {
-        args.pack.open()
-    } else {
-        Ok(args.pack.open()?)
+    let (pack, evaluator) = match args.pack.open() {
+        Ok(opened) => opened,
+        Err(error) => {
+            if args.audit
+                && let Ok(program) = resolve_program(&args.program)
+            {
+                log::SnapshotAudit::new(&program, "live_program").record_failure(&error);
+            }
+            return Err(error);
+        }
     };
     let mut store = crate::program_registry::connect()
         .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
@@ -278,7 +291,6 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         .audit
         .then(|| log::SnapshotAudit::new(&program, "live_program"));
     let result = (|| {
-        let (pack, evaluator) = pack?;
         let report = live_report(args, &mut store, &program, &pack, evaluator)?;
         if let Some(audit) = &mut audit {
             audit.input_verified = report.unavailable.is_empty();

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::evaluate::{Assessment, Subject, unknown_state};
 use super::pack::{FactValue, Pack, time_seconds, time_text};
+use super::path_evidence::PathEvidence;
 use super::{FlowCode, FlowError};
 
 /// How a rule did not hold, spelled as a recorded case spells an expected result.
@@ -68,7 +69,7 @@ const FORMAT: &str = "flow-observation/1";
 
 #[derive(Serialize)]
 pub(super) struct TraceAudit {
-    pub(super) file: PathBuf,
+    pub(super) file: PathEvidence,
     pub(super) provenance: Option<super::extract::TraceProvenance>,
     pub(super) verified: bool,
 }

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::measured::TRACES_FORMAT;
 use super::pack::{time_seconds, time_text};
+use super::path_evidence::PathEvidence;
 use super::{FlowCode, FlowError};
 
 const DAY: i64 = 86_400;
@@ -134,19 +135,27 @@ fn home_checkins(program: &str) -> Result<PathBuf, FlowError> {
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct TraceSources {
-    checkins: PathBuf,
-    obligations: PathBuf,
-    actions: PathBuf,
+struct TraceSources<P> {
+    checkins: P,
+    obligations: P,
+    actions: P,
 }
 
-impl TraceSources {
+impl TraceSources<PathBuf> {
     fn canonicalize(&self) -> std::io::Result<Self> {
         Ok(Self {
             checkins: self.checkins.canonicalize()?,
             obligations: self.obligations.canonicalize()?,
             actions: self.actions.canonicalize()?,
         })
+    }
+
+    fn evidence(&self) -> TraceSources<PathEvidence> {
+        TraceSources {
+            checkins: PathEvidence::new(&self.checkins),
+            obligations: PathEvidence::new(&self.obligations),
+            actions: PathEvidence::new(&self.actions),
+        }
     }
 
     fn configured(program: &str) -> Result<Self, FlowError> {
@@ -185,7 +194,7 @@ impl TraceSources {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TraceProvenance {
-    sources: TraceSources,
+    sources: TraceSources<PathEvidence>,
     from: String,
     to: String,
     role: String,
@@ -201,7 +210,7 @@ impl TraceProvenance {
             .ok()
             .filter(|role| !role.trim().is_empty())
             .ok_or_else(|| failed("IX_BOARD_TRACE_ROLE must name the configured role"))?;
-        if self.sources != configured || self.role != role {
+        if self.sources != configured.evidence() || self.role != role {
             return Err(failed(
                 "trace inputs do not match the configured program sources and role",
             ));
@@ -241,7 +250,7 @@ pub fn extract(args: &ExtractArgs, now: i64) -> Result<serde_json::Value, FlowEr
         .unwrap_or(&sources)
         .facts(from, to, &args.role)?;
     let input_provenance = canonical.map(|sources| TraceProvenance {
-        sources,
+        sources: sources.evidence(),
         from: time_text(from),
         to: time_text(to),
         role: args.role.clone(),

@@ -45,6 +45,10 @@ fn fixture(directory: &Path) {
 }
 
 fn judgement_records(relay: &TestRelay) -> Vec<Value> {
+    judgement_records_for(relay, PROGRAM)
+}
+
+fn judgement_records_for(relay: &TestRelay, program: &str) -> Vec<Value> {
     let mut redis = redis::Client::open(relay.url.as_str())
         .unwrap()
         .get_connection()
@@ -53,7 +57,7 @@ fn judgement_records(relay: &TestRelay) -> Vec<Value> {
         .arg(format!(
             "{}board:snapshot:judgements:v1:{}",
             relay.prefix,
-            PROGRAM.to_ascii_lowercase()
+            program.to_ascii_lowercase()
         ))
         .arg("-")
         .arg("+")
@@ -64,14 +68,19 @@ fn judgement_records(relay: &TestRelay) -> Vec<Value> {
         .map(|row| {
             let data = row.get::<String>("data").unwrap();
             let record: Value = serde_json::from_str(&data).unwrap();
-            assert_eq!(record["program"], PROGRAM);
+            assert_eq!(record["program"], program);
             record["event"].clone()
         })
         .collect()
 }
 
 fn assert_failed_judgement(output: &Output, record: &Value, code: &str, detail: &str) {
-    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let status = if matches!(code, "pack" | "evaluator") {
+        3
+    } else {
+        4
+    };
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
     let error: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(error["error"], code, "{error}");
     assert!(
@@ -83,6 +92,48 @@ fn assert_failed_judgement(output: &Output, record: &Value, code: &str, detail: 
     assert_eq!(record["input_provenance"]["input_verified"], false);
     assert_eq!(record["facts"]["source_error"]["code"], error["error"]);
     assert_eq!(record["facts"]["source_error"]["message"], error["message"]);
+}
+
+#[test]
+#[trace("FR-071-AC-1", "FR-073-AC-5")]
+fn flow_audit_live_preserves_preflight_errors_with_and_without_a_resolved_destination() {
+    let relay = TestRelay::isolated([ProgramScope::new(PROGRAM)]);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    for (index, (code, flag, name)) in [
+        ("pack", "--pack", "missing-pack"),
+        ("evaluator", "--fsl", "missing-evaluator"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let argument = root.join(name);
+        let original = command(&relay, root)
+            .args(["check", "--program", PROGRAM, flag])
+            .arg(&argument)
+            .output()
+            .unwrap();
+        let unknown = command(&relay, root)
+            .args(["check", "--program", "UNKNOWN", "--audit", flag])
+            .arg(&argument)
+            .output()
+            .unwrap();
+        assert_eq!(unknown.status.code(), Some(3), "{unknown:?}");
+        assert_eq!(unknown.stdout, original.stdout);
+        assert_eq!(judgement_records(&relay).len(), index);
+        assert!(judgement_records_for(&relay, "UNKNOWN").is_empty());
+
+        let known = command(&relay, root)
+            .args(["check", "--program", PROGRAM, "--audit", flag])
+            .arg(&argument)
+            .output()
+            .unwrap();
+        assert_eq!(known.stdout, original.stdout);
+        let records = judgement_records(&relay);
+        assert_eq!(records.len(), index + 1);
+        assert_failed_judgement(&known, &records[index], code, name);
+    }
 }
 
 #[test]
@@ -124,6 +175,13 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
     std::fs::create_dir_all(checkins.parent().unwrap()).unwrap();
     std::fs::create_dir_all(actions.parent().unwrap()).unwrap();
     std::fs::write(&checkins, "2026-01-01T00:05:00Z woke\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let native = checkins.with_file_name(std::ffi::OsStr::from_bytes(b"checkins.md\xff"));
+        std::fs::rename(&checkins, &native).unwrap();
+        std::os::unix::fs::symlink(native, &checkins).unwrap();
+    }
     std::fs::write(&actions, "").unwrap();
     std::fs::write(
         root.join("obligations.md"),
@@ -131,6 +189,12 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
          |---|---|---|---|---|---|---|\n| wake | Wake | coordinator | PT30M | | | |\n",
     )
     .unwrap();
+    #[cfg(unix)]
+    let extract = {
+        use std::os::unix::ffi::OsStrExt;
+        root.join(std::ffi::OsStr::from_bytes(b"trace.json\xff"))
+    };
+    #[cfg(not(unix))]
     let extract = root.join("trace.json");
     let output = command(&relay, root)
         .args([
@@ -150,6 +214,14 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let valid: Value = serde_json::from_slice(&std::fs::read(&extract).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        let canonical = checkins.canonicalize().unwrap();
+        assert_eq!(
+            valid["provenance"]["sources"]["checkins"],
+            json!({"unix_bytes":canonical.as_os_str().as_encoded_bytes()})
+        );
+    }
     let check = || {
         command(&relay, root)
             .args(["snapshot", "--audit-program", PROGRAM, "--traces"])
@@ -166,6 +238,14 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
     let records = judgement_records(&relay);
     assert_eq!(records.len(), 1, "{records:?}");
     let audit = &records[0]["input_provenance"];
+    let extract_path = &audit["traces"][0]["file"];
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(&report["files"][0], extract_path);
+    #[cfg(unix)]
+    assert_eq!(
+        extract_path,
+        &json!({"unix_bytes":extract.as_os_str().as_encoded_bytes()})
+    );
     assert_eq!(audit["input_verified"], true);
     assert_eq!(audit["traces"][0]["verified"], true);
     assert_eq!(audit["traces"][0]["provenance"], valid["provenance"]);
@@ -177,19 +257,32 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
     wrong_source["provenance"]["sources"]["checkins"] = json!(impostor);
     let mut wrong_facts = valid.clone();
     wrong_facts["traces"][0]["facts"]["obligations_done"] = json!(true);
+    let mut wrong_program = valid.clone();
+    wrong_program["program"] = json!("OTHER");
+    let mut wrong_timestamp = valid.clone();
+    wrong_timestamp["extracted_at"] = json!("yesterday");
+    let mut malformed_timestamp = valid.clone();
+    malformed_timestamp["extracted_at"] = json!(42);
     let mut label_only = valid;
     label_only["provenance"] = json!({"checkins_program":PROGRAM,"actions_program":PROGRAM});
-    for (count, (invalid, detail)) in [
-        (wrong_source, "do not match the configured program sources"),
+    let refusals = [
+        (
+            wrong_source,
+            "do not match the configured program sources",
+            true,
+        ),
         (
             wrong_facts,
             "facts differ from the configured program inputs",
+            true,
         ),
-        (label_only, "trace input provenance"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+        (wrong_program, "belongs to program OTHER", true),
+        (wrong_timestamp, "not an RFC 3339 time", true),
+        (malformed_timestamp, "expected a string", true),
+        (label_only, "trace input provenance", false),
+    ];
+    let total_with_unreadable = refusals.len() + 2;
+    for (count, (invalid, detail, has_provenance)) in refusals.into_iter().enumerate() {
         std::fs::write(&extract, invalid.to_string()).unwrap();
         let output = check();
         let records = judgement_records(&relay);
@@ -198,7 +291,7 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
         assert_failed_judgement(&output, record, "source", detail);
         let rejected = &record["input_provenance"]["traces"][0];
         assert_eq!(rejected["verified"], false);
-        if count < 2 {
+        if has_provenance {
             assert_eq!(rejected["provenance"], invalid["provenance"]);
         }
     }
@@ -206,6 +299,15 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
     std::fs::remove_file(&extract).unwrap();
     let output = check();
     let records = judgement_records(&relay);
-    assert_eq!(records.len(), 5, "{records:?}, {output:?}");
-    assert_failed_judgement(&output, &records[4], "source", "trace.json");
+    assert_eq!(
+        records.len(),
+        total_with_unreadable,
+        "{records:?}, {output:?}"
+    );
+    let record = records.last().unwrap();
+    assert_failed_judgement(&output, record, "source", "trace.json");
+    assert_eq!(
+        &record["input_provenance"]["traces"][0]["file"],
+        extract_path
+    );
 }

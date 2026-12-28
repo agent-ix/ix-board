@@ -18,6 +18,7 @@ use super::evaluate::{Assessment, Subject};
 use super::fsl::Evaluator;
 use super::log::{SnapshotAudit, TraceAudit};
 use super::pack::{FactType, FactValue, Pack, time_seconds, time_text};
+use super::path_evidence::PathEvidence;
 use super::{FlowCode, FlowError, Unavailable};
 
 const METRICS_FORMAT: &str = "flow-metrics/1";
@@ -81,9 +82,15 @@ struct TracesFile {
     extracted_at: String,
     #[serde(default)]
     program: Option<String>,
-    #[serde(default)]
-    provenance: Option<Value>,
+    #[serde(default, rename = "provenance")]
+    _provenance: Option<serde::de::IgnoredAny>,
     traces: Vec<TraceRecord>,
+}
+
+// Read the claim independently so a malformed trace field cannot erase it from the audit.
+#[derive(Deserialize)]
+struct TraceProvenanceField {
+    provenance: Option<super::extract::TraceProvenance>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -237,49 +244,20 @@ fn read_traces_for_program(
     path: &Path,
     audit: Option<&mut SnapshotAudit<'_>>,
 ) -> Result<Vec<Subject>, FlowError> {
-    let trace_audit = audit.map(|audit| {
-        audit.traces.push(TraceAudit {
-            file: path.to_owned(),
+    let (file, read_at) = if let Some(audit) = audit {
+        let mut source = TraceAudit {
+            file: PathEvidence::new(path),
             provenance: None,
             verified: false,
-        });
-        (audit.program, audit.traces.last_mut())
-    });
-    let file: TracesFile = read_file(path)?;
-    if file.format != TRACES_FORMAT {
-        return Err(invalid(
-            path,
-            format!("format {} is not {TRACES_FORMAT}", file.format),
-        ));
-    }
-    let read_at = read_time(path, &file.extracted_at)?;
-    if let Some((expected, Some(source))) = trace_audit {
-        let Some(actual) = file.program.as_deref() else {
-            return Err(invalid(path, "trace extract has no program provenance"));
         };
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(invalid(
-                path,
-                format!("trace extract belongs to program {actual}, not {expected}"),
-            ));
-        }
-        let Some(provenance) = file.provenance else {
-            return Err(invalid(path, "trace extract has no input provenance"));
-        };
-        let provenance = serde_json::from_value::<super::extract::TraceProvenance>(provenance)
-            .map_err(|error| invalid(path, format!("trace input provenance: {error}")))?;
-        let expected_facts = provenance.verify(expected, read_at);
-        source.provenance = Some(provenance);
-        let expected_facts = expected_facts.map_err(|error| invalid(path, error))?;
-        if !matches!(file.traces.as_slice(), [trace] if serde_json::json!(trace.facts) == expected_facts)
-        {
-            return Err(invalid(
-                path,
-                "trace facts differ from the configured program inputs",
-            ));
-        }
-        source.verified = true;
-    }
+        let result = read_audited_trace(path, audit.program, &mut source);
+        audit.traces.push(source);
+        result?
+    } else {
+        let file = read_file(path)?;
+        let read_at = trace_time(path, &file)?;
+        (file, read_at)
+    };
     Ok(file
         .traces
         .into_iter()
@@ -305,6 +283,64 @@ fn read_traces_for_program(
         .collect())
 }
 
+#[implements("FR-073-AC-3")]
+fn trace_time(path: &Path, file: &TracesFile) -> Result<i64, FlowError> {
+    if file.format != TRACES_FORMAT {
+        return Err(invalid(
+            path,
+            format!("format {} is not {TRACES_FORMAT}", file.format),
+        ));
+    }
+    read_time(path, &file.extracted_at)
+}
+
+#[implements("FR-073-AC-5")]
+fn read_audited_trace(
+    path: &Path,
+    expected: &str,
+    source: &mut TraceAudit,
+) -> Result<(TracesFile, i64), FlowError> {
+    let text = std::fs::read_to_string(path).map_err(|error| invalid(path, error))?;
+    let claim_error = match serde_json::from_str::<TraceProvenanceField>(&text) {
+        Ok(TraceProvenanceField { provenance }) => {
+            source.provenance = provenance;
+            None
+        }
+        Err(error) => Some(error),
+    };
+    let file: TracesFile = serde_json::from_str(&text).map_err(|error| invalid(path, error))?;
+    let read_at = trace_time(path, &file)?;
+    let actual = file
+        .program
+        .as_deref()
+        .ok_or_else(|| invalid(path, "trace extract has no program provenance"))?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(invalid(
+            path,
+            format!("trace extract belongs to program {actual}, not {expected}"),
+        ));
+    }
+    if let Some(error) = claim_error {
+        return Err(invalid(path, format!("trace input provenance: {error}")));
+    }
+    let provenance = source
+        .provenance
+        .as_ref()
+        .ok_or_else(|| invalid(path, "trace extract has no input provenance"))?;
+    let expected_facts = provenance
+        .verify(expected, read_at)
+        .map_err(|error| invalid(path, error))?;
+    if !matches!(file.traces.as_slice(), [trace] if serde_json::json!(trace.facts) == expected_facts)
+    {
+        return Err(invalid(
+            path,
+            "trace facts differ from the configured program inputs",
+        ));
+    }
+    source.verified = true;
+    Ok((file, read_at))
+}
+
 /// The result of checking snapshots.
 #[derive(Clone, Debug, Serialize)]
 pub struct SnapshotReport {
@@ -313,6 +349,7 @@ pub struct SnapshotReport {
     /// The time of the check.
     pub observed_at: String,
     /// The snapshot files read.
+    #[serde(serialize_with = "super::path_evidence::serialize_paths")]
     pub files: Vec<PathBuf>,
     /// The `fsl` binary used.
     pub evaluator: Evaluator,
