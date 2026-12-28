@@ -1518,6 +1518,9 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         sets: &BTreeMap<String, bool>,
         observed_after: bool,
     ) {
+        if target.kind == FoldKind::Change && sets.get("merged") == Some(&true) {
+            self.merge_holds.remove(&target.id);
+        }
         let waits = self
             .input
             .rules

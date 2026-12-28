@@ -5,13 +5,38 @@ use ix_trace_rs::trace;
 use serde_json::json;
 
 use super::*;
+use crate::flow::FlowError;
+use crate::flow::fsl::{Evaluation, Job, Verdict};
+use crate::flow::pack::{FactValue, Pack};
 use crate::plan::edit::Editor;
 use crate::plan::handoff::{Missing, Operation};
-use crate::plan::rules::{Fsl, PackDirs};
+use crate::plan::rules::{PackDirs, RuleRunner};
 
 const OWNER: &str = "host:demo:owner";
 const VERIFIER: &str = "host:demo:verifier";
 const LANE: &str = "host:demo:worker";
+
+struct GuardRunner;
+
+impl RuleRunner for GuardRunner {
+    fn run(&self, _: &Pack, jobs: &[Job<'_>]) -> Result<Vec<Evaluation>, FlowError> {
+        Ok(jobs
+            .iter()
+            .map(|job| {
+                let verdict = match (job.rule.clause.as_str(), job.facts.get("checked")) {
+                    ("FinishOnlyChecked", None) => Verdict::CannotTell,
+                    ("FinishOnlyChecked", Some(FactValue::Boolean(false))) => Verdict::Broken,
+                    _ => Verdict::Holds,
+                };
+                Evaluation {
+                    verdict,
+                    witness: Vec::new(),
+                    cause: None,
+                }
+            })
+            .collect())
+    }
+}
 
 fn rules() -> Rules {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
@@ -22,7 +47,7 @@ fn rules() -> Rules {
             landing_pack: None,
             fsl: "fsl".into(),
         },
-        Box::new(Fsl("fsl".into())),
+        Box::new(GuardRunner),
     )
     .unwrap()
 }
@@ -237,7 +262,7 @@ fn handoff_stages_release_even_when_predecessor_tickets_are_open() {
     editor.move_item("EX-1", "present", None).unwrap();
     let closure = editor.move_item("EX-1", "finish", None).unwrap_err();
     assert_ne!(closure.code, PlanCode::Handoff);
-    assert!(closure.message.contains("checked"), "{closure}");
+    assert!(closure.message.contains("FinishOnlyChecked"), "{closure}");
     assert_eq!(editor.plan.status("EX-1").unwrap().state, "Checking");
     editor.move_item("EX-1", "redo", None).unwrap();
     assert_eq!(editor.plan.status("EX-1").unwrap().state, "Making");
@@ -405,10 +430,12 @@ fn handoff_replaces_legacy_wait_atomically_and_external_input_has_no_forecast() 
 #[test]
 #[trace("FR-075-AC-31", "FR-088-AC-25", "FR-090-AC-15")]
 fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_revocation() {
-    use crate::factory::event::{ActivityRecorded, EventId, NewEvent, Payload, PullMerged};
+    use crate::factory::event::{
+        ActivityRecorded, EventId, Moved, NewEvent, Origin, Payload, PullMerged,
+    };
     use crate::factory::fold::{Cut, FoldKind, FoldRules, Replay, replay};
     use crate::factory::model::{
-        CommitId, ProgramId, Source, Subject, Ticket, TimeQuality, Timestamp,
+        CommitId, ItemId, ProgramId, Source, Subject, Ticket, TimeQuality, Timestamp,
     };
     use crate::factory::view::{Section, SectionResult, derive};
 
@@ -416,7 +443,7 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     let rules = rules();
     let mut change_rules = rules.of(Kind::Change).unwrap().clone();
     change_rules.pack.late_discovery.push(serde_json::from_value(json!({
-        "operation":"observed_completion", "from":["Listed"], "to":"Done", "on":["repo.pull_merged"]
+        "operation":"observed_completion", "from":["Listed"], "to":"Done", "on":["repo.pull_merged"], "sets":{"merged":true}
     })).unwrap());
     let fold_rules = FoldRules::new().with(FoldKind::Change, change_rules);
     let mut plan = plan();
@@ -427,7 +454,7 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
     input.uses.remove(0);
     input.uses.remove(0);
     let mut facts = Vec::new();
-    let mut publish = |plan: &mut Plan, edits: Vec<Edit>, at, revision| {
+    let publish = |facts: &mut Vec<_>, plan: &mut Plan, edits: Vec<Edit>, at, revision| {
         for (index, activity) in journal(edits, OWNER, "DEMO", at)
             .unwrap()
             .into_iter()
@@ -449,18 +476,18 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         }
     };
     let edits = declarations(&plan, &rules, input, 2).unwrap();
-    publish(&mut plan, edits, 2, 2);
+    publish(&mut facts, &mut plan, edits, 2, 2);
     let proof = claim(&plan, "proof");
     let edits = attest(&plan, VERIFIER, proof.clone(), 3).unwrap();
-    publish(&mut plan, edits, 3, 3);
+    publish(&mut facts, &mut plan, edits, 3, 3);
     let edits = revoke(&plan, VERIFIER, false, proof.output).unwrap();
-    publish(&mut plan, edits, 5, 4);
+    publish(&mut facts, &mut plan, edits, 5, 4);
     let replay_input = Replay {
         rules: &fold_rules,
         plan: &plan,
         program: "DEMO",
         plan_revision: 4,
-        runner: &Fsl("fsl".into()),
+        runner: &GuardRunner,
     };
     let close = |at| crate::factory::event::Event {
         fact: NewEvent {
@@ -531,6 +558,35 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         panic!("missing why")
     };
     assert!(data["EX-1"].iter().any(|hold| matches!(hold, crate::factory::view::Hold::NamedHandoff { handoff } if handoff.as_ref() == &closure.holds[0])));
+
+    let mut refreshed = plan.clone();
+    let mut fresh = claim(&refreshed, "proof");
+    fresh.reference = "evidence/proof/fresh".to_owned();
+    let edits = attest(&refreshed, VERIFIER, fresh, 8).unwrap();
+    publish(&mut facts, &mut refreshed, edits, 8, 5);
+    let mut reconciliation = close(9);
+    reconciliation.fact.id = EventId::new(Source::Plan, "DEMO:6:0").unwrap();
+    reconciliation.fact.payload = Payload::PlanMoved(Moved {
+        revision: 6,
+        item: ItemId::new("EX-1").unwrap(),
+        operation: "observed_completion".to_owned(),
+        from: "Listed".to_owned(),
+        to: "Done".to_owned(),
+        guard_not_checked: None,
+        r#final: true,
+        origin: Origin::Command,
+        source: None,
+    });
+    facts.push(reconciliation);
+    let replay_input = Replay {
+        plan: &refreshed,
+        plan_revision: 6,
+        ..replay_input
+    };
+    let resumed = replay(&replay_input, &facts, Cut::default());
+    let item = resumed.items.iter().find(|item| item.id == "EX-1").unwrap();
+    assert_eq!(item.state, "Done");
+    assert_eq!(item.facts.get("merged"), Some(&true));
 }
 
 #[test]
