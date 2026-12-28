@@ -611,6 +611,20 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-18")]
+    fn halt_child_uses_the_exact_parent_bound_ticket() {
+        let (_, work, _) = fixture();
+        let mut worker = observation();
+        worker.provenance.push("worktree_ticket:QSL-2".into());
+        let native = native::fixture(&work, vec![worker.clone()]);
+        assert_eq!(halt_ticket("child-id", &work, &native, NOW), Ok("QSL-2"));
+        assert!(halt_ticket("another-child", &work, &native, NOW).is_err());
+        worker.parent_id = Some(AgentId("another-session".into()));
+        let mismatched = native::fixture(&work, vec![worker]);
+        assert!(halt_ticket("child-id", &work, &mismatched, NOW).is_err());
+    }
+
+    #[test]
     #[trace("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11", "FR-057-AC-12")]
     fn attributed_terminal_requires_a_later_matching_transition_and_never_duplicates_results() {
         let (program, mut work, mut data) = fixture();

@@ -82,6 +82,7 @@ pub(crate) struct Context<'a> {
     pub(crate) program: &'a str,
     pub(crate) lane: &'a str,
     pub(crate) session: &'a str,
+    pub(crate) child: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -240,7 +241,7 @@ impl Input {
                 facts_for_ticket.blockers.get(&blocker.to_ascii_uppercase()) == Some(evidence)
             }
             Disposition::Waiting { job, wake } => {
-                let live = facts_for_ticket.builds.contains(job);
+                let live = context.child.is_none() && facts_for_ticket.builds.contains(job);
                 live && self.session_crons.iter().any(|entry| {
                     let prefix = format!("RESUME {ticket} {job}");
                     entry.id == *wake
@@ -336,7 +337,8 @@ fn append(context: &Context<'_>, events: Vec<Value>) -> Result<(), &'static str>
     pipe.atomic();
     for event in events {
         let payload = json!({"v":1,"program":context.program,"lane":context.lane,
-            "session":context.session,"observed_ms":crate::coordinator::now_ms(),"event":event});
+            "session":context.session,"child":context.child,
+            "observed_ms":crate::coordinator::now_ms(),"event":event});
         pipe.cmd("XADD")
             .arg(&stream)
             .arg("MAXLEN")
@@ -368,6 +370,7 @@ mod tests {
             program: "AIDLC",
             lane: "titan:dev:code",
             session: "fixture",
+            child: None,
         };
         let facts = Facts {
             tickets: BTreeMap::from([(

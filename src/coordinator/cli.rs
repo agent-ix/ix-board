@@ -380,6 +380,7 @@ fn hook(
                         program: program.as_deref().unwrap_or("unverified"),
                         lane: "",
                         session: "",
+                        child: None,
                     },
                     None,
                 );
@@ -395,6 +396,7 @@ fn hook(
         program: program.as_deref().unwrap_or("unverified"),
         lane: "",
         session: &input.session_id,
+        child: None,
     };
     if require_halt && input.halt.observe(&unknown_context).is_err() {
         return Ok(HookOutput::block(
@@ -571,6 +573,7 @@ fn require_completion(
                 program: name,
                 lane: &entry.coordinator,
                 session: caller.session_id,
+                child: None,
             };
             let facts = coordinator_halt_facts(&report, now);
             let reason = input.check(&context, facts.as_ref());
@@ -605,6 +608,7 @@ fn require_completion(
                     program: name,
                     lane: &entry.coordinator,
                     session: caller.session_id,
+                    child: None,
                 },
                 None,
             );

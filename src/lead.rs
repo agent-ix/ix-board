@@ -673,6 +673,7 @@ pub(super) fn inspect_with_native(
                 program: &target.program,
                 lane: &target.lane,
                 session: &parsed.session_id,
+                child: parsed.agent_id.as_deref(),
             })?;
             if parsed.session_id.trim().is_empty() {
                 *event = Some(parsed);
@@ -789,7 +790,16 @@ pub(super) fn inspect_with_native(
             }
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
-        report.halt = Some(halt_facts(program.scope(), &work, &snapshot, &report, now));
+        report.halt = Some(halt_facts(
+            program.scope(),
+            &work,
+            &snapshot,
+            &report,
+            now,
+            event
+                .as_ref()
+                .is_some_and(|event| event.child_role().is_some()),
+        ));
     }
     Ok(report)
 }
@@ -801,6 +811,7 @@ fn halt_facts(
     snapshot: &WorkspaceSnapshot,
     report: &Report,
     now: i64,
+    verified_child: bool,
 ) -> crate::halt::Facts {
     let candidates = evidence::candidates(program, work, snapshot, now, None);
     let pulls = evidence::batch(candidates, now, Freshness::Decision);
@@ -880,11 +891,13 @@ fn halt_facts(
                     .find(|lane| lane.address == report.lane)
                     .and_then(|lane| lane.binding.as_ref())
                     .and_then(|binding| binding.request.as_ref());
-                if request.is_some_and(|request| {
-                    request.pr == Some(pr.number)
-                        && request.scope_set_at_ms == report.scope_set_at_ms
-                        && request.ticket.eq_ignore_ascii_case(ticket)
-                }) && let Some(pull) = pulls.get(&pr.url).filter(|pull| !pull.draft)
+                if (verified_child
+                    || request.is_some_and(|request| {
+                        request.pr == Some(pr.number)
+                            && request.scope_set_at_ms == report.scope_set_at_ms
+                            && request.ticket.eq_ignore_ascii_case(ticket)
+                    }))
+                    && let Some(pull) = pulls.get(&pr.url).filter(|pull| !pull.draft)
                     && reviews::halt_review(
                         program,
                         work,
@@ -945,6 +958,7 @@ pub fn run(command: Command) -> ExitCode {
                 program: &target.program,
                 lane: &target.lane,
                 session: event.as_ref().map_or("", |event| event.session_id.as_str()),
+                child: event.as_ref().and_then(|event| event.agent_id.as_deref()),
             };
             let facts = result.as_ref().ok().and_then(|report| report.halt.as_ref());
             let answer = input.check(&context, facts).map_or_else(

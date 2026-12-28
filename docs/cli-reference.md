@@ -1114,6 +1114,13 @@ and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
 harness has no verifiable wake, the claim is held. Read decisions with
 `lead events --program P`.
 
+For native coder and reviewer children, configure a `SubagentStop` entry
+for the factory role in the parent session with the same lead Stop command.
+The guard verifies the native child ID against that parent and resolves
+its ticket from the verified worktree. A child cannot use a parent's cron
+as evidence that the child will resume. Child hooks require a harness
+version that supplies the native child and role identifiers.
+
 ```text
 ix-board lead recover --program P --lane host:workspace:tab
 ix-board lead recover --program P --watch
