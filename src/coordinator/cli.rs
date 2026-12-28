@@ -690,7 +690,7 @@ fn working_session<'a>(lane: &'a super::LaneObservation, ticket: &str) -> Option
     let signals = lane.signals.as_ref()?;
     let continuation = signals.continuation.as_ref()?;
     (signals.turn_open == Some(true) && continuation.native_complete)
-        .then(|| continuation.session.as_deref())
+        .then_some(continuation.session.as_deref())
         .flatten()
         .filter(|session| !session.trim().is_empty())
 }

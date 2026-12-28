@@ -1112,7 +1112,7 @@ mod tests {
         let mut complete_observation = guard_observation(observed_ms, lanes.clone());
         complete_observation.scope_revision = scope.report_revision();
         complete_observation.inventory = complete_inventory;
-        complete_observation.assignment = scope.assignment.clone();
+        complete_observation.assignment = scope.assignment;
         let mut store = super::super::store::Store::open(&config.state_path)
             .expect("scratch coordinator cache");
         let complete_report = store
@@ -1123,7 +1123,7 @@ mod tests {
         let mut observation = guard_observation(observed_ms, lanes);
         observation.scope_revision = scope.report_revision();
         observation.inventory = inventory;
-        observation.assignment = scope.assignment.clone();
+        observation.assignment = scope.assignment;
         let report = store
             .observe("qsl", &entry, observation)
             .expect("persist UNKNOWN source evidence");

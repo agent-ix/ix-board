@@ -327,10 +327,10 @@ pub(super) fn http_error(
         .get("x-ratelimit-remaining")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value == "0");
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || retry_after || exhausted {
-        if let Some(reset_at) = rate_limit_reset_at(headers, crate::work_scope::now_ms() / 1000) {
-            return format!("{error}; GitHub quota resets at {}", utc_time(reset_at));
-        }
+    if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || retry_after || exhausted)
+        && let Some(reset_at) = rate_limit_reset_at(headers, crate::work_scope::now_ms() / 1000)
+    {
+        return format!("{error}; GitHub quota resets at {}", utc_time(reset_at));
     }
     error
 }
@@ -791,6 +791,9 @@ pub(crate) mod fixture {
     use std::net::{SocketAddr, TcpListener};
     use std::thread::{self, JoinHandle};
 
+    type ResponseHeaders = Vec<(String, String)>;
+    type Response = (u16, ResponseHeaders, String);
+
     /// Serves one canned body per connection, in order, and returns each raw request.
     pub(crate) fn serve(bodies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<String>>) {
         serve_with_status(bodies.into_iter().map(|body| (200, body)).collect())
@@ -827,9 +830,9 @@ pub(crate) mod fixture {
 
     /// `serve` with arbitrary response headers.
     pub(crate) fn serve_with_headers(
-        answers: Vec<(u16, Vec<(String, String)>, String)>,
+        answers: Vec<Response>,
     ) -> (SocketAddr, JoinHandle<Vec<String>>) {
-        let answers: Vec<(u16, Vec<(String, String)>, String)> = answers.into_iter().collect();
+        let answers: Vec<Response> = answers.into_iter().collect();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
         let address = listener.local_addr().expect("fixture address");
         let server = thread::spawn(move || {

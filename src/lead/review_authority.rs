@@ -5,7 +5,9 @@
 //! tracker comments unattested by the controller cannot supply reviewer authority.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, Read};
+#[cfg(any(target_os = "linux", test))]
+use std::io::BufRead;
+use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -36,6 +38,7 @@ struct Configuration {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(target_os = "linux", test))]
 struct Ready {
     schema: u8,
     socket: PathBuf,
@@ -281,6 +284,7 @@ pub(super) fn read(
 }
 
 #[implements("FR-057-AC-18")]
+#[cfg(any(target_os = "linux", test))]
 fn read_ready(frame: &[u8], directory: &Path) -> Option<()> {
     let ready: Ready = serde_json::from_slice(frame).ok()?;
     (ready.schema == 1 && ready.socket.parent() == Some(directory)).then_some(())

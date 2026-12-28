@@ -726,9 +726,11 @@ impl From<LegacyTokenRecord> for TokenRecord {
         Self {
             format: "token-record/2".to_owned(),
             host: "unknown".to_owned(),
-            tickets: (!record.series.ticket.is_empty())
-                .then(|| vec![record.series.ticket.clone()])
-                .unwrap_or_default(),
+            tickets: if record.series.ticket.is_empty() {
+                Vec::new()
+            } else {
+                vec![record.series.ticket.clone()]
+            },
             series: record.series,
             counts: record.counts,
             born: record.born,
@@ -755,9 +757,11 @@ impl TokenRecord {
         Self {
             format: "token-record/2".to_owned(),
             host: host.to_owned(),
-            tickets: (!key.ticket.is_empty())
-                .then(|| vec![key.ticket.clone()])
-                .unwrap_or_default(),
+            tickets: if key.ticket.is_empty() {
+                Vec::new()
+            } else {
+                vec![key.ticket.clone()]
+            },
             series: key.clone(),
             counts: totals.counts.clone(),
             born: totals.born,

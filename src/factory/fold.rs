@@ -1117,10 +1117,10 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             }
             _ => None,
         };
-        if let Some(moved) = own_plan_move {
-            if moved.item.as_str() != target.id {
-                return false;
-            }
+        if let Some(moved) = own_plan_move
+            && moved.item.as_str() != target.id
+        {
+            return false;
         }
         let facts = self.fact_map(target);
         // The operations the event calls for, in the lifecycle's order.

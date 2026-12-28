@@ -645,35 +645,34 @@ impl<'a> Editor<'a> {
                 facts.contains_key(*fact) || sets.is_some_and(|s| s.contains_key(*fact))
             })
         };
-        if !covered(&facts) {
-            if let Some(sources) = self.rules.observations() {
-                let required = needed
-                    .iter()
-                    .filter(|fact| {
-                        !facts.contains_key(**fact)
-                            && !sets.is_some_and(|set| set.contains_key(**fact))
-                    })
-                    .map(|fact| (*fact).clone())
-                    .collect::<Vec<_>>();
-                match sources.guarded_change_facts(ticket, &required) {
-                    Ok(read) => {
+        if !covered(&facts)
+            && let Some(sources) = self.rules.observations()
+        {
+            let required = needed
+                .iter()
+                .filter(|fact| {
+                    !facts.contains_key(**fact) && !sets.is_some_and(|set| set.contains_key(**fact))
+                })
+                .map(|fact| (*fact).clone())
+                .collect::<Vec<_>>();
+            match sources.guarded_change_facts(ticket, &required) {
+                Ok(read) => {
+                    for (fact, value) in read {
+                        facts.entry(fact).or_insert(value);
+                    }
+                }
+                Err(error) => {
+                    // A guarded read can fail because one required fact is absent while
+                    // still having read other useful facts. Preserve those facts so a guard
+                    // they fully decide can still be evaluated.
+                    if let Ok(read) = sources.change_facts(ticket) {
                         for (fact, value) in read {
                             facts.entry(fact).or_insert(value);
                         }
                     }
-                    Err(error) => {
-                        // A guarded read can fail because one required fact is absent while
-                        // still having read other useful facts. Preserve those facts so a guard
-                        // they fully decide can still be evaluated.
-                        if let Ok(read) = sources.change_facts(ticket) {
-                            for (fact, value) in read {
-                                facts.entry(fact).or_insert(value);
-                            }
-                        }
-                        for fact in required {
-                            if !facts.contains_key(&fact) {
-                                unavailable.insert(fact, error.clone());
-                            }
+                    for fact in required {
+                        if !facts.contains_key(&fact) {
+                            unavailable.insert(fact, error.clone());
                         }
                     }
                 }
