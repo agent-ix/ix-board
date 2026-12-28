@@ -809,13 +809,14 @@ pub(super) fn inspect_with_native(
             .zip(event.as_ref())
             .filter(|_| matches!(report.role, "code-lead" | "reviewer"))
             .and_then(|(config, event)| review_authority::read(config, event, &work));
+        let decided_at = crate::work_scope::now_ms();
         report.halt = Some(halt_facts(
             program.scope(),
             &work,
             &snapshot,
             &report,
             authority.as_ref(),
-            now,
+            decided_at,
         ));
     }
     Ok(report)
@@ -903,7 +904,7 @@ fn halt_facts(
                                 pr,
                                 pull,
                                 report.scope_set_at_ms,
-                                crate::work_scope::now_ms(),
+                                now,
                             )
                         });
                         item.completion_unavailable = review.is_none();
