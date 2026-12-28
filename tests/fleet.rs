@@ -1193,6 +1193,7 @@ fn receipt(id: &str, outcome: ReceiptOutcome, queue: &str) -> ReceiptEvent {
         observed_at_ms: 1,
         evidence: None,
         reason: None,
+        handoff: None,
     }
 }
 
