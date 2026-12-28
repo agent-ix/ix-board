@@ -1135,8 +1135,9 @@ relay hook while the controller waits, forwards exactly Ready and Readback as
 newline-terminated JSON frames, and returns the runtime command's status. The
 guard shares one deadline across the invocation and both frames. The launcher
 receives the absolute `CLOCK_MONOTONIC` deadline in nanoseconds via
-`IX_BOARD_HALT_DEADLINE_MONOTONIC_NS` and keeps both children in its invoker-owned
-process group. The guard cleans up that group before reaping the launcher.
+`IX_BOARD_HALT_DEADLINE_MONOTONIC_NS` and keeps both children in the scoped
+Stop worker's process group. The top-level guard supervises that worker and
+terminates its group before reaping it, including when the worker cannot finish.
 
 Schema 1 accepts reviews and disposition rounds at the current head. The
 proposed schema 2 additionally accepts a current-head reviewer disposition of

@@ -19,6 +19,63 @@ use relay_support::TestRelay;
 const PROGRAM: &str = "FLOW-TEST";
 const ROLE: &str = "coordinator";
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[trace("FR-057-AC-18")]
+fn flow_audit_scoped_stop_cli_reaps_its_worker_when_stdin_stalls() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let relay = TestRelay::isolated([ProgramScope::new(PROGRAM)]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ix-board"));
+    relay.env(&mut command);
+    let started = Instant::now();
+    let mut cli = command
+        .args([
+            "lead",
+            "stop",
+            "--program",
+            PROGRAM,
+            "--lane",
+            "titan:dev:code",
+            "--enforce",
+            "--require-halt",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open_stdin = cli.stdin.take().unwrap();
+    let output = cli.wait_with_output().unwrap();
+    drop(open_stdin);
+    assert!(started.elapsed() < Duration::from_secs(8), "{output:?}");
+    assert!(output.status.success(), "{output:?}");
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["decision"], "block");
+
+    let mut connection = redis::Client::open(relay.url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let records: StreamRangeReply = redis::cmd("XRANGE")
+        .arg(format!(
+            "{}board:halt:events:v1:{}",
+            relay.prefix,
+            PROGRAM.to_ascii_lowercase()
+        ))
+        .arg("-")
+        .arg("+")
+        .query(&mut connection)
+        .unwrap();
+    let [row] = records.ids.as_slice() else {
+        panic!("expected only the supervisor refusal")
+    };
+    let row: Value = serde_json::from_str(&row.get::<String>("data").unwrap()).unwrap();
+    assert_eq!(row["event"]["stage"], "supervisor_refusal");
+    assert_eq!(row["event"]["reason"], "verification_deadline");
+}
+
 fn command(relay: &TestRelay, directory: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ix-board"));
     relay.env(&mut command);

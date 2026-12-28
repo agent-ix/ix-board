@@ -60,6 +60,9 @@ pub enum Command {
         /// Private host configuration for reading this session's current controller authority.
         #[arg(long, requires = "require_halt")]
         halt_authority: Option<std::path::PathBuf>,
+        /// Process entry point for the scoped Stop supervisor.
+        #[arg(long, hide = true, requires = "require_halt")]
+        halt_worker: bool,
     },
 }
 
@@ -955,6 +958,59 @@ fn response(report: &mut Report, enforce: bool) -> Value {
     json!({})
 }
 
+#[implements("FR-057-AC-18")]
+fn run_scoped_stop(target: &Target, authority: Option<&std::path::Path>, worker: bool) -> ExitCode {
+    if worker {
+        let Some(deadline) = review_authority::worker_deadline() else {
+            return ExitCode::FAILURE;
+        };
+        let mut age = None;
+        let mut event = None;
+        let mode = HaltMode {
+            authority,
+            deadline,
+        };
+        let result = inspect_with_native(target, true, None, &mut age, Some(mode), &mut event);
+        if matches!(result, Err("ineligible event")) {
+            println!("{{}}");
+            return ExitCode::SUCCESS;
+        }
+        let fallback = crate::halt::Input::default();
+        let input = event.as_ref().map_or(&fallback, |event| &event.halt);
+        let context = crate::halt::Context {
+            program: &target.program,
+            lane: &target.lane,
+            session: event.as_ref().map_or("", |event| &event.session_id),
+            child: event.as_ref().and_then(|event| event.agent_id.as_deref()),
+        };
+        let facts = result.as_ref().ok().and_then(|report| report.halt.as_ref());
+        let answer = input.check(&context, facts, None).map_or_else(
+            || json!({}),
+            |reason| json!({"decision":"block","reason":reason}),
+        );
+        println!("{answer}");
+        return ExitCode::SUCCESS;
+    }
+
+    let answer = std::env::current_exe().ok().and_then(|binary| {
+        let mut command = std::process::Command::new(binary);
+        command.args(["lead", "stop", "--program", &target.program, "--lane", &target.lane,
+            "--enforce", "--require-halt", "--halt-worker"]);
+        if let Some(path) = authority {
+            command.arg("--halt-authority").arg(path);
+        }
+        review_authority::supervise_worker(&mut command, STOP_TIMEOUT)
+    }).filter(serde_json::Value::is_object).unwrap_or_else(|| {
+        crate::halt::deadline(&crate::halt::Context {
+            program: &target.program, lane: &target.lane, session: "", child: None,
+        });
+        eprintln!("{}", json!({"status":"UNKNOWN","reason":"guard deadline or worker unavailable"}));
+        json!({"decision":"block","reason":"Halt verification did not finish. Retry the scoped declaration."})
+    });
+    println!("{answer}");
+    ExitCode::SUCCESS
+}
+
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
 #[implements(
     "FR-057-AC-1",
@@ -964,48 +1020,29 @@ fn response(report: &mut Report, enforce: bool) -> Value {
     "FR-062-AC-4"
 )]
 pub fn run(command: Command) -> ExitCode {
-    let (target, stop, enforce, require_halt, halt_authority) = match command {
+    let (target, stop, enforce) = match command {
         Command::List(args) => return list::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
-        Command::Check(target) => (target, false, false, false, None),
+        Command::Check(target) => (target, false, false),
         Command::Stop {
             target,
             enforce,
-            require_halt,
+            require_halt: true,
             halt_authority,
-        } => (target, true, enforce, require_halt, halt_authority),
+            halt_worker,
+        } => return run_scoped_stop(&target, halt_authority.as_deref(), halt_worker),
+        Command::Stop {
+            target, enforce, ..
+        } => (target, true, enforce),
     };
-    let audit_target = require_halt.then(|| (target.program.clone(), target.lane.clone()));
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let (age_sender, age_receiver) = std::sync::mpsc::sync_channel(1);
-    let stop_deadline = std::time::Instant::now() + STOP_TIMEOUT;
     std::thread::spawn(move || {
         let mut age = None;
         let mut event = None;
-        let mode = require_halt.then(|| HaltMode {
-            authority: halt_authority.as_deref(),
-            deadline: stop_deadline,
-        });
-        let result = inspect_with_native(&target, stop, None, &mut age, mode, &mut event);
+        let result = inspect_with_native(&target, stop, None, &mut age, None, &mut event);
         let _ = age_sender.send(age);
-        if require_halt && !matches!(result, Err("ineligible event")) {
-            let fallback = crate::halt::Input::default();
-            let input = event.as_ref().map_or(&fallback, |event| &event.halt);
-            let context = crate::halt::Context {
-                program: &target.program,
-                lane: &target.lane,
-                session: event.as_ref().map_or("", |event| event.session_id.as_str()),
-                child: event.as_ref().and_then(|event| event.agent_id.as_deref()),
-            };
-            let facts = result.as_ref().ok().and_then(|report| report.halt.as_ref());
-            let answer = input.check(&context, facts, None).map_or_else(
-                || json!({}),
-                |reason| json!({"decision":"block","reason":reason}),
-            );
-            let _ = sender.send(Ok((result.ok(), answer)));
-            return;
-        }
         let result = result.map(|mut report| {
             if !enforce {
                 recovery::annotate(&mut report);
@@ -1017,24 +1054,10 @@ pub fn run(command: Command) -> ExitCode {
     });
     let result = match receiver.recv_timeout(if stop { STOP_TIMEOUT } else { CHECK_TIMEOUT }) {
         Ok(result) => result,
-        Err(_) => {
-            if let Some((program, lane)) = &audit_target {
-                crate::halt::deadline(&crate::halt::Context {
-                    program,
-                    lane,
-                    session: "",
-                    child: None,
-                });
-            }
-            Err("guard deadline")
-        }
+        Err(_) => Err("guard deadline"),
     };
     if stop {
-        let mut output = if require_halt && !matches!(result, Err("ineligible event")) {
-            json!({"decision":"block","reason":"Halt verification did not finish. Retry the scoped declaration."})
-        } else {
-            json!({})
-        };
+        let mut output = json!({});
         if let Err(reason) = &result {
             // A stale tracker snapshot is named with its age; Stop never refreshes it.
             let age = age_receiver.try_recv().ok().flatten();

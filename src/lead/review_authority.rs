@@ -10,7 +10,7 @@ use std::io::{BufRead, Read};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -286,11 +286,11 @@ fn read_ready(frame: &[u8], directory: &Path) -> Option<()> {
     (ready.schema == 1 && ready.socket.parent() == Some(directory)).then_some(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy)]
 struct LauncherDeadline(u64);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl LauncherDeadline {
     fn monotonic_ns() -> Option<u64> {
         let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
@@ -312,28 +312,37 @@ impl LauncherDeadline {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const LAUNCHER_DEADLINE_ENV: &str = "IX_BOARD_HALT_DEADLINE_MONOTONIC_NS";
 
-#[cfg(target_os = "linux")]
-struct Invocation(Child);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct Invocation(Child, bool);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Invocation {
     #[implements("FR-057-AC-18")]
+    #[cfg(all(test, target_os = "linux"))]
     fn spawn(command: &mut Command, deadline: LauncherDeadline) -> Option<Self> {
+        Self::start(
+            command.stdin(Stdio::piped()).stderr(Stdio::null()),
+            deadline,
+            true,
+        )
+    }
+
+    fn start(command: &mut Command, deadline: LauncherDeadline, own_group: bool) -> Option<Self> {
         use std::os::unix::process::CommandExt;
 
         deadline.remaining()?;
+        if own_group {
+            command.process_group(0);
+        }
         command
-            .process_group(0)
             .env(LAUNCHER_DEADLINE_ENV, deadline.0.to_string())
-            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()
             .ok()
-            .map(Self)
+            .map(|child| Self(child, own_group))
     }
 
     fn exited(&self) -> rustix::io::Result<Option<rustix::process::WaitIdStatus>> {
@@ -345,17 +354,71 @@ impl Invocation {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for Invocation {
     fn drop(&mut self) {
         use rustix::process::{Pid, Signal, kill_process_group};
 
-        // The launcher owns a new group. Keep its PID reserved until the group signal is sent.
-        if kill_process_group(Pid::from_child(&self.0), Signal::KILL).is_err() {
+        // Keep an owned group's leader waitable until its group is signalled.
+        // Inherited groups belong to the outer supervisor, never to a launcher.
+        if !self.1 || kill_process_group(Pid::from_child(&self.0), Signal::KILL).is_err() {
             let _ = self.0.kill();
         }
         let _ = self.0.wait();
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn worker_deadline() -> Option<Instant> {
+    if rustix::process::getpid() != rustix::process::getpgrp() {
+        return None;
+    }
+    let deadline = LauncherDeadline(std::env::var(LAUNCHER_DEADLINE_ENV).ok()?.parse().ok()?);
+    Instant::now().checked_add(deadline.remaining()?)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn worker_deadline() -> Option<Instant> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[implements("FR-057-AC-18")]
+pub(super) fn supervise_worker(
+    command: &mut Command,
+    timeout: Duration,
+) -> Option<serde_json::Value> {
+    let deadline = LauncherDeadline::after(timeout)?;
+    let mut worker = Invocation::start(
+        command.stdin(Stdio::inherit()).stderr(Stdio::inherit()),
+        deadline,
+        true,
+    )?;
+    let stdout = worker.0.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(8193).read_to_end(&mut bytes);
+        let _ = send.send(result.ok().filter(|size| *size <= 8192).map(|_| bytes));
+    });
+    let status = loop {
+        deadline.remaining()?;
+        if let Some(status) = worker.exited().ok()? {
+            break status;
+        }
+        std::thread::sleep(deadline.remaining()?.min(Duration::from_millis(5)));
+    };
+    drop(worker);
+    if status.exit_status() != Some(0) {
+        return None;
+    }
+    let bytes = receive.recv_timeout(deadline.remaining()?).ok()??;
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn supervise_worker(_: &mut Command, _: Duration) -> Option<serde_json::Value> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -367,7 +430,11 @@ fn framed_readback(
     timeout: Duration,
 ) -> Option<Projection> {
     let deadline = LauncherDeadline::after(timeout)?;
-    let mut invocation = Invocation::spawn(command, deadline)?;
+    let mut invocation = Invocation::start(
+        command.stdin(Stdio::piped()).stderr(Stdio::null()),
+        deadline,
+        false,
+    )?;
     let mut stdin = invocation.0.stdin.take()?;
     let stdout = invocation.0.stdout.take()?;
     let input = raw_event.to_vec();

@@ -154,6 +154,40 @@ fn flow_audit_launcher_deadline_cleans_up_only_its_own_process_group() {
     assert!(Invocation::spawn(Command::new("/bin/sleep").arg("30"), past).is_none());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-18")]
+fn flow_audit_outer_timeout_terminates_the_scoped_worker_group() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("supervised-child");
+    let separate_deadline = LauncherDeadline::after(Duration::from_secs(8)).unwrap();
+    let unrelated =
+        Invocation::spawn(Command::new("/bin/sleep").arg("30"), separate_deadline).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", &format!("{module}::launcher_process_fixture")])
+        .env(FIXTURE_PATH, &marker);
+
+    assert!(supervise_worker(&mut command, Duration::from_secs(2)).is_none());
+    let marker =
+        std::fs::read_to_string(marker).expect("worker started a descendant before timeout");
+    let (descendant, _) = marker.split_once(' ').unwrap();
+    let status = format!("/proc/{descendant}/stat");
+    while std::fs::read_to_string(&status).is_ok_and(|text| {
+        text.rsplit_once(')')
+            .is_some_and(|(_, fields)| fields.split_whitespace().next() != Some("Z"))
+    }) {
+        std::thread::sleep(
+            separate_deadline
+                .remaining()
+                .expect("outer supervisor killed the worker's child")
+                .min(Duration::from_millis(5)),
+        );
+    }
+    assert!(unrelated.exited().unwrap().is_none());
+}
+
 #[test]
 #[trace("FR-057-AC-18")]
 fn flow_audit_stop_uses_the_assigned_review_and_exact_head_dispositions() {
