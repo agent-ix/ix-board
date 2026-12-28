@@ -363,7 +363,7 @@ fn is_main_stop(input: &HookInput) -> bool {
             .is_none_or(|id| id.trim().is_empty())
 }
 
-#[implements("FR-054-AC-5", "FR-054-AC-7")]
+#[implements("FR-054-AC-5", "FR-054-AC-7", "FR-054-AC-25")]
 fn hook(
     program: Option<String>,
     refresh: bool,

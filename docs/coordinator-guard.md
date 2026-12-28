@@ -133,7 +133,7 @@ The lookup and check share the deadline; the lookup cannot claim a reminder.
 The hook skips that remote refresh for observation mode, subagent events and callers whose genuine identity cannot be verified.
 It verifies the fresh native session and pane binding before claiming a reminder.
 Without `--refresh`, the hook reads only a cached check at most two minutes old.
-A missing, stale, superseded or unreadable report allows the turn to stop and reports a diagnostic when appropriate.
+In reminder mode an unreadable, missing, stale or superseded report permits Stop and reports a diagnostic when appropriate.
 
 Set the Claude hook timeout above the check deadline.
 Choose a bounded deadline supported by measured source reads; check deadlines can be at most 120 seconds.
