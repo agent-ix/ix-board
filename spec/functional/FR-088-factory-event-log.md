@@ -174,6 +174,7 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 | FR-088-AC-22 | Two hosts append to one program's stream directly: a plan command, `fleet assign` and ingest run on either land in the one stream, with no host named in the program document and no forwarding; two hosts that read one shared fact give one event. | Test |
 | FR-088-AC-23 | Each host ingests its own local records (builds, tokens, lanes) with its `host`; the stream is never trimmed automatically; `factory log` prints its events, one per line, only those of the sources named by `--source`. | Test |
 | FR-088-AC-24 | With the relay down, ingest, `factory log`, `factory replay`, `plan next`, `plan show` and every plan command exit 4 with `FE_STORE` and change or show nothing partial; ingest appends nothing and the next ingest appends what it missed. | Test |
+| FR-088-AC-25 | Replay evaluates typed handoffs at the revision and observation cut for each operation, including late discovery. A reported effect whose mandatory handoff is unmet is visible as a disagreement and never advances plan state. A later replacement or withdrawal does not change the decision at an earlier cut. | Test |
 
 ## Dependencies
 

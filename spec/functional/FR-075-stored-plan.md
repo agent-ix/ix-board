@@ -173,6 +173,12 @@ A write names who made it: the caller's verified lane address, else the local us
 | 3 | an unknown item or program, a missing or malformed pack, or no evaluator |
 | 4 | the program store or a rule run failed, the relay could not be reached, so the program document and the log could not be written together ([FR-088](./FR-088-factory-event-log.md)) |
 
+### Named handoffs
+
+A plan may declare an agreed interface, landed implementation or witnessed result once as a named output of a producing change. Each use names the exact operation of a consuming change. The output names the expected scope and revision, its operational owner, and the verified identity authorized to attest the result. An external producer is explicit. A selected forward path binds internal operations by source, operation and destination to the content identity of the existing lifecycle. Retry and compensation moves are governed by the lifecycle independently of the forward path.
+
+`plan handoff set <file> --revision N` records the paths, outputs and uses from a structured document. A verified planner or coordinator may optionally list legacy change dependencies to replace in this write. The replacement must name the same provider and consumer. `plan handoff show` reports direct uses, downstream paths, and operation decisions as text or JSON, with optional provider, output and consumer filters. `plan handoff attest <file> --revision N` records an authorized issuer's exact observation. `plan handoff revoke <provider> <output> --revision N` withdraws the current observations of that output. These writes require the verified relay caller, and each has an atomic history. Unchanged submissions succeed at the same revision.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -206,6 +212,9 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-28 | `plan show` reports write-encoded document size and remaining bytes for plan and analysis writes. A plan write migrates legacy inline events to the factory log. An analysis write may not use the 8 KiB reserved within the plan allowance for other plan writes. | Test |
 | FR-075-AC-29 | Ordinary program edits retain legacy inline history. `plan restore-history` with the current revision can recover events from a verified older full export of the same program when inline history is absent. Recovery keeps the current plan, scope and lanes, orders recovered legacy events ahead of newer activities, and appends nothing when retried with the same events. | Test |
 | FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, including an explicit wait on an unfinished batch. It takes its explanation from `plan next`, makes no move and reads no projection. | Test |
+| FR-075-AC-30 | A verified planner or coordinator declares named outputs, lifecycle-bound forward paths and their uses at an expected revision, with no write after a malformed binding, conflict, or a cycle across named operations and existing waits. Legacy plans retain their wire form and wait semantics. | Test |
+| FR-075-AC-31 | The same journal and program revision reconstruct named outputs, uses, attestations and withdrawals. Query by producer, output or consumer shows their direct uses, transitive operation paths, and the reason and owner of every unmet input. | Test |
+| FR-075-AC-32 | Only the verified, configured issuer can attest an output. The observation matches the named version, scope, and kind exactly and carries the relevant decision, landed revision or independent proof reference. An expired, conflicting, missing, revoked, or wrong-version observation leaves the input unmet. A producer or consumer cannot attest its own proof. An identical observation changes nothing. | Test |
 
 ## Dependencies
 

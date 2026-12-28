@@ -85,6 +85,7 @@ A successful read of a plan with no batch and no change is `no plan recorded`. A
 | FR-090-AC-12 | `--at` and `--known-at` give the view as it was and as it was known, and a late event is listed where it changed a row. | Test |
 | FR-090-AC-13 | `coverage` gives each source's latest event time, open gaps and freshness; a stale or unavailable source is named in every section it affects. | Test |
 | FR-090-AC-14 | The command writes nothing: no log, plan, store or tracker. | Inspection |
+| FR-090-AC-15 | At the same plan revision and observation cut, next, why and the wave data supplied to the Gantt use the same operation-level decisions. Stable operation IDs, paths and wave levels preserve parallel roots, separate stages in one batch, and mandatory external holds without guessing a release. | Test |
 
 ## Dependencies
 
