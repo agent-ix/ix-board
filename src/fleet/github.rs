@@ -490,6 +490,36 @@ impl Drop for PullRequestReads {
 }
 
 impl PullRequestReads {
+    #[cfg(target_os = "linux")]
+    #[implements("FR-066-AC-12")]
+    pub(crate) fn protected_review_head(&self, url: &str) -> Result<String, String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Pull {
+            url: String,
+            head_ref_oid: String,
+            state: String,
+        }
+
+        let key = parse_pull_request_url(url)?;
+        let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
+        let repository = graphql.repository(
+            (&key.owner, &key.name),
+            &format!(
+                "pullRequest(number: {}) {{ url headRefOid state }}",
+                key.number
+            ),
+        )?;
+        let pull = repository
+            .get("pullRequest")
+            .ok_or("GitHub pull request unavailable")?;
+        let pull = Pull::deserialize(pull).map_err(|_| "GitHub pull request malformed")?;
+        if pull.url != url || pull.state != "OPEN" {
+            return Err("protected GitHub pull request is unavailable or changed".into());
+        }
+        Ok(pull.head_ref_oid)
+    }
+
     /// A reader for `endpoint` whose source budget is `timeout` from now; without a token every
     /// read is unavailable.
     pub fn new(endpoint: &str, token: Option<String>, timeout: Duration) -> Self {
