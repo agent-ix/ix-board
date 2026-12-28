@@ -27,6 +27,37 @@ struct Wake {
     prompt: String,
 }
 
+impl Wake {
+    fn bounded_recurring(&self) -> bool {
+        let mut fields = self.schedule.split_ascii_whitespace();
+        let Some(minutes) = fields.next() else {
+            return false;
+        };
+        if !self.recurring || fields.ne(["*", "*", "*", "*"]) {
+            return false;
+        }
+        if minutes == "*" {
+            return true;
+        }
+        if let Some(step) = minutes.strip_prefix("*/") {
+            return step.parse::<u8>().is_ok_and(|n| (1..=30).contains(&n));
+        }
+        let Some(mut minutes) = minutes
+            .split(',')
+            .map(|field| field.parse::<u8>().ok().filter(|minute| *minute < 60))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        minutes.sort_unstable();
+        minutes.windows(2).all(|pair| pair[1] - pair[0] <= 30)
+            && minutes
+                .first()
+                .zip(minutes.last())
+                .is_some_and(|(first, last)| 60 + first - last <= 30)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct Declaration {
     ticket: String,
@@ -191,8 +222,7 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
             && event.target == target.as_str()
             && interval.contains(&event.observed_at_ms)
     };
-    if page
-        .events
+    page.events
         .iter()
         .map(|row| &row.event)
         .filter(|event| matching(event))
@@ -210,39 +240,6 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
                             .is_some_and(|acted| interval.contains(&acted) && acted >= delivered)
                 })
         })
-    {
-        return true;
-    }
-    // A content-free transport receipt can also be paired with a separate
-    // ticket-specific acceptance written by the current recipient.
-    let delivered = page
-        .events
-        .iter()
-        .map(|row| &row.event)
-        .filter(|event| matching(event) && event.outcome == "delivered")
-        .map(|event| event.observed_at_ms)
-        .min();
-    let acknowledged = page
-        .events
-        .iter()
-        .map(|row| &row.event)
-        .filter(|event| {
-            matching(event)
-                && event.outcome == "acknowledged"
-                && delivered.is_some_and(|at| at <= event.observed_at_ms)
-        })
-        .map(|event| event.observed_at_ms)
-        .min();
-    let Some(acknowledged) = acknowledged else {
-        return false;
-    };
-    let acceptance = format!("HANDOFF-ACCEPT {ticket} {id}");
-    relay.log(acknowledged, 100).is_ok_and(|messages| messages.iter().any(|message| {
-        message.from.as_str().eq_ignore_ascii_case(recipient)
-            && matches!(&message.to, relay_core::Target::Agent(to) if to.as_str().eq_ignore_ascii_case(context.lane))
-            && !message.forwarded && (acknowledged..=now).contains(&message.sent_at_ms)
-            && message.text.lines().next() == Some(acceptance.as_str())
-    }))
 }
 
 impl Input {
@@ -284,8 +281,7 @@ impl Input {
                 live && self.session_crons.iter().any(|entry| {
                     let prefix = format!("RESUME {ticket} {job}");
                     entry.id == *wake
-                        && entry.recurring
-                        && entry.schedule.split_whitespace().count() == 5
+                        && entry.bounded_recurring()
                         && (entry.prompt == prefix
                             || entry
                                 .prompt

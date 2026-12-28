@@ -576,16 +576,25 @@ fn require_completion(
                 child: None,
             };
             let facts = coordinator_halt_facts(&report, now);
-            let reason = input.check(&context, facts.as_ref());
-            if facts.as_ref().is_some_and(|facts| facts.tickets.is_empty())
-                && let Some(hold) = report.completion_hold(now)
-            {
-                return Ok(HookOutput::block(hold));
-            }
-            if report.findings.iter().any(|finding| {
+            let staffing_open = report.findings.iter().any(|finding| {
                 finding.kind == super::ConditionKind::NeedsAssignment
                     && (finding.eligible || finding.escalated)
-            }) {
+            });
+            let empty_hold = facts
+                .as_ref()
+                .is_some_and(|facts| facts.tickets.is_empty())
+                .then(|| report.completion_hold(now))
+                .flatten();
+            let disposition_facts = if staffing_open || empty_hold.is_some() {
+                None
+            } else {
+                facts.as_ref()
+            };
+            let reason = input.check(&context, disposition_facts);
+            if let Some(hold) = empty_hold {
+                return Ok(HookOutput::block(hold));
+            }
+            if staffing_open {
                 return Ok(HookOutput::block("Coordinator staffing remains open. Check the current assignment findings before stopping.".into()));
             }
             return Ok(reason.map_or_else(HookOutput::default, HookOutput::block));

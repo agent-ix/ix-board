@@ -94,15 +94,8 @@ impl Event {
     }
 
     #[implements("FR-057-AC-18")]
-    fn child_role(&self) -> Option<&'static str> {
-        if !self.allow_continuation
-            || self.hook_event_name != "SubagentStop"
-            || self
-                .agent_id
-                .as_deref()
-                .is_none_or(|id| id.trim().is_empty())
-            || self.session_id.trim().is_empty()
-        {
+    fn named_child_role(&self) -> Option<&'static str> {
+        if !self.allow_continuation || self.hook_event_name != "SubagentStop" {
             return None;
         }
         match self.agent_type.as_deref()? {
@@ -110,6 +103,16 @@ impl Event {
             "reviewer" | "dev-team:reviewer" => Some("reviewer"),
             _ => None,
         }
+    }
+
+    fn child_role(&self) -> Option<&'static str> {
+        self.named_child_role().filter(|_| {
+            !self.session_id.trim().is_empty()
+                && self
+                    .agent_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty())
+        })
     }
 
     #[implements("FR-057-AC-2")]
@@ -667,7 +670,7 @@ pub(super) fn inspect_with_native(
         parsed.allow_continuation = require_halt;
         if require_halt
             && (parsed.hook_event_name == "Stop" && parsed.agent_id.is_none()
-                || parsed.child_role().is_some())
+                || parsed.named_child_role().is_some())
         {
             parsed.halt.observe(&crate::halt::Context {
                 program: &target.program,
@@ -675,7 +678,9 @@ pub(super) fn inspect_with_native(
                 session: &parsed.session_id,
                 child: parsed.agent_id.as_deref(),
             })?;
-            if parsed.session_id.trim().is_empty() {
+            if parsed.session_id.trim().is_empty()
+                || (parsed.named_child_role().is_some() && parsed.child_role().is_none())
+            {
                 *event = Some(parsed);
                 return Err("native Stop session unavailable");
             }
@@ -768,7 +773,7 @@ pub(super) fn inspect_with_native(
         report
     };
     report.program_revision = program.revision();
-    if require_halt {
+    if require_halt && report.status != "UNKNOWN" {
         if let Some(child) = event.as_ref().filter(|event| event.child_role().is_some()) {
             let Some(native) = native else {
                 return Err("native child evidence is unavailable");
@@ -790,16 +795,7 @@ pub(super) fn inspect_with_native(
             }
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
-        report.halt = Some(halt_facts(
-            program.scope(),
-            &work,
-            &snapshot,
-            &report,
-            now,
-            event
-                .as_ref()
-                .is_some_and(|event| event.child_role().is_some()),
-        ));
+        report.halt = Some(halt_facts(program.scope(), &work, &snapshot, &report, now));
     }
     Ok(report)
 }
@@ -811,7 +807,6 @@ fn halt_facts(
     snapshot: &WorkspaceSnapshot,
     report: &Report,
     now: i64,
-    verified_child: bool,
 ) -> crate::halt::Facts {
     let candidates = evidence::candidates(program, work, snapshot, now, None);
     let pulls = evidence::batch(candidates, now, Freshness::Decision);
@@ -880,32 +875,6 @@ fn halt_facts(
                                 pr.status,
                                 crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
                             )))
-                {
-                    item.done.insert(format!("{}@{}", pr.url, pull.head));
-                }
-            }
-            ("reviewer", [pr]) => {
-                let request = program
-                    .lanes
-                    .iter()
-                    .find(|lane| lane.address == report.lane)
-                    .and_then(|lane| lane.binding.as_ref())
-                    .and_then(|binding| binding.request.as_ref());
-                if (verified_child
-                    || request.is_some_and(|request| {
-                        request.pr == Some(pr.number)
-                            && request.scope_set_at_ms == report.scope_set_at_ms
-                            && request.ticket.eq_ignore_ascii_case(ticket)
-                    }))
-                    && let Some(pull) = pulls.get(&pr.url).filter(|pull| !pull.draft)
-                    && reviews::halt_review(
-                        program,
-                        work,
-                        issue,
-                        &pulls,
-                        report.scope_set_at_ms,
-                        now,
-                    )
                 {
                     item.done.insert(format!("{}@{}", pr.url, pull.head));
                 }
