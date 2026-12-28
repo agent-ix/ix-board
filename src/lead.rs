@@ -913,6 +913,7 @@ pub fn run(command: Command) -> ExitCode {
             require_halt,
         } => (target, true, enforce, require_halt),
     };
+    let audit_target = require_halt.then(|| (target.program.clone(), target.lane.clone()));
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let (age_sender, age_receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -946,9 +947,20 @@ pub fn run(command: Command) -> ExitCode {
         });
         let _ = sender.send(result);
     });
-    let result = receiver
-        .recv_timeout(if stop { STOP_TIMEOUT } else { CHECK_TIMEOUT })
-        .unwrap_or(Err("guard deadline"));
+    let result = match receiver.recv_timeout(if stop { STOP_TIMEOUT } else { CHECK_TIMEOUT }) {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some((program, lane)) = &audit_target {
+                crate::halt::deadline(&crate::halt::Context {
+                    program,
+                    lane,
+                    session: "",
+                    child: None,
+                });
+            }
+            Err("guard deadline")
+        }
+    };
     if stop {
         let mut output = if require_halt && !matches!(result, Err("ineligible event")) {
             json!({"decision":"block","reason":"Halt verification did not finish. Retry the scoped declaration."})

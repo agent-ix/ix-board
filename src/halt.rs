@@ -245,18 +245,21 @@ fn acted(context: &Context<'_>, ticket: &str, recipient: &str, id: &str, since_m
 impl Input {
     #[implements("FR-054-AC-26", "FR-057-AC-18")]
     pub(crate) fn observe(&self, context: &Context<'_>) -> Result<(), &'static str> {
-        let digests = self
+        let payloads = self
             .last_assistant_message
             .as_deref()
             .unwrap_or_default()
             .lines()
-            .filter_map(|line| line.strip_prefix("HALT "))
+            .filter_map(|line| line.strip_prefix("HALT "));
+        let count = payloads.clone().count();
+        let digests = payloads
             .take(65)
             .map(|line| format!("{:x}", Sha256::digest(line)))
             .collect::<Vec<_>>();
         append(
             context,
-            vec![json!({"outcome":"observed","digests":digests})],
+            vec![json!({"outcome":"observed","declarations":count,
+                "omitted":count.saturating_sub(digests.len()),"digests":digests})],
         )
     }
 
@@ -359,6 +362,15 @@ impl Input {
         }
         failures.first().map(|reason| format!("Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."))
     }
+}
+
+/// Record the supervisor's rejection when its worker did not return an outcome.
+#[implements("FR-057-AC-18")]
+pub(crate) fn deadline(context: &Context<'_>) {
+    let _ = append(
+        context,
+        vec![json!({"outcome":"blocked","reason":"verification_deadline"})],
+    );
 }
 
 #[implements("FR-054-AC-26", "FR-057-AC-18")]
