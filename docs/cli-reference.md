@@ -1115,6 +1115,13 @@ and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
 harness has no verifiable wake, the claim is held. Read decisions with
 `lead events --program P`.
 
+For a sandbox main Stop without a native lane registration, pass
+`--assignment-file` with `--enforce --require-halt`. The absolute,
+root-owned file has exactly `ticket`, `repository` (owner/name), and
+`lane` (the exact CLI lane). Keep the file and its directories protected
+from sandbox writes. The file scopes the declaration to one ticket.
+Without independent disposition evidence, the guard refuses the Stop.
+
 Review-backed completion requires `--halt-authority /absolute/path/to/config.json`.
 The managed host supplies a private file owned by the hook caller containing
 `launcher` and `aidlc` (absolute executable paths), `directory` (the protected

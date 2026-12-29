@@ -10,6 +10,7 @@ use ix_trace_rs::implements;
 use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+mod assignment;
 pub(crate) mod codex_wake;
 mod duty;
 mod epochs;
@@ -61,6 +62,9 @@ pub enum Command {
         /// Private host configuration for reading this session's current controller authority.
         #[arg(long, requires = "require_halt")]
         halt_authority: Option<std::path::PathBuf>,
+        /// Protected operator assignment for a sandbox main Stop.
+        #[arg(long, requires = "require_halt", conflicts_with = "halt_authority")]
+        assignment_file: Option<std::path::PathBuf>,
         /// Process entry point for the scoped Stop supervisor.
         #[arg(long, hide = true, requires = "require_halt")]
         halt_worker: bool,
@@ -663,6 +667,24 @@ fn fresh_snapshot<S: crate::WorkspaceSource, C: crate::Clock>(
     service.workspace_snapshot_bounded(&policy).or(cached)
 }
 
+#[implements("FR-057-AC-3", "FR-057-AC-18")]
+fn read_stop_event(
+    reader: impl Read,
+    require_halt: bool,
+) -> Result<(Vec<u8>, Event), &'static str> {
+    let mut raw = Vec::new();
+    reader
+        .take(crate::hook_input::MAX_HOOK_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "stdin unavailable")?;
+    if raw.len() as u64 > crate::hook_input::MAX_HOOK_BYTES {
+        return Err("input too large");
+    }
+    let mut event: Event = serde_json::from_slice(&raw).map_err(|_| "invalid hook input")?;
+    event.allow_continuation = require_halt;
+    Ok((raw, event))
+}
+
 #[implements(
     "FR-057-AC-2",
     "FR-057-AC-3",
@@ -685,16 +707,8 @@ pub(super) fn inspect_with_native(
     let require_halt = halt_mode.is_some();
     let mut raw_event = Vec::new();
     if stop {
-        std::io::stdin()
-            .take(1_048_577)
-            .read_to_end(&mut raw_event)
-            .map_err(|_| "stdin unavailable")?;
-        if raw_event.len() > 1_048_576 {
-            return Err("input too large");
-        }
-        let mut parsed: Event =
-            serde_json::from_slice(&raw_event).map_err(|_| "invalid hook input")?;
-        parsed.allow_continuation = require_halt;
+        let (raw, parsed) = read_stop_event(std::io::stdin(), require_halt)?;
+        raw_event = raw;
         if require_halt
             && (parsed.hook_event_name == "Stop" && parsed.agent_id.is_none()
                 || parsed.named_child_role().is_some())
@@ -1008,11 +1022,23 @@ fn response(report: &mut Report, enforce: bool) -> Value {
 }
 
 #[implements("FR-057-AC-18")]
-fn run_scoped_stop(target: &Target, authority: Option<&std::path::Path>, worker: bool) -> ExitCode {
+fn run_scoped_stop(
+    target: &Target,
+    authority: Option<&std::path::Path>,
+    assignment_file: Option<&std::path::Path>,
+    worker: bool,
+) -> ExitCode {
     if worker {
         let Some(deadline) = review_authority::worker_deadline() else {
             return ExitCode::FAILURE;
         };
+        if let Some(path) = assignment_file {
+            let event = read_stop_event(std::io::stdin(), true)
+                .ok()
+                .map(|(_, event)| event);
+            println!("{}", assignment::response(target, path, event.as_ref()));
+            return ExitCode::SUCCESS;
+        }
         let mut age = None;
         let mut event = None;
         let mode = HaltMode {
@@ -1049,6 +1075,9 @@ fn run_scoped_stop(target: &Target, authority: Option<&std::path::Path>, worker:
         if let Some(path) = authority {
             command.arg("--halt-authority").arg(path);
         }
+        if let Some(path) = assignment_file {
+            command.arg("--assignment-file").arg(path);
+        }
         review_authority::supervise_worker(&mut command, STOP_TIMEOUT)
     }).unwrap_or_else(|failure| {
         let (reason, audit_reason) = match failure {
@@ -1084,8 +1113,16 @@ pub fn run(command: Command) -> ExitCode {
             enforce: _,
             require_halt: true,
             halt_authority,
+            assignment_file,
             halt_worker,
-        } => return run_scoped_stop(&target, halt_authority.as_deref(), halt_worker),
+        } => {
+            return run_scoped_stop(
+                &target,
+                halt_authority.as_deref(),
+                assignment_file.as_deref(),
+                halt_worker,
+            );
+        }
         Command::Stop {
             target, enforce, ..
         } => (target, true, enforce),

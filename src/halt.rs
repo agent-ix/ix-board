@@ -76,6 +76,9 @@ enum Disposition {
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TicketFacts {
+    /// Operator-selected repository for an assignment with scope evidence only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox_repository: Option<String>,
     pub(crate) done: BTreeSet<String>,
     pub(crate) completion_unavailable: bool,
     pub(crate) review: Option<ReviewProof>,
@@ -655,6 +658,15 @@ impl Input {
                 "ticket is outside the verified assignment",
             ));
         };
+        if facts_for_ticket.sandbox_repository.is_some() {
+            *source_evidence = Some(SourceEvidence::Assignment {
+                ticket_in_scope: true,
+                duplicate: false,
+            });
+            return Err(EvidenceFailure::Unknown(
+                "disposition evidence is unavailable for the sandbox assignment",
+            ));
+        }
         let accepted = match &declaration.disposition {
             Disposition::Done { evidence } => {
                 let current = (!facts_for_ticket.completion_unavailable)
@@ -787,6 +799,19 @@ impl Input {
         facts: Option<&Facts>,
         open_obligation: Option<&str>,
     ) -> Option<String> {
+        self.check_with_journal(context, facts, open_obligation, |events| {
+            append(context, events)
+        })
+    }
+
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    pub(crate) fn check_with_journal(
+        &self,
+        context: &Context<'_>,
+        facts: Option<&Facts>,
+        open_obligation: Option<&str>,
+        record: impl FnOnce(Vec<Value>) -> Result<(), &'static str>,
+    ) -> Option<String> {
         let mut seen = BTreeSet::new();
         let mut events = Vec::new();
         let mut source_summary = Vec::new();
@@ -889,7 +914,7 @@ impl Input {
             "outcome":if !failures.is_empty() {"blocked"} else if unassigned {"no_assignment"} else {"allowed"},
             "later_outcome":null
         }));
-        if append(context, events).is_err() {
+        if record(events).is_err() {
             failures.push("halt event journal unavailable");
         }
         if let Some(obligation) = open_obligation {
