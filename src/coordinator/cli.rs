@@ -321,6 +321,15 @@ struct HookOutput {
     decision: Option<HookDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(rename = "hookSpecificOutput", skip_serializing_if = "Option::is_none")]
+    hook_specific_output: Option<StopHookOutput>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StopHookOutput {
+    hook_event_name: &'static str,
+    additional_context: String,
 }
 
 impl HookOutput {
@@ -328,13 +337,98 @@ impl HookOutput {
         Self {
             decision: Some(HookDecision::Block),
             reason: Some(reason),
+            hook_specific_output: None,
+        }
+    }
+
+    fn state(result: super::ResultKind, next_move: impl Into<String>) -> Self {
+        Self {
+            hook_specific_output: Some(StopHookOutput {
+                hook_event_name: "Stop",
+                additional_context: format!(
+                    "Coordinator state: {}\nNext move: {}",
+                    result_name(result),
+                    next_move.into()
+                ),
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn block_with_state(
+        reason: String,
+        result: super::ResultKind,
+        next_move: impl Into<String>,
+    ) -> Self {
+        Self {
+            decision: Some(HookDecision::Block),
+            reason: Some(reason),
+            hook_specific_output: Some(StopHookOutput {
+                hook_event_name: "Stop",
+                additional_context: format!(
+                    "Coordinator state: {}\nNext move: {}",
+                    result_name(result),
+                    next_move.into()
+                ),
+            }),
         }
     }
 
     fn completion_unverified(error: GuardError) -> Self {
+        let next_move =
+            format!("Resolve the source or wait for its recorded reevaluation. {error}.");
         Self::block(format!(
             "Coordinator completion is unverified. {error}. Resolve the source or wait for its recorded reevaluation. Do not push work using unknown evidence."
         ))
+        .with_state(super::ResultKind::Unknown, next_move)
+    }
+
+    fn with_state(mut self, result: super::ResultKind, next_move: impl Into<String>) -> Self {
+        self.hook_specific_output = Some(StopHookOutput {
+            hook_event_name: "Stop",
+            additional_context: format!(
+                "Coordinator state: {}\nNext move: {}",
+                result_name(result),
+                next_move.into()
+            ),
+        });
+        self
+    }
+}
+
+#[implements("FR-054-AC-25")]
+fn result_name(result: super::ResultKind) -> &'static str {
+    match result {
+        super::ResultKind::Clear => "CLEAR",
+        super::ResultKind::ActionRequired => "ACTION_REQUIRED",
+        super::ResultKind::Waiting => "WAITING",
+        super::ResultKind::NoReadyWork => "NO_READY_WORK",
+        super::ResultKind::Unknown => "UNKNOWN",
+    }
+}
+
+#[implements("FR-054-AC-25")]
+fn next_move(report: &Report, hold: Option<&str>) -> String {
+    if let Some(hold) = hold {
+        return hold.to_owned();
+    }
+    match report.result {
+        super::ResultKind::Clear => {
+            "All scoped coordinator work is complete; stop is permitted.".into()
+        }
+        super::ResultKind::ActionRequired => report
+            .findings
+            .iter()
+            .find(|finding| finding.eligible || finding.escalated)
+            .map(|finding| finding.action.clone())
+            .unwrap_or_else(|| "Resolve the first current coordinator finding.".into()),
+        super::ResultKind::Waiting => {
+            "Wait for the active scoped work to advance, then check it again.".into()
+        }
+        super::ResultKind::NoReadyWork => "Wait for new scoped work to become ready.".into(),
+        super::ResultKind::Unknown => {
+            "Resolve the missing source before acting on coordinator state.".into()
+        }
     }
 }
 
@@ -405,8 +499,10 @@ fn hook(
         child: None,
     };
     if require_halt && input.halt.observe(&unknown_context).is_err() {
-        return Ok(HookOutput::block(
+        return Ok(HookOutput::block_with_state(
             "Halt event journal unavailable. Keep the assignment open.".into(),
+            super::ResultKind::Unknown,
+            "Restore the halt journal and rerun the fresh coordinator check.",
         ));
     }
     let result = main_stop(
@@ -554,27 +650,18 @@ fn require_completion(
                 .is_some_and(|binding| matches(binding, now))
     };
     let check = || -> Result<HookOutput, GuardError> {
-        let mut store = Store::open(&config.state_path)?;
-        let mut cached = store.read_current(&entry.coordinator, name)?;
-        // A cached hold may keep the gate closed. Refresh before allowing Stop:
-        // a lane can receive a new assignment without changing the program revision.
-        if caller.halt.is_some()
-            || !cached.as_ref().is_some_and(|report| {
-                let now = clock();
-                has_current_evidence(report, now) && report.completion_hold(now).is_some()
-            })
-        {
-            let remaining = timeout.saturating_sub(started.elapsed());
-            if remaining < Duration::from_secs(1) {
-                return Err(GuardError::Source(
-                    "Stop verification deadline exhausted".into(),
-                ));
-            }
-            drop(store);
-            (reads.refresh)(name, remaining)?;
-            store = Store::open(&config.state_path)?;
-            cached = store.read_current(&entry.coordinator, name)?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining < Duration::from_secs(1) {
+            return Err(GuardError::Source(
+                "Stop verification deadline exhausted".into(),
+            ));
         }
+        // Completion Stop is an admission decision, so every attempt refreshes
+        // scoped lane assignments and blocker evidence before reading the report.
+        // A currently-clear cache can be stale after a lane receives new work.
+        (reads.refresh)(name, remaining)?;
+        let mut store = Store::open(&config.state_path)?;
+        let cached = store.read_current(&entry.coordinator, name)?;
         if started.elapsed() >= timeout {
             return Err(GuardError::Source(
                 "Stop verification deadline exhausted".into(),
@@ -602,10 +689,30 @@ fn require_completion(
                 evidence.as_ref().map(|(facts, _)| facts),
                 obligation.as_deref(),
             );
-            return Ok(reason.map_or_else(HookOutput::default, HookOutput::block));
+            let completion_hold = report.completion_hold(now);
+            let hold = reason
+                .as_deref()
+                .or(obligation.as_deref())
+                .or(completion_hold.as_deref());
+            let result = if hold.is_some() && report.result != super::ResultKind::Unknown {
+                super::ResultKind::ActionRequired
+            } else {
+                report.result
+            };
+            let next = reason.clone().unwrap_or_else(|| next_move(&report, hold));
+            return Ok(match reason {
+                Some(reason) => HookOutput::block_with_state(reason, result, next),
+                None => HookOutput::state(result, next),
+            });
         }
-        let Some(mut reason) = report.completion_hold(now) else {
-            return Ok(HookOutput::default());
+        let hold = report.completion_hold(now);
+        let result = if hold.is_some() && report.result != super::ResultKind::Unknown {
+            super::ResultKind::ActionRequired
+        } else {
+            report.result
+        };
+        let Some(mut reason) = hold else {
+            return Ok(HookOutput::state(result, next_move(&report, None)));
         };
         // Notification claims remain bounded. A suppressed or escalated reminder
         // cannot clear the completion obligation.
@@ -613,7 +720,11 @@ fn require_completion(
             reason.push('\n');
             reason.push_str(&prompt);
         }
-        Ok(HookOutput::block(reason))
+        Ok(HookOutput::block_with_state(
+            reason.clone(),
+            result,
+            next_move(&report, Some(&reason)),
+        ))
     };
     Ok(check().unwrap_or_else(|error| {
         if let Some(input) = caller.halt {
@@ -877,6 +988,7 @@ fn claim_for_caller(
     Ok(HookOutput {
         decision: Some(HookDecision::Block),
         reason: Some(reason),
+        hook_specific_output: None,
     })
 }
 

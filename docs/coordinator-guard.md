@@ -151,9 +151,12 @@ add `--require-complete` to its own session's `--program P --refresh` hook.
 Install this mode through the coordinator's launch settings, since missing
 identity or configuration also holds Stop. A verified different session can
 stop. The completion rule applies on every main Stop, including
-continuations. Unknown evidence, elapsed refresh deadlines and open
-assigned work keep the gate closed. An active operator pause with a reason, or
-a verified dependency blocking all work on the lane, is a recorded blocker.
+continuations, and refreshes current roster assignments and blocker evidence
+before each decision. A prior cached `CLEAR` report cannot authorize a Stop
+after a lane receives new work. Unknown evidence, elapsed refresh deadlines,
+or a scoped ticket assigned to an idle lane without a recorded blocker keep
+the gate closed. An active operator pause with a reason, or a verified
+dependency blocking all work on the lane, is a recorded blocker.
 A source fault retains its durable escalation state after its notification.
 Reminder cooldowns and escalation limits still apply to notifications. They
 do not permit an unfinished turn to end. Wait for the existing source
@@ -161,18 +164,21 @@ reevaluation or the owned worker while resolving the hold.
 
 Add `--require-halt` to a factory coordinator's scoped
 `--program P --refresh --require-complete` launch when the role instructions
-use halt declarations. The final assistant response carries a plain
-`HALT {"ticket":"SWM-123","state":"done","evidence":"linear:SWM-123"}`
-line for each assigned ticket. Tracker-only completion requires a closed
-ticket with a complete attachment inventory and no attached evidence.
-PR-backed completion needs process evidence before it can verify `done`.
-The other states are `blocked` with
-`blocker` and `evidence`, `waiting` with `job` and `wake`, and
-`handed_off` with `recipient` and `receipt`. Missing, stale or incompatible
-evidence keeps Stop blocked. Use the session's native configuration in
-Claude or Codex. For Claude factory sessions set
+use halt declarations. The hook consumes the worker hook's exact-ticket
+`HALT` declaration contract without adding coordinator-specific fields or
+states. Missing, stale or incompatible evidence keeps Stop blocked. Each
+enforced Stop prints the current coordinator `ResultKind` and a concrete next
+move in the hook's `additionalContext`, including when it permits Stop. Use
+the session's native configuration in Claude or Codex. For Claude factory
+sessions set
 `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0` in the launch settings so the client
 honors refusals beyond its default continuation limit.
+
+The complete enforced hook command is:
+
+```bash
+ix-board coordinator hook --program P --refresh --require-complete --require-halt --timeout 30s
+```
 
 This mode independently checks current staffing and coordinator actions.
 A queued item, a quiet wake or a reminder cooldown cannot clear an item
