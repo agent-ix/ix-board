@@ -37,12 +37,12 @@ impl Better {
         }
     }
 
-    /// Whether `value` is worse than `limit` by more than `tolerance` times the limit.
+    /// Whether `value` is worse than `limit` by more than `margin`.
     #[must_use]
-    pub fn beyond(self, value: f64, limit: f64, tolerance: f64) -> bool {
+    pub fn beyond(self, value: f64, limit: f64, margin: f64) -> bool {
         match self {
-            Self::Higher => value < limit - limit * tolerance,
-            Self::Lower => value > limit + limit * tolerance,
+            Self::Higher => value < limit - margin,
+            Self::Lower => value > limit + margin,
         }
     }
 }
@@ -69,7 +69,7 @@ pub enum ReadingKind {
     FilesOffPlan,
     /// Median distance of a landed ticket's time from its estimate.
     TimeOffPlan,
-    /// Merged pull requests with no review record.
+    /// The share of merged pull requests of planned tickets with no review record.
     UnreviewedMerges,
 }
 
@@ -96,9 +96,21 @@ pub struct Metric {
     pub reading: ReadingKind,
     /// How far beyond the limit a figure may be, as a fraction of the limit.
     pub tolerance: f64,
+    /// The least a figure may be beyond the limit, in the unit of the reading: a limit near zero
+    /// leaves no room as a fraction.
+    #[serde(default)]
+    pub slack: f64,
     /// Whether its limit moves; a metric that is not ratcheted keeps its baseline as the limit.
     #[serde(default = "yes")]
     pub ratchet: bool,
+}
+
+impl Metric {
+    /// How far beyond `limit` a figure may be.
+    #[must_use]
+    pub fn margin(&self, limit: f64) -> f64 {
+        (limit * self.tolerance).max(self.slack)
+    }
 }
 
 fn yes() -> bool {
@@ -176,8 +188,14 @@ impl Declaration {
                 Some("a metric needs an id and a title".to_owned())
             } else if !readings.insert(metric.reading) {
                 Some(format!("metric {} repeats a reading", metric.id))
-            } else if !metric.tolerance.is_finite() || metric.tolerance < 0.0 {
-                Some(format!("metric {} has a tolerance below zero", metric.id))
+            } else if [metric.tolerance, metric.slack]
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+            {
+                Some(format!(
+                    "metric {} has a tolerance or slack below zero",
+                    metric.id
+                ))
             } else {
                 None
             }

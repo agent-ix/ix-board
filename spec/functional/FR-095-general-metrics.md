@@ -33,35 +33,37 @@ The metrics are declared in `metrics.json` of the change pack (`--change-pack`, 
 | `window_seconds` | the length of the window a reading covers, above zero |
 | `hold_seconds` | how long a better level is held before the limit moves to it: a whole number of windows, at least one |
 | `minimum` | the fewest tickets, batches or pull requests a median rests on, above zero |
-| `metrics[]` | `id` (the record that defines the metric), `title`, `reading`, `tolerance` (a fraction, zero or more) and `ratchet` (true when left out) |
+| `metrics[]` | `id` (the record that defines the metric), `title`, `reading`, `tolerance` (a fraction, zero or more), `slack` (the least room beyond the limit in the unit of the reading, zero when left out) and `ratchet` (true when left out) |
 
 A reading is listed once. An unknown field, an unknown reading or another format is refused.
 
 ### Readings
 
-The window of a reading made at `at` runs from `at - window_seconds`, excluded, to `at`, included. A ticket counts when it is a member of a batch of the plan and its last entry into a final state is into `landed_state` inside the window.
+The window of a reading made at `at` runs from `at - window_seconds`, excluded, to `at`, included. A ticket landed when it is a member of a batch of the plan, each of its recorded courses has reached a final state, one of them `landed_state`, and the last of them did so inside the window. A ticket whose work and end were recorded at one moment does not count: that is when it was seen, not when it was done. `--at` moves the window; the figures of the tickets in it are those recorded now.
 
 | Reading | Figure | Better |
 |---------|--------|--------|
 | `landed_tickets` | how many tickets landed | higher |
 | `merge_time` | the median seconds from a pull request opening to its merge, over the pull requests merged in the window | lower |
 | `waiting_time` | the median seconds a landed ticket spent in waiting states ([FR-086](./FR-086-flow-measures.md)) | lower |
-| `batch_time` | the median seconds of a batch, over the batches whose last member ended in the window | lower |
+| `batch_time` | the median seconds of a batch, over the batches that ended in the window with the landing of a ticket that no later batch of the plan holds | lower |
 | `builds` | the median finished build requests of a landed ticket | lower |
 | `tokens` | the median tokens of a landed ticket in the durable records, all roles and models | lower |
 | `review_rounds` | the median review disposition rounds of a landed ticket | lower |
 | `files_off_plan` | the median distance of a landed ticket's changed files from its planned files, `abs(actual / planned - 1)` | lower |
 | `time_off_plan` | the same distance for its time and its likely estimate | lower |
-| `unreviewed_merges` | the pull requests merged in the window that have no review record in the factory log | lower |
+| `unreviewed_merges` | the share of the pull requests of planned tickets merged in the window that have no review record in the factory log | lower |
 
 Pull request and review facts are the events of the factory log ([FR-088](./FR-088-factory-event-log.md)). A median rests on the items that have the figure recorded.
 
 A figure is `not_recorded` with the reason, and is never a zero in its place, when:
 
 - a median has fewer items than `minimum`;
-- for `landed_tickets` and `unreviewed_merges`, the program's records start after the window does;
-- for `unreviewed_merges`, the log holds no review record up to `at`;
-- a source the figure rests on was named and not read, on this host or on a host of `[flow] hosts`, because a part of the records would read as a change in the work. The sources are the build records for `builds`, the token records for `tokens`, the review records for `review_rounds`, and the observation log and the tickets' pull requests for every reading of tickets or batches.
+- for `landed_tickets`, the plan's records start after the window does, and for `unreviewed_merges`, the log's first merge or its first review is later than the start of the window, or no such pull request merged;
+- for `merge_time`, more than a quarter of the merged pull requests have no recorded opening;
+- a source the figure rests on was named and not read, because a part of the records would read as a change in the work. The sources are the build records for `builds`, the token records for `tokens`, the review records for `review_rounds`, and the observation log and the tickets' pull requests for every reading of tickets or batches, each on this host and on the hosts of `[flow] hosts`. For `merge_time` and `unreviewed_merges` it is a source the factory log itself records as not read.
+
+For `builds` and `tokens`, a ticket whose work began before every host that has such records had its first one is left out, because only a part of it was recorded. A host that never kept a file of a kind is not a source of it.
 
 ### Baseline, limit and flag
 
@@ -70,21 +72,21 @@ The store is read oldest first. Only its lines with the same `landed_state` and 
 1. The baseline of a metric is its first recorded figure, in the store or else now. It does not change.
 2. The limit is the limit of the metric's last store entry that has one, else the baseline.
 3. When the metric is ratcheted, and each window of the last `hold_seconds` up to `at` has a recorded figure of it, the worst recorded figure in that time becomes the limit if it is better than the limit. A limit never moves the other way.
-4. The status is `worse` when the figure is beyond the limit by more than `tolerance` times the limit, `within` when it is not, and `not_recorded` when there is no figure. `worse_since` is the time of the first entry of the present unbroken run of `worse`. An entry that is `not_recorded` does not end the run.
+4. The status is `worse` when the figure is beyond the limit by more than `tolerance` times the limit, or `slack` when that is more, `within` when it is not, and `not_recorded` when there is no figure. `worse_since` is the time of the first entry of the present unbroken run of `worse`. An entry that is `not_recorded` does not end the run.
 
 A metric with `ratchet` false keeps the baseline as its limit.
 
 ### Record
 
-A reading is one `flow-metrics-reading/1` object: `format`, `program`, `at`, `landed_state`, `window_seconds`, `metrics[]` and `unavailable[]`. A metric has `id`, `title`, `reading`, `better` (`higher` or `lower`), `tolerance`, `figure`, `status`, and, when there is one, `baseline` and `limit`, each `{value, at}`, `change` (the figure minus the baseline), and `worse_since`. `figure` is the `Figure` of [FR-086](./FR-086-flow-measures.md) over `{value, samples}`. `at` of a limit is the time of the reading that set it.
+A reading is one `flow-metrics-reading/1` object: `format`, `program`, `at`, `landed_state`, `window_seconds`, `metrics[]` and `unavailable[]`. A metric has `id`, `title`, `reading`, `better` (`higher` or `lower`), `tolerance`, `slack`, `figure`, `status`, and, when there is one, `baseline` and `limit`, each `{value, at}`, `change` (the figure minus the baseline), and `worse_since`. `figure` is the `Figure` of [FR-086](./FR-086-flow-measures.md) over `{value, samples}`, with the value to four decimals. `at` of a limit is the time of the reading that set it.
 
 `--at` makes the reading for a past time, so that how work went before is recorded from the same records and by the same rules as the readings that follow. A time after now, or not after the store's last line, is refused.
 
-The store is a JSON-lines file. A missing file is an empty store. A line that is not a reading, or is a reading of another program, is an error with its line number. `--record` appends and nothing rewrites a line.
+The store is a JSON-lines file. Removing it is the only way to start a program over. A missing file is an empty store. A line that is not a reading, or is a reading of another program, is an error with its line number. `--record` appends and nothing rewrites a line.
 
 ### Schedule
 
-The repository ships `ix-board-flow-metrics@.service` and `.timer`, which record one reading a day for a program. Installing them is a separate step.
+The repository ships `ix-board-flow-metrics@.service` and `.timer`, which record one reading a day for a program. Installing them is a separate step, after the readings of past weeks, since a later reading closes the time before it. The records fetched from other hosts are kept in a directory of the program's own under `~/.cache/ix-board/metrics/`, so that two programs read at one time do not write each other's files.
 
 ### Exit status
 
@@ -95,11 +97,11 @@ The repository ships `ix-board-flow-metrics@.service` and `.timer`, which record
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-095-AC-1 | The metrics, the window, the hold time, the minimum and each tolerance are read from `metrics.json` of the change pack. An unknown field or reading, a repeated reading, a `landed_state` that is not final, or a value outside its range is refused. | Test |
-| FR-095-AC-2 | Each reading of the table is computed over the tickets, batches and pull requests of its window. A ticket cancelled in the window, or landed outside it, does not count. | Test |
-| FR-095-AC-3 | A figure with too few items, with records that start inside the window, or with an unread source is `not_recorded` with the reason, and moves neither the baseline nor the limit. | Test |
+| FR-095-AC-2 | Each reading of the table is computed over the tickets, batches and pull requests of its window. A ticket that was cancelled, that landed outside the window, that has work not ended, or that was first seen when it had ended does not count, and a ticket in two batches counts once. | Test |
+| FR-095-AC-3 | A figure with too few items, with records that start inside the window or after the work did, or with an unread source is `not_recorded` with the reason, and moves neither the baseline nor the limit. | Test |
 | FR-095-AC-4 | The first recorded figure is the baseline and later readings show their change from it. The baseline stays when the limit moves. | Test |
 | FR-095-AC-5 | The limit moves to the worst figure of the hold time only when that is better and each window of the hold time has a recorded figure. It never moves in the worse direction, and does not move for a metric with `ratchet` false. | Test |
-| FR-095-AC-6 | A figure beyond the limit by more than the tolerance is `worse` with `worse_since`, and the command exits 1. A figure at the tolerance is `within`. | Test |
+| FR-095-AC-6 | A figure beyond the limit by more than the tolerance and the slack is `worse` with `worse_since`, and the command exits 1. A figure at the tolerance is `within`. | Test |
 | FR-095-AC-7 | A line of the store reads back as the same value. Without `--record` nothing is written, and a malformed line, a reading of another program, a time after now and a time not after the last line are refused. | Test |
 | FR-095-AC-8 | A changed `landed_state`, window or `id` starts a new baseline and limit from the first figure read under it. | Test |
 

@@ -311,6 +311,8 @@ pub(crate) struct BuildRead {
     pub unmatched: usize,
     /// The latest record time, unix milliseconds, of each host's requests.
     pub hosts: BTreeMap<String, i64>,
+    /// The first record time, unix milliseconds, of each host's requests.
+    pub first: BTreeMap<String, i64>,
 }
 
 /// Build figures per ticket from the text of the `builds.jsonl` files. A request written twice
@@ -329,6 +331,8 @@ pub(crate) fn builds(text: &str, tickets: &[String], groups: &GroupMembers) -> B
         if let Some(at) = record.at_ms() {
             let latest = read.hosts.entry(record.host.clone()).or_insert(at);
             *latest = (*latest).max(at);
+            let first = read.first.entry(record.host.clone()).or_insert(at);
+            *first = (*first).min(at);
         }
         if !seen.insert((record.store_id.clone(), record.request_id.clone())) {
             continue;
@@ -806,6 +810,7 @@ pub(super) struct Gathered {
     log: Result<Vec<(i64, Observation)>, String>,
     builds: Result<BTreeMap<String, Builds>, String>,
     build_sources: Option<BuildSources>,
+    builds_from: Option<i64>,
     token_files: Vec<TokenFileFreshness>,
     durable: Result<Vec<TokenRecord>, String>,
     live: Result<BTreeMap<SeriesKey, Counts>, String>,
@@ -822,6 +827,22 @@ impl Gathered {
     /// Where the build records came from, when any file was read.
     pub(super) fn build_sources(&self) -> Option<BuildSources> {
         self.build_sources.clone()
+    }
+
+    /// Unix seconds from which every host that has build records has them: the latest of the
+    /// hosts' first records.
+    pub(super) fn builds_from(&self) -> Option<i64> {
+        self.builds_from
+    }
+
+    /// Unix seconds from which every host that has token records has them.
+    pub(super) fn tokens_from(&self) -> Option<i64> {
+        let mut first = BTreeMap::<&str, i64>::new();
+        for record in self.durable.as_ref().ok()? {
+            let held = first.entry(&record.host).or_insert(record.born);
+            *held = (*held).min(record.born);
+        }
+        first.into_values().max()
     }
 
     /// The token state files read and how fresh each is.
@@ -909,8 +930,10 @@ pub(super) fn gather(
         (None, _) => Err("no --log named".to_owned()),
     };
     let mut build_sources = None;
+    let mut builds_from = None;
     let builds = read_build_files(&args.builds, &mut note).map(|files| {
         let read = self::builds(&joined(&files), tickets, groups);
+        builds_from = read.first.values().max().map(|ms| ms.div_euclid(1000));
         build_sources = Some(BuildSources {
             matched: read.matched,
             unmatched: read.unmatched,
@@ -965,6 +988,7 @@ pub(super) fn gather(
         log,
         builds,
         build_sources,
+        builds_from,
         token_files,
         durable,
         live,

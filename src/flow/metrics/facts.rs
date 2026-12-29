@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Declaration, ReadingKind};
 use crate::factory::event::{Event, Payload};
-use crate::factory::model::{PullRequestRef, Subject};
-use crate::flow::batch_report::{BatchLine, Report};
-use crate::flow::measures::{Ended, Side, TicketLine};
+use crate::factory::model::{PullRequestRef, Source, Subject};
+use crate::flow::batch_report::{BatchLine, Extent, Report};
+use crate::flow::measures::{Course, TicketLine};
 use crate::flow::pack::time_text;
 use crate::flow::ticket_report::Figure;
 use crate::flow::{
@@ -38,20 +38,23 @@ struct Pulls {
     merged: BTreeMap<PullRequestRef, i64>,
     /// The first review record of each.
     reviewed: BTreeMap<PullRequestRef, i64>,
+    /// Those the log relates to a ticket of the plan. Reviews are read for these only.
+    planned: BTreeSet<PullRequestRef>,
 }
 
 /// What the readings of a program are made from.
 #[derive(Debug)]
 pub struct Facts<'a> {
     tickets: BTreeMap<&'a str, &'a TicketLine>,
-    /// The last entry of each ticket into a final state.
-    ends: &'a BTreeMap<String, Ended>,
+    /// The batch a ticket is in: the last of the plan that holds it.
+    batch_of: BTreeMap<&'a str, &'a str>,
     batches: &'a [BatchLine],
+    extent: &'a Extent,
     pulls: Pulls,
-    /// The first record of the plan or the log, Unix seconds.
+    /// The first move the plan records, Unix seconds.
     plan_from: Option<i64>,
-    /// The first record of the log, Unix seconds.
-    log_from: Option<i64>,
+    /// The log's own sources that are not read now, with the reason.
+    log_gaps: BTreeMap<Source, String>,
     /// Sources named and not read.
     pub unavailable: Vec<Unavailable>,
 }
@@ -94,7 +97,7 @@ fn off_plan(planned: Option<f64>, actual: Option<f64>) -> Option<f64> {
 }
 
 impl Pulls {
-    fn read(events: &[Event]) -> Self {
+    fn read(events: &[Event], tickets: &BTreeMap<&str, &TicketLine>) -> Self {
         let mut pulls = Self::default();
         let first = |map: &mut BTreeMap<PullRequestRef, i64>, key: PullRequestRef, at: i64| {
             map.entry(key)
@@ -103,60 +106,98 @@ impl Pulls {
         };
         for event in events {
             let at = seconds(event);
-            match (&event.subject, &event.payload) {
-                (Subject::PullRequest(pull), Payload::RepoPullOpened(_)) => {
-                    first(&mut pulls.opened, pull.clone(), at);
+            if let Subject::PullRequest(pull) = &event.subject {
+                let planned = event.related.iter().any(|related| {
+                    matches!(related, Subject::Change(ticket) if tickets.contains_key(ticket.as_str()))
+                });
+                if planned {
+                    pulls.planned.insert(pull.clone());
                 }
-                (Subject::PullRequest(pull), Payload::RepoPullMerged(_)) => {
-                    first(&mut pulls.merged, pull.clone(), at);
+                match &event.payload {
+                    Payload::RepoPullOpened(_) => first(&mut pulls.opened, pull.clone(), at),
+                    Payload::RepoPullMerged(_) => first(&mut pulls.merged, pull.clone(), at),
+                    _ => {}
                 }
-                (_, Payload::ReviewRecorded(record)) => {
-                    first(&mut pulls.reviewed, record.pull_request.clone(), at);
-                }
-                _ => {}
+            }
+            if let Payload::ReviewRecorded(record) = &event.payload {
+                first(&mut pulls.reviewed, record.pull_request.clone(), at);
             }
         }
         pulls
     }
 }
 
+/// The sources whose last gap or resumption in the log is a gap.
+fn log_gaps(events: &[Event]) -> BTreeMap<Source, String> {
+    let mut gaps = BTreeMap::new();
+    for event in events {
+        match &event.payload {
+            Payload::LogSourceGap(gap) => {
+                gaps.insert(
+                    gap.source,
+                    format!(
+                        "the factory log has not read {} since {}",
+                        gap.source,
+                        gap.since.text()
+                    ),
+                );
+            }
+            Payload::LogSourceResumed(resumed) => {
+                gaps.remove(&resumed.source);
+            }
+            _ => {}
+        }
+    }
+    gaps
+}
+
 impl<'a> Facts<'a> {
-    /// The facts of `report`, the batch report over every batch of `plan` with the `ends` of its
-    /// tickets, and of `events`.
+    /// The facts of `report`, the batch report over every batch of `plan` that reaches over
+    /// `extent`, and of `events`.
     #[must_use]
-    pub fn new(
-        plan: &Plan,
+    pub(super) fn new(
         report: &'a Report,
-        ends: &'a BTreeMap<String, Ended>,
+        extent: &'a Extent,
+        plan: &Plan,
         events: &[Event],
     ) -> Self {
-        let log_from = events.iter().map(seconds).min();
-        Self {
-            tickets: report
+        let lines = || {
+            report
                 .batches
                 .iter()
-                .flat_map(|batch| &batch.tickets)
-                .map(|line| (line.ticket.as_str(), line))
+                .flat_map(|batch| batch.tickets.iter().map(move |line| (batch, line)))
+        };
+        let tickets = lines()
+            .map(|(_, line)| (line.ticket.as_str(), line))
+            .collect();
+        let moves = crate::plan::events::activities(events);
+        let moves = if moves.is_empty() {
+            &plan.history
+        } else {
+            &moves
+        };
+        Self {
+            pulls: Pulls::read(events, &tickets),
+            tickets,
+            batch_of: lines()
+                .map(|(batch, line)| (line.ticket.as_str(), batch.name.as_str()))
                 .collect(),
-            ends,
             batches: &report.batches,
-            pulls: Pulls::read(events),
-            plan_from: plan
-                .history
-                .iter()
-                .map(|event| event.at_ms.div_euclid(1000))
-                .chain(log_from)
-                .min(),
-            log_from,
+            extent,
+            plan_from: moves.iter().map(|event| event.at_ms.div_euclid(1000)).min(),
+            log_gaps: log_gaps(events),
             unavailable: report.unavailable.clone(),
         }
     }
 
     /// The reason a source the reading rests on was not read, if one was not.
     fn unread(&self, kind: ReadingKind) -> Option<String> {
-        let tickets = [OBSERVATION_LOG, TICKET_PULLS];
+        let gap = |source: Source| self.log_gaps.get(&source).cloned();
         let own = match kind {
-            ReadingKind::MergeTime | ReadingKind::UnreviewedMerges => return None,
+            ReadingKind::MergeTime => return gap(Source::Repo),
+            ReadingKind::UnreviewedMerges => {
+                return gap(Source::Repo).or_else(|| gap(Source::Review));
+            }
             ReadingKind::Builds => Some(BUILD_RECORDS),
             ReadingKind::Tokens => Some(TOKEN_RECORDS),
             ReadingKind::ReviewRounds => Some(REVIEW_RECORDS),
@@ -164,8 +205,37 @@ impl<'a> Facts<'a> {
         };
         self.unavailable
             .iter()
-            .find(|gap| tickets.contains(&gap.source.as_str()) || Some(gap.source.as_str()) == own)
+            .find(|gap| {
+                [Some(OBSERVATION_LOG), Some(TICKET_PULLS), own].contains(&Some(&gap.source))
+            })
             .map(|gap| format!("{} not read: {}", gap.source, gap.reason))
+    }
+
+    /// The course of a ticket that landed.
+    fn landed(&self, ticket: &str, declared: &Declaration) -> Option<&Course> {
+        self.extent
+            .courses
+            .get(ticket)
+            .filter(|course| course.ended_in.contains(&declared.landed_state))
+    }
+
+    /// The seconds of a batch and when it ended: the landing of a ticket that is in no later
+    /// batch.
+    fn batch_end(&self, batch: &BatchLine, declared: &Declaration) -> Option<(f64, i64)> {
+        let Figure::Recorded { value } = &batch.time else {
+            return None;
+        };
+        let end = value.end_ms.div_euclid(1000);
+        batch
+            .tickets
+            .iter()
+            .any(|line| {
+                self.batch_of.get(line.ticket.as_str()) == Some(&batch.name.as_str())
+                    && self
+                        .landed(&line.ticket, declared)
+                        .is_some_and(|course| course.ended_at == end)
+            })
+            .then(|| (number(value.seconds), end))
     }
 
     /// The figure of `kind` over the declared window that ends at `at`.
@@ -177,63 +247,85 @@ impl<'a> Facts<'a> {
         }
         let from = at - declared.window_seconds;
         let inside = |time: i64| time > from && time <= at;
-        let landed: Vec<&TicketLine> = self
+        let landed: Vec<(&TicketLine, &Course)> = self
             .tickets
             .values()
-            .copied()
-            .filter(|line| {
-                self.ends
-                    .get(&line.ticket)
-                    .is_some_and(|end| end.state == declared.landed_state && inside(end.at))
-            })
+            .filter_map(|line| Some((*line, self.landed(&line.ticket, declared)?)))
+            .filter(|(_, course)| inside(course.ended_at))
             .collect();
-        let of_tickets = |read: &dyn Fn(&TicketLine) -> Option<f64>| {
+        let of_tickets = |read: &dyn Fn(&TicketLine, &Course) -> Option<f64>| {
             middle(
-                landed.iter().filter_map(|line| read(line)).collect(),
+                landed
+                    .iter()
+                    .filter_map(|(line, course)| read(line, course))
+                    .collect(),
                 declared.minimum,
                 "landed tickets",
             )
         };
-        let merged = || self.pulls.merged.iter().filter(|(_, time)| inside(**time));
-        let side = |side: &Side<u64>| off_plan(count(&side.planned), count(&side.actual));
+        // Work that began before a source did has only a part of its records.
+        let whole =
+            |from: Option<i64>, course: &Course| from.is_some_and(|from| from <= course.work_start);
+        let merged = |planned: bool| -> Vec<(&PullRequestRef, i64)> {
+            self.pulls
+                .merged
+                .iter()
+                .filter(|(pull, time)| {
+                    inside(**time) && (!planned || self.pulls.planned.contains(*pull))
+                })
+                .map(|(pull, time)| (pull, *time))
+                .collect()
+        };
         match kind {
-            ReadingKind::LandedTickets => counted(landed.len(), landed.len(), self.plan_from, from),
-            ReadingKind::MergeTime => middle(
-                merged()
+            ReadingKind::LandedTickets => match self.plan_from {
+                Some(first) if first <= from => recorded(number(landed.len() as u64), landed.len()),
+                first => short(first, "the plan's records"),
+            },
+            ReadingKind::MergeTime => {
+                let merged = merged(false);
+                let times: Vec<f64> = merged
+                    .iter()
                     .filter_map(|(pull, time)| {
                         let opened = self.pulls.opened.get(pull)?;
                         Some(number((time - opened).max(0).cast_unsigned()))
                     })
-                    .collect(),
-                declared.minimum,
-                "merged pull requests",
-            ),
-            ReadingKind::WaitingTime => of_tickets(&|line| match &line.work_wait {
+                    .collect();
+                let without = merged.len() - times.len();
+                if without * 4 > merged.len() {
+                    return Figure::missing(format!(
+                        "{without} of {} merged pull requests have no recorded opening",
+                        merged.len()
+                    ));
+                }
+                middle(times, declared.minimum, "merged pull requests")
+            }
+            ReadingKind::WaitingTime => of_tickets(&|line, _| match &line.work_wait {
                 Figure::Recorded { value } => Some(number(value.waiting_seconds)),
                 Figure::NotRecorded { .. } => None,
             }),
             ReadingKind::BatchTime => middle(
                 self.batches
                     .iter()
-                    .filter_map(|batch| match &batch.time {
-                        Figure::Recorded { value } if inside(value.end_ms.div_euclid(1000)) => {
-                            Some(number(value.seconds))
-                        }
-                        _ => None,
-                    })
+                    .filter_map(|batch| self.batch_end(batch, declared))
+                    .filter(|(_, end)| inside(*end))
+                    .map(|(seconds, _)| seconds)
                     .collect(),
                 declared.minimum,
                 "ended batches",
             ),
-            ReadingKind::Builds => of_tickets(&|line| count(&line.comparison.builds.actual)),
-            ReadingKind::Tokens => {
-                of_tickets(&|line| count(&line.comparison.tokens.actual_durable))
-            }
-            ReadingKind::ReviewRounds => of_tickets(&|line| match &line.comparison.reviews {
+            ReadingKind::Builds => of_tickets(&|line, course| {
+                count(&line.comparison.builds.actual)
+                    .filter(|_| whole(self.extent.builds_from, course))
+            }),
+            ReadingKind::Tokens => of_tickets(&|line, course| {
+                count(&line.comparison.tokens.actual_durable)
+                    .filter(|_| whole(self.extent.tokens_from, course))
+            }),
+            ReadingKind::ReviewRounds => of_tickets(&|line, _| match &line.comparison.reviews {
                 Figure::Recorded { value } => Some(number(value.rounds)),
                 Figure::NotRecorded { .. } => None,
             }),
-            ReadingKind::FilesOffPlan => of_tickets(&|line| {
+            ReadingKind::FilesOffPlan => of_tickets(&|line, _| {
                 let files = |figure: &Figure<Vec<String>>| match figure {
                     Figure::Recorded { value } => {
                         Some(number(value.iter().collect::<BTreeSet<_>>().len() as u64))
@@ -243,50 +335,67 @@ impl<'a> Facts<'a> {
                 let compared = &line.comparison.files;
                 off_plan(files(&compared.planned), files(&compared.actual))
             }),
-            ReadingKind::TimeOffPlan => of_tickets(&|line| side(&line.comparison.time_seconds)),
+            ReadingKind::TimeOffPlan => of_tickets(&|line, _| {
+                let time = &line.comparison.time_seconds;
+                off_plan(count(&time.planned), count(&time.actual))
+            }),
             ReadingKind::UnreviewedMerges => {
-                if !self.pulls.reviewed.values().any(|time| *time <= at) {
-                    return Figure::missing(format!(
-                        "the factory log holds no review record up to {}",
-                        time_text(at)
-                    ));
+                let first = |map: &BTreeMap<PullRequestRef, i64>| map.values().min().copied();
+                // Both kinds of record reach back to the later of their first ones.
+                let start = first(&self.pulls.merged)
+                    .zip(first(&self.pulls.reviewed))
+                    .map(|(merge, review)| merge.max(review));
+                if start.is_none_or(|start| start > from) {
+                    return short(start, "the log's merge and review records");
                 }
-                let unreviewed = merged()
+                let merged = merged(true);
+                if merged.is_empty() {
+                    return Figure::missing("no pull request of a planned ticket merged");
+                }
+                let unreviewed = merged
+                    .iter()
                     .filter(|(pull, _)| {
                         self.pulls.reviewed.get(*pull).is_none_or(|time| *time > at)
                     })
                     .count();
-                counted(unreviewed, merged().count(), self.log_from, from)
+                recorded(
+                    number(unreviewed as u64) / number(merged.len() as u64),
+                    merged.len(),
+                )
             }
         }
     }
 }
 
-fn middle(values: Vec<f64>, minimum: u64, what: &str) -> Figure<Value> {
-    let samples = values.len() as u64;
-    match median(values) {
-        Some(value) if samples >= minimum => Figure::Recorded {
-            value: Value { value, samples },
+/// A figure, to a ten-thousandth: enough for each unit, and it reads back as the same value.
+fn recorded(value: f64, samples: usize) -> Figure<Value> {
+    Figure::Recorded {
+        value: Value {
+            value: (value * 10_000.0).round() / 10_000.0,
+            samples: samples as u64,
         },
+    }
+}
+
+fn middle(values: Vec<f64>, minimum: u64, what: &str) -> Figure<Value> {
+    let samples = values.len();
+    match median(values) {
+        Some(value) if samples as u64 >= minimum => recorded(value, samples),
         _ => Figure::missing(format!(
-            "{samples} {what} have it recorded and a median needs {minimum}"
+            "{samples} {what} have the whole figure recorded and a median needs {minimum}"
         )),
     }
 }
 
-/// A count over a window that starts at `from`, when the records reach back to it.
-fn counted(count: usize, samples: usize, records: Option<i64>, from: i64) -> Figure<Value> {
-    match records {
-        Some(first) if first <= from => Figure::Recorded {
-            value: Value {
-                value: number(count as u64),
-                samples: samples as u64,
-            },
+/// A count or a share over a window that `what` does not reach back to the start of.
+fn short(first: Option<i64>, what: &str) -> Figure<Value> {
+    first.map_or_else(
+        || Figure::missing(format!("{what} are empty")),
+        |first| {
+            Figure::missing(format!(
+                "{what} start at {}, inside the window",
+                time_text(first)
+            ))
         },
-        Some(first) => Figure::missing(format!(
-            "the records start at {}, inside the window",
-            time_text(first)
-        )),
-        None => Figure::missing("there are no records of the program"),
-    }
+    )
 }

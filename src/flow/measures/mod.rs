@@ -185,29 +185,38 @@ pub struct Span {
     pub ended_at: Option<i64>,
 }
 
-/// A ticket's last entry into a final state.
+/// The recorded course of a ticket's work that is over.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Ended {
-    /// The final state.
-    pub state: String,
-    /// Unix seconds it was entered.
-    pub at: i64,
+pub struct Course {
+    /// Unix seconds of the first working stage.
+    pub work_start: i64,
+    /// Unix seconds the last of its stays entered a final state.
+    pub ended_at: i64,
+    /// The final states its stays ended in.
+    pub ended_in: BTreeSet<String>,
 }
 
-/// The last entry of `journeys` into a final state of the lifecycle.
+/// The course of `journeys`; none while one of them has not ended, when no working stage is
+/// recorded, or when the work and its end were recorded at one moment: that is when they were
+/// seen, not when they happened.
 #[must_use]
 #[implements("FR-095-AC-2")]
-pub fn ended_in(journeys: &[Journey], lifecycle: Option<&Lifecycle>) -> Option<Ended> {
+pub fn course(journeys: &[Journey], lifecycle: Option<&Lifecycle>) -> Option<Course> {
     let lifecycle = lifecycle?;
-    journeys
+    let ends = journeys
         .iter()
-        .flat_map(|journey| &journey.visits)
-        .filter(|visit| lifecycle.is_final(&visit.stage))
-        .max_by_key(|visit| visit.start)
-        .map(|visit| Ended {
-            state: visit.stage.clone(),
-            at: visit.start,
+        .map(|journey| {
+            journey
+                .last()
+                .filter(|visit| lifecycle.is_final(&visit.stage))
         })
+        .collect::<Option<Vec<_>>>()?;
+    let course = Course {
+        work_start: span(journeys, Some(lifecycle)).work_start?,
+        ended_at: ends.iter().map(|visit| visit.start).max()?,
+        ended_in: ends.iter().map(|visit| visit.stage.clone()).collect(),
+    };
+    (course.work_start < course.ended_at).then_some(course)
 }
 
 /// The span of `journeys`: the first working stage and the last entry into a final state.

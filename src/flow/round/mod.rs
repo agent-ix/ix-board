@@ -1146,7 +1146,24 @@ fn report_sources_in(
 ///
 /// `[flow] hosts` is not a list of plain host names, or the cache cannot be written.
 #[implements("FR-087-AC-9")]
-pub(super) fn add_host_files(
+fn add_host_files(
+    sources: &mut SourceArgs,
+    flags: &SourceArgs,
+    config: Option<&toml::Value>,
+    home: Option<&Path>,
+    fetch: &super::hosts::Fetch<'_>,
+) -> Result<Vec<Unavailable>, FlowError> {
+    add_host_files_in("hosts", sources, flags, config, home, fetch)
+}
+
+/// [`add_host_files`] with the directory under `~/.cache/ix-board` the files are kept in, so that
+/// two commands that run at one time do not write each other's files.
+///
+/// # Errors
+///
+/// As [`add_host_files`].
+pub(super) fn add_host_files_in(
+    cache: &str,
     sources: &mut SourceArgs,
     flags: &SourceArgs,
     config: Option<&toml::Value>,
@@ -1164,9 +1181,9 @@ pub(super) fn add_host_files(
     if !flags.builds.is_empty() && !flags.tokens.is_empty() {
         return Ok(Vec::new());
     }
-    let cache = home.join(".cache/ix-board/hosts");
+    let cache = home.join(".cache/ix-board").join(cache);
     let gathered = super::hosts::gather(&hosts, &cache, fetch, &mut |note| {
-        eprintln!("flow round: {note}")
+        eprintln!("host records: {note}")
     })?;
     let mut gaps = gathered.gaps;
     if flags.builds.is_empty() {

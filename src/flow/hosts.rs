@@ -107,10 +107,12 @@ pub(super) fn gather(
                     reasons.join("; ")
                 );
                 note(&reason);
-                gathered.gaps.push(Unavailable {
-                    source: BUILD_RECORDS.to_owned(),
-                    reason,
-                });
+                if !reasons.iter().all(|reason| is_absent(reason)) {
+                    gathered.gaps.push(Unavailable {
+                        source: BUILD_RECORDS.to_owned(),
+                        reason,
+                    });
+                }
             }
         }
         // The state file holds the live series; the records file holds the series that expired.

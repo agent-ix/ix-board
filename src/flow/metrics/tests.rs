@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::trace;
 use serde_json::{Value as Json, json};
 
 use super::*;
+use crate::factory::error::FactoryErrorCode;
 use crate::factory::event::{
-    Event, NewEvent, Payload, PullMerged, PullOpened, ReviewRecorded, ReviewVerdict,
+    Event, NewEvent, Payload, PullMerged, PullOpened, ReviewRecorded, ReviewVerdict, SourceGap,
+    SourceResumed,
 };
 use crate::factory::model::{
-    CommitId, PullRequestRef, Repository, ReviewMethod, Subject, Timestamp,
+    CommitId, PullRequestRef, Repository, ReviewMethod, Source, Subject, Ticket, Timestamp,
 };
-use crate::flow::measures::{Ended, ReviewSum};
+use crate::flow::batch_report::Extent;
+use crate::flow::measures::ReviewSum;
 use crate::flow::{BUILD_RECORDS, OBSERVATION_LOG, REVIEW_RECORDS, TOKEN_RECORDS};
 use crate::plan::document::{
     Actuals, Batch, Change, Estimate, Event as PlanEvent, Plan, Radius, Status as PlanStatus,
@@ -92,6 +94,7 @@ fn the_change_pack_declares_every_value_and_a_bad_one_is_refused() {
     refused("/metrics/1/reading", json!("agents"), "agents");
     refused("/metrics/1/reading", json!("builds"), "repeats");
     refused("/metrics/1/tolerance", json!(-0.1), "tolerance");
+    refused("/metrics/1/slack", json!(-1.0), "slack");
     refused("/metrics/1/title", json!(" "), "title");
 
     let dir = tempfile::tempdir().unwrap();
@@ -193,9 +196,7 @@ fn plan(all: &[Work]) -> Plan {
     plan
 }
 
-type Ends = BTreeMap<String, Ended>;
-
-fn report(plan: &Plan, all: &[Work]) -> (batch_report::Report, Ends) {
+fn report(plan: &Plan, all: &[Work]) -> (batch_report::Report, Extent) {
     let sources = SourceArgs {
         changes: Vec::new(),
         log: None,
@@ -208,7 +209,7 @@ fn report(plan: &Plan, all: &[Work]) -> (batch_report::Report, Ends) {
         live_since: None,
         reviews: false,
     };
-    let (mut report, ends) = batch_report::report_and_ends(
+    let (mut report, mut extent) = batch_report::report_and_extent(
         &BatchReportArgs {
             program: "p".to_owned(),
             batches: Vec::new(),
@@ -231,7 +232,8 @@ fn report(plan: &Plan, all: &[Work]) -> (batch_report::Report, Ends) {
             },
         };
     }
-    (report, ends)
+    (extent.builds_from, extent.tokens_from) = (Some(START - 60 * DAY), Some(START - 60 * DAY));
+    (report, extent)
 }
 
 fn pull(number: u64) -> PullRequestRef {
@@ -253,7 +255,8 @@ fn head() -> CommitId {
     CommitId::new("a".repeat(40)).unwrap()
 }
 
-/// A pull request opened at `opened`, merged at `merged` and, when `reviewed`, reviewed between.
+/// A pull request of T-1 opened at `opened`, merged at `merged` and, when `reviewed`, reviewed
+/// between.
 fn pull_events(number: u64, opened: i64, merged: i64, reviewed: bool) -> Vec<Event> {
     let mut events = vec![
         logged(
@@ -276,6 +279,9 @@ fn pull_events(number: u64, opened: i64, merged: i64, reviewed: bool) -> Vec<Eve
             }),
         ),
     ];
+    for event in &mut events {
+        event.fact.related = vec![Subject::Change(Ticket::new("T-1").unwrap())];
+    }
     if reviewed {
         events.push(logged(
             &format!("r{number}"),
@@ -334,8 +340,17 @@ fn week_events() -> Vec<Event> {
         pull_events(2, START - 3 * HOUR, START - HOUR, true),
         pull_events(3, START - 5 * HOUR, START - HOUR, false),
         pull_events(4, START - 5 * HOUR, START + HOUR, false),
+        unplanned(pull_events(5, START - 10 * HOUR, START - HOUR, false)),
     ]
     .concat()
+}
+
+/// The events of a pull request of no planned ticket.
+fn unplanned(mut events: Vec<Event>) -> Vec<Event> {
+    for event in &mut events {
+        event.fact.related = vec![Subject::Change(Ticket::new("Z-9").unwrap())];
+    }
+    events
 }
 
 #[test]
@@ -343,14 +358,14 @@ fn week_events() -> Vec<Event> {
 fn a_reading_covers_the_work_of_its_window_only() {
     let all = week();
     let plan = plan(&all);
-    let (report, ends) = report(&plan, &all);
+    let (report, extent) = report(&plan, &all);
     let events = week_events();
-    let facts = Facts::new(&plan, &report, &ends, &events);
+    let facts = Facts::new(&report, &extent, &plan, &events);
     let reading = compute("p", &declaration(&declared()).unwrap(), &facts, &[], START);
 
     use ReadingKind as K;
     assert_eq!(figure(&reading, K::LandedTickets), Ok((2.0, 2)));
-    assert_eq!(figure(&reading, K::MergeTime), Ok((3.0 * 3600.0, 2)));
+    assert_eq!(figure(&reading, K::MergeTime), Ok((4.0 * 3600.0, 3)));
     assert_eq!(figure(&reading, K::WaitingTime), Ok((2.0 * 3600.0, 2)));
     assert_eq!(figure(&reading, K::Builds), Ok((6.0, 2)));
     assert_eq!(figure(&reading, K::Tokens), Ok((6000.0, 2)));
@@ -360,9 +375,85 @@ fn a_reading_covers_the_work_of_its_window_only() {
     // 13 and 11 hours against an estimate of 5.
     let (off, _) = figure(&reading, K::TimeOffPlan).unwrap();
     assert!((off - 1.4).abs() < 1e-9, "{off}");
-    assert_eq!(figure(&reading, K::UnreviewedMerges), Ok((1.0, 2)));
-    // The dropped ticket's batch ended in the window too.
-    assert_eq!(figure(&reading, K::BatchTime), Ok((11.0 * 3600.0, 3)));
+    // Of the two of a planned ticket.
+    assert_eq!(figure(&reading, K::UnreviewedMerges), Ok((0.5, 2)));
+    assert_eq!(figure(&reading, K::BatchTime), Ok((12.0 * 3600.0, 2)));
+}
+
+#[test]
+#[trace("FR-095-AC-2")]
+fn a_ticket_lands_once_when_all_its_work_is_seen_to_end() {
+    use ReadingKind as K;
+    let all = week();
+    let mut plan = plan(&all);
+    // T-6 was adopted when it was over: every move was recorded at the moment it was seen.
+    let mut seen = self::plan(&[work("T-6", "Done", START - DAY)]);
+    for event in &mut seen.history {
+        event.at_ms = (START - DAY) * 1000;
+    }
+    plan.changes.append(&mut seen.changes);
+    plan.batches.append(&mut seen.batches);
+    plan.history.append(&mut seen.history);
+    // T-1 was first in a batch it left.
+    let mut old = plan.batches[0].clone();
+    old.name = "OLD".to_owned();
+    plan.batches.insert(0, old);
+    let (report, mut extent) = report(&plan, &[]);
+    assert!(!extent.courses.contains_key("T-6"));
+    let events = week_events();
+    let declared = declaration(&declared()).unwrap();
+    let read = |extent: &Extent| {
+        let facts = Facts::new(&report, extent, &plan, &events);
+        compute("p", &declared, &facts, &[], START)
+    };
+    let reading = read(&extent);
+    assert_eq!(figure(&reading, K::LandedTickets), Ok((2.0, 2)));
+    assert_eq!(figure(&reading, K::BatchTime), Ok((12.0 * 3600.0, 2)));
+
+    // One pull request of T-1 was dropped and another landed.
+    extent
+        .courses
+        .get_mut("T-1")
+        .unwrap()
+        .ended_in
+        .insert("Dropped".to_owned());
+    assert_eq!(figure(&read(&extent), K::LandedTickets), Ok((2.0, 2)));
+}
+
+#[test]
+#[trace("FR-095-AC-2")]
+fn a_course_is_over_when_every_journey_is() {
+    use crate::flow::measures::course;
+    use crate::flow::samples::{Journey, Visit};
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change");
+    let lifecycle =
+        crate::plan::lifecycle::Lifecycle::load(&crate::flow::pack::Pack::load(&dir).unwrap())
+            .unwrap();
+    let journey = |stays: &[(&str, i64)]| Journey {
+        item: "o/r#1".to_owned(),
+        visits: stays
+            .iter()
+            .enumerate()
+            .map(|(index, (stage, start))| Visit {
+                stage: (*stage).to_owned(),
+                start: *start,
+                end: stays.get(index + 1).map(|next| next.1),
+            })
+            .collect(),
+    };
+    let done = journey(&[("Making", 10), ("Done", 50)]);
+    let dropped = journey(&[("Making", 20), ("Dropped", 40)]);
+    let open = journey(&[("Making", 20), ("Checking", 60)]);
+    let seen = journey(&[("Done", 90)]);
+    let of = |journeys: &[Journey]| course(journeys, Some(&lifecycle));
+    let both = of(&[done.clone(), dropped]).unwrap();
+    assert_eq!((both.work_start, both.ended_at), (10, 50));
+    assert_eq!(both.ended_in.len(), 2);
+    assert_eq!(of(&[done.clone(), open]), None);
+    assert_eq!(of(&[seen]), None);
+    assert_eq!(of(&[journey(&[("Making", 50), ("Done", 50)])]), None);
+    assert_eq!(of(&[]), None);
+    assert_eq!(course(&[done], None), None);
 }
 
 #[test]
@@ -371,9 +462,9 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     use ReadingKind as K;
     let all = week();
     let plan = plan(&all);
-    let (mut report, ends) = report(&plan, &all);
+    let (mut report, extent) = report(&plan, &all);
     let read = |report: &batch_report::Report, events: &[Event], metrics: &Json| {
-        let facts = Facts::new(&plan, report, &ends, events);
+        let facts = Facts::new(report, &extent, &plan, events);
         compute("p", &declaration(metrics).unwrap(), &facts, &[], START)
     };
     let mut strict = declared();
@@ -392,31 +483,81 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     assert_eq!(builds.status, Status::NotRecorded);
     assert_eq!((&builds.baseline, &builds.limit), (&None, &None));
 
-    // The log starts inside the window: a count over it would be short.
-    let late = pull_events(2, START - 3 * HOUR, START - HOUR, true);
-    let reading = read(&report, &late, &declared());
+    // The records start inside the window: a count over it would be short. An old opening does
+    // not make them older.
+    let short = |events: &[Event], wanted: &str| {
+        let reading = read(&report, events, &declared());
+        let reason = figure(&reading, K::UnreviewedMerges).unwrap_err();
+        assert!(reason.contains(wanted), "{reason}");
+    };
+    let late = pull_events(2, START - 90 * DAY, START - HOUR, true);
+    short(&late, "records start");
+    let unreviewed = pull_events(1, START - 9 * DAY, START - 8 * DAY, false);
+    short(&unreviewed, "are empty");
+    let quiet = pull_events(1, START - 9 * DAY, START - 8 * DAY, true);
+    short(&quiet, "no pull request");
+    let early = compute(
+        "p",
+        &declaration(&declared()).unwrap(),
+        &Facts::new(&report, &extent, &plan, &week_events()),
+        &[],
+        START - 7 * DAY,
+    );
+    let reason = figure(&early, K::LandedTickets).unwrap_err();
+    assert!(reason.contains("the plan's records start"), "{reason}");
+
+    // Two of three merges have no opening.
+    let mut events = week_events();
+    events.retain(|event| !["repo:o2", "repo:o3"].contains(&event.id.as_str()));
+    let reason = figure(&read(&report, &events, &declared()), K::MergeTime).unwrap_err();
+    assert!(reason.contains("2 of 3"), "{reason}");
+
+    // The work on T-1 began before the build records of a host did.
+    let mut partial = report_extent(&extent);
+    partial.builds_from = Some(START - DAY - 12 * HOUR);
+    partial.tokens_from = None;
+    let facts = Facts::new(&report, &partial, &plan, &[]);
+    let reading = compute("p", &declaration(&declared()).unwrap(), &facts, &[], START);
+    let reason = figure(&reading, K::Builds).unwrap_err();
+    assert!(reason.contains("1 landed tickets"), "{reason}");
+    assert!(
+        figure(&reading, K::Tokens)
+            .unwrap_err()
+            .contains("0 landed tickets")
+    );
+    assert_eq!(figure(&reading, K::ReviewRounds), Ok((3.0, 2)));
+
+    // The log says it does not read a source, until it does again.
+    let source = |payload: Payload| {
+        let mut events = week_events();
+        events.push(logged("s1", START, 1, payload));
+        events
+    };
+    let stopped = source(Payload::LogSourceGap(SourceGap {
+        source: Source::Review,
+        since: Timestamp::from_millis(START * 1000).unwrap(),
+        code: FactoryErrorCode::Payload,
+    }));
+    let reading = read(&report, &stopped, &declared());
     assert!(
         figure(&reading, K::UnreviewedMerges)
             .unwrap_err()
-            .contains("records start")
+            .contains("not read")
     );
-    let reading = read(
-        &report,
-        &pull_events(1, START - 9 * DAY, START - HOUR, false),
-        &declared(),
-    );
-    assert!(
-        figure(&reading, K::UnreviewedMerges)
-            .unwrap_err()
-            .contains("no review record")
-    );
+    assert!(figure(&reading, K::MergeTime).is_ok());
+    let resumed = Payload::LogSourceResumed(SourceResumed {
+        source: Source::Review,
+    });
+    let mut again = stopped;
+    again.push(logged("s2", START, 1, resumed));
+    assert!(figure(&read(&report, &again, &declared()), K::UnreviewedMerges).is_ok());
 
     // A source only partly read leaves out the figures that rest on it, and no other.
     let gaps = |source: &str| {
         let mut held = report.clone();
         held.unavailable = vec![Unavailable {
             source: source.to_owned(),
-            reason: "titan: no route".to_owned(),
+            reason: "host-a: no route".to_owned(),
         }];
         let reading = read(&held, &week_events(), &declared());
         assert!(!reading.clean());
@@ -433,6 +574,13 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     assert_eq!(gaps(OBSERVATION_LOG).len(), 8);
     report.unavailable.clear();
     assert!(read(&report, &week_events(), &declared()).clean());
+}
+
+fn report_extent(extent: &Extent) -> Extent {
+    Extent {
+        courses: extent.courses.clone(),
+        ..Extent::default()
+    }
 }
 
 /// Readings of one metric from its figures: `(day, figure)`, each judged by those before it.
@@ -617,7 +765,14 @@ fn a_figure_beyond_the_tolerance_is_worse_from_the_start_of_its_run() {
     );
     assert_eq!(fewer[1].metrics[0].status, Status::Within);
     assert_eq!(fewer[2].metrics[0].status, Status::Worse);
-    // A limit of none leaves no room.
+    // The slack leaves room beside a limit of zero.
+    let mut metric = declaration(&declared()).unwrap().metrics[1].clone();
+    metric.slack = 1.0;
+    assert_eq!(
+        (metric.margin(0.0), metric.margin(3.0), metric.margin(8.0)),
+        (1.0, 1.0, 2.0)
+    );
+    // A limit of none leaves no room without it.
     let one = readings(
         ReadingKind::UnreviewedMerges,
         true,
@@ -697,9 +852,9 @@ fn a_reading_is_later_than_the_last_and_not_after_now() {
 fn another_definition_starts_over() {
     let all = week();
     let plan = plan(&all);
-    let (report, ends) = report(&plan, &all);
+    let (report, extent) = report(&plan, &all);
     let events = week_events();
-    let facts = Facts::new(&plan, &report, &ends, &events);
+    let facts = Facts::new(&report, &extent, &plan, &events);
     let mut before = readings(ReadingKind::Builds, true, 0.25, &[(-3, Some(2.0))]);
     before[0].metrics[0].id = "KPI-builds".to_owned();
     let baseline = |metrics: &Json| {
@@ -723,4 +878,15 @@ fn another_definition_starts_over() {
     assert_eq!(baseline(&window), (6.0, Status::Within));
     assert_eq!(baseline(&state), (90.0, Status::Within));
     assert_eq!(baseline(&id), (6.0, Status::Within));
+}
+
+/// Runs only where `IX_BOARD_TEST_HANDOFF_RULES` names a folder of declared rule packs.
+#[test]
+#[trace("FR-095-AC-1")]
+fn the_declared_change_pack_is_read() {
+    let Some(root) = std::env::var_os("IX_BOARD_TEST_HANDOFF_RULES").map(PathBuf::from) else {
+        return;
+    };
+    let read = Declaration::load(&root.join("code-factory-change")).unwrap();
+    assert!(!read.metrics.is_empty());
 }

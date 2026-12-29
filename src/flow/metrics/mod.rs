@@ -16,7 +16,8 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 pub use declaration::{Better, Declaration, Metric, ReadingKind};
-pub use facts::{Facts, Value};
+use facts::Facts;
+pub use facts::Value;
 
 use super::batch_report::{self, BatchReportArgs};
 use super::pack::{time_seconds, time_text};
@@ -88,6 +89,8 @@ pub struct MetricLine {
     pub better: Better,
     /// How far beyond the limit a figure may be, as a fraction of the limit.
     pub tolerance: f64,
+    /// The least a figure may be beyond the limit, in the unit of the reading.
+    pub slack: f64,
     /// The figure over the window.
     pub figure: Figure<Value>,
     /// The program's first recorded figure.
@@ -209,7 +212,9 @@ fn judge(
         limit.clone_from(&baseline);
     }
     let status = match (now, &limit) {
-        (Some(value), Some(limit)) if better.beyond(value, limit.value, metric.tolerance) => {
+        (Some(value), Some(limit))
+            if better.beyond(value, limit.value, metric.margin(limit.value)) =>
+        {
             Status::Worse
         }
         (Some(_), _) => Status::Within,
@@ -228,6 +233,7 @@ fn judge(
         reading: metric.reading,
         better,
         tolerance: metric.tolerance,
+        slack: metric.slack,
         change: now.zip(baseline.as_ref()).map(|(now, was)| now - was.value),
         figure,
         baseline,
@@ -240,7 +246,7 @@ fn judge(
 /// The reading of `program` at `at`, judged by the earlier readings of `history`.
 #[must_use]
 #[implements("FR-095-AC-4", "FR-095-AC-8")]
-pub fn compute(
+fn compute(
     program: &str,
     declared: &Declaration,
     facts: &Facts<'_>,
@@ -291,10 +297,10 @@ fn shown(kind: ReadingKind, value: f64) -> String {
             let seconds = value.max(0.0).round() as u64;
             duration(seconds)
         }
-        ReadingKind::FilesOffPlan | ReadingKind::TimeOffPlan => format!("{:.0}%", value * 100.0),
-        ReadingKind::LandedTickets | ReadingKind::UnreviewedMerges | ReadingKind::Tokens => {
-            format!("{value:.0}")
+        ReadingKind::FilesOffPlan | ReadingKind::TimeOffPlan | ReadingKind::UnreviewedMerges => {
+            format!("{:.0}%", value * 100.0)
         }
+        ReadingKind::LandedTickets | ReadingKind::Tokens => format!("{value:.0}"),
         ReadingKind::Builds | ReadingKind::ReviewRounds => format!("{value:.1}"),
     }
 }
@@ -415,7 +421,8 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
             "no change pack: name its directory with --change-pack, or declare `[flow] pack` in the configuration file",
         )
     })?)?;
-    let gaps = round::add_host_files(
+    let gaps = round::add_host_files_in(
+        &format!("metrics/{}", args.program),
         &mut sources,
         &args.sources,
         config.as_ref(),
@@ -429,7 +436,7 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
     let events = crate::factory::log::FactoryLog::new(&mut events_store, &program_id)
         .read()
         .map_err(|error| FlowError::new(FlowCode::Log, error.to_string()))?;
-    let (mut report, ends) = batch_report::report_and_ends(
+    let (mut report, extent) = batch_report::report_and_extent(
         &BatchReportArgs {
             program: args.program.clone(),
             batches: Vec::new(),
@@ -439,7 +446,7 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
         &events,
     )?;
     report.unavailable.extend(gaps);
-    let facts = Facts::new(plan, &report, &ends, &events);
+    let facts = Facts::new(&report, &extent, plan, &events);
     let reading = compute(&args.program, &declared, &facts, &history, at);
     if args.record {
         store::append(&args.store, &reading)?;

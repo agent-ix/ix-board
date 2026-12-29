@@ -594,12 +594,14 @@ limit. `metrics.json` of the change pack (`--change-pack`, or `[flow] pack`) dec
 window, the tolerance and how long a better level is held before the limit moves to it. The first
 recorded figure of a metric is its baseline. The limit starts there and only moves in the better
 direction. A figure beyond the limit by more than the tolerance is printed as `WORSE` with the time it
-began, and the exit status is 1. A figure with too few tickets behind it, or with a source that was not
-read, is printed `not recorded` with the reason and moves nothing.
+began, and the exit status is 1. A figure with too few tickets behind it, or with records that are not
+whole, is printed `not recorded` with the reason and moves nothing.
 
 Without `--record` it only prints; with it the reading is appended as one JSON line to `FILE`, and the
 next reading takes the baseline and the limits from that file. To record how work went before, make
-the first readings for past times, oldest first, with `--at`:
+the first readings for past weeks with `--at`, oldest first and before the daily timer is on, since a
+reading is always later than the last one. Print them without `--record` first: the first recorded
+figure of a metric stays its baseline for as long as the file does.
 
 ```bash
 for week in 2026-12-07 2026-12-14 2026-12-21; do
