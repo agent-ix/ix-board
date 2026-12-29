@@ -10,10 +10,22 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Event, Target};
+use crate::fleet::github::parse_pull_request_url;
 use crate::halt::{Context, Facts, Input, TicketFacts};
+
+mod transcript;
 
 #[cfg(any(unix, test))]
 const MAX_BYTES: u64 = 4096;
+const MAX_DECLARATION_BYTES: usize = 2048;
+const MAX_REASON_BYTES: usize = 1024;
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum TurnDeclaration {
+    Done { ticket: String, evidence: String },
+    Blocked { ticket: String, reason: String },
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +67,63 @@ impl Assignment {
             .into(),
             ..Default::default()
         }
+    }
+
+    #[implements("FR-057-AC-19")]
+    fn require_turn_declaration(&self, event: &Event) -> Result<(), &'static str> {
+        let message = event.halt.last_assistant_message().unwrap_or_default();
+        let mut declarations = message
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "));
+        let Some(payload) = declarations.next() else {
+            return Err(
+                "Include one HALT declaration for this ticket in the final assistant message.",
+            );
+        };
+        if declarations.next().is_some() || payload.len() > MAX_DECLARATION_BYTES {
+            return Err("Use one HALT line with at most 2048 bytes of JSON.");
+        }
+        let declaration = serde_json::from_str(payload).map_err(|_| {
+            "Use HALT JSON with state done and a PR URL in evidence, or state blocked and a reason."
+        })?;
+        let (ticket, validation) = match declaration {
+            TurnDeclaration::Done { ticket, evidence } => {
+                let valid = parse_pull_request_url(&evidence).is_ok_and(|pr| {
+                    pr.number > 0
+                        && format!("{}/{}", pr.owner, pr.name)
+                            .eq_ignore_ascii_case(&self.repository)
+                        && evidence.ends_with(&format!("/pull/{}", pr.number))
+                });
+                (
+                    ticket,
+                    valid
+                        .then_some(())
+                        .ok_or("Use a GitHub pull request URL in the assigned repository."),
+                )
+            }
+            TurnDeclaration::Blocked { ticket, reason } => {
+                let valid = !reason.trim().is_empty()
+                    && reason.len() <= MAX_REASON_BYTES
+                    && !reason.chars().any(char::is_control);
+                (
+                    ticket,
+                    valid
+                        .then_some(())
+                        .ok_or("Give a nonempty blocked reason of at most 1024 bytes on one line."),
+                )
+            }
+        };
+        if ticket != self.ticket {
+            return Err("The HALT declaration must name this exact ticket.");
+        }
+        validation?;
+
+        if !transcript::records_message(event, message) {
+            return Err(
+                "The current turn's final message must be present in the persisted Codex transcript. Retry in the persisted session.",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -118,7 +187,7 @@ fn read(_: &str, _: &Path) -> Option<Assignment> {
     None
 }
 
-#[implements("FR-057-AC-3", "FR-057-AC-18")]
+#[implements("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-19")]
 pub(super) fn response(target: &Target, path: &Path, event: Option<&Event>) -> Value {
     if event.is_some_and(|event| event.hook_event_name != "Stop" || event.agent_id.is_some()) {
         return json!({});
@@ -128,20 +197,23 @@ pub(super) fn response(target: &Target, path: &Path, event: Option<&Event>) -> V
         target,
         assignment.as_ref(),
         event,
-        |input, context, facts, obligation| {
+        |input, context, refusal| {
             if !context.session.is_empty() {
                 let _ = input.observe(context);
             }
-            input.check(context, facts, obligation)
+            if let Some((reason, facts)) = refusal {
+                let _ = input.check(context, facts, Some(reason));
+            }
         },
     )
 }
 
+#[implements("FR-057-AC-19")]
 fn scoped_response(
     target: &Target,
     assignment: Option<&Assignment>,
     event: Option<&Event>,
-    check: impl FnOnce(&Input, &Context<'_>, Option<&Facts>, Option<&str>) -> Option<String>,
+    observe: impl FnOnce(&Input, &Context<'_>, Option<(&str, Option<&Facts>)>),
 ) -> Value {
     let event =
         event.filter(|event| event.main_stop() && relay_core::scope::is_uuid(&event.session_id));
@@ -153,24 +225,36 @@ fn scoped_response(
     };
     let fallback = Input::default();
     let input = event.map_or(&fallback, |event| &event.halt);
-    let facts = assignment.map(Assignment::facts);
-    let obligation = if event.is_none() {
-        Some("A valid native sandbox main Stop event is required.")
-    } else if assignment.is_none() {
-        Some("Sandbox assignment file is unavailable or invalid.")
-    } else {
-        None
+    let outcome = match (event, assignment) {
+        (None, _) => Err("A valid native sandbox main Stop event is required."),
+        (Some(_), None) => Err("Sandbox assignment file is unavailable or invalid."),
+        (Some(event), Some(assignment)) => assignment
+            .require_turn_declaration(event)
+            .map(|()| assignment),
     };
-    check(input, &context, facts.as_ref(), obligation).map_or_else(
-        || json!({}),
-        |reason| {
-            let reason = match assignment {
-                Some(assignment) => format!("{}: {reason}", assignment.ticket),
-                None => reason,
+    match outcome {
+        Ok(assignment) => {
+            observe(input, &context, None);
+            json!({"systemMessage": format!("{}: waiting-on-coordinator", assignment.ticket)})
+        }
+        Err(refusal) => {
+            let facts = assignment.map(Assignment::facts);
+            observe(input, &context, Some((refusal, facts.as_ref())));
+            let reason = match (event, assignment) {
+                (Some(_), Some(assignment)) => {
+                    let ticket = &assignment.ticket;
+                    format!(
+                        r#"{ticket}: Halt refused. {refusal} Include exactly one of these lines: HALT {{"ticket":"{ticket}","state":"done","evidence":"<same-repository GitHub PR URL>"}} or HALT {{"ticket":"{ticket}","state":"blocked","reason":"<nonempty reason>"}}."#,
+                    )
+                }
+                (None, Some(assignment)) => {
+                    format!("{}: Halt refused. {refusal}", assignment.ticket)
+                }
+                (_, None) => format!("Halt refused. {refusal}"),
             };
             json!({"decision":"block","reason":reason})
-        },
-    )
+        }
+    }
 }
 
 #[cfg(test)]
@@ -235,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-3", "FR-057-AC-18")]
+    #[trace("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-19")]
     fn assignment_stop_ignores_parsed_non_main_events() {
         let unrelated = event("SessionStart", NATIVE_SESSION, None);
         let child = event("SubagentStop", NATIVE_SESSION, Some("agent-1"));
@@ -253,24 +337,29 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-3", "FR-057-AC-18")]
+    #[trace("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-19")]
     fn assignment_stop_distinguishes_scoped_declaration_outcomes() {
         let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
         for (message, outcome, reason) in [
             (
                 "",
                 "missing",
-                "one HALT declaration is required for every assigned ticket",
+                "Include one HALT declaration for this ticket in the final assistant message.",
             ),
             (
-                r#"HALT {"ticket":"QSL-124","state":"done","evidence":"linear:QSL-124"}"#,
+                r#"HALT {"ticket":"QSL-124","state":"done","evidence":"https://github.com/agent-ix/ix-board/pull/361"}"#,
                 "rejected",
-                "ticket is outside the verified assignment",
+                "The HALT declaration must name this exact ticket.",
             ),
             (
                 r#"HALT {"ticket":"QSL-123","state":"done","evidence":"linear:QSL-123"}"#,
                 "cannot_decide",
-                "disposition evidence is unavailable for the sandbox assignment",
+                "Use a GitHub pull request URL in the assigned repository.",
+            ),
+            (
+                "HALT {",
+                "rejected",
+                "Use HALT JSON with state done and a PR URL in evidence, or state blocked and a reason.",
             ),
         ] {
             let main = native_event(json!({
@@ -283,31 +372,34 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 Some(&main),
-                |input, context, facts, obligation| {
+                |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert!(context.child.is_none());
-                    input.check_with_journal(context, facts, obligation, |events| {
+                    let (obligation, facts) = refusal.expect("refusal uses the existing audit");
+                    input.check_with_journal(context, facts, Some(obligation), |events| {
                         assert_eq!(events[0]["outcome"], outcome);
                         if message.is_empty() {
                             assert_eq!(events[0]["tickets"], json!(["QSL-123"]));
                         }
                         assert_eq!(events.last().unwrap()["outcome"], "blocked");
                         Ok(())
-                    })
+                    });
                 },
             );
             assert_eq!(answer["decision"], "block");
-            assert_eq!(
-                answer["reason"],
-                format!(
-                    "QSL-123: Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."
-                )
-            );
+            let response = answer["reason"]
+                .as_str()
+                .expect("native continuation reason");
+            assert!(response.starts_with(&format!("QSL-123: Halt refused. {reason}")));
+            assert!(response.contains(r#"HALT {"ticket":"QSL-123","state":"done","evidence":"<same-repository GitHub PR URL>"}"#));
+            assert!(response.contains(
+                r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"<nonempty reason>"}"#
+            ));
         }
     }
 
     #[test]
-    #[trace("FR-057-AC-3", "FR-057-AC-18")]
+    #[trace("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-19")]
     fn assignment_stop_refuses_invalid_main_identity_and_malformed_input() {
         let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
         let missing = event("Stop", "", None);
@@ -317,9 +409,10 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 event,
-                |input, context, facts, obligation| {
+                |input, context, refusal| {
                     assert!(context.session.is_empty());
-                    input.check_with_journal(context, facts, obligation, |_| Ok(()))
+                    let (obligation, facts) = refusal.expect("invalid events retain refusal audit");
+                    input.check_with_journal(context, facts, Some(obligation), |_| Ok(()));
                 },
             );
             assert_eq!(answer["decision"], "block");
@@ -328,6 +421,198 @@ mod tests {
                 "QSL-123: Halt refused. A valid native sandbox main Stop event is required."
             );
         }
+    }
+
+    const DONE: &str = r#"HALT {"ticket":"QSL-123","state":"done","evidence":"https://github.com/agent-ix/ix-board/pull/361"}"#;
+    const BLOCKED: &str =
+        r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"Coordinator input required"}"#;
+    const TURN: &str = "01a2bc3e-ea3e-7a42-a5e1-8a5204ea7300";
+
+    fn codex_stop(message: &str, transcript: Value, stop_hook_active: bool) -> Event {
+        native_event(json!({
+            "hook_event_name":"Stop",
+            "session_id":NATIVE_SESSION,
+            "turn_id":TURN,
+            "stop_hook_active":stop_hook_active,
+            "last_assistant_message":message,
+            "transcript_path":transcript,
+        }))
+    }
+
+    #[cfg(unix)]
+    fn record(kind: &str, payload: Value) -> String {
+        format!("{}\n", json!({"type":kind,"payload":payload}))
+    }
+
+    #[cfg(unix)]
+    fn start_turn(turn: &str) -> String {
+        record("event_msg", json!({"type":"task_started","turn_id":turn}))
+            + &record("turn_context", json!({"turn_id":turn}))
+    }
+
+    #[cfg(unix)]
+    fn assistant_output(turn: &str, message: &str, phase: Option<&str>) -> String {
+        record(
+            "response_item",
+            json!({
+                "type":"message", "role":"assistant", "status":"completed", "phase":phase,
+                "internal_chat_message_metadata_passthrough":{"turn_id":turn},
+                "content":[{"type":"output_text","text":message}],
+            }),
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[trace("FR-057-AC-19")]
+    fn assignment_stop_reports_waiting_for_done_and_blocked() -> std::io::Result<()> {
+        let fixture = tempfile::NamedTempFile::new()?;
+        let summary =
+            format!("I need the coordinator's input.\n{BLOCKED}\nThe worktree is ready to resume.");
+        for (message, stop_hook_active) in [(DONE, false), (summary.as_str(), true)] {
+            let rollout = record("session_meta", json!({"id":NATIVE_SESSION}))
+                + &start_turn(TURN)
+                + &assistant_output(TURN, message, stop_hook_active.then_some("final_answer"));
+            std::fs::write(fixture.path(), rollout)?;
+            let main = codex_stop(message, json!(fixture.path()), stop_hook_active);
+            let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                |input, context, refusal| {
+                    assert_eq!(context.session, NATIVE_SESSION);
+                    assert_eq!(input.last_assistant_message(), Some(message));
+                    assert!(refusal.is_none());
+                },
+            );
+            assert_eq!(
+                answer,
+                json!({"systemMessage":"QSL-123: waiting-on-coordinator"})
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[trace("FR-057-AC-19")]
+    fn assignment_stop_requires_available_persisted_transcript() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let empty = tempfile::NamedTempFile::new_in(directory.path())?;
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        for path in [
+            Value::Null,
+            json!("relative/rollout.jsonl"),
+            json!(directory.path()),
+            json!(directory.path().join("missing.jsonl")),
+            json!(empty.path()),
+        ] {
+            let main = codex_stop(DONE, path, true);
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                |_, _, refusal| {
+                    assert!(refusal.is_some());
+                },
+            );
+            assert_eq!(answer["decision"], "block");
+            assert!(answer["reason"].as_str().unwrap().starts_with(
+                "QSL-123: Halt refused. The current turn's final message must be present"
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-057-AC-19")]
+    fn assignment_stop_refuses_transcript_without_current_final_message() -> std::io::Result<()> {
+        let fixture = tempfile::NamedTempFile::new()?;
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        let header = record("session_meta", json!({"id":NATIVE_SESSION}));
+        let earlier = "01a2bc3e-ea3e-7a42-a5e1-8a5204ea7299";
+        let current = start_turn(TURN) + &assistant_output(TURN, DONE, Some("final_answer"));
+        let old = start_turn(earlier)
+            + &assistant_output(earlier, DONE, None)
+            + &record(
+                "event_msg",
+                json!({"type":"task_complete","turn_id":earlier}),
+            );
+        for rollout in [
+            DONE.to_owned(),
+            record("session_meta", json!({"id":"wrong-session"})) + &current,
+            header.clone() + &old + &start_turn(TURN),
+            header.clone() + &current + &assistant_output(TURN, "different final message", None),
+            header.clone() + &start_turn(TURN) + &assistant_output(TURN, DONE, Some("commentary")),
+            header.clone() + &start_turn(TURN) + &assistant_output(earlier, DONE, None),
+            header.clone() + &current + &start_turn(earlier),
+            header
+                + &current
+                + &record("event_msg", json!({"type":"task_complete","turn_id":TURN})),
+        ] {
+            std::fs::write(fixture.path(), rollout)?;
+            let main = codex_stop(DONE, json!(fixture.path()), false);
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                |_, _, refusal| {
+                    assert!(refusal.is_some());
+                },
+            );
+            assert_eq!(answer["decision"], "block");
+            assert!(
+                answer["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("current turn's final message")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[trace("FR-057-AC-19")]
+    fn assignment_stop_refuses_unsupported_and_implausible_declarations() -> std::io::Result<()> {
+        let fixture = tempfile::NamedTempFile::new()?;
+        std::fs::write(fixture.path(), DONE)?;
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        for message in [
+            DONE.replace("agent-ix/ix-board", "agent-ix/ix-other"),
+            DONE.replace("/361", "/0"),
+            DONE.replace("/361", "/361?check=1"),
+            DONE.replace("QSL-123", "qsl-123"),
+            BLOCKED.replace("Coordinator input required", " "),
+            BLOCKED.replace(
+                "Coordinator input required",
+                &"x".repeat(MAX_REASON_BYTES + 1),
+            ),
+            BLOCKED.replace("Coordinator input required", r"one\ntwo"),
+            format!("{DONE}\n{BLOCKED}"),
+            r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"why","evidence":"extra"}"#
+                .into(),
+            r#"HALT {"ticket":"QSL-123","state":"waiting","job":"42","wake":"wake"}"#.into(),
+        ] {
+            let main = codex_stop(&message, json!(fixture.path()), false);
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                |_, _, refusal| {
+                    assert!(refusal.is_some());
+                },
+            );
+            assert_eq!(answer["decision"], "block", "{message}");
+            assert!(
+                !answer["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("persisted Codex transcript"),
+                "{message}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

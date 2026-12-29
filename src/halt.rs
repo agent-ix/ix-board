@@ -607,6 +607,10 @@ fn acted(
 }
 
 impl Input {
+    pub(crate) fn last_assistant_message(&self) -> Option<&str> {
+        self.last_assistant_message.as_deref()
+    }
+
     pub(crate) fn requests_codex_wake(&self) -> bool {
         self.last_assistant_message
             .as_deref()

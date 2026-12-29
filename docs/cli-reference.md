@@ -1120,7 +1120,18 @@ For a sandbox main Stop without a native lane registration, pass
 root-owned file has exactly `ticket`, `repository` (owner/name), and
 `lane` (the exact CLI lane). Keep the file and its directories protected
 from sandbox writes. The file scopes the declaration to one ticket.
-Without independent disposition evidence, the guard refuses the Stop.
+The guard requires the persisted Codex transcript to record the current
+session and turn's final assistant message with exactly one declaration for
+that ticket. Use
+`HALT {"ticket":"ABC-123","state":"done","evidence":"https://github.com/owner/repo/pull/123"}`
+with a PR URL in the assigned repository, or
+`HALT {"ticket":"ABC-123","state":"blocked","reason":"Coordinator input required"}`
+with a nonempty reason of at most 1024 bytes. The JSON payload is limited to
+2048 bytes.
+
+A declaration in either form lets this Codex turn end as
+`waiting-on-coordinator`, subject to the other Stop hooks. The coordinator
+verifies the declaration and decides whether to resume or stop the lead.
 
 Review-backed completion requires `--halt-authority /absolute/path/to/config.json`.
 The managed host supplies a private file owned by the hook caller containing
