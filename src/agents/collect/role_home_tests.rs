@@ -58,6 +58,8 @@ impl ResumedRole {
         fs::create_dir_all(parent.parent().unwrap()).unwrap();
         fs::write(&parent, PARENT_RECORDS).unwrap();
         let registry = home.path().join("role-homes");
+        fs::create_dir(&registry).unwrap();
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
 
         let previous = role_home(
             &registry,
@@ -216,4 +218,48 @@ fn configured_role_accepts_the_exact_alias_under_a_linked_host_sessions_root() {
     assert_eq!(scoped.transcript_availability, Availability::available());
     assert_eq!(scoped.lifecycle_availability, Availability::available());
     assert_eq!(scoped.workers.len(), 2);
+}
+
+#[test]
+#[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
+fn configured_role_outside_host_home_only_reads_siblings_in_a_private_registry() {
+    let mut fixture = ResumedRole::new();
+    let external = tempfile::tempdir().unwrap();
+    fs::set_permissions(external.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let previous = external.path().join("previous");
+    let current = external.path().join("current");
+    fs::rename(&fixture.previous, previous).unwrap();
+    fs::rename(&fixture.scope.role_home, &current).unwrap();
+    fixture.scope.role_home = current;
+
+    let scoped = fixture.probe(Some(&fixture.scope));
+    assert_eq!(scoped.workers.len(), 2);
+    assert!(
+        scoped
+            .workers
+            .iter()
+            .all(|worker| worker.state == WorkerState::Completed)
+    );
+
+    fs::set_permissions(external.path(), fs::Permissions::from_mode(0o770)).unwrap();
+    fs::write(
+        fixture
+            .scope
+            .role_home
+            .join("sessions")
+            .join(REVIEWER_ROLLOUT),
+        REVIEWER_RECORDS,
+    )
+    .unwrap();
+    let scoped = fixture.probe(Some(&fixture.scope));
+    assert!(scoped.workers.iter().any(|worker| {
+        worker.id.0 == "role-reviewer" && worker.state == WorkerState::Completed
+    }));
+    assert!(scoped.workers.iter().any(|worker| {
+        worker.agent_path.as_deref() == Some("/root/fixture_coder")
+            && worker
+                .issues
+                .iter()
+                .any(|reason| reason == "referenced_child_missing")
+    }));
 }

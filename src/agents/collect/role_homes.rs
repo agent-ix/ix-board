@@ -65,6 +65,18 @@ fn role_binding(path: &Path, owner: &Metadata, budget: &mut Budget) -> Option<Ro
     serde_json::from_slice(&bytes).ok()
 }
 
+fn session_root(path: &Path, owner: &Metadata, availability: &mut Availability) -> Option<PathBuf> {
+    let sessions = path.join("sessions");
+    match fs::symlink_metadata(&sessions) {
+        Ok(dir) if dir.is_dir() && owned_with_permissions(&dir, owner, 0o077) => Some(sessions),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        _ => {
+            availability.missing("role_sessions_directory_unavailable");
+            None
+        }
+    }
+}
+
 /// Locate only the session stores bound to this configured local lane and socket.
 #[implements("FR-018-AC-20", "FR-057-AC-9")]
 pub(super) fn session_roots(
@@ -85,28 +97,29 @@ pub(super) fn session_roots(
     let Ok(active) = scope.role_home.canonicalize() else {
         return Vec::new();
     };
-    if !active.starts_with(&home)
-        || !role_binding(&scope.role_home, &owner, budget).is_some_and(|b| b.matches(scope))
-    {
+    if !role_binding(&scope.role_home, &owner, budget).is_some_and(|b| b.matches(scope)) {
         if fs::symlink_metadata(scope.role_home.join(MANIFEST)).is_ok() {
             availability.missing("role_home_binding_unavailable");
         }
         return Vec::new();
     }
+    let mut roots: Vec<_> = session_root(&active, &owner, availability)
+        .into_iter()
+        .collect();
     let Some(registry) = active.parent() else {
-        return Vec::new();
+        return roots;
     };
+    // A private active home can live under a shared directory, but that
+    // directory cannot establish the provenance of its siblings.
     if !fs::metadata(registry)
-        .is_ok_and(|dir| dir.is_dir() && owned_with_permissions(&dir, &owner, 0o022))
+        .is_ok_and(|dir| dir.is_dir() && owned_with_permissions(&dir, &owner, 0o077))
     {
-        availability.missing("role_home_directory_untrusted");
-        return Vec::new();
+        return roots;
     }
     let Ok(entries) = fs::read_dir(registry) else {
         availability.missing("role_home_directory_unreadable");
-        return Vec::new();
+        return roots;
     };
-    let mut roots = Vec::new();
     for (index, entry) in entries.enumerate() {
         if index >= MAX_ROLE_HOME_ENTRIES || budget.check().is_err() {
             availability.missing("role_home_discovery_limit");
@@ -117,16 +130,8 @@ pub(super) fn session_roots(
             continue;
         };
         let path = entry.path();
-        if !role_binding(&path, &owner, budget).is_some_and(|b| b.matches(scope)) {
-            continue;
-        }
-        let sessions = path.join("sessions");
-        match fs::symlink_metadata(&sessions) {
-            Ok(dir) if dir.is_dir() && owned_with_permissions(&dir, &owner, 0o077) => {
-                roots.push(sessions);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => availability.missing("role_sessions_directory_unavailable"),
+        if path != active && role_binding(&path, &owner, budget).is_some_and(|b| b.matches(scope)) {
+            roots.extend(session_root(&path, &owner, availability));
         }
     }
     roots.sort();
