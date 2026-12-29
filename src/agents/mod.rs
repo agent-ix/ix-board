@@ -10,6 +10,8 @@
 //! engine class of the pane's lane ([`verdict_from_class`]); no pane text is
 //! read. All machine access goes through [`Host`].
 
+#[cfg(target_os = "linux")]
+mod codex_recipient;
 mod collect;
 mod harness;
 mod herdr;

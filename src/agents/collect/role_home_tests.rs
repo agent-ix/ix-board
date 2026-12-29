@@ -183,6 +183,164 @@ fn configured_role_leaves_distinct_duplicate_and_missing_children_unresolved() {
     }));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-9", "FR-058-AC-2", "FR-058-AC-4")]
+fn watcher_reads_role_history_through_the_production_recipient_probe() {
+    use std::process::Command;
+
+    let fixture = ResumedRole::new();
+    let watcher_home = role_home(
+        fixture.scope.role_home.parent().unwrap(),
+        "watcher",
+        r#"{"lane":"host:dev:coordinator","socket":"/tmp/test-herdr.sock"}"#,
+    );
+    let probe = fixture.home.path().join("probe-fixture");
+    // Keep the probe protocol on fd 3, separate from the test harness output.
+    fs::write(
+        &probe,
+        r#"#!/bin/sh
+set -eu
+[ "$#" -eq 3 ] && [ "$1" = __agent-probe ] && [ "$2" = --budget-ms ] || exit 2
+export IX_BOARD_TEST_PROBE_BUDGET_MS="$3"
+exec "$IX_BOARD_TEST_PROBE_BINARY" --exact agents::collect::role_home_tests::recipient_scan_fixture --ignored 3>&1 1>&2
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let executable = std::env::current_exe().unwrap();
+    let output = crate::agents::run_command(
+        Command::new(&executable)
+            .args([
+                "--exact",
+                "agents::collect::role_home_tests::recipient_watcher_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", fixture.home.path())
+            .env("CODEX_HOME", watcher_home)
+            .env("IX_BOARD_TEST_RECIPIENT_HOME", &fixture.scope.role_home)
+            .env("IX_BOARD_TEST_PROBE_BINARY", &executable),
+        None,
+        Duration::from_secs(15),
+    )
+    .unwrap();
+    assert!(output.contains("recipient watcher verified"), "{output}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "spawned by the recipient watcher regression with an isolated environment"]
+fn recipient_watcher_fixture() {
+    use crate::agents::codex_recipient::CodexProcess;
+    use crate::agents::{Host, SystemHost};
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    if std::env::var_os("IX_BOARD_TEST_PROBE_BINARY").is_none() {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let request = ProbeRequest {
+        sessions: vec![SessionQuery {
+            kind: HarnessKind::Codex,
+            session_id: PARENT.into(),
+        }],
+        ..Default::default()
+    };
+    let mut host = SystemHost::local().with_timeout(Duration::from_secs(8));
+    host.local_probe_executable = Some(home.join("probe-fixture"));
+    let ordinary = host.probe(&request).unwrap();
+    let ordinary = &ordinary.sessions[PARENT];
+    assert_eq!(ordinary.transcript_availability, Availability::available());
+    assert_eq!(ordinary.workers.len(), 2);
+    assert!(
+        ordinary.workers.iter().all(|worker| {
+            worker
+                .issues
+                .iter()
+                .any(|issue| issue == "referenced_child_missing")
+        }),
+        "ordinary probe workers: {:?}",
+        ordinary.workers
+    );
+
+    let role_home = std::env::var_os("IX_BOARD_TEST_RECIPIENT_HOME").unwrap();
+    let mut recipient = Command::new("/bin/sh")
+        .args(["-c", "printf R; read -r keep_alive"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .env_clear()
+        .env("CODEX_HOME", role_home)
+        .env("HERDR_SOCKET_PATH", SOCKET)
+        .env("HERDR_PANE_ID", "w1:p2")
+        .spawn()
+        .unwrap();
+    // Linux can return from spawn before /proc exposes the new environment.
+    let mut ready = [0];
+    recipient
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .expect("recipient reached its shell entry point");
+    assert_eq!(&ready, b"R");
+    let binding = relay_work_wire::Binding {
+        address: LANE.into(),
+        machine: "host".into(),
+        kind: "codex".into(),
+        session: PARENT.into(),
+        pane: "w1:p2".into(),
+        process_id: recipient.id(),
+    };
+    let process = CodexProcess::open(&binding).unwrap();
+    let scoped = host.probe_codex_recipient(&binding, &request);
+    drop(recipient.stdin.take());
+    recipient.wait().unwrap();
+    assert!(!process.still_current());
+    let scoped = scoped.unwrap();
+    let scoped = &scoped.sessions[PARENT];
+    assert_eq!(scoped.transcript_availability, Availability::available());
+    assert_eq!(scoped.lifecycle_availability, Availability::available());
+    assert_eq!(scoped.workers.len(), 2);
+    assert!(
+        scoped
+            .workers
+            .iter()
+            .all(|worker| worker.state == WorkerState::Completed),
+        "recipient probe workers: {:?}",
+        scoped.workers
+    );
+    println!("recipient watcher verified");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "serves the production probe protocol in the recipient watcher regression"]
+fn recipient_scan_fixture() {
+    use std::io::Write;
+
+    let Ok(budget) = std::env::var("IX_BOARD_TEST_PROBE_BUDGET_MS") else {
+        return;
+    };
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let output = crate::agents::serve_probe_with_budget(
+        std::io::stdin().lock(),
+        &home,
+        Duration::from_millis(budget.parse().unwrap()),
+    )
+    .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open("/proc/self/fd/3")
+        .unwrap()
+        .write_all(output.as_bytes())
+        .unwrap();
+}
+
 #[test]
 #[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
 fn configured_role_skips_only_the_exact_host_rollout_alias() {

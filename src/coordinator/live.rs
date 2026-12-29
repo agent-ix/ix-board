@@ -292,28 +292,44 @@ pub(super) fn collect(
     let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
     // Source timeouts remain reportable UNKNOWN evidence while the worker uses its reserved time
     // to finish the report and commit it to the coordinator store.
-    if let (Some(snapshot), Ok(_)) = (snapshot, remaining_timeout(started, timeout)) {
+    if let (Some(snapshot), Ok(_)) = (snapshot, source_remaining_timeout(started, timeout)) {
         crate::lead::prefetch_program(
             scope,
             snapshot,
             crate::coordinator::now_ms(),
-            started + timeout,
+            source_deadline(started, timeout),
         );
     }
-    let annotation_skipped = match remaining_timeout(started, timeout) {
-        Ok(remaining) => {
-            crate::fleet::signals::annotate(
-                &mut report,
-                scope,
-                snapshot,
-                remaining,
-                crate::lead::Freshness::Decision,
-            );
-            false
-        }
-        Err(_) => true,
-    };
+    let annotation_timeout = annotation_remaining_timeout(started, timeout).unwrap_or_default();
+    if !annotation_timeout.is_zero() {
+        crate::fleet::signals::annotate(
+            &mut report,
+            scope,
+            snapshot,
+            annotation_timeout,
+            crate::lead::Freshness::Decision,
+        );
+    }
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
+    for row in &report.rows {
+        let lane = row.lane.to_lowercase();
+        if !lane_names.contains(&lane) || pauses.contains_key(&lane) {
+            continue;
+        }
+        let continuation_unknown = row.activity.as_ref().is_some_and(|activity| {
+            activity
+                .signals
+                .continuation
+                .as_ref()
+                .is_none_or(|continuation| continuation.status == "UNKNOWN")
+        });
+        if continuation_unknown {
+            faults.insert(
+                format!("annotation:{lane}"),
+                "coordinator continuation evidence is unavailable for this lane".into(),
+            );
+        }
+    }
     let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
             crate::fleet::observed::derive_states(&config, &report, assignments, events)
@@ -332,7 +348,7 @@ pub(super) fn collect(
         (&pauses, &scopes),
         &mut faults,
     );
-    let mut inventory = match inventory_result {
+    let inventory = match inventory_result {
         Ok((inventory, snapshot)) => {
             mark_out_of_scope(&mut lanes, &snapshot, local_now);
             inventory
@@ -353,12 +369,6 @@ pub(super) fn collect(
             "inventory".into(),
             bounded(&inventory.unavailable.join("; "), 1000),
         );
-    }
-    if annotation_skipped {
-        let reason = "coordinator source check deadline exceeded before annotations completed";
-        inventory.evidence_complete = false;
-        inventory.unavailable.push(reason.into());
-        faults.insert("check_deadline_or_source".into(), reason.into());
     }
     timing("total", started.elapsed());
     Ok(Observation {
@@ -394,20 +404,66 @@ pub(super) fn test_source_fixture() -> Result<Option<TestSourceFixture>, GuardEr
         .map_err(|error| GuardError::Source(format!("coordinator test fixture: {error}")))
 }
 
-/// Remaining budget for a stage of one coordinator source check.
-fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, GuardError> {
-    timeout
-        .checked_sub(started.elapsed())
-        .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
+/// Source reads finish early enough to leave one annotation window and the commit reserve.
+fn source_deadline(started: Instant, timeout: Duration) -> Instant {
+    started
+        + timeout
+            .saturating_sub(annotation_reserve(timeout).saturating_add(deadline_reserve(timeout)))
 }
 
+/// The annotation window ends before the existing normalization and commit reserve.
+fn annotation_deadline(started: Instant, timeout: Duration) -> Instant {
+    started + timeout.saturating_sub(deadline_reserve(timeout))
+}
+
+/// Reserve one bounded interval for each deadline phase.
+fn deadline_reserve(timeout: Duration) -> Duration {
+    (timeout / 10)
+        .max(Duration::from_millis(100))
+        .min(Duration::from_secs(2))
+}
+
+/// Give continuation annotation its own bounded window before the commit reserve.
+fn annotation_reserve(timeout: Duration) -> Duration {
+    (timeout / 3)
+        .max(Duration::from_millis(100))
+        .min(Duration::from_secs(15))
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn source_remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, GuardError> {
+    let remaining = source_deadline(started, timeout).saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(GuardError::Source(
+            "coordinator source deadline reserve reached before stage completion".into(),
+        ))
+    } else {
+        Ok(remaining)
+    }
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn annotation_remaining_timeout(
+    started: Instant,
+    timeout: Duration,
+) -> Result<Duration, GuardError> {
+    let remaining = annotation_deadline(started, timeout).saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(GuardError::Source(
+            "coordinator annotation deadline reached before annotations completed".into(),
+        ))
+    } else {
+        Ok(remaining)
+    }
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
 fn source_timeout(
     started: Instant,
     timeout: Duration,
     host_timeout: Duration,
 ) -> Result<Duration, GuardError> {
-    Ok(host_timeout.min(remaining_timeout(started, timeout)?))
+    Ok(host_timeout.min(source_remaining_timeout(started, timeout)?))
 }
 
 /// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
@@ -829,15 +885,34 @@ mod tests {
 
     #[test]
     #[trace("FR-054-AC-8")]
-    fn source_check_budget_expires_before_another_stage_can_start() {
+    fn coordinator_deadline_reserves_time_after_annotation() {
         let started = Instant::now() - Duration::from_secs(2);
         assert!(matches!(
-            remaining_timeout(started, Duration::from_secs(1)),
-            Err(GuardError::Source(reason)) if reason == "check deadline exceeded; sources incomplete"
+            source_remaining_timeout(started, Duration::from_secs(1)),
+            Err(GuardError::Source(reason)) if reason == "coordinator source deadline reserve reached before stage completion"
         ));
-        let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
-            .expect("fresh source check has remaining time");
-        assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
+        let annotation = source_remaining_timeout(Instant::now(), Duration::from_secs(1))
+            .expect("fresh source check leaves source budget");
+        assert!(annotation > Duration::ZERO);
+        assert!(annotation <= Duration::from_millis(800));
+        assert!(
+            source_remaining_timeout(
+                Instant::now() - Duration::from_millis(950),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+        let timeout = Duration::from_secs(30);
+        let late_inventory = Instant::now() - Duration::from_secs(19);
+        assert!(source_remaining_timeout(late_inventory, timeout).is_err());
+        let late_annotation = annotation_remaining_timeout(late_inventory, timeout)
+            .expect("source cutoff leaves an annotation window");
+        assert!(late_annotation >= Duration::from_secs(7));
+        assert!(late_annotation <= annotation_reserve(timeout));
+        assert!(
+            annotation_deadline(late_inventory, timeout) + deadline_reserve(timeout)
+                <= late_inventory + timeout
+        );
         let host_cap = source_timeout(
             Instant::now(),
             Duration::from_secs(30),
@@ -845,6 +920,14 @@ mod tests {
         )
         .expect("configured host cap applies");
         assert!(host_cap > Duration::ZERO && host_cap <= Duration::from_secs(2));
+        assert!(
+            source_timeout(
+                Instant::now() - Duration::from_millis(1900),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            )
+            .is_err()
+        );
     }
 
     struct EventBus(Vec<crate::fleet::observed::ObservedEvent>);

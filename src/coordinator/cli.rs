@@ -759,14 +759,58 @@ fn coordinator_open_obligation(
     now: i64,
     eligible: Option<&std::collections::BTreeSet<String>>,
 ) -> Option<String> {
-    let Some(eligible) = eligible.filter(|_| {
+    let eligible = eligible.filter(|_| {
         report.result != super::ResultKind::Unknown
             && report.evidence_complete
             && report.inventory.evidence_complete
             && (0..=super::CACHE_MAX_AGE_MS)
                 .contains(&now.saturating_sub(report.inventory.observed_ms))
             && report.lanes.iter().all(|lane| lane.assignments.is_some())
-    }) else {
+    });
+    let Some(eligible) = eligible else {
+        let inventory_current = (0..=super::CACHE_MAX_AGE_MS)
+            .contains(&now.saturating_sub(report.inventory.observed_ms));
+        let known_open = |ticket: &str| {
+            let ticket = ticket.to_ascii_uppercase();
+            inventory_current
+                && !report.inventory.terminal_tickets.contains_key(&ticket)
+                && (report.inventory.open_tickets.contains_key(&ticket)
+                    || report.inventory.actionable_tickets.contains(&ticket))
+        };
+        let open_assignment = report.lanes.iter().find_map(|lane| {
+            if lane.class != crate::fleet::ClassKind::Idle
+                || lane.unavailable.is_some()
+                || lane.pause.is_some()
+            {
+                return None;
+            }
+            lane.assignments
+                .as_ref()?
+                .iter()
+                .find(|ticket| known_open(ticket))
+                .map(|ticket| (lane, ticket))
+        });
+        if let Some((lane, ticket)) = open_assignment {
+            return Some(format!(
+                "Coordinator source evidence is incomplete; recorded assignment {ticket} is on idle lane {}. Resolve the source findings before stopping.",
+                lane.lane
+            ));
+        }
+        let idle = report.lanes.iter().find(|lane| {
+            lane.class == crate::fleet::ClassKind::Idle
+                && lane.unavailable.is_none()
+                && lane.pause.is_none()
+                && lane
+                    .assignments
+                    .as_ref()
+                    .is_some_and(|assignments| !assignments.is_empty())
+        });
+        if let Some(lane) = idle {
+            return Some(format!(
+                "Coordinator source evidence is incomplete; idle lane {} has recorded assignments, but ticket state could not be verified. Resolve the source findings before stopping.",
+                lane.lane
+            ));
+        }
         return Some("Coordinator staffing evidence is unavailable. Run the current coordinator check and resolve its source findings.".into());
     };
     let serviced = |ticket: &str| {

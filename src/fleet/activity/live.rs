@@ -32,6 +32,18 @@ pub trait Reader: Sync {
     ) -> Result<crate::agents::Probe, String> {
         Err("worker probe unavailable".into())
     }
+    /// Read the local exact Codex lane and optionally bind its native process
+    /// incarnation. Other collectors retain ordinary host transcript scope.
+    fn probe_local_codex_lane(
+        &self,
+        _lane: &str,
+        _pane: &str,
+        request: &crate::agents::ProbeRequest,
+        timeout: Duration,
+    ) -> Result<(crate::agents::Probe, Option<u32>), String> {
+        self.probe(None, request, timeout)
+            .map(|probe| (probe, None))
+    }
     /// Resolve the Git worktree root; None is a confirmed non-repository directory.
     #[implements("FR-034-AC-28")]
     fn worktree(
@@ -78,6 +90,30 @@ impl Reader for SystemReader {
             .probe(request)
             .map_err(|error| format!("worker_probe: {}", source_error(target, error)))
     }
+    #[cfg(target_os = "linux")]
+    #[implements("FR-057-AC-9", "FR-058-AC-2", "FR-058-AC-4")]
+    fn probe_local_codex_lane(
+        &self,
+        lane: &str,
+        pane: &str,
+        request: &crate::agents::ProbeRequest,
+        timeout: Duration,
+    ) -> Result<(crate::agents::Probe, Option<u32>), String> {
+        let start = Instant::now();
+        let raw = self.read(
+            None,
+            &["agent-msg", "work", "--lead", lane, "snapshot"],
+            timeout,
+        )?;
+        let snapshot =
+            serde_json::from_str(&raw).map_err(|_| "invalid Codex recipient snapshot")?;
+        let binding = codex_recipient_binding(&snapshot, lane, pane, request)
+            .ok_or("Codex recipient snapshot does not match the live native lane")?;
+        let probe = crate::agents::SystemHost::local()
+            .with_timeout(timeout.saturating_sub(start.elapsed()))
+            .probe_codex_recipient(binding, request)?;
+        Ok((probe, Some(binding.process_id)))
+    }
     #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn read(
         &self,
@@ -120,6 +156,32 @@ impl Reader for SystemReader {
             Err(error) => Err(error.to_string()),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn codex_recipient_binding<'a>(
+    snapshot: &'a relay_work_wire::Snapshot,
+    lane: &str,
+    pane: &str,
+    request: &crate::agents::ProbeRequest,
+) -> Option<&'a relay_work_wire::Binding> {
+    let binding = &snapshot.binding;
+    let [query] = request.sessions.as_slice() else {
+        return None;
+    };
+    (snapshot.version == relay_work_wire::SNAPSHOT_VERSION
+        && (0..=10_000)
+            .contains(&crate::work_scope::now_ms().saturating_sub(snapshot.observed_at_ms))
+        && binding.address.eq_ignore_ascii_case(lane)
+        && lane
+            .split_once(':')
+            .is_some_and(|(host, _)| host.eq_ignore_ascii_case(&binding.machine))
+        && binding.pane == pane
+        && binding.session == query.session_id
+        && binding.process_id != 0
+        && binding.kind == "codex"
+        && query.kind == crate::agents::HarnessKind::Codex)
+        .then_some(binding)
 }
 
 #[implements("FR-034-AC-25", "FR-034-AC-27")]
@@ -985,7 +1047,7 @@ fn collect_for(
                             })
                         })
                     };
-                    let exact_session = exact_lane.and_then(|exact| {
+                    let exact_agent = exact_lane.and_then(|exact| {
                         let mut matching_rows = report
                             .rows
                             .iter()
@@ -1001,8 +1063,9 @@ fn collect_for(
                                 .filter(|a| a.session_id() == Some(session))
                                 .count()
                                 == 1)
-                            .then_some(session)
+                            .then_some(agent)
                     });
+                    let exact_session = exact_agent.and_then(|agent| agent.session_id());
                     let request = crate::agents::ProbeRequest {
                         worker_record_limit_bytes: policy.worker_record_limit_bytes,
                         sessions: selected_agents()
@@ -1026,14 +1089,24 @@ fn collect_for(
                         cwds: Vec::new(),
                     };
                     // The build status read runs while the worker probe waits.
-                    let probe = if exact_lane.is_some() && request.sessions.is_empty() {
-                        Err("selected lane lacks a unique scoped native session".into())
-                    } else {
-                        reader.probe(
-                            read.target,
-                            &request,
-                            read.deadline.saturating_duration_since(Instant::now()),
+                    let timeout = read.deadline.saturating_duration_since(Instant::now());
+                    let (probe, process_id) = if exact_lane.is_some() && request.sessions.is_empty()
+                    {
+                        (
+                            Err("selected lane lacks a unique scoped native session".into()),
+                            None,
                         )
+                    } else if let (Some(lane), None, Some(agent)) =
+                        (exact_lane, read.target, exact_agent)
+                        && agent.agent == "codex"
+                    {
+                        match reader.probe_local_codex_lane(lane, &agent.pane_id, &request, timeout)
+                        {
+                            Ok((probe, process_id)) => (Ok(probe), process_id),
+                            Err(reason) => (Err(reason), None),
+                        }
+                    } else {
+                        (reader.probe(read.target, &request, timeout), None)
                     };
                     let status = status_task
                         .join()
@@ -1065,6 +1138,7 @@ fn collect_for(
                                 return None;
                             }
                             crate::lead::native::Stamp::capture(probe, session, &agent.pane_id, &agent.agent)
+                                .map(|stamp| stamp.with_process_id(process_id))
                         }),
                         pane_live: true,
                         unattributed_builds: unattributed_builds.clone(),
@@ -2544,7 +2618,59 @@ mod host_tests {
         queried: Mutex<Vec<String>>,
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-9", "FR-058-AC-2", "FR-058-AC-4")]
+    fn exact_watch_matches_the_verified_recipient_to_unique_herdr_topology() {
+        let lane = "host-a:team:lane-2";
+        let mut snapshot = relay_work_wire::Snapshot {
+            version: relay_work_wire::SNAPSHOT_VERSION,
+            observed_at_ms: crate::work_scope::now_ms(),
+            binding: relay_work_wire::Binding {
+                machine: "host-a".into(),
+                pane: "p2".into(),
+                session: "s2".into(),
+                process_id: 23,
+                kind: "codex".into(),
+                address: lane.into(),
+            },
+            scope: None,
+            paused: None,
+            assignments: Vec::new(),
+        };
+        let request = crate::agents::ProbeRequest {
+            sessions: vec![crate::agents::SessionQuery {
+                kind: crate::agents::HarnessKind::Codex,
+                session_id: "s2".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            codex_recipient_binding(&snapshot, lane, "p2", &request),
+            Some(&snapshot.binding)
+        );
+        assert!(codex_recipient_binding(&snapshot, lane, "p3", &request).is_none());
+        assert!(codex_recipient_binding(&snapshot, "host-a:team:other", "p2", &request).is_none());
+        snapshot.binding.session = "replacement".into();
+        assert!(codex_recipient_binding(&snapshot, lane, "p2", &request).is_none());
+        snapshot.binding.session = "s2".into();
+        snapshot.observed_at_ms -= 10_001;
+        assert!(codex_recipient_binding(&snapshot, lane, "p2", &request).is_none());
+    }
+
     impl Reader for ExactFixture {
+        fn probe_local_codex_lane(
+            &self,
+            lane: &str,
+            pane: &str,
+            request: &crate::agents::ProbeRequest,
+            timeout: Duration,
+        ) -> Result<(crate::agents::Probe, Option<u32>), String> {
+            self.queried.lock().unwrap().push(format!("{lane}/{pane}"));
+            self.probe(None, request, timeout)
+                .map(|probe| (probe, Some(23)))
+        }
+
         fn read(
             &self,
             target: Option<&str>,
@@ -2609,7 +2735,7 @@ mod host_tests {
             r#"{"timestamp":"2026-10-18T10:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"child-turn"}}"#, "\n",
         )).unwrap();
         let lane = "host-a:team:lane-2";
-        let config = FleetConfig {
+        let mut config = FleetConfig {
             hosts: vec!["host-a".into()],
             scope_lanes: Some(vec![lane.into()]),
             activity: Policy {
@@ -2683,6 +2809,18 @@ mod host_tests {
         assert!(missing_clock[lane].builds.value.is_none());
         assert_eq!(missing_clock[lane].builds_observed_at_ms, None);
         reader.observed_at_ms = Some(120_750);
+        reader.queried.get_mut().unwrap().clear();
+        config
+            .activity
+            .hosts
+            .insert("host-a".into(), "local".into());
+        let local = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert_eq!(
+            *reader.queried.get_mut().unwrap(),
+            [format!("{lane}/p2"), "s2".into()]
+        );
+        assert!(local[lane].native.is_some());
+
         reader.duplicate = true;
         reader.queried.get_mut().unwrap().clear();
         let duplicate = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
