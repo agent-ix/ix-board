@@ -194,9 +194,8 @@ fn bound_coder_stop_accepts_an_exact_dependency_without_an_operator_pause() {
     let dependency = data.issues[1].id.clone();
     data.issues[2].blocked_by.push(dependency);
     let evidence = native::fixture(&work, vec![]);
-    let evaluate =
-        |data| evaluate_with_workers(LANE, &program, &work, data, NOW, Some(&evidence)).unwrap();
-    let mut report = evaluate(&data);
+    let mut report =
+        evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&evidence)).unwrap();
     assert_eq!(report.status, "BLOCKED");
     assert_eq!(report.blockers, BTreeSet::from(["QSL-2".into()]));
     assert!(report.gaps.is_empty());
@@ -247,7 +246,8 @@ fn bound_coder_stop_accepts_an_exact_dependency_without_an_operator_pause() {
     );
 
     data.issues.remove(1);
-    let unknown = evaluate(&data);
+    let unknown =
+        evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&evidence)).unwrap();
     assert_eq!(unknown.status, "UNKNOWN");
     assert!(unknown.blockers.is_empty());
 }
