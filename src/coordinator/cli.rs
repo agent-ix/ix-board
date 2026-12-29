@@ -784,6 +784,17 @@ fn coordinator_open_obligation(
         .chain(eligible.iter())
         .find(|ticket| eligible.contains(&ticket.to_ascii_uppercase()) && !serviced(ticket))
     {
+        if let Some(lane) = report.lanes.iter().find(|lane| {
+            lane.class == crate::fleet::ClassKind::Idle
+                && lane.assignments.as_ref().is_some_and(|assigned| {
+                    assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
+                })
+        }) {
+            return Some(format!(
+                "{ticket} has eligible work assigned to idle lane {}. Run the current coordinator check to route that duty.",
+                lane.lane
+            ));
+        }
         return Some(format!(
             "{ticket} has eligible work without a verified working lane. Run the current coordinator check to route that duty."
         ));
@@ -851,6 +862,10 @@ fn coordinator_halt_evidence(
 ) -> Option<(crate::halt::Facts, std::collections::BTreeSet<String>)> {
     if !report.evidence_complete || !report.inventory.evidence_complete {
         return None;
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(fixture) = super::live::test_source_fixture().ok().flatten() {
+        return coordinator_halt_evidence_from_snapshot(report, &fixture.snapshot, now);
     }
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)

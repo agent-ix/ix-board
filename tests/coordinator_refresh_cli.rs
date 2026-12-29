@@ -14,6 +14,102 @@ use relay_core::{AgentName, HerdrPlaceIds, Place, Registration, SessionId};
 #[path = "support/relay.rs"]
 mod relay_support;
 
+fn write_coordinator_fixture(
+    path: &std::path::Path,
+    scope_revision: &str,
+    observed_ms: i64,
+    binding_verified_ms: i64,
+    terminal: bool,
+) {
+    let ticket = "SWM-1389";
+    let fetched_at = observed_ms.div_euclid(1000);
+    let state = if terminal { "Done" } else { "Ready" };
+    let state_type = if terminal { "completed" } else { "unstarted" };
+    let inventory = if terminal {
+        serde_json::json!({
+            "observed_ms": fetched_at * 1000,
+            "ready": [],
+            "open_tickets": {},
+            "member_tickets": [ticket],
+            "actionable_tickets": [],
+            "terminal_tickets": {"SWM-1389": "completed"},
+            "evidence_complete": true,
+            "unavailable": []
+        })
+    } else {
+        serde_json::json!({
+            "observed_ms": fetched_at * 1000,
+            "ready": [ticket],
+            "open_tickets": {"SWM-1389": state},
+            "member_tickets": [ticket],
+            "actionable_tickets": [ticket],
+            "terminal_tickets": {},
+            "evidence_complete": true,
+            "unavailable": []
+        })
+    };
+    let document = serde_json::json!({
+        "observation": {
+            "observed_ms": observed_ms,
+            "scope_revision": scope_revision,
+            "binding": {
+                "session_id": "native-session",
+                "pane": "w1:p1",
+                "verified_at_ms": binding_verified_ms
+            },
+            "lanes": [{
+                "signals": null,
+                "lane": "test-host:aidlc:worker",
+                "class": "IDLE",
+                "observed": null,
+                "assignments": [ticket],
+                "unavailable": null,
+                "idle_epoch": "fixture-idle-turn",
+                "idle_proven_since_ms": observed_ms - 700_000,
+                "pause": null,
+                "scope": null,
+                "out_of_scope": null
+            }],
+            "inventory": inventory,
+            "faults": {},
+            "assignment": "ready_queue"
+        },
+        "snapshot": {
+            "projects": [],
+            "issues": [{
+                "id": "swm-1389-fixture",
+                "identifier": ticket,
+                "title": "Coordinator hook fixture",
+                "description": null,
+                "state": state,
+                "state_name": state,
+                "state_type": state_type,
+                "parent_id": null,
+                "team_key": "SWM",
+                "assignee_id": null,
+                "assignee_name": null,
+                "project_id": null,
+                "project_milestone_id": null,
+                "priority": 2.0,
+                "sort_order": 0.0,
+                "blocked_by": [],
+                "created_at": null,
+                "updated_at": null,
+                "attachment_urls": [],
+                "attachments_complete": true,
+                "started_at": null,
+                "completed_at": null,
+                "pull_requests": [],
+                "labels": [],
+                "labels_complete": true
+            }],
+            "fetched_at": fetched_at
+        }
+    });
+    std::fs::write(path, serde_json::to_vec(&document).expect("fixture JSON"))
+        .expect("write coordinator source fixture");
+}
+
 #[test]
 #[trace("FR-054-AC-25")]
 fn coordinator_strict_continuation_blocks_if_the_program_cannot_be_read() {
@@ -104,6 +200,7 @@ fn strict_stop_coordinator_hook_resolves_mixed_case_program_from_a_real_roster()
         None,
         "test-host:aidlc:coord",
     ));
+    let scope_revision = program.report_revision();
     let relay = relay_support::TestRelay::with_programs([program]);
     let mut bus = relay.connect();
     let machine = "test-host".parse().expect("fixture machine name");
@@ -130,48 +227,71 @@ fn strict_stop_coordinator_hook_resolves_mixed_case_program_from_a_real_roster()
         last_seen_ms: observed_ms,
     })
     .expect("verified coordinator binding");
-
-    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
-    let output = command
-        .envs(relay.vars())
-        .env("IX_BOARD_CONFIG_PATH", &config)
-        .env("IX_RELAY_MACHINE", "test-host")
-        .env("HERDR_PANE_ID", "w1:p1")
-        .env("XDG_CACHE_HOME", &cache)
-        .env("XDG_CONFIG_HOME", &xdg_config)
-        .env("IX_BOARD_CACHE_PATH", &board_cache)
-        .env("IX_BOARD_CACHE_TTL_SECONDS", "3600")
-        .env("LINEAR_API_KEY", "lin_api_test")
-        .env_remove("IX_PROMETHEUS_URL")
-        .env("HTTPS_PROXY", "http://127.0.0.1:1")
-        .env("HTTP_PROXY", "http://127.0.0.1:1")
-        .args([
-            "coordinator",
-            "hook",
-            "--program",
-            "AIDLC",
-            "--refresh",
-            "--require-complete",
-            "--require-halt",
-            "--timeout",
-            "2s",
-        ])
-        .write_stdin(
-            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true,"last_assistant_message":"HALT {\"ticket\":\"SWM-1389\",\"state\":\"blocked\",\"blocker\":\"SWM-1389\",\"evidence\":\"linear:SWM-1389\"}"}"#,
-        )
-        .timeout(Duration::from_secs(5))
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let decision: serde_json::Value = serde_json::from_slice(&output.stdout).expect("hook JSON");
-    assert_eq!(decision["decision"], "block");
+    let fixture = directory.path().join("coordinator-fixture.json");
+    let run = |message: &str| {
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
+        let input = serde_json::json!({
+            "hook_event_name": "Stop",
+            "session_id": "native-session",
+            "stop_hook_active": true,
+            "last_assistant_message": message
+        });
+        let output = command
+            .envs(relay.vars())
+            .env("IX_BOARD_CONFIG_PATH", &config)
+            .env("IX_RELAY_MACHINE", "test-host")
+            .env("HERDR_PANE_ID", "w1:p1")
+            .env("XDG_CACHE_HOME", &cache)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("IX_BOARD_CACHE_PATH", &board_cache)
+            .env("IX_BOARD_COORDINATOR_TEST_FIXTURE", &fixture)
+            .env_remove("LINEAR_API_KEY")
+            .args([
+                "coordinator",
+                "hook",
+                "--program",
+                "AIDLC",
+                "--refresh",
+                "--require-complete",
+                "--require-halt",
+                "--timeout",
+                "2s",
+            ])
+            .write_stdin(input.to_string())
+            .timeout(Duration::from_secs(5))
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("hook JSON")
+    };
+    write_coordinator_fixture(&fixture, &scope_revision, observed_ms, observed_ms, false);
+    let blocked = run("");
+    assert_eq!(blocked["decision"], "block", "open assignment: {blocked}");
+    let reason = blocked["reason"].as_str().expect("block reason");
+    assert!(reason.contains("SWM-1389"), "ticket absent: {blocked}");
     assert!(
-        !decision["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("no program aidlc"),
-        "program lookup must preserve the registered case: {decision}"
+        reason.contains("test-host:aidlc:worker"),
+        "idle lane absent: {blocked}"
+    );
+    assert!(
+        !reason.contains("no program aidlc"),
+        "program lookup must preserve the registered case: {blocked}"
+    );
+
+    let terminal_observed_ms = bus.lane_lists().expect("fresh fixture clock").now_ms;
+    write_coordinator_fixture(
+        &fixture,
+        &scope_revision,
+        terminal_observed_ms,
+        observed_ms,
+        true,
+    );
+    let allowed =
+        run("HALT {\"ticket\":\"SWM-1389\",\"state\":\"done\",\"evidence\":\"linear:SWM-1389\"}");
+    assert!(
+        allowed["decision"].is_null(),
+        "terminal ticket should allow Stop: {allowed}"
     );
     assert!(
         state.exists(),
@@ -184,9 +304,7 @@ fn strict_stop_coordinator_hook_resolves_mixed_case_program_from_a_real_roster()
         })
         .expect("normalized coordinator state key");
     assert_eq!(stored_program, "aidlc", "state keys remain normalized");
-    // The executable fixture proves exact AIDLC lookup and normalized storage under the real
-    // halt gate. The controlled refresh test asserts the idle-lane/ticket block and terminal
-    // allow; forcing the production Linear refresh here would need a live API identity.
+    // Both process invocations use a tempdir source fixture and the test's private relay.
 }
 
 #[test]

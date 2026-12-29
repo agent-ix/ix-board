@@ -112,6 +112,37 @@ pub(super) fn collect(
             "worker lanes must be unique full addresses and exclude the coordinator".into(),
         ));
     }
+    #[cfg(feature = "test-support")]
+    if let Some(fixture) = test_source_fixture()? {
+        let verified = verified_coordinator_binding(entry, timeout.min(Duration::from_secs(3)))?;
+        let binding_matches = fixture
+            .observation
+            .binding
+            .as_ref()
+            .is_some_and(|candidate| {
+                verified.as_ref().is_some_and(|binding| {
+                    candidate.session_id == binding.session_id
+                        && candidate.pane == binding.pane
+                        && candidate.verified_at_ms == binding.verified_at_ms
+                })
+            });
+        if fixture.observation.scope_revision != scope.report_revision()
+            || fixture.observation.inventory.observed_ms
+                != fixture.snapshot.fetched_at.saturating_mul(1000)
+            || !binding_matches
+            || fixture.observation.lanes.len() != lane_names.len()
+            || fixture
+                .observation
+                .lanes
+                .iter()
+                .any(|lane| !lane_names.contains(&lane.lane.to_lowercase()))
+        {
+            return Err(GuardError::Source(
+                "coordinator test fixture does not match the registered program or snapshot".into(),
+            ));
+        }
+        return Ok(fixture.observation);
+    }
     let settings =
         crate::settings_value().map_err(|error| GuardError::Configuration(error.to_string()))?;
     let mut config =
@@ -339,6 +370,28 @@ pub(super) fn collect(
         faults,
         assignment: scope.assignment,
     })
+}
+
+/// Test-only pair of source records used by the executable coordinator-hook fixture.
+#[cfg(feature = "test-support")]
+#[derive(serde::Deserialize)]
+pub(super) struct TestSourceFixture {
+    pub(super) observation: Observation,
+    pub(super) snapshot: crate::WorkspaceSnapshot,
+}
+
+/// Reads the explicitly supplied integration-test fixture. This environment variable and its
+/// JSON schema do not exist in builds without `test-support`.
+#[cfg(feature = "test-support")]
+pub(super) fn test_source_fixture() -> Result<Option<TestSourceFixture>, GuardError> {
+    let Some(path) = std::env::var_os("IX_BOARD_COORDINATOR_TEST_FIXTURE") else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(path)
+        .map_err(|error| GuardError::Source(format!("coordinator test fixture: {error}")))?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| GuardError::Source(format!("coordinator test fixture: {error}")))
 }
 
 /// Remaining budget for a stage of one coordinator source check.
