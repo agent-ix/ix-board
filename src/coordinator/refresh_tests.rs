@@ -251,7 +251,10 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
     assert_eq!(refreshes.get(), 1);
     assert!(matches!(output.decision, Some(HookDecision::Block)));
     let value = serde_json::to_value(output).unwrap();
-    assert!(value["reason"].as_str().unwrap().contains("SWM-1"));
+    assert!(
+        value["reason"].as_str().unwrap().contains("SWM-1"),
+        "unexpected coordinator Stop response: {value}"
+    );
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "Stop");
     let context = value["hookSpecificOutput"]["additionalContext"]
         .as_str()
