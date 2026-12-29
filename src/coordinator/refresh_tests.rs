@@ -316,19 +316,20 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         "last_assistant_message": "HALT {\"ticket\":\"SWM-1\",\"state\":\"done\",\"evidence\":\"linear:SWM-1\"}"
     }))
     .unwrap();
-    let mut terminal_facts = crate::halt::Facts::default();
-    terminal_facts
-        .tickets
-        .entry("SWM-1".into())
-        .or_default()
-        .done
-        .insert("linear:SWM-1".into());
     let terminal_caller = HookCaller {
         halt: Some(&terminal_halt),
         ..caller()
     };
-    let terminal_evidence =
-        move |_: &Report, _now: i64| Some((terminal_facts.clone(), BTreeSet::new()));
+    let terminal_evidence = |_: &Report, _now: i64| {
+        let mut facts = crate::halt::Facts::default();
+        facts
+            .tickets
+            .entry("SWM-1".into())
+            .or_default()
+            .done
+            .insert("linear:SWM-1".into());
+        Some((facts, BTreeSet::new()))
+    };
     let allowed = require_completion_with_halt_evidence(
         PROGRAM,
         &config,
