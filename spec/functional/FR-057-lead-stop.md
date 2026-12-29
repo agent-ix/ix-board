@@ -62,10 +62,23 @@ The protected Linear reader verifies the immutable workspace, issue, comment and
 
 For a direct child's handoff under FR-057-AC-18, require source evidence that attributes the send to that exact child. A receipt that identifies only the parent lane leaves the child's handoff unverifiable.
 
+For a wait under FR-057-AC-18, refuse when another assigned ticket has a
+verified pending move. Name that ticket and move in the refusal. The guard
+still records the declared wait and its evidence. Missing evidence for a duty
+remains unknown and cannot establish a pending move.
+
 For a Codex wait under FR-057-AC-18, verify a fresh registration from an admitted
 enforced watcher for the same native session, ticket assignment epoch and running
 ix-build attempt. A watcher heartbeat, queued build, or wake declaration alone is
-insufficient evidence. Existing Claude waits use their native cron evidence.
+insufficient evidence. Refuse an absent registration as unregistered and report
+an unreadable registry as unavailable. Existing Claude waits use their native
+cron evidence.
+
+A blocked claim does not require an operator pause. It requires the exact
+recorded dependency or another authorized blocker. A current bound request
+with a verified unresolved dependency remains eligible for blocker
+verification. If no verified blocker matches the declared evidence, state
+that fact in the refusal and audit.
 
 A provider-verified current-head reviewer disposition may close an older review when the controller explicitly links its prior assignment and verifies the full disposition history before committing the current receipt. A protected `record_with_findings` outcome can complete the assigned reviewer turn while delivery remains held. The managed launcher mediates Ready and Readback under one bounded deadline.
 

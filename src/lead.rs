@@ -527,6 +527,8 @@ fn decide_with_workers(
     if !report.advance() {
         report.status = if !report.gaps.is_empty() {
             "UNKNOWN"
+        } else if !report.blockers.is_empty() {
+            "BLOCKED"
         } else if entry.binding.is_some() {
             if executing.is_empty() {
                 "AVAILABLE"
@@ -1063,6 +1065,38 @@ fn halt_assignment<'a>(
     })
 }
 
+#[implements("FR-057-AC-18")]
+fn independent_wait_obligation(report: &Report, input: &crate::halt::Input) -> Option<String> {
+    let waiting: BTreeSet<_> = input
+        .waiting_tickets()
+        .filter(|ticket| report.assigned.contains(ticket))
+        .collect();
+    if waiting.is_empty() {
+        return None;
+    }
+    report
+        .next
+        .as_deref()
+        .zip(report.action)
+        .into_iter()
+        .chain(
+            report
+                .pending
+                .iter()
+                .map(|task| (task.ticket.as_str(), task.action)),
+        )
+        .find(|(ticket, _)| {
+            report
+                .assigned
+                .iter()
+                .any(|assigned| assigned.as_str() == *ticket)
+                && waiting.iter().any(|wait| wait.as_str() != *ticket)
+        })
+        .map(|(ticket, action)| {
+            format!("Waiting is refused while {ticket} has a pending {action} move.")
+        })
+}
+
 struct ScopedStop<'a> {
     target: &'a Target,
     authority: Option<&'a std::path::Path>,
@@ -1153,8 +1187,11 @@ impl ScopedStop<'_> {
             Some(reason) => Err(reason),
             None => assignment.as_deref().map_err(String::as_str),
         };
+        let pending = report
+            .filter(|_| assignment.is_ok())
+            .and_then(|report| independent_wait_obligation(report, input));
         input
-            .check_assignment(&context, assignment, refusal)
+            .check_assignment(&context, assignment, refusal.or(pending.as_deref()))
             .map_or_else(
                 || json!({}),
                 |reason| json!({"decision":"block","reason":reason}),

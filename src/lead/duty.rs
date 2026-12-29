@@ -380,6 +380,7 @@ fn delivery(
     "FR-057-AC-6",
     "FR-057-AC-7",
     "FR-057-AC-13",
+    "FR-057-AC-14",
     "FR-062-AC-2",
     "FR-064-AC-3"
 )]
@@ -428,13 +429,27 @@ pub(super) fn collect(
         if entry.binding.is_none() && !super::evidence::relevant(issue, since, now) {
             continue;
         }
-        if !project_active(issue, snapshot)
-            || !crate::unresolved_blockers(issue, &issues).is_ok_and(|b| b.is_empty())
-        {
+        let active = project_active(issue, snapshot);
+        let blockers = crate::unresolved_blockers(issue, &issues);
+        if !active || !blockers.as_ref().is_ok_and(|ids| ids.is_empty()) {
             if entry.binding.is_some() {
-                report
-                    .gaps
-                    .push(format!("{id}: paused project or unresolved dependencies"))
+                if active
+                    && crate::model::issue_is_open(issue)
+                    && let Ok(ids) = blockers
+                    && ids.iter().all(|ticket| {
+                        crate::work_scope::is_ticket_identifier(ticket)
+                            && !report
+                                .assigned
+                                .iter()
+                                .any(|id| id.eq_ignore_ascii_case(ticket))
+                    })
+                {
+                    report.blockers.extend(ids);
+                } else {
+                    report
+                        .gaps
+                        .push(format!("{id}: paused project or unresolved dependencies"));
+                }
             }
             continue;
         }

@@ -177,6 +177,74 @@ fn explicit_external_blockers_pauses_and_completion_survive_empty_queues() {
 }
 
 #[test]
+#[trace("FR-057-AC-14", "FR-057-AC-18", "FR-057-AC-20")]
+fn bound_coder_stop_accepts_an_exact_dependency_without_an_operator_pause() {
+    let (mut program, mut work, mut data) = fixture();
+    program.lanes[0].binding = Some(
+        from_value(json!({"role":"coder","domain":"agent-ix/example",
+            "request":{"id":"request-1","ticket":"QSL-3","scope_set_at_ms":42}}))
+        .unwrap(),
+    );
+    work.scope
+        .as_mut()
+        .unwrap()
+        .refs
+        .retain(|item| item.id == "QSL-3");
+    data.issues[2].state_type = WorkflowStateType::Started;
+    let dependency = data.issues[1].id.clone();
+    data.issues[2].blocked_by.push(dependency);
+    let evidence = native::fixture(&work, vec![]);
+    let evaluate =
+        |data| evaluate_with_workers(LANE, &program, &work, data, NOW, Some(&evidence)).unwrap();
+    let mut report = evaluate(&data);
+    assert_eq!(report.status, "BLOCKED");
+    assert_eq!(report.blockers, BTreeSet::from(["QSL-2".into()]));
+    assert!(report.gaps.is_empty());
+
+    let raw = json!({
+        "hook_event_name":"Stop","session_id":"session","stop_hook_active":false,
+        "last_assistant_message":concat!(
+            r#"ROLE_STATE {"role":"coder","state":"blocked","result":"blocked","next_move":null}"#,
+            "\n",
+            r#"HALT {"ticket":"QSL-3","state":"blocked","blocker":"QSL-2","evidence":"linear:QSL-2"}"#,
+        )
+    }).to_string();
+    let (_, event) = read_stop_event(raw.as_bytes(), true).unwrap();
+    let role = role_stop::Check::read(crate::role_state::Role::Coder, Some(&event), false).unwrap();
+    assert!(role.refusal().is_none());
+
+    report.halt = Some(halt_facts(&program, &work, &data, &report, None, NOW));
+    let result = Ok(report);
+    let assignment = halt_assignment(&result);
+    let context = crate::halt::Context {
+        program: "QSL",
+        lane: LANE,
+        session: &event.session_id,
+        child: None,
+    };
+    assert!(
+        event
+            .halt
+            .check_with_journal(
+                &context,
+                assignment.as_deref().map_err(String::as_str),
+                None,
+                |events| {
+                    assert_eq!(events[0]["source_evidence"]["current"], true);
+                    assert_eq!(events.last().unwrap()["outcome"], "allowed");
+                    Ok(())
+                }
+            )
+            .is_none()
+    );
+
+    data.issues.remove(1);
+    let unknown = evaluate(&data);
+    assert_eq!(unknown.status, "UNKNOWN");
+    assert!(unknown.blockers.is_empty());
+}
+
+#[test]
 #[trace("FR-057-AC-1")]
 fn progress_and_candidates_follow_assignment_order_and_readiness() {
     let (program, work, mut data) = fixture();
@@ -486,6 +554,78 @@ fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
             );
         }
     }
+}
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn registered_stop_refuses_a_verified_wait_while_an_independent_move_is_pending() {
+    use crate::halt::{Context, Facts, TicketFacts};
+
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    pulls
+        .get_mut("https://github.com/agent-ix/example/pull/5707")
+        .unwrap()
+        .review = Some("CHANGES_REQUESTED".into());
+    let event: Event = from_value(json!({
+        "hook_event_name":"Stop","session_id":"session","stop_hook_active":false,
+        "last_assistant_message":r#"HALT {"ticket":"QSL-3","state":"waiting","job":"build-3","wake":"wake-3"}"#,
+        "session_crons":[{
+            "id":"wake-3","schedule":"*/15 * * * *","recurring":true,
+            "prompt":"RESUME QSL-3 build-3"
+        }]
+    }))
+    .unwrap();
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    let obligation = independent_wait_obligation(&report, &event.halt);
+    let reason = "Waiting is refused while QSL-2 has a pending RESOLVE_FINDINGS move.";
+    assert_eq!(obligation.as_deref(), Some(reason));
+
+    let facts = Facts {
+        tickets: [
+            ("QSL-1".into(), TicketFacts::default()),
+            ("QSL-2".into(), TicketFacts::default()),
+            (
+                "QSL-3".into(),
+                TicketFacts {
+                    builds: BTreeSet::from(["build-3".into()]),
+                    builds_available: true,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let context = Context {
+        program: "QSL",
+        lane: LANE,
+        session: &event.session_id,
+        child: None,
+    };
+    let refusal =
+        event
+            .halt
+            .check_with_journal(&context, Ok(&facts), obligation.as_deref(), |events| {
+                assert_eq!(events[0]["outcome"], "accepted");
+                assert_eq!(events[0]["source_evidence"]["verified"], true);
+                assert_eq!(events.last().unwrap()["outcome"], "blocked");
+                assert_eq!(events.last().unwrap()["facts"]["open_obligation"], reason);
+                Ok(())
+            });
+    assert_eq!(refusal, Some(format!("Halt refused. {reason}")));
+
+    let pr = data.issues[1].pull_requests.last_mut().unwrap();
+    pr.status = crate::PullRequestStatus::Draft;
+    pr.draft = true;
+    pulls.get_mut(&pr.url).unwrap().draft = true;
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert!(
+        report
+            .gaps
+            .iter()
+            .any(|gap| gap.contains("QSL-2: linked PR is still a draft"))
+    );
+    assert!(independent_wait_obligation(&report, &event.halt).is_none());
 }
 
 #[test]
