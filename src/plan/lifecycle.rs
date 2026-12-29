@@ -195,6 +195,14 @@ impl Lifecycle {
         !self.moves.iter().any(|step| step.from == state)
     }
 
+    /// Whether a move from `from` to `to` is declared.
+    #[must_use]
+    pub fn declares(&self, from: &str, to: &str) -> bool {
+        self.moves
+            .iter()
+            .any(|step| step.from == from && step.to == to)
+    }
+
     /// The operation that returns an item from `state` to where it came from: the one declared
     /// from it to several states. A state that has one is a wait.
     #[must_use]

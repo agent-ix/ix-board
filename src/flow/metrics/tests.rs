@@ -156,7 +156,8 @@ fn plan(all: &[Work]) -> Plan {
             });
         };
         let begun = item.ended - 10 * HOUR - item.waited;
-        moved(begun, "Making");
+        moved(begun, "Listed");
+        moved(begun, "Cleared");
         moved(begun + 5 * HOUR, "Paused");
         moved(begun + 5 * HOUR + item.waited, "Checking");
         moved(item.ended, item.state);
@@ -413,6 +414,11 @@ fn a_ticket_lands_once_when_all_its_work_is_seen_to_end() {
     assert_eq!(figure(&reading, K::WaitingTime), Ok((2.0 * 3600.0, 2)));
     assert_eq!(figure(&reading, K::BatchTime), Ok((12.0 * 3600.0, 2)));
 
+    // The batch of a ticket that was not seen from its start gives no time.
+    extent.courses.get_mut("T-1").unwrap().work_start = None;
+    let reason = figure(&read(&extent), K::BatchTime).unwrap_err();
+    assert!(reason.contains("1 ended batches"), "{reason}");
+
     extent.courses.remove("T-6");
     assert_eq!(figure(&read(&extent), K::LandedTickets), Ok((2.0, 2)));
 }
@@ -440,15 +446,37 @@ fn a_course_is_over_in_a_final_state_and_has_a_start_only_when_it_was_seen() {
     };
     let of = |stays: &[(&str, i64)]| {
         course(&journey(stays), &lifecycle)
-            .map(|course| (course.work_start, course.ended_at, course.ended_in))
+            .map(|course| (course.work_start, course.ended_at, course.seen_over))
     };
-    let done = |start, end| Some((start, end, "Done".to_owned()));
+    let done = |start: Option<i64>, end| Some((start, end, start.is_none()));
     assert_eq!(
-        of(&[("Listed", 1), ("Making", 10), ("Done", 50)]),
+        of(&[("Listed", 1), ("Cleared", 10), ("Taken", 20), ("Done", 50)]),
         done(Some(10), 50)
     );
     assert_eq!(of(&[("Making", 50), ("Done", 50)]), done(None, 50));
     assert_eq!(of(&[("Done", 90)]), done(None, 90));
+    // Found in a late stage: its end was seen and its start was not.
+    assert_eq!(
+        of(&[("Listed", 1), ("Checking", 40), ("Done", 50)]),
+        Some((None, 50, false))
+    );
+    // Its stages were all entered in the run that found it in the last of them.
+    assert_eq!(
+        of(&[
+            ("Listed", 1),
+            ("Cleared", 40),
+            ("Taken", 40),
+            ("Making", 40),
+            ("Checking", 40),
+            ("Done", 50)
+        ]),
+        Some((None, 50, false))
+    );
+    // Its first record is of a later stage.
+    assert_eq!(
+        of(&[("Making", 20), ("Checking", 40), ("Done", 50)]),
+        Some((None, 50, false))
+    );
     assert_eq!(of(&[("Making", 20), ("Checking", 60)]), None);
     assert_eq!(of(&[("Making", 1), ("Done", 2), ("Making", 3)]), None);
     assert_eq!(of(&[]), None);
@@ -772,6 +800,15 @@ fn a_figure_beyond_the_tolerance_is_worse_from_the_start_of_its_run() {
         (metric.margin(0.0), metric.margin(3.0), metric.margin(8.0)),
         (1.0, 1.0, 2.0)
     );
+    let none = readings(
+        ReadingKind::LandedTickets,
+        false,
+        0.25,
+        &[(0, Some(0.0)), (7, Some(4.0)), (14, Some(1.0))],
+    );
+    assert_eq!(none[0].metrics[0].baseline, None);
+    assert_eq!(none[1].metrics[0].baseline.as_ref().unwrap().value, 4.0);
+    assert_eq!(none[2].metrics[0].status, Status::Worse);
     // A limit of none leaves no room without it.
     let one = readings(
         ReadingKind::UnreviewedMerges,

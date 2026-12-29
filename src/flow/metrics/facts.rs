@@ -203,22 +203,23 @@ impl<'a> Facts<'a> {
     }
 
     /// The seconds of a batch and when it ended: the landing of a ticket that is in no later
-    /// batch.
+    /// batch. None when a ticket that landed in it was not seen from its start.
     fn batch_end(&self, batch: &BatchLine, declared: &Declaration) -> Option<(f64, i64)> {
         let Figure::Recorded { value } = &batch.time else {
             return None;
         };
         let end = value.end_ms.div_euclid(1000);
-        batch
+        let landed: Vec<(&TicketLine, &Course)> = batch
             .tickets
             .iter()
-            .any(|line| {
-                self.batch_of.get(line.ticket.as_str()) == Some(&batch.name.as_str())
-                    && self
-                        .landed(&line.ticket, declared)
-                        .is_some_and(|course| course.work_start.is_some() && course.ended_at == end)
-            })
-            .then(|| (number(value.seconds), end))
+            .filter_map(|line| Some((line, self.landed(&line.ticket, declared)?)))
+            .collect();
+        let whole = landed.iter().all(|(_, course)| course.work_start.is_some());
+        let ends_it = landed.iter().any(|(line, course)| {
+            course.ended_at == end
+                && self.batch_of.get(line.ticket.as_str()) == Some(&batch.name.as_str())
+        });
+        (whole && ends_it).then(|| (number(value.seconds), end))
     }
 
     /// The figure of `kind` over the declared window that ends at `at`.
@@ -275,10 +276,7 @@ impl<'a> Facts<'a> {
         };
         match kind {
             ReadingKind::LandedTickets => {
-                let late = landed
-                    .iter()
-                    .filter(|(_, course)| course.work_start.is_none())
-                    .count();
+                let late = landed.iter().filter(|(_, course)| course.seen_over).count();
                 match self.plan_from {
                     Some(_) if late > 0 => Figure::missing(format!(
                         "{late} of {} tickets were first seen when they had ended",

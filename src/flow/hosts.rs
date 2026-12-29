@@ -99,21 +99,19 @@ pub(super) fn gather(
                 Err(reason) => reasons.push(format!("{tail}: {reason}")),
             }
         }
+        // A file that is there and could not be read is a gap even when an older one was found.
+        if let Some(reason) = reasons.iter().find(|reason| !is_absent(reason)) {
+            gathered.gaps.push(Unavailable {
+                source: BUILD_RECORDS.to_owned(),
+                reason: format!("{host}: {reason}"),
+            });
+        }
         match builds {
             Some(text) => gathered.builds.push(keep("builds.jsonl", text)?),
-            None => {
-                let reason = format!(
-                    "{host}: no builds.jsonl could be fetched ({})",
-                    reasons.join("; ")
-                );
-                note(&reason);
-                if !reasons.iter().all(|reason| is_absent(reason)) {
-                    gathered.gaps.push(Unavailable {
-                        source: BUILD_RECORDS.to_owned(),
-                        reason,
-                    });
-                }
-            }
+            None => note(&format!(
+                "{host}: no builds.jsonl could be fetched ({})",
+                reasons.join("; ")
+            )),
         }
         // The state file holds the live series; the records file holds the series that expired.
         // Either may be absent (nothing expired yet, or the collector has not saved), which is

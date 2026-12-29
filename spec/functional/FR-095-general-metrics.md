@@ -39,14 +39,14 @@ A reading is listed once. An unknown field, an unknown reading or another format
 
 ### Readings
 
-The window of a reading made at `at` runs from `at - window_seconds`, excluded, to `at`, included. A ticket landed when it is a member of a batch of the plan and the last move the plan records of it, inside the window, is into `landed_state`. The plan's moves are the one record of a ticket's course, and the observation log is not read: a pull request that was given up or replaced changes nothing. A landed ticket with no recorded working stage before its end was first seen when it was over, so its figures are left out. `--at` moves the window; the figures of the tickets in it are those recorded now.
+The window of a reading made at `at` runs from `at - window_seconds`, excluded, to `at`, included. A ticket landed when it is a member of a batch of the plan and the last move the plan records of it, inside the window, is into `landed_state`. The plan's moves are the one record of a ticket's course, and the observation log is not read: a pull request that was given up or replaced changes nothing. A landed ticket gives figures only when it was seen from its start: its first working stage began before its end and was entered by a move the lifecycle declares. A change merged outside the plan is found in a later stage instead, or is carried through all its working stages in the one run that finds it, and gives none. `--at` moves the window; the figures of the tickets in it are those recorded now.
 
 | Reading | Figure | Better |
 |---------|--------|--------|
 | `landed_tickets` | how many tickets landed | higher |
 | `merge_time` | the median seconds from a pull request opening to its merge, over the pull requests merged in the window | lower |
 | `waiting_time` | the median seconds a landed ticket spent in waiting states ([FR-086](./FR-086-flow-measures.md)) | lower |
-| `batch_time` | the median seconds of a batch, over the batches that ended in the window with the landing of a ticket that no later batch of the plan holds | lower |
+| `batch_time` | the median seconds of a batch, over the batches that ended in the window with the landing of a ticket that no later batch of the plan holds, and whose landed tickets were all seen from their start | lower |
 | `builds` | the median finished build requests of a landed ticket | lower |
 | `tokens` | the median tokens of a landed ticket in the durable records, all roles and models | lower |
 | `review_rounds` | the median review disposition rounds of a landed ticket | lower |
@@ -59,7 +59,7 @@ Pull request and review facts are the events of the factory log ([FR-088](./FR-0
 A figure is `not_recorded` with the reason, and is never a zero in its place, when:
 
 - a median has fewer items than `minimum`;
-- for `landed_tickets`, the plan's records start after the window does, or a ticket in the window was first seen when it was over: when it landed is not known;
+- for `landed_tickets`, the plan's records start after the window does, or a ticket in the window has no working stage recorded before its end: it was first seen when it was over, and when it landed is not known;
 - for `unreviewed_merges`, the log's first merge or its first review is later than the start of the window, or no such pull request merged;
 - for `merge_time`, more than one in ten of the merged pull requests have no recorded opening;
 - a source the figure rests on was named and not read, because a part of the records would read as a change in the work: the build records for `builds` and the token records for `tokens`, on this host and on the hosts of `[flow] hosts`, and a source of pull requests or reviews in which the factory log records a gap that has not ended.
@@ -70,7 +70,7 @@ For `builds` and `tokens`, a ticket whose work began before every host that has 
 
 The store is read oldest first. Only its lines with the same `landed_state` and `window_seconds` count, and for a metric only its entries of the same `reading` and `id`: another definition starts over.
 
-1. The baseline of a metric is its first recorded figure, in the store or else now. It does not change.
+1. The baseline of a metric is its first recorded figure, in the store or else now. It does not change. Zero is no baseline of a metric whose higher figure is better, because nothing could be worse.
 2. The limit is the limit of the metric's last store entry that has one, else the baseline.
 3. When the metric is ratcheted, and each window of the last `hold_seconds` up to `at` has a recorded figure of it, the worst recorded figure in that time becomes the limit if it is better than the limit. A limit never moves the other way.
 4. The status is `worse` when the figure is beyond the limit by more than `tolerance` times the limit, or `slack` when that is more, `within` when it is not, and `not_recorded` when there is no figure. `worse_since` is the time of the first entry of the present unbroken run of `worse`. An entry that is `not_recorded` does not end the run.

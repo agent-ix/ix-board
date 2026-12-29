@@ -418,7 +418,7 @@ fn landed_plan(now_ms: i64) -> Value {
     json!({
         "changes": [{"ticket": "T-1", "repository": "o/r", "status": status}],
         "batches": [{"name": "B", "repository": "o/r", "members": ["T-1"], "status": status}],
-        "history": [moved(10, "Listed"), moved(3, "Making"), moved(2, "Done")],
+        "history": [moved(10, "Listed"), moved(4, "Cleared"), moved(3, "Taken"), moved(2, "Done")],
     })
 }
 

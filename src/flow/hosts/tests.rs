@@ -167,3 +167,30 @@ fn a_token_file_not_fetched_this_round_is_not_read_from_the_last_one() {
             .exists()
     );
 }
+
+#[test]
+#[trace("FR-095-AC-3")]
+fn a_file_that_is_there_and_not_read_is_a_gap_and_one_a_host_never_kept_is_not() {
+    let cache = tempfile::tempdir().unwrap();
+    let gaps = |fetch: &Fetch<'_>| {
+        gather(&["luna".to_owned()], cache.path(), fetch, &mut |_| {})
+            .unwrap()
+            .gaps
+            .into_iter()
+            .map(|gap| gap.source)
+            .collect::<Vec<_>>()
+    };
+    let absent = |_: &str, tail: &str| -> Result<String, String> {
+        Err(format!("cat: {tail}: No such file or directory"))
+    };
+    assert_eq!(gaps(&absent), Vec::<String>::new());
+    // The older build file is found, but the newer one timed out.
+    let partly = |_: &str, tail: &str| -> Result<String, String> {
+        if tail == BUILDS_AT[1] {
+            Ok("builds\n".to_owned())
+        } else {
+            Err("timed out".to_owned())
+        }
+    };
+    assert_eq!(gaps(&partly), [BUILD_RECORDS, TOKEN_RECORDS, TOKEN_RECORDS]);
+}

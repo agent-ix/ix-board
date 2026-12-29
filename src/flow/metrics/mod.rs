@@ -198,7 +198,11 @@ fn judge(
     let baseline = past
         .iter()
         .find_map(|entry| entry.line.baseline.clone())
-        .or_else(|| now.map(mark));
+        .or_else(|| {
+            // Nothing can be worse than none of what should be high: it says no work was planned.
+            now.filter(|value| better == Better::Lower || *value > 0.0)
+                .map(mark)
+        });
     let mut limit = past
         .iter()
         .rev()
