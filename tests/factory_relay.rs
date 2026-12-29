@@ -61,7 +61,7 @@ fn handoff_version_one_remains_readable_by_installed_consumers() {
         }
     }))
     .unwrap();
-    let relay = TestRelay::isolated([scope]);
+    let relay = TestRelay::isolated([scope, ProgramScope::new("legacy-log")]);
     let mut store = relay.store();
     let id = ProgramId::new("demo").unwrap();
     let activity = serde_json::from_value(serde_json::json!({
@@ -81,22 +81,25 @@ fn handoff_version_one_remains_readable_by_installed_consumers() {
     )
     .unwrap();
     FactoryLog::new(&mut store, &id)
-        .append(vec![fact], at)
+        .append(vec![fact.clone()], at)
+        .unwrap();
+    let legacy = ProgramId::new("legacy-log").unwrap();
+    let mut compatible = fact;
+    compatible.subject = Subject::Program(legacy.clone());
+    FactoryLog::new(&mut store, &legacy)
+        .append(vec![compatible], at)
         .unwrap();
 
     let (code, body) = relay.run(&["factory", "view", "--program", "demo", "--gantt-details"]);
     assert_eq!(code, Some(0), "{body}");
     let view: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(view["format"], "factory-view/1");
-    let handoffs = &view["gantt"]["handoffs"];
-    assert!(handoffs.get("identity").is_none());
-    assert!(handoffs["operations"][0].get("planned_state").is_none());
-    assert!(handoffs["operations"][0].get("forecast_status").is_none());
+    assert!(view["gantt"].get("handoffs").is_none());
 
     if let Some(board) = std::env::var_os("IX_BOARD_TEST_INSTALLED_READER") {
         let logged = relay
             .env(&mut std::process::Command::new(board))
-            .args(["factory", "log", "--program", "demo"])
+            .args(["factory", "log", "--program", "legacy-log"])
             .output()
             .unwrap();
         assert!(logged.status.success(), "{:?}", logged.stderr);

@@ -1157,12 +1157,7 @@ mod operation_view_tests {
         args.operation_model = false;
         let v1 = serde_json::to_value(read_view(&args)).unwrap();
         assert_eq!(v1["format"], "factory-view/1");
-        assert!(v1["gantt"]["handoffs"].get("identity").is_none());
-        assert!(
-            v1["gantt"]["handoffs"]["operations"][0]
-                .get("forecasts")
-                .is_none()
-        );
+        assert!(v1["gantt"].get("handoffs").is_none());
         args.operation_model = true;
         std::fs::remove_file(&archive).unwrap();
         let missing = read_view(&args);

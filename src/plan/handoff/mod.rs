@@ -159,32 +159,6 @@ impl Projection {
     pub fn is_empty(&self) -> bool {
         self.operations.is_empty() && self.delivery_waves.is_empty() && self.reservations.is_empty()
     }
-
-    pub(crate) fn retain_version_one(&mut self) {
-        self.identity = None;
-        self.delivery_waves.clear();
-        self.reservations.clear();
-        self.edges.clear();
-        self.outputs.clear();
-        self.operations
-            .retain(|row| row.operation.subject.is_change());
-        for row in &mut self.operations {
-            row.ancestors
-                .retain(|operation| operation.subject.is_change());
-            row.predecessors.clear();
-            row.inputs.clear();
-            row.successors.clear();
-            row.planned_state = None;
-            row.observed_state = None;
-            row.resources.clear();
-            row.forecasts.clear();
-            row.forecast_status = None;
-            row.dispatch_stage = None;
-            for hold in &mut row.holds {
-                hold.operation.subject = OperationSubject::Change;
-            }
-        }
-    }
 }
 
 /// An operation in a possible wave, or its unresolved prerequisites.

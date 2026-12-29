@@ -178,33 +178,43 @@ impl FactoryView {
         }
         self.format = Format::One;
         if let Some(details) = &mut self.gantt {
-            details.handoffs.retain_version_one();
+            details.handoffs = Default::default();
         }
         if let Some(SectionResult::Available { data, .. }) = &mut self.waves {
-            data.plan.handoffs.retain_version_one();
+            data.plan.handoffs = Default::default();
         }
-        fn legacy_holds(holds: &mut [Hold]) {
+        fn legacy_holds(holds: &mut [Hold], at_ms: i64) {
             for hold in holds {
                 if let Hold::NamedHandoff { handoff } = hold {
-                    handoff.operation.subject = crate::plan::handoff::OperationSubject::Change;
+                    *hold = Hold::ManualHold {
+                        wait: crate::plan::document::Wait {
+                            kind: None,
+                            reason: handoff.to_string(),
+                            on: handoff.owner.clone(),
+                            since_ms: at_ms,
+                            by: "plan".into(),
+                            resumes_to: handoff.operation.from.clone(),
+                        },
+                    };
                 }
             }
         }
-        fn legacy_rows(rows: &mut [timeline::Row]) {
+        fn legacy_rows(rows: &mut [timeline::Row], at_ms: i64) {
             for row in rows {
-                legacy_holds(&mut row.holds);
-                legacy_rows(&mut row.tickets);
+                legacy_holds(&mut row.holds, at_ms);
+                legacy_rows(&mut row.tickets, at_ms);
             }
         }
+        let at_ms = self.at.unwrap_or(Timestamp::EPOCH).millis();
         if let Some(SectionResult::Available { data, .. }) = &mut self.why_not_moving {
             for holds in data.values_mut() {
-                legacy_holds(holds);
+                legacy_holds(holds, at_ms);
             }
         }
         if let Some(SectionResult::Available { data, .. }) = &mut self.timeline {
-            legacy_rows(&mut data.batches);
-            legacy_rows(&mut data.loose);
-            legacy_rows(&mut data.groups);
+            legacy_rows(&mut data.batches, at_ms);
+            legacy_rows(&mut data.loose, at_ms);
+            legacy_rows(&mut data.groups, at_ms);
         }
         self
     }
