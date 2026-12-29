@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! A throwaway relay (Redis in `docker`, redis:7) holding program documents, for CLI tests of
-//! commands that read programs. Each fixture is its own container, removed on drop.
+//! A throwaway Redis relay holding program documents, for CLI tests of commands that read
+//! programs. Each fixture is an isolated container or local Redis process, removed on drop.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use ix_board::program_review::ProgramScope;
@@ -18,6 +18,8 @@ pub const PREFIX: &str = "t:";
 /// A running throwaway relay.
 pub struct TestRelay {
     container: Option<String>,
+    server: Option<Child>,
+    scratch: Option<tempfile::TempDir>,
     /// Private to this test when using an external Redis.
     pub prefix: String,
     /// `redis://` URL of the relay.
@@ -36,6 +38,8 @@ impl TestRelay {
             .as_nanos();
         Self {
             container: None,
+            server: None,
+            scratch: None,
             prefix: format!("test:{}:{nonce}:", std::process::id()),
             url,
         }
@@ -58,25 +62,57 @@ impl TestRelay {
                 "600",
                 "redis-server",
             ])
-            .output()
-            .expect("docker");
-        assert!(out.status.success(), "docker run failed");
-        let container = String::from_utf8(out.stdout).unwrap().trim().to_owned();
-        let port = Command::new("docker")
-            .args(["port", &container, "6379/tcp"])
-            .output()
-            .unwrap();
-        let port: u16 = String::from_utf8(port.stdout)
-            .unwrap()
-            .lines()
-            .next()
-            .and_then(|line| line.rsplit(':').next())
-            .and_then(|port| port.trim().parse().ok())
-            .expect("mapped port");
-        let me = Self {
-            container: Some(container),
-            prefix: PREFIX.to_owned(),
-            url: format!("redis://127.0.0.1:{port}"),
+            .output();
+        let me = match out {
+            Ok(out) if out.status.success() => {
+                let container = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+                let port = Command::new("docker")
+                    .args(["port", &container, "6379/tcp"])
+                    .output()
+                    .unwrap();
+                let port: u16 = String::from_utf8(port.stdout)
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .and_then(|line| line.rsplit(':').next())
+                    .and_then(|port| port.trim().parse().ok())
+                    .expect("mapped port");
+                Self {
+                    container: Some(container),
+                    server: None,
+                    scratch: None,
+                    prefix: PREFIX.to_owned(),
+                    url: format!("redis://127.0.0.1:{port}"),
+                }
+            }
+            _ => {
+                let scratch = tempfile::tempdir().expect("Redis socket directory");
+                let socket = scratch.path().join("redis.sock");
+                let server = Command::new("redis-server")
+                    .args([
+                        "--port",
+                        "0",
+                        "--unixsocket",
+                        socket.to_str().expect("Redis socket path is UTF-8"),
+                        "--unixsocketperm",
+                        "700",
+                        "--save",
+                        "",
+                        "--appendonly",
+                        "no",
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("docker or redis-server for the relay test fixture");
+                Self {
+                    container: None,
+                    server: Some(server),
+                    scratch: Some(scratch),
+                    prefix: PREFIX.to_owned(),
+                    url: format!("redis+unix://{}", socket.display()),
+                }
+            }
         };
         me.seed(programs)
     }
@@ -141,7 +177,10 @@ impl Drop for TestRelay {
             let _ = Command::new("docker")
                 .args(["rm", "-f", container])
                 .output();
-            return;
+        }
+        if let Some(server) = &mut self.server {
+            let _ = server.kill();
+            let _ = server.wait();
         }
         let Ok(mut conn) = redis::Client::open(self.url.as_str())
             .and_then(|client| client.get_connection_with_timeout(Duration::from_secs(5)))

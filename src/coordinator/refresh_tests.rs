@@ -259,6 +259,13 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         value["reason"].as_str().unwrap().contains("SWM-1"),
         "unexpected coordinator Stop response: {value}"
     );
+    assert!(
+        value["reason"]
+            .as_str()
+            .unwrap()
+            .contains("draco:refresh-test:code"),
+        "the completion block must identify the idle lane: {value}"
+    );
     let declaration = crate::role_state::Declaration::parse_final_message(
         value["systemMessage"].as_str(),
         Role::Coordinator,
@@ -267,6 +274,41 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
     assert_eq!(declaration.state, State::Working);
     assert_eq!(declaration.result, TurnResult::Move);
     assert_eq!(declaration.next_move, Some(RoleMove::RecordProgress));
+
+    let terminal_refresh = |_: &str, _: Duration| {
+        let mut terminal = fault_observation(at, Some(binding(at)));
+        terminal.faults.clear();
+        terminal.inventory.unavailable.clear();
+        terminal.inventory.evidence_complete = true;
+        terminal.inventory.member_tickets.insert("SWM-1".into());
+        terminal
+            .inventory
+            .terminal_tickets
+            .insert("SWM-1".into(), crate::WorkflowStateType::Completed);
+        terminal.lanes[0].class = ClassKind::Idle;
+        terminal.lanes[0].unavailable = None;
+        terminal.lanes[0].idle_epoch = Some("ticket-completed".into());
+        terminal.lanes[0].assignments = Some(vec!["SWM-1".into()]);
+        Store::open(&config.state_path)?.observe(PROGRAM, &entry, terminal)
+    };
+    let allowed = require_completion(
+        PROGRAM,
+        &config,
+        &entry,
+        &caller(),
+        Duration::from_secs(2),
+        &HookReads {
+            refresh: &terminal_refresh,
+            verify: &verify,
+        },
+        &|| at,
+    )
+    .unwrap();
+    assert!(
+        allowed.decision.is_none(),
+        "terminal ticket should allow Stop: {}",
+        serde_json::to_value(&allowed).unwrap()
+    );
 }
 
 #[test]

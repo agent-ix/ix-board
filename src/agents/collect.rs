@@ -4,6 +4,9 @@
 //! Read-only bounded Rust collection, shared by local and remote probes.
 
 use super::AgentsError;
+#[cfg(all(test, unix))]
+mod role_home_tests;
+mod role_homes;
 mod worktree;
 use super::harness::{Harness, HarnessKind, adapter_for};
 use super::lifecycle::{
@@ -12,6 +15,7 @@ use super::lifecycle::{
 use super::probe::{GitTimes, PaneProcess, Probe, ProbeRequest, SessionFiles, run};
 use crate::fleet::contract::{Rule, rollout};
 use ix_trace_rs::implements;
+pub(crate) use role_homes::RoleHomeScope;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,11 +129,19 @@ fn walk_limited(
     root: &Path,
     availability: &mut Availability,
     budget: &Budget,
-    max_entries: usize,
+    mut max_entries: usize,
+) -> Vec<PathBuf> {
+    walk_source(root, availability, budget, &mut max_entries, |_| false)
+}
+fn walk_source(
+    root: &Path,
+    availability: &mut Availability,
+    budget: &Budget,
+    entries_left: &mut usize,
+    is_known_alias: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
     let mut stack = vec![(root.to_owned(), 0)];
     let mut files = Vec::new();
-    let mut count = 0usize;
     while let Some((dir, depth)) = stack.pop() {
         if budget.check().is_err() || depth > 16 {
             availability.missing("discovery_limit");
@@ -147,11 +159,11 @@ fn walk_limited(
             }
         };
         for entry in entries {
-            count += 1;
-            if count > max_entries || stack.len() >= max_entries {
+            let Some(next) = entries_left.checked_sub(1) else {
                 availability.missing("discovery_limit");
                 return files;
-            }
+            };
+            *entries_left = next;
             let Ok(entry) = entry else {
                 availability.missing("directory_entry_unreadable");
                 continue;
@@ -161,7 +173,9 @@ fn walk_limited(
                 continue;
             };
             if kind.is_symlink() {
-                availability.missing("symlink_source_unsupported");
+                if !is_known_alias(&entry.path()) {
+                    availability.missing("symlink_source_unsupported");
+                }
             } else if kind.is_dir() {
                 stack.push((entry.path(), depth + 1));
             } else if kind.is_file() && entry.path().extension().is_some_and(|e| e == "jsonl") {
@@ -170,6 +184,43 @@ fn walk_limited(
         }
     }
     files.sort();
+    files
+}
+
+#[implements("FR-018-AC-13", "FR-018-AC-20", "FR-057-AC-9")]
+fn codex_paths(
+    home: &Path,
+    role_home: Option<&RoleHomeScope>,
+    availability: &mut Availability,
+    budget: &mut Budget,
+) -> Vec<PathBuf> {
+    let host_root = home.join(".codex/sessions");
+    let mut remaining = MAX_FILES;
+    let mut files = walk_source(&host_root, availability, budget, &mut remaining, |_| false);
+    let Some(scope) = role_home else {
+        return files;
+    };
+    let host_files = files.len();
+    let canonical_host_root = host_root.canonicalize().ok();
+    for root in role_homes::session_roots(home, scope, availability, budget) {
+        let known_alias = |path: &Path| {
+            let Ok(relative) = path.strip_prefix(&root) else {
+                return false;
+            };
+            // The generator links the exact host rollout at the same relative path.
+            // Read the host copy once and never follow the role home's symlink.
+            let expected = host_root.join(relative);
+            files[..host_files].binary_search(&expected).is_ok()
+                && fs::read_link(path).is_ok_and(|target| {
+                    target == expected
+                        || canonical_host_root
+                            .as_ref()
+                            .is_some_and(|canonical| target == canonical.join(relative))
+                })
+        };
+        let extra = walk_source(&root, availability, budget, &mut remaining, known_alias);
+        files.extend(extra);
+    }
     files
 }
 #[implements("FR-018-AC-20")]
@@ -539,7 +590,7 @@ fn read_transcript(
 /// Collects one bounded request against an explicit home, without changing files.
 #[implements("FR-018-AC-30", "FR-018-AC-20")]
 pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, AgentsError> {
-    collect_probe_for(home, request, Duration::from_secs(55))
+    collect_probe_for(home, request, Duration::from_secs(55), None)
 }
 
 #[implements("FR-018-AC-20", "FR-034-AC-25")]
@@ -547,6 +598,7 @@ pub(crate) fn collect_probe_for(
     home: &Path,
     request: &ProbeRequest,
     timeout: Duration,
+    role_home: Option<&RoleHomeScope>,
 ) -> Result<Probe, AgentsError> {
     request.validate()?;
     let start = epoch_now();
@@ -576,7 +628,7 @@ pub(crate) fn collect_probe_for(
         .iter()
         .any(|q| q.kind == HarnessKind::Codex)
     {
-        walk(&home.join(".codex/sessions"), &mut codex_scan, &budget)
+        codex_paths(home, role_home, &mut codex_scan, &mut budget)
     } else {
         Vec::new()
     };
@@ -1674,7 +1726,7 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let probe = collect_probe_for(home.path(), &request, Duration::ZERO).unwrap();
+        let probe = collect_probe_for(home.path(), &request, Duration::ZERO, None).unwrap();
         assert_eq!(probe.sessions.len(), 4);
         for session in probe.sessions.values() {
             assert!(!session.lifecycle_availability.complete);
