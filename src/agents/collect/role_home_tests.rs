@@ -183,6 +183,59 @@ fn configured_role_leaves_distinct_duplicate_and_missing_children_unresolved() {
     }));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-057-AC-9", "FR-058-AC-2", "FR-058-AC-4")]
+fn watcher_reads_a_resumed_roles_children_using_the_recipient_process() {
+    use crate::agents::codex_recipient::CodexProcess;
+    use std::process::{Command, Stdio};
+
+    let fixture = ResumedRole::new();
+    let mut recipient = Command::new("sh")
+        .args(["-c", "read -r _"])
+        .stdin(Stdio::piped())
+        .env("CODEX_HOME", &fixture.scope.role_home)
+        .env("HERDR_SOCKET_PATH", SOCKET)
+        .env("HERDR_PANE_ID", "w1:p2")
+        .spawn()
+        .unwrap();
+    let binding = relay_work_wire::Binding {
+        address: LANE.into(),
+        machine: "host".into(),
+        kind: "codex".into(),
+        session: PARENT.into(),
+        pane: "w1:p2".into(),
+        process_id: recipient.id(),
+    };
+    let process = CodexProcess::open(&binding).unwrap();
+    let source = process.role_environment(&binding.pane).unwrap().unwrap();
+    assert!(process.still_current());
+    drop(recipient.stdin.take());
+    recipient.wait().unwrap();
+    assert!(!process.still_current());
+
+    let host_only = fixture.probe(None);
+    assert!(
+        host_only
+            .workers
+            .iter()
+            .all(|worker| worker.state != WorkerState::Completed)
+    );
+    let scoped = fixture.probe(Some(&RoleHomeScope {
+        role_home: source.home.into(),
+        socket: source.socket.into(),
+        lane: binding.address,
+    }));
+    assert_eq!(scoped.lifecycle_availability, Availability::available());
+    assert_eq!(scoped.workers.len(), 2);
+    assert!(
+        scoped
+            .workers
+            .iter()
+            .all(|worker| worker.state == WorkerState::Completed)
+    );
+}
+
 #[test]
 #[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
 fn configured_role_skips_only_the_exact_host_rollout_alias() {

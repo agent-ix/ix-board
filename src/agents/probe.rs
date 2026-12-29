@@ -299,6 +299,8 @@ pub struct SystemHost {
     machine: Option<Machine>,
     deadline: Instant,
     codex_role_lane: Option<String>,
+    #[cfg(target_os = "linux")]
+    codex_recipient: Option<super::codex_recipient::RoleEnvironment>,
 }
 
 struct Machine {
@@ -328,6 +330,8 @@ impl SystemHost {
             machine: None,
             deadline: Instant::now() + CALL_TIMEOUT,
             codex_role_lane: None,
+            #[cfg(target_os = "linux")]
+            codex_recipient: None,
         }
     }
 
@@ -342,11 +346,40 @@ impl SystemHost {
             label,
             deadline: Instant::now() + CALL_TIMEOUT,
             codex_role_lane: None,
+            #[cfg(target_os = "linux")]
+            codex_recipient: None,
         }
     }
 }
 
 impl SystemHost {
+    /// Probe a local Codex recipient using the role home of its verified native
+    /// process. The process must stay current throughout the read.
+    #[cfg(target_os = "linux")]
+    #[implements("FR-057-AC-9", "FR-058-AC-2", "FR-058-AC-4")]
+    pub(crate) fn probe_codex_recipient(
+        mut self,
+        binding: &relay_work_wire::Binding,
+        request: &ProbeRequest,
+    ) -> Result<Probe, String> {
+        let process = super::codex_recipient::CodexProcess::open(binding)
+            .ok_or("Codex recipient process unavailable")?;
+        self.codex_recipient = process.role_environment(&binding.pane)?;
+        if let Some(source) = &self.codex_recipient {
+            if std::env::var_os("HERDR_SOCKET_PATH")
+                .is_some_and(|socket| !socket.is_empty() && source.socket != socket)
+            {
+                return Err("Codex recipient process is on a different Herdr socket".into());
+            }
+            self = self.with_codex_role_lane(&binding.address);
+        }
+        let result = self.probe(request);
+        if !process.still_current() {
+            return Err("Codex recipient process changed during native probe".into());
+        }
+        result.map_err(|error| format!("Codex recipient native probe: {error}"))
+    }
+
     #[implements("FR-051-AC-5")]
     fn build_status_with(
         &self,
@@ -542,6 +575,12 @@ impl Host for SystemHost {
                 command.env_remove(LOCAL_CODEX_ROLE_LANE);
                 if let Some(lane) = &self.codex_role_lane {
                     command.env(LOCAL_CODEX_ROLE_LANE, lane);
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(source) = &self.codex_recipient {
+                    command
+                        .env("CODEX_HOME", &source.home)
+                        .env("HERDR_SOCKET_PATH", &source.socket);
                 }
                 // Only the current local executable is known to support this
                 // soft budget; the remote command and wire remain unchanged.

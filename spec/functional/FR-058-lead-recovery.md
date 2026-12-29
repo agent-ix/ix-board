@@ -39,8 +39,13 @@ schedules a fresh evidence read.
 
 The opt-in watch confines transcript and per-lane collection to the selected
 lane's verified native session. It retains host topology for ambiguity checks
-and producer attribution. Verify build freshness from the time ix-build status
-was read, including when the status sample and fleet report have different
+and producer attribution. On a local Linux host, derive the configured Codex
+role-home source from the verified recipient process and bind the resulting
+native observation to that incarnation. Read the same lane and Herdr socket's
+role history for children that predate resuming into the configured home.
+An unbound process or a source that changed during the probe cannot qualify a
+registration or wake. Verify build freshness from the time ix-build status was
+read, including when the status sample and fleet report have different
 observation times.
 
 The verified native recipient can read this continuation through `lead check`.
