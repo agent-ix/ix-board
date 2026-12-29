@@ -1033,14 +1033,10 @@ fn run_scoped_stop(
             return ExitCode::FAILURE;
         };
         if let Some(path) = assignment_file {
-            let assignment = assignment::read(&target.lane, path);
             let event = read_stop_event(std::io::stdin(), true)
                 .ok()
                 .map(|(_, event)| event);
-            println!(
-                "{}",
-                assignment::response(target, assignment.as_ref(), event.as_ref())
-            );
+            println!("{}", assignment::response(target, path, event.as_ref()));
             return ExitCode::SUCCESS;
         }
         let mut age = None;

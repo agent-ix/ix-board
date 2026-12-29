@@ -60,7 +60,7 @@ impl Assignment {
 
 #[cfg(unix)]
 #[implements("FR-057-AC-18")]
-pub(super) fn read(lane: &str, path: &Path) -> Option<Assignment> {
+fn read(lane: &str, path: &Path) -> Option<Assignment> {
     use std::fs::{File, Metadata};
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -101,15 +101,34 @@ pub(super) fn read(lane: &str, path: &Path) -> Option<Assignment> {
 }
 
 #[cfg(not(unix))]
-pub(super) fn read(_: &str, _: &Path) -> Option<Assignment> {
+fn read(_: &str, _: &Path) -> Option<Assignment> {
     None
 }
 
 #[implements("FR-057-AC-3", "FR-057-AC-18")]
-pub(super) fn response(
+pub(super) fn response(target: &Target, path: &Path, event: Option<&Event>) -> Value {
+    if event.is_some_and(|event| event.hook_event_name != "Stop" || event.agent_id.is_some()) {
+        return json!({});
+    }
+    let assignment = read(&target.lane, path);
+    scoped_response(
+        target,
+        assignment.as_ref(),
+        event,
+        |input, context, facts, obligation| {
+            if !context.session.is_empty() {
+                let _ = input.observe(context);
+            }
+            input.check(context, facts, obligation)
+        },
+    )
+}
+
+fn scoped_response(
     target: &Target,
     assignment: Option<&Assignment>,
     event: Option<&Event>,
+    check: impl FnOnce(&Input, &Context<'_>, Option<&Facts>, Option<&str>) -> Option<String>,
 ) -> Value {
     let event =
         event.filter(|event| event.main_stop() && relay_core::scope::is_uuid(&event.session_id));
@@ -121,29 +140,24 @@ pub(super) fn response(
     };
     let fallback = Input::default();
     let input = event.map_or(&fallback, |event| &event.halt);
-    if event.is_some() {
-        let _ = input.observe(&context);
-    }
     let facts = assignment.map(Assignment::facts);
-    let obligation = if assignment.is_none() {
-        Some("Sandbox assignment file is unavailable or invalid.")
-    } else if event.is_none() {
+    let obligation = if event.is_none() {
         Some("A valid native sandbox main Stop event is required.")
+    } else if assignment.is_none() {
+        Some("Sandbox assignment file is unavailable or invalid.")
     } else {
         None
     };
-    input
-        .check(&context, facts.as_ref(), obligation)
-        .map_or_else(
-            || json!({}),
-            |reason| {
-                let reason = match assignment {
-                    Some(assignment) => format!("{}: {reason}", assignment.ticket),
-                    None => reason,
-                };
-                json!({"decision":"block","reason":reason})
-            },
-        )
+    check(input, &context, facts.as_ref(), obligation).map_or_else(
+        || json!({}),
+        |reason| {
+            let reason = match assignment {
+                Some(assignment) => format!("{}: {reason}", assignment.ticket),
+                None => reason,
+            };
+            json!({"decision":"block","reason":reason})
+        },
+    )
 }
 
 #[cfg(test)]
@@ -154,6 +168,124 @@ mod tests {
 
     const LANE: &str = "titan:dev:disposable-lead";
     const VALID: &[u8] = br#"{"ticket":"QSL-123","repository":"agent-ix/ix-board","lane":"titan:dev:disposable-lead"}"#;
+    const NATIVE_SESSION: &str = "01a2bc3e-ea3e-7a42-a5e1-8a5204ea72f7";
+
+    fn event(hook: &str, session: &str, child: Option<&str>) -> Event {
+        native_event(json!({
+            "hook_event_name": hook, "session_id": session, "stop_hook_active": false,
+            "agent_id": child,
+        }))
+    }
+
+    fn native_event(event: Value) -> Event {
+        let input = serde_json::to_vec(&event).unwrap();
+        super::super::read_stop_event(input.as_slice(), true)
+            .unwrap()
+            .1
+    }
+
+    fn target() -> Target {
+        Target {
+            program: "example".into(),
+            lane: LANE.into(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-3", "FR-057-AC-18")]
+    fn assignment_stop_ignores_parsed_non_main_events() {
+        let unrelated = event("SessionStart", NATIVE_SESSION, None);
+        let child = event("SubagentStop", NATIVE_SESSION, Some("agent-1"));
+        let child_named_stop = event("Stop", NATIVE_SESSION, Some("agent-1"));
+        for event in [unrelated, child, child_named_stop] {
+            assert_eq!(
+                response(
+                    &target(),
+                    Path::new("/assignment-file-is-not-needed"),
+                    Some(&event)
+                ),
+                json!({}),
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-3", "FR-057-AC-18")]
+    fn assignment_stop_distinguishes_scoped_declaration_outcomes() {
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        for (message, outcome, reason) in [
+            (
+                "",
+                "missing",
+                "one HALT declaration is required for every assigned ticket",
+            ),
+            (
+                r#"HALT {"ticket":"QSL-124","state":"done","evidence":"linear:QSL-124"}"#,
+                "rejected",
+                "ticket is outside the verified assignment",
+            ),
+            (
+                r#"HALT {"ticket":"QSL-123","state":"done","evidence":"linear:QSL-123"}"#,
+                "cannot_decide",
+                "disposition evidence is unavailable for the sandbox assignment",
+            ),
+        ] {
+            let main = native_event(json!({
+                "hook_event_name":"Stop",
+                "session_id":NATIVE_SESSION,
+                "stop_hook_active":false,
+                "last_assistant_message":message,
+            }));
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                |input, context, facts, obligation| {
+                    assert_eq!(context.session, NATIVE_SESSION);
+                    assert!(context.child.is_none());
+                    input.check_with_journal(context, facts, obligation, |events| {
+                        assert_eq!(events[0]["outcome"], outcome);
+                        if message.is_empty() {
+                            assert_eq!(events[0]["tickets"], json!(["QSL-123"]));
+                        }
+                        assert_eq!(events.last().unwrap()["outcome"], "blocked");
+                        Ok(())
+                    })
+                },
+            );
+            assert_eq!(answer["decision"], "block");
+            assert_eq!(
+                answer["reason"],
+                format!(
+                    "QSL-123: Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."
+                )
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-3", "FR-057-AC-18")]
+    fn assignment_stop_refuses_invalid_main_identity_and_malformed_input() {
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        let missing = event("Stop", "", None);
+        let implausible = event("Stop", "wrong-session", None);
+        for event in [Some(&missing), Some(&implausible), None] {
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                event,
+                |input, context, facts, obligation| {
+                    assert!(context.session.is_empty());
+                    input.check_with_journal(context, facts, obligation, |_| Ok(()))
+                },
+            );
+            assert_eq!(answer["decision"], "block");
+            assert_eq!(
+                answer["reason"],
+                "QSL-123: Halt refused. A valid native sandbox main Stop event is required."
+            );
+        }
+    }
 
     #[test]
     #[trace("FR-057-AC-18")]
