@@ -222,15 +222,15 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         fresh.faults.clear();
         fresh.inventory.unavailable.clear();
         fresh.inventory.evidence_complete = true;
-        fresh.inventory.ready.push("SWM-1389".into());
-        fresh.inventory.member_tickets.insert("SWM-1389".into());
+        fresh.inventory.ready.push("SWM-1".into());
+        fresh.inventory.member_tickets.insert("SWM-1".into());
         fresh
             .inventory
             .open_tickets
-            .insert("SWM-1389".into(), "Ready".into());
+            .insert("SWM-1".into(), "Ready".into());
         fresh.lanes[0].class = ClassKind::Idle;
         fresh.lanes[0].unavailable = None;
-        fresh.lanes[0].assignments = Some(vec!["SWM-1389".into()]);
+        fresh.lanes[0].assignments = Some(vec!["SWM-1".into()]);
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
     };
     let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
@@ -251,13 +251,13 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
     assert_eq!(refreshes.get(), 1);
     assert!(matches!(output.decision, Some(HookDecision::Block)));
     let value = serde_json::to_value(output).unwrap();
-    assert!(value["reason"].as_str().unwrap().contains("SWM-1389"));
+    assert!(value["reason"].as_str().unwrap().contains("SWM-1"));
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "Stop");
     let context = value["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
     assert!(context.contains("Coordinator state: ACTION_REQUIRED"));
-    assert!(context.contains("SWM-1389"));
+    assert!(context.contains("SWM-1"));
 }
 
 #[test]
