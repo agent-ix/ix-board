@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::log::Observation;
 use super::measures::{self, Segment, WorkWait};
 use super::pack::time_text;
-use super::{FlowCode, FlowError, Unavailable, log, print};
+use super::{
+    BUILD_RECORDS, FlowCode, FlowError, OBSERVATION_LOG, REVIEW_RECORDS, TICKET_PULLS,
+    TOKEN_RECORDS, Unavailable, log, print,
+};
 use crate::flow::samples;
 use crate::plan::lifecycle::Lifecycle;
 use crate::review::stats::{self, TicketStats};
@@ -308,6 +311,8 @@ pub(crate) struct BuildRead {
     pub unmatched: usize,
     /// The latest record time, unix milliseconds, of each host's requests.
     pub hosts: BTreeMap<String, i64>,
+    /// The first record time, unix milliseconds, of each host's requests.
+    pub first: BTreeMap<String, i64>,
 }
 
 /// Build figures per ticket from the text of the `builds.jsonl` files. A request written twice
@@ -326,6 +331,8 @@ pub(crate) fn builds(text: &str, tickets: &[String], groups: &GroupMembers) -> B
         if let Some(at) = record.at_ms() {
             let latest = read.hosts.entry(record.host.clone()).or_insert(at);
             *latest = (*latest).max(at);
+            let first = read.first.entry(record.host.clone()).or_insert(at);
+            *first = (*first).min(at);
         }
         if !seen.insert((record.store_id.clone(), record.request_id.clone())) {
             continue;
@@ -519,7 +526,7 @@ fn read_build_files(
                 text,
             }),
             Err(reason) => {
-                note("builds.jsonl", &reason);
+                note(BUILD_RECORDS, &reason);
                 failures.push(reason);
             }
         }
@@ -580,7 +587,7 @@ fn read_token_files(
             // the path is a mistake.
             Ok(found) if found.is_empty() && !path.exists() => {
                 let reason = format!("{} does not exist", path.display());
-                note("durable token records", &reason);
+                note(TOKEN_RECORDS, &reason);
                 failures.push(reason);
             }
             Ok(found) => {
@@ -604,7 +611,7 @@ fn read_token_files(
             }
             Err(error) => {
                 let reason = format!("{}: {error}", path.display());
-                note("durable token records", &reason);
+                note(TOKEN_RECORDS, &reason);
                 failures.push(reason);
             }
         }
@@ -803,12 +810,17 @@ pub(super) struct Gathered {
     log: Result<Vec<(i64, Observation)>, String>,
     builds: Result<BTreeMap<String, Builds>, String>,
     build_sources: Option<BuildSources>,
+    builds_from: Option<(String, i64)>,
     token_files: Vec<TokenFileFreshness>,
     durable: Result<Vec<TokenRecord>, String>,
     live: Result<BTreeMap<SeriesKey, Counts>, String>,
     tracker: Result<Box<dyn Tracker>, String>,
     /// Sources that were named and not read.
     pub(super) unavailable: Vec<Unavailable>,
+}
+
+fn latest(first: BTreeMap<String, i64>) -> Option<(String, i64)> {
+    first.into_iter().max_by_key(|(_, at)| *at)
 }
 
 impl Gathered {
@@ -819,6 +831,21 @@ impl Gathered {
     /// Where the build records came from, when any file was read.
     pub(super) fn build_sources(&self) -> Option<BuildSources> {
         self.build_sources.clone()
+    }
+
+    /// The host whose first build record is the latest of the hosts', and its Unix seconds.
+    pub(super) fn builds_from(&self) -> Option<(String, i64)> {
+        self.builds_from.clone()
+    }
+
+    /// The host whose first token record is the latest of the hosts', and its Unix seconds.
+    pub(super) fn tokens_from(&self) -> Option<(String, i64)> {
+        let mut first = BTreeMap::new();
+        for record in self.durable.as_ref().ok()? {
+            let held = first.entry(record.host.clone()).or_insert(record.born);
+            *held = (*held).min(record.born);
+        }
+        latest(first)
     }
 
     /// The token state files read and how fresh each is.
@@ -868,7 +895,7 @@ pub(super) fn derive_changes(
                 changes.insert(key, found.into_iter().collect());
             }
             Ok(_) => {}
-            Err(reason) => note("ticket attachments", &format!("{ticket}: {reason}")),
+            Err(reason) => note(TICKET_PULLS, &format!("{ticket}: {reason}")),
         }
     }
 }
@@ -895,19 +922,21 @@ pub(super) fn gather(
     let lifecycle_name = args.lifecycle.clone().or(pack_lifecycle);
     let log: Result<Vec<(i64, Observation)>, String> = match (&args.log, &lifecycle_name) {
         (Some(path), Some(name)) => log::readings(path, name).map_err(|error| {
-            note("observation log", &error.message);
+            note(OBSERVATION_LOG, &error.message);
             error.message
         }),
         (Some(_), None) => {
             let reason = "--log needs --lifecycle or a --change-pack".to_owned();
-            note("observation log", &reason);
+            note(OBSERVATION_LOG, &reason);
             Err(reason)
         }
         (None, _) => Err("no --log named".to_owned()),
     };
     let mut build_sources = None;
+    let mut builds_from = None;
     let builds = read_build_files(&args.builds, &mut note).map(|files| {
         let read = self::builds(&joined(&files), tickets, groups);
+        builds_from = latest(read.first).map(|(host, ms)| (host, ms.div_euclid(1000)));
         build_sources = Some(BuildSources {
             matched: read.matched,
             unmatched: read.unmatched,
@@ -949,7 +978,7 @@ pub(super) fn gather(
         crate::LinearGraphQlSource::from_env()
             .map(|source| Box::new(LinearTracker(source)) as Box<dyn Tracker>)
             .map_err(|error| error.to_string())
-            .inspect_err(|reason| note("review records", reason))
+            .inspect_err(|reason| note(REVIEW_RECORDS, reason))
     } else {
         Err("no --reviews named".to_owned())
     };
@@ -962,6 +991,7 @@ pub(super) fn gather(
         log,
         builds,
         build_sources,
+        builds_from,
         token_files,
         durable,
         live,
@@ -1014,7 +1044,7 @@ pub(super) fn ticket_of(
             let (figure, unread) = reviews_of(tracker.as_ref(), key);
             if let Some(error) = unread {
                 gathered.unavailable.push(Unavailable {
-                    source: "review records".to_owned(),
+                    source: REVIEW_RECORDS.to_owned(),
                     reason: format!("{key}: {error}"),
                 });
             }

@@ -408,3 +408,128 @@ fn flow_audit_snapshot_verifies_configured_inputs_and_journals_rejections() {
         extract_path
     );
 }
+
+/// One ticket that was worked on from three days ago and landed two days ago, in a plan that is
+/// ten days old.
+fn landed_plan(now_ms: i64) -> Value {
+    const DAY: i64 = 86_400_000;
+    let moved = |days: i64, to: &str| json!({"at_ms": now_ms - days * DAY, "by": "t", "command": "plan move", "item": "T-1", "to": to});
+    let status = json!({"lifecycle": "EXAMPLE-JOB", "state": "Done", "since_ms": 0, "ended": true});
+    json!({
+        "changes": [{"ticket": "T-1", "repository": "o/r", "status": status}],
+        "batches": [{"name": "B", "repository": "o/r", "members": ["T-1"], "status": status}],
+        "history": [moved(10, "Listed"), moved(4, "Cleared"), moved(3, "Taken"), moved(2, "Done")],
+    })
+}
+
+#[test]
+#[trace("FR-095-AC-3")]
+#[trace("FR-095-AC-6")]
+#[trace("FR-095-AC-7")]
+fn flow_metrics_records_a_reading_only_when_told_and_reports_by_exit_status() {
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = serde_json::from_value(landed_plan(now_ms)).unwrap();
+    let relay = TestRelay::isolated([scope]);
+    let directory = tempfile::tempdir().unwrap();
+    let pack = directory.path().join("change");
+    std::fs::create_dir(&pack).unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change");
+    for file in std::fs::read_dir(example).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_file() {
+            std::fs::copy(file.path(), pack.join(file.file_name())).unwrap();
+        }
+    }
+    std::fs::write(directory.path().join("config.toml"), "").unwrap();
+    // The host's first record is older than the work, except in the second file.
+    let build = |id: &str, host: &str, ticket: &str, at_ms: i64| {
+        json!({"store_id": "s", "request_id": id, "host": host, "ticket": ticket,
+            "queue_wait_seconds": 0.0, "run_seconds": 1.0, "ended_at_ms": at_ms})
+        .to_string()
+            + "\n"
+    };
+    let day = 86_400_000;
+    let whole = directory.path().join("whole.jsonl");
+    std::fs::write(
+        &whole,
+        [
+            build("1", "host-a", "Z-1", now_ms - 9 * day),
+            build("2", "host-a", "T-1", now_ms - 2 * day),
+            build("3", "host-a", "T-1", now_ms - 2 * day),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let late = directory.path().join("late.jsonl");
+    std::fs::write(&late, build("4", "host-b", "T-1", now_ms - 2 * day)).unwrap();
+    let store = directory.path().join("state/metrics.jsonl");
+    let run = |extra: &[&str]| {
+        let mut run = command(&relay, directory.path());
+        run.args(["metrics", "--program", PROGRAM, "--store"])
+            .arg(&store)
+            .arg("--change-pack")
+            .arg(&pack)
+            .args(extra)
+            .env_remove("LINEAR_API_KEY");
+        run.output().unwrap()
+    };
+    let whole = whole.to_str().unwrap();
+
+    // The pack declares no metrics.
+    assert_eq!(run(&[]).status.code(), Some(3));
+    std::fs::write(
+        pack.join("metrics.json"),
+        json!({
+            "format": "flow-general-metrics/1", "landed_state": "Done", "window_seconds": 604_800,
+            "hold_seconds": 604_800, "minimum": 1,
+            "metrics": [
+                {"id": "M-1", "title": "landed", "reading": "landed_tickets", "tolerance": 0.25},
+                {"id": "M-2", "title": "builds", "reading": "builds", "tolerance": 0.25},
+                {"id": "M-3", "title": "rounds", "reading": "review_rounds", "tolerance": 0.25}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let printed = run(&["--builds", whole]);
+    // The tracker has no credential, so the review records were not read.
+    assert_eq!(printed.status.code(), Some(1), "{printed:?}");
+    assert!(!store.exists());
+    let reading: Value = serde_json::from_slice(&printed.stdout).unwrap();
+    let figure = |reading: &Value, index: usize| reading["metrics"][index]["figure"].clone();
+    assert_eq!(figure(&reading, 0)["value"]["value"], 1.0, "{reading}");
+    assert_eq!(figure(&reading, 1)["value"]["value"], 2.0, "{reading}");
+    assert_eq!(figure(&reading, 2)["status"], "not_recorded");
+
+    let recorded = run(&["--builds", whole, "--record"]);
+    assert_eq!(recorded.status.code(), Some(1));
+    let lines = std::fs::read_to_string(&store).unwrap();
+    assert_eq!(lines.lines().count(), 1);
+    let recorded: Value = serde_json::from_slice(&recorded.stdout).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(lines.trim()).unwrap(),
+        recorded
+    );
+
+    // The second host's records began after the work did.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let partial = run(&["--builds", whole, "--builds", late.to_str().unwrap()]);
+    let partial: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(figure(&partial, 1)["status"], "not_recorded", "{partial}");
+    assert_eq!(partial["metrics"][1]["baseline"]["value"], 2.0);
+
+    assert_eq!(
+        run(&["--at", "2020-01-01T00:00:00Z"]).status.code(),
+        Some(4)
+    );
+    std::fs::write(&store, "{}\n").unwrap();
+    assert_eq!(run(&[]).status.code(), Some(4));
+}

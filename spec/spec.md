@@ -81,6 +81,9 @@ waiting, times a batch and sets planned against actual figures side by side.
 [FR-087](./functional/FR-087-flow-round.md) produces a recurring improvement round
 of a program, stores it, and judges the earlier round's proposals and re-plans.
 
+[FR-095](./functional/FR-095-general-metrics.md) compares a program's general metrics with
+how its work went before, flags one that gets worse and tightens its limit.
+
 [FR-093](./functional/FR-093-ix-module.md) ships ix-board as the `ix board` module.
 
 [FR-079](./functional/FR-079-review-schedule.md) reports which scheduled

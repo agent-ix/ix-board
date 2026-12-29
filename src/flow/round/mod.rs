@@ -1140,7 +1140,7 @@ fn report_sources_in(
 }
 
 /// The records of the hosts `[flow] hosts` lists, fetched and added to the `builds` and `tokens`
-/// the caller did not name by flag.
+/// the caller did not name by flag. Returns the records that could not be fetched.
 ///
 /// # Errors
 ///
@@ -1152,29 +1152,51 @@ fn add_host_files(
     config: Option<&toml::Value>,
     home: Option<&Path>,
     fetch: &super::hosts::Fetch<'_>,
-) -> Result<(), FlowError> {
+) -> Result<Vec<Unavailable>, FlowError> {
+    add_host_files_in("hosts", sources, flags, config, home, fetch)
+}
+
+/// [`add_host_files`] with the directory under `~/.cache/ix-board` the files are kept in, so that
+/// two commands that run at one time do not write each other's files.
+///
+/// # Errors
+///
+/// As [`add_host_files`].
+pub(super) fn add_host_files_in(
+    cache: &str,
+    sources: &mut SourceArgs,
+    flags: &SourceArgs,
+    config: Option<&toml::Value>,
+    home: Option<&Path>,
+    fetch: &super::hosts::Fetch<'_>,
+) -> Result<Vec<Unavailable>, FlowError> {
     let hosts: Vec<String> = declared_list(config, "hosts", "")?
         .iter()
         .map(|host| host.to_string_lossy().into_owned())
         .collect();
     let (Some(home), false) = (home, hosts.is_empty()) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     // Both kinds named by flag: nothing fetched would be used, so no host is asked.
     if !flags.builds.is_empty() && !flags.tokens.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let cache = home.join(".cache/ix-board/hosts");
+    let cache = home.join(".cache/ix-board").join(cache);
     let gathered = super::hosts::gather(&hosts, &cache, fetch, &mut |note| {
-        eprintln!("flow round: {note}")
+        eprintln!("host records: {note}")
     })?;
+    let mut gaps = gathered.gaps;
     if flags.builds.is_empty() {
         sources.builds.extend(gathered.builds);
+    } else {
+        gaps.retain(|gap| gap.source != super::BUILD_RECORDS);
     }
     if flags.tokens.is_empty() {
         sources.tokens.extend(gathered.tokens);
+    } else {
+        gaps.retain(|gap| gap.source != super::TOKEN_RECORDS);
     }
-    Ok(())
+    Ok(gaps)
 }
 
 /// Builds the round, prints it and, with `--record`, appends it to the store; false when a source

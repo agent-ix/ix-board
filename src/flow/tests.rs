@@ -144,7 +144,7 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
         }
         // The reports read the change pack through `--change-pack`, for its lifecycle, and run no
         // evaluator.
-        if ["ticket-report", "batch-report", "round"].contains(&command.get_name()) {
+        if ["ticket-report", "batch-report", "round", "metrics"].contains(&command.get_name()) {
             continue;
         }
         for (argument, variable) in [("pack", "IX_BOARD_FLOW_PACK"), ("fsl", "IX_BOARD_FSL")] {

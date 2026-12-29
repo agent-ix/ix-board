@@ -4,7 +4,7 @@
 //! `flow batch-report`: per batch of a program's plan, its time, builds, reviews, tokens, quality,
 //! files and risk level, the plan's side next to the recorded one (FR-086).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clap::Args;
 use ix_trace_rs::implements;
@@ -293,6 +293,31 @@ fn report_of_with_events(
     plan: &Plan,
     factory_events: &[crate::factory::event::Event],
 ) -> Result<Report, FlowError> {
+    report_and_extent(args, plan, factory_events).map(|(report, _)| report)
+}
+
+/// What the report's records reach over.
+#[derive(Debug, Default)]
+pub(super) struct Extent {
+    /// The course of each ticket whose work is over, as the plan recorded it.
+    pub courses: BTreeMap<String, measures::Course>,
+    /// The host whose first build record is the latest, and its Unix seconds: from then on every
+    /// host that has build records has them.
+    pub builds_from: Option<(String, i64)>,
+    /// The same for token records.
+    pub tokens_from: Option<(String, i64)>,
+}
+
+/// The report, and what its records reach over.
+///
+/// # Errors
+///
+/// As [`report_of`].
+pub(super) fn report_and_extent(
+    args: &BatchReportArgs,
+    plan: &Plan,
+    factory_events: &[crate::factory::event::Event],
+) -> Result<(Report, Extent), FlowError> {
     let mut batches = Vec::new();
     if args.batches.is_empty() {
         batches.extend(plan.batches.iter());
@@ -316,6 +341,21 @@ fn report_of_with_events(
     let mut gathered = gather(&args.sources, &tickets, &group_members(plan))?;
     let plan_journeys = samples::from_factory_events(plan, factory_events);
     let mut lines = Vec::new();
+    let extent = Extent {
+        courses: gathered
+            .lifecycle()
+            .map_or_else(BTreeMap::new, |lifecycle| {
+                plan_journeys
+                    .iter()
+                    .filter_map(|journey| {
+                        let course = measures::course(journey, lifecycle)?;
+                        Some((journey.item.clone(), course))
+                    })
+                    .collect()
+            }),
+        builds_from: gathered.builds_from(),
+        tokens_from: gathered.tokens_from(),
+    };
     for batch in batches {
         let mut tickets = Vec::new();
         let mut spans = Vec::new();
@@ -352,14 +392,15 @@ fn report_of_with_events(
             tickets,
         });
     }
-    Ok(Report {
+    let report = Report {
         format: "flow-batch-report/1".to_owned(),
         program: args.program.clone(),
         batches: lines,
         build_sources: gathered.build_sources(),
         token_files: gathered.token_files(),
         unavailable: gathered.unavailable,
-    })
+    };
+    Ok((report, extent))
 }
 
 #[cfg(test)]

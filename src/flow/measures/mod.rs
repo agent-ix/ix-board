@@ -185,6 +185,57 @@ pub struct Span {
     pub ended_at: Option<i64>,
 }
 
+/// The course of a ticket's work that is over.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Course {
+    /// Unix seconds of the first working stage; none when the work was not seen from its start.
+    pub work_start: Option<i64>,
+    /// Unix seconds it entered the final state it is in.
+    pub ended_at: i64,
+    /// That state.
+    pub ended_in: String,
+    /// Whether it was first seen when it was over, so that `ended_at` is when that was.
+    pub seen_over: bool,
+}
+
+/// The course of `journey`; none while it has not ended.
+#[must_use]
+#[implements("FR-095-AC-2")]
+pub fn course(journey: &Journey, lifecycle: &Lifecycle) -> Option<Course> {
+    let end = journey
+        .last()
+        .filter(|visit| lifecycle.is_final(&visit.stage))?;
+    let working: Vec<usize> = (0..journey.visits.len())
+        .filter(|index| {
+            let visit = &journey.visits[*index];
+            visit.start < end.start && classify(Some(lifecycle), &visit.stage).0 == Kind::Working
+        })
+        .collect();
+    let start = |index: &usize| journey.visits[*index].start;
+    let work_start = match working.as_slice() {
+        [] => None,
+        // Several stages entered at once were passed before the plan saw them.
+        [first, .., last] if start(first) == start(last) => None,
+        // So was the work before a stage that no declared move enters from the one before it, as
+        // when a change merged outside the plan is found.
+        [first, ..] => first
+            .checked_sub(1)
+            .filter(|before| {
+                lifecycle.declares(
+                    &journey.visits[*before].stage,
+                    &journey.visits[*first].stage,
+                )
+            })
+            .map(|_| start(first)),
+    };
+    Some(Course {
+        work_start,
+        ended_at: end.start,
+        ended_in: end.stage.clone(),
+        seen_over: working.is_empty(),
+    })
+}
+
 /// The span of `journeys`: the first working stage and the last entry into a final state.
 #[must_use]
 pub fn span(journeys: &[Journey], lifecycle: Option<&Lifecycle>) -> Span {

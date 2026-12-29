@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ix_trace_rs::implements;
 
-use super::{FlowCode, FlowError};
+use super::{BUILD_RECORDS, FlowCode, FlowError, TOKEN_RECORDS, Unavailable};
 
 /// Where a host keeps its `builds.jsonl`, newest layout first.
 const BUILDS_AT: [&str; 2] = [
@@ -29,6 +29,8 @@ const FETCH_LIMIT: usize = 256 * 1024 * 1024;
 pub(super) struct Gathered {
     pub builds: Vec<PathBuf>,
     pub tokens: Vec<PathBuf>,
+    /// Records a host has, or may have, that could not be fetched.
+    pub gaps: Vec<Unavailable>,
 }
 
 /// Reads one file of a host's home directory.
@@ -97,6 +99,13 @@ pub(super) fn gather(
                 Err(reason) => reasons.push(format!("{tail}: {reason}")),
             }
         }
+        // A file that is there and could not be read is a gap even when an older one was found.
+        if let Some(reason) = reasons.iter().find(|reason| !is_absent(reason)) {
+            gathered.gaps.push(Unavailable {
+                source: BUILD_RECORDS.to_owned(),
+                reason: format!("{host}: {reason}"),
+            });
+        }
         match builds {
             Some(text) => gathered.builds.push(keep("builds.jsonl", text)?),
             None => note(&format!(
@@ -134,7 +143,14 @@ pub(super) fn gather(
                     present = true;
                 }
                 Err(reason) if is_absent(reason) => {}
-                Err(reason) => note(&format!("{host}: no {label} could be fetched: {reason}")),
+                Err(reason) => {
+                    let reason = format!("{host}: no {label} could be fetched: {reason}");
+                    note(&reason);
+                    gathered.gaps.push(Unavailable {
+                        source: TOKEN_RECORDS.to_owned(),
+                        reason,
+                    });
+                }
             }
         }
         if present {

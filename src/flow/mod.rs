@@ -20,6 +20,7 @@ pub mod measured;
 #[cfg(test)]
 mod measured_tests;
 pub mod measures;
+pub mod metrics;
 pub(crate) mod observe;
 pub mod pack;
 mod path_evidence;
@@ -91,6 +92,17 @@ impl FlowError {
     }
 }
 
+/// The name of ix-build's durable records as a source.
+pub(crate) const BUILD_RECORDS: &str = "builds.jsonl";
+/// The name of the collector's durable token records as a source.
+pub(crate) const TOKEN_RECORDS: &str = "durable token records";
+/// The name of the tracker's review records as a source.
+pub(crate) const REVIEW_RECORDS: &str = "review records";
+/// The name of the pull requests attached to a ticket as a source.
+pub(crate) const TICKET_PULLS: &str = "ticket attachments";
+/// The name of the observation log as a source.
+pub(crate) const OBSERVATION_LOG: &str = "observation log";
+
 /// A source that could not be read.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Unavailable {
@@ -132,6 +144,9 @@ pub enum Command {
     /// Make one improvement round of a program: measures by risk level, logjams, re-plans and rule-change proposals with their evidence, and the effect of the earlier round's; append it to the store with --record.
     #[command(after_help = round::EXIT_HELP)]
     Round(round::RoundArgs),
+    /// Read a program's general metrics over the last window, compare each with the program's own baseline, flag one that is worse than its limit and tighten the limits that better work has held; append the reading to the store with --record.
+    #[command(after_help = metrics::EXIT_HELP)]
+    Metrics(metrics::MetricsArgs),
     /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
     #[command(after_help = EXIT_HELP)]
     Snapshot(SnapshotArgs),
@@ -583,6 +598,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::TicketReport(args) => ticket_report::run(&args, json),
         Command::BatchReport(args) => batch_report::run(&args, json),
         Command::Round(args) => round::run(&args, json),
+        Command::Metrics(args) => metrics::run(&args, json),
         Command::Snapshot(args) => check_snapshots(&args, json),
         Command::ExtractTraces(args) => extract_traces(&args),
     };

@@ -583,6 +583,36 @@ given. A ticket is finished when the plan holds it
 in a final state or its stays reach one, so a change merged outside the plan counts. See
 [FR-087](../spec/functional/FR-087-flow-round.md).
 
+### ix-board flow metrics
+
+```bash
+ix-board flow metrics --program P --store FILE [--record] [--at TIME] [--change-pack DIR] [--builds FILE]... [--tokens FILE]... [--json]
+```
+
+The program's general metrics over the last window, each beside the program's own baseline and its
+limit. `metrics.json` of the change pack (`--change-pack`, or `[flow] pack`) declares them, with the
+window, the tolerance and how long a better level is held before the limit moves to it. The first
+recorded figure of a metric is its baseline. The limit starts there and only moves in the better
+direction. A figure beyond the limit by more than the tolerance is printed as `WORSE` with the time it
+began, and the exit status is 1. A figure with too few tickets behind it, or with records that are not
+whole, is printed `not recorded` with the reason and moves nothing.
+
+Without `--record` it only prints; with it the reading is appended as one JSON line to `FILE`, and the
+next reading takes the baseline and the limits from that file. To record how work went before, make
+the first readings for past weeks with `--at`, oldest first and before the daily timer is on, since a
+reading is always later than the last one. Print them without `--record` first: the first recorded
+figure of a metric stays its baseline for as long as the file does.
+
+```bash
+for week in 2026-12-07 2026-12-14 2026-12-21; do
+  ix-board flow metrics --program P --store FILE --record --at "${week}T00:00:00Z"
+done
+```
+
+The sources the command line leaves out are found as for `flow round`. A ticket's course is read from
+the plan's own moves, not from the observation log. `--json` is the
+`flow-metrics-reading/1` record. See [FR-095](../spec/functional/FR-095-general-metrics.md).
+
 ## ix-board plan
 
 Show and change the stored plan of a program: its changes, batches and landing
@@ -831,6 +861,14 @@ make install-flow-round PROGRAM=<program>
 
 It copies `deploy/systemd-user/ix-board-flow-round@.{service,timer}` to `~/.config/systemd/user/` and enables
 `ix-board-flow-round@<program>.timer`.
+
+A second daily timer records the program's general metrics, `ix-board flow metrics --program <program> --store ~/.local/state/ix-board/flow-metrics-<program>.jsonl --record`,
+from the same `[flow]` settings. Its service is left failed when a metric is worse than its limit or a
+source was not read:
+
+```bash
+make install-flow-metrics PROGRAM=<program>
+```
 
 The members of a batch or landing group change freely while it is in its start
 state. After that they change only by an operation its lifecycle declares, which

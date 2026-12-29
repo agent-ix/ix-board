@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=ix-board general metrics for program %i
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# The change pack, sources and hosts come from [flow] of ~/.config/ix-board/config.toml. Exit status 1
+# leaves the unit failed: a metric is worse than its limit, or a source was not read.
+ExecStartPre=/usr/bin/mkdir -p %S/ix-board
+ExecStart=%h/.local/bin/ix-board flow metrics --program %i --store %S/ix-board/flow-metrics-%i.jsonl --record
