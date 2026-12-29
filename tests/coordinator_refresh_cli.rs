@@ -74,7 +74,7 @@ fn coordinator_scoped_refresh_continuation_cannot_end_after_one_nudge() {
 
 #[test]
 #[trace("FR-054-AC-25")]
-fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
+fn strict_stop_coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let state = directory.path().join("guard.sqlite3");
     let config = directory.path().join("config.toml");
