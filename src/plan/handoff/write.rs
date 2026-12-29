@@ -23,6 +23,7 @@ use crate::{
     plan::{
         PlanCode, PlanError,
         cli::{Write, write_plan},
+        delivery,
         document::{Batch, Event, Kind, Plan, Radius, Status},
         rules::Rules,
     },
@@ -144,9 +145,49 @@ pub(crate) enum Value {
         booking: String,
         value: Option<Box<Reservation>>,
     },
+    Deliverable {
+        key: String,
+        value: Option<Box<delivery::Deliverable>>,
+    },
+    Delivers {
+        key: String,
+        value: Vec<delivery::Delivers>,
+    },
+    Needs {
+        key: String,
+        value: Vec<delivery::Need>,
+    },
+    Milestone {
+        key: String,
+        value: Option<Box<delivery::Milestone>>,
+    },
+    Target {
+        key: String,
+        value: Option<Box<delivery::Target>>,
+    },
+    Marks {
+        key: String,
+        value: Vec<delivery::Mark>,
+    },
 }
 
-type Edit = (Value, Value);
+/// Puts `value` in place of the entries of `list` with the key, keeping the list in key order.
+fn replace<T>(
+    list: &mut Vec<T>,
+    key: &str,
+    value: impl IntoIterator<Item = T>,
+    read: fn(&T) -> &String,
+) {
+    list.retain(|entry| read(entry) != key);
+    let at = list
+        .iter()
+        .position(|entry| read(entry).as_str() > key)
+        .unwrap_or(list.len());
+    list.splice(at..at, value);
+}
+
+/// A record before and after.
+pub(crate) type Edit = (Value, Value);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -170,8 +211,29 @@ impl From<&Batch> for BatchTopology {
 
 impl Value {
     pub(crate) fn apply(self, plan: &mut Plan) {
+        let delivery = &mut plan.delivery;
         let handoffs = &mut plan.handoffs;
         match self {
+            Self::Deliverable { key, value } => {
+                replace(&mut delivery.deliverables, &key, value.map(|v| *v), |d| {
+                    &d.name
+                });
+            }
+            Self::Delivers { key, value } => {
+                replace(&mut delivery.delivers, &key, value, |d| &d.ticket);
+            }
+            Self::Needs { key, value } => replace(&mut delivery.needs, &key, value, |n| &n.ticket),
+            Self::Milestone { key, value } => {
+                replace(&mut delivery.milestones, &key, value.map(|v| *v), |m| {
+                    &m.name
+                });
+            }
+            Self::Target { key, value } => {
+                replace(&mut delivery.targets, &key, value.map(|v| *v), |t| &t.name);
+            }
+            Self::Marks { key, value } => {
+                replace(&mut delivery.marks, &key, value, |m| &m.deliverable);
+            }
             Self::OperationModel { enabled } => handoffs.operation_model = enabled,
             Self::Admission {
                 operation,
@@ -286,7 +348,7 @@ pub(crate) fn typed_activity(
     })
 }
 
-#[implements("FR-075-AC-31", "FR-088-AC-25")]
+#[implements("FR-075-AC-31", "FR-088-AC-25", "FR-096-AC-9")]
 pub(crate) fn apply_activity(plan: &mut Plan, event: &Event, forward: bool) {
     if is_activity(event) {
         let value = if forward { &event.to } else { &event.from };
@@ -1113,7 +1175,8 @@ fn revoke(plan: &Plan, issuer: &str, planner: bool, key: OutputId) -> Result<Vec
     )])
 }
 
-fn journal(
+/// The plan events of `edits`, each naming its record before and after.
+pub(crate) fn journal(
     edits: Vec<Edit>,
     actor: &str,
     program: &str,

@@ -350,8 +350,16 @@ pub(super) fn basis(plan: &Plan, batch: &Batch, kind: Analysis) -> Result<String
                         .iter()
                         .filter(|usage| usage.operation.change == *id)
                         .collect();
-                    if uses.is_empty() {
+                    let needs: Vec<_> = plan
+                        .delivery
+                        .needs
+                        .iter()
+                        .filter(|need| need.ticket == *id)
+                        .collect();
+                    if uses.is_empty() && needs.is_empty() {
                         serde_json::json!((id, dependencies))
+                    } else if uses.is_empty() {
+                        serde_json::json!((id, dependencies, needs))
                     } else {
                         let outputs: Vec<_> = plan
                             .handoffs
@@ -361,7 +369,11 @@ pub(super) fn basis(plan: &Plan, batch: &Batch, kind: Analysis) -> Result<String
                                 uses.iter().any(|usage| usage.input == output.output.id)
                             })
                             .collect();
-                        serde_json::json!((id, dependencies, uses, outputs))
+                        if needs.is_empty() {
+                            serde_json::json!((id, dependencies, uses, outputs))
+                        } else {
+                            serde_json::json!((id, dependencies, uses, outputs, needs))
+                        }
                     }
                 }
                 Analysis::Impact => serde_json::json!((

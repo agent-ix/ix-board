@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Derived waves and per-batch release edges, with observed intervals kept apart (FR-090).
-use super::Holds;
 use super::builds::Builds;
+use super::{Hold, Holds};
 use crate::factory::event::{Event, Payload};
 use crate::factory::model::Timestamp;
 use crate::plan::{
@@ -101,6 +101,33 @@ pub(super) fn schedule(plan: &Plan, events: &[&Event], builds: &Builds, holds: &
                 levels
                     .external
                     .push(format!("{} waits on {dep}", batch.name));
+            }
+        }
+    }
+    for (batch, holds) in plan
+        .batches
+        .iter()
+        .filter(|batch| !batch.status.ended)
+        .filter_map(|batch| Some((batch, holds.get(&batch.name)?)))
+    {
+        let mut loose = BTreeSet::new();
+        for hold in holds {
+            let tickets = match hold {
+                Hold::DeliverableOpen { need } => &need.tickets,
+                Hold::MilestoneOpen { milestone } => &milestone.tickets,
+                _ => continue,
+            };
+            loose.extend(tickets.iter().filter(|ticket| {
+                !plan
+                    .batches
+                    .iter()
+                    .any(|b| !b.status.ended && b.members.contains(ticket))
+            }));
+        }
+        for ticket in loose {
+            let line = format!("{} waits on {ticket}", batch.name);
+            if !levels.external.contains(&line) {
+                levels.external.push(line);
             }
         }
     }

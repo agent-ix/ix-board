@@ -468,6 +468,9 @@ pub struct Plan {
     /// Named outputs, their consumers, and the observations that satisfy them.
     #[serde(default, skip_serializing_if = "super::handoff::Handoffs::is_empty")]
     pub handoffs: super::handoff::Handoffs,
+    /// What the program delivers, what each ticket needs, its milestones and its targets.
+    #[serde(default, skip_serializing_if = "super::delivery::Delivery::is_empty")]
+    pub delivery: super::delivery::Delivery,
     /// The changes.
     #[serde(default)]
     pub changes: Vec<Change>,
@@ -518,6 +521,7 @@ impl Plan {
     #[implements("FR-075-AC-1")]
     pub fn is_empty(&self) -> bool {
         self.handoffs.is_empty()
+            && self.delivery.is_empty()
             && self.changes.is_empty()
             && self.batches.is_empty()
             && self.landing_groups.is_empty()

@@ -41,8 +41,22 @@ pub struct Waves {
 }
 
 /// The open batches `batch` waits on: the batches it names, and the batches that hold the open
-/// tickets its changes depend on, collapsed to one edge each.
+/// tickets its changes depend on or need something from, collapsed to one edge each.
+#[implements("FR-097-AC-7")]
 pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str> {
+    let delivered: Vec<&str> = if plan.delivery.is_empty() {
+        Vec::new()
+    } else {
+        let state = super::delivery::State::new(plan, None);
+        batch
+            .members
+            .iter()
+            .filter(|member| plan.status(member).is_some_and(|status| !status.ended))
+            .flat_map(|member| state.holds(member))
+            .flat_map(|held| held.tickets().to_vec())
+            .filter_map(|ticket| plan.change(&ticket).map(|change| change.ticket.as_str()))
+            .collect()
+    };
     let named = batch
         .waits_on
         .iter()
@@ -52,11 +66,13 @@ pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str
         .iter()
         .filter_map(|member| plan.change(member)?.radius.as_ref())
         .flat_map(|radius| &radius.depends_on)
+        .map(String::as_str)
+        .chain(delivered)
         .filter(|ticket| plan.change(ticket).is_some_and(|c| !c.status.ended))
         .filter_map(|ticket| {
             plan.batches
                 .iter()
-                .find(|other| !other.status.ended && other.members.contains(ticket))
+                .find(|other| !other.status.ended && other.members.iter().any(|m| m == ticket))
         })
         .map(|other| &other.name);
     named
@@ -66,7 +82,7 @@ pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str
 }
 
 /// The waves of the batches that are not over: a batch is in the wave after the last wave of any
-/// open batch it waits on, by its own waits or by the tickets its changes depend on. A batch that
+/// open batch it waits on, by its own waits or by the tickets its changes depend on or need. A batch that
 /// waits on none is in the first. Nothing is stored: there is no wave number to keep true.
 #[must_use]
 #[implements("FR-075-AC-19")]

@@ -77,6 +77,47 @@ fn recorded_wait_kinds_are_not_assumed_to_clear_when_an_item_with_the_same_name_
     assert!(predecessors(&plan, &id).unwrap().is_empty());
 }
 
+#[test]
+#[ix_trace_rs::trace("FR-097-AC-8")]
+fn a_need_is_placed_after_its_tickets_and_undated_when_none_will_meet_it() {
+    use super::{Constraint, schedule::predecessors};
+    let mut plan = crate::factory::tests::plan();
+    let (first, later) = (
+        plan.changes[0].ticket.clone(),
+        plan.changes[1].ticket.clone(),
+    );
+    plan.delivery = serde_json::from_value(json!({
+        "deliverables":[{"name":"base", "title":"Base", "done_when":"it is there"}],
+        "delivers":[{"ticket":first, "deliverable":"base"}],
+        "needs":[{"ticket":later, "deliverable":"base", "reason":"it stands on it"}]
+    }))
+    .unwrap();
+    let after = predecessors(&plan, &later).unwrap();
+    assert!(
+        after.contains(&(first.clone(), Constraint::Dependency)),
+        "{after:?}"
+    );
+
+    plan.delivery.needs[0].level = crate::plan::delivery::Level::Proven;
+    let Finish::NoEstimate { reason, .. } = predecessors(&plan, &later).unwrap_err() else {
+        panic!("nobody brings the proof");
+    };
+    assert!(
+        reason.contains("it stands on it") && reason.contains("nobody has recorded"),
+        "{reason}"
+    );
+    plan.delivery.needs.clear();
+    plan.delivery.milestones = serde_json::from_value(json!([{
+        "name":"m", "title":"M", "contents":[{"deliverable":"base"}], "opens":[{"ticket":later}]
+    }]))
+    .unwrap();
+    let after = predecessors(&plan, &later).unwrap();
+    assert!(
+        after.contains(&(first, Constraint::Dependency)),
+        "{after:?}"
+    );
+}
+
 fn id(text: &str) -> ItemId {
     ItemId::new(text).unwrap()
 }

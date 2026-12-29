@@ -374,6 +374,38 @@ impl<'a> Editor<'a> {
         }
     }
 
+    /// Acts as a host whose clock is behind.
+    #[cfg(test)]
+    pub(super) fn delay_clock(&mut self, by_ms: i64) {
+        self.base.at_ms -= by_ms;
+    }
+
+    /// Records `edits` of the program's records, later than every earlier one: another host's
+    /// clock may be ahead of this one.
+    pub(super) fn record_journal(
+        &mut self,
+        edits: Vec<super::handoff::Edit>,
+    ) -> Result<(), PlanError> {
+        let at = self
+            .activity_history()
+            .iter()
+            .filter(|event| super::handoff::is_activity(event))
+            .map(|event| event.at_ms)
+            .chain(self.factory_events.iter().filter_map(|event| {
+                match &event.payload {
+                    crate::factory::event::Payload::PlanHandoffRecorded(_) => event
+                        .event_time
+                        .map(crate::factory::model::Timestamp::millis),
+                    _ => None,
+                }
+            }))
+            .map(|at| at.saturating_add(1))
+            .fold(self.base.at_ms, i64::max);
+        let events = super::handoff::journal(edits, &self.base.by, &self.program, at)?;
+        self.plan.history.extend(events);
+        Ok(())
+    }
+
     fn start(&self, kind: Kind) -> Result<Status, PlanError> {
         let lifecycle = &self.rules.of(kind)?.lifecycle;
         Ok(Status {
@@ -617,7 +649,8 @@ impl<'a> Editor<'a> {
             return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
         }
         let evidence =
-            crate::factory::view::dispatch_evidence(&self.plan, &self.factory_events, u64::MAX);
+            crate::factory::view::dispatch_evidence(&self.plan, &self.factory_events, u64::MAX)
+                .at(self.base.at_ms);
         let busy = super::queue::in_progress(&self.plan, self.rules)?;
         for subject in std::iter::once(id).chain(
             affected

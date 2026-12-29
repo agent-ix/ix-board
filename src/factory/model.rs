@@ -4,6 +4,7 @@
 //! The shared types of the factory contracts (FR-089): one newtype for each identity, closed
 //! enums for the sources, kinds and subjects, and the time type of an event.
 
+pub mod delivery;
 pub mod handoff;
 
 use chrono::{DateTime, SecondsFormat, Utc};

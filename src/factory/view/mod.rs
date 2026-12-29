@@ -55,6 +55,8 @@ pub enum Section {
     /// Merge order.
     #[value(alias = "merge-queue", alias = "merge_queue")]
     MergeQueue,
+    /// What is delivered, what is left and what it waits on.
+    Delivery,
     /// Build queue and outcomes.
     Builds,
     /// Baseline comparisons.
@@ -147,6 +149,10 @@ pub struct FactoryView {
     /// Landing sequence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_queue: Option<SectionResult<merge_queue::MergeQueue>>,
+    /// Deliverables, milestones, releases and targets, selected explicitly so that the default
+    /// factory-view/1 result keeps its shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<SectionResult<crate::plan::delivery::Report>>,
     /// Build evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builds: Option<SectionResult<Builds>>,
@@ -183,7 +189,30 @@ impl FactoryView {
         if let Some(SectionResult::Available { data, .. }) = &mut self.waves {
             data.plan.handoffs = Default::default();
         }
-        fn legacy_holds(holds: &mut [Hold], at_ms: i64) {
+        fn legacy_holds(holds: &mut Vec<Hold>, at_ms: i64) {
+            let (delivery, mut others): (Vec<_>, Vec<_>) =
+                std::mem::take(holds).into_iter().partition(|hold| {
+                    matches!(
+                        hold,
+                        Hold::DeliverableOpen { .. } | Hold::MilestoneOpen { .. }
+                    )
+                });
+            let mut first = Vec::new();
+            for hold in delivery
+                .into_iter()
+                .flat_map(|hold| legacy_delivery(hold, at_ms))
+            {
+                // One ticket may be named by a dependency and by what it delivers.
+                let named = |other: &Hold| {
+                    matches!((other, &hold),
+                        (Hold::DependencyOpen { ticket: a, .. }, Hold::DependencyOpen { ticket: b, .. }) if a == b)
+                };
+                if !others.iter().chain(&first).any(named) {
+                    first.push(hold);
+                }
+            }
+            first.append(&mut others);
+            *holds = first;
             for hold in holds {
                 if let Hold::NamedHandoff { handoff } = hold {
                     *hold = Hold::ManualHold {
@@ -198,6 +227,39 @@ impl FactoryView {
                     };
                 }
             }
+        }
+        /// A hold of the delivery records in the kinds the first contract has.
+        #[implements("FR-097-AC-10")]
+        fn legacy_delivery(hold: Hold, at_ms: i64) -> Vec<Hold> {
+            let (why, tickets, missing) = match hold {
+                Hold::DeliverableOpen { need } => {
+                    (need.to_string(), need.tickets.clone(), need.missing.clone())
+                }
+                Hold::MilestoneOpen { milestone } => (
+                    format!("waits for milestone {}", milestone.milestone),
+                    milestone.tickets.clone(),
+                    milestone.missing.clone(),
+                ),
+                other => return vec![other],
+            };
+            tickets
+                .into_iter()
+                .map(|ticket| Hold::DependencyOpen {
+                    ticket,
+                    state: "open".into(),
+                    source: Source::Plan,
+                })
+                .chain(missing.into_iter().map(|gap| Hold::ManualHold {
+                    wait: crate::plan::document::Wait {
+                        kind: None,
+                        reason: format!("{why} ({gap})"),
+                        on: None,
+                        since_ms: at_ms,
+                        by: "plan".into(),
+                        resumes_to: String::new(),
+                    },
+                }))
+                .collect()
         }
         fn legacy_rows(rows: &mut [timeline::Row], at_ms: i64) {
             for row in rows {
@@ -250,6 +312,9 @@ impl FactoryView {
             why_not_moving: selected(Section::WhyNotMoving)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             merge_queue: selected(Section::MergeQueue)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            delivery: sections
+                .contains(&Section::Delivery)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             builds: selected(Section::Builds)
                 .then(|| SectionResult::missing(error.code, &error.message)),
@@ -570,7 +635,7 @@ pub(crate) fn derive_with_history_at(
             ForecastStatus::OperationMissing
         });
     }
-    let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
+    let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage).at(clock);
     evidence.include_handoffs(&handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
     let gantt = gantt_snapshot.map(|snapshot| {
@@ -635,6 +700,17 @@ pub(crate) fn derive_with_history_at(
             .then(|| section(holds.clone(), &coverage, dispatch)),
         merge_queue: selected(Section::MergeQueue)
             .then(|| section(merge_queue::merge_queue(&cx), &coverage, dispatch)),
+        delivery: sections.contains(&Section::Delivery).then(|| {
+            section(
+                crate::plan::delivery::report(
+                    plan,
+                    input.rules.of(fold::FoldKind::Change),
+                    Some(clock),
+                ),
+                &coverage,
+                &[Intent],
+            )
+        }),
         builds: selected(Section::Builds)
             .then(|| section(builds.clone(), &coverage, &[Intent, Build])),
         reports: selected(Section::Reports).then(|| {

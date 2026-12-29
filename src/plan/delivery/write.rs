@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The `plan delivery` commands: each leaves the delivery records whole or changes nothing.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+use clap::Subcommand;
+use ix_trace_rs::implements;
+use serde::Deserialize;
+
+use super::{
+    Content, Deliverable, Delivers, Delivery, Level, Mark, Milestone, Need, On, Opens, State,
+    Target, state::Piece,
+};
+use crate::plan::{
+    PlanError,
+    document::{Kind, Plan, Status},
+    edit::Editor,
+    handoff::{Graph, HandoffRecord, OutputId},
+    rules::KindRules,
+};
+
+/// `plan delivery`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Add, replace and remove records from one JSON document, all of them or none.
+    Apply {
+        /// The document: lists of deliverables, delivers, needs, milestones and targets, and
+        /// under remove the keys to take out.
+        file: PathBuf,
+    },
+    /// Record what a ticket delivers.
+    Deliver {
+        /// The ticket of a change in the plan.
+        ticket: String,
+        /// The deliverable, or DELIVERABLE/PART.
+        #[arg(value_name = "DELIVERABLE[/PART]")]
+        piece: String,
+        /// The level the ticket brings it to.
+        #[arg(long, value_enum, default_value_t)]
+        level: Level,
+        /// The named output that shows it, PROVIDER/OUTPUT, in place of the ticket's state.
+        #[arg(long, value_parser = output_id, conflicts_with = "remove")]
+        output: Option<OutputId>,
+        /// Take the record out.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Record what a ticket needs before it can start, and why.
+    Need {
+        /// The ticket of a change in the plan.
+        ticket: String,
+        /// The deliverable, or DELIVERABLE/PART.
+        #[arg(value_name = "DELIVERABLE[/PART]")]
+        piece: String,
+        /// The level it must have reached.
+        #[arg(long, value_enum, default_value_t)]
+        level: Level,
+        /// Why the ticket needs it.
+        #[arg(long, value_name = "REASON", required_unless_present = "remove")]
+        because: Option<String>,
+        /// Take the record out.
+        #[arg(long, conflicts_with = "because")]
+        remove: bool,
+    },
+    /// Record that something is agreed or proven when no ticket brings it there.
+    Mark {
+        /// The deliverable, or DELIVERABLE/PART.
+        #[arg(value_name = "DELIVERABLE[/PART]")]
+        piece: String,
+        /// `agreed` or `proven`.
+        #[arg(long, value_enum)]
+        level: Level,
+        /// What shows it.
+        #[arg(long, required_unless_present = "withdraw")]
+        evidence: Option<String>,
+        /// Take the mark back.
+        #[arg(long, conflicts_with = "evidence")]
+        withdraw: bool,
+    },
+    /// Print what is delivered, what is left and what it waits on.
+    Show {
+        /// A release, milestone, deliverable, target or ticket.
+        name: Option<String>,
+    },
+}
+
+fn output_id(text: &str) -> Result<OutputId, String> {
+    match text.split_once('/') {
+        Some((provider, output)) if !provider.is_empty() && !output.is_empty() => Ok(OutputId {
+            provider: provider.to_owned(),
+            output: output.to_owned(),
+        }),
+        _ => Err(format!("{text:?} is not PROVIDER/OUTPUT")),
+    }
+}
+
+/// The key of what a ticket delivers or needs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    ticket: String,
+    deliverable: String,
+    #[serde(default)]
+    part: Option<String>,
+    #[serde(default)]
+    level: Level,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Removals {
+    deliverables: Vec<String>,
+    delivers: Vec<Key>,
+    needs: Vec<Key>,
+    milestones: Vec<String>,
+    targets: Vec<String>,
+}
+
+/// The document of `plan delivery apply`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Input {
+    deliverables: Vec<Deliverable>,
+    delivers: Vec<Delivers>,
+    needs: Vec<Need>,
+    milestones: Vec<Milestone>,
+    targets: Vec<Target>,
+    remove: Removals,
+}
+
+/// Something a list of the plan holds once per key.
+trait Keyed {
+    type Key: PartialEq + std::fmt::Debug;
+    const WORD: &'static str;
+    fn key(&self) -> Self::Key;
+}
+
+macro_rules! named {
+    ($($record:ty => $word:literal),*) => {$(
+        impl Keyed for $record {
+            type Key = String;
+            const WORD: &'static str = $word;
+            fn key(&self) -> String {
+                self.name.clone()
+            }
+        }
+    )*};
+}
+named!(Deliverable => "deliverable", Milestone => "milestone", Target => "target");
+
+macro_rules! by_ticket {
+    ($($record:ty => $word:literal),*) => {$(
+        impl Keyed for $record {
+            type Key = Key;
+            const WORD: &'static str = $word;
+            fn key(&self) -> Key {
+                Key {
+                    ticket: self.ticket.clone(),
+                    deliverable: self.deliverable.clone(),
+                    part: self.part.clone(),
+                    level: self.level,
+                }
+            }
+        }
+    )*};
+}
+by_ticket!(Delivers => "delivers entry", Need => "need");
+
+/// Takes out the keys of `remove` and puts in `given`, each in place of the one with its key.
+fn merge<T: Keyed + Clone>(
+    list: &mut Vec<T>,
+    given: &[T],
+    remove: &[T::Key],
+) -> Result<(), PlanError> {
+    for key in remove {
+        let before = list.len();
+        list.retain(|entry| entry.key() != *key);
+        if list.len() == before {
+            return Err(PlanError::refused(format!(
+                "the plan has no {} {key:?} to remove",
+                T::WORD
+            )));
+        }
+    }
+    for (index, entry) in given.iter().enumerate() {
+        let key = entry.key();
+        if given[..index].iter().any(|other| other.key() == key) {
+            return Err(PlanError::refused(format!(
+                "{} {key:?} is given twice",
+                T::WORD
+            )));
+        }
+        match list.iter_mut().find(|other| other.key() == key) {
+            Some(place) => *place = entry.clone(),
+            None => list.push(entry.clone()),
+        }
+    }
+    Ok(())
+}
+
+fn piece_of(text: &str) -> (String, Option<String>) {
+    match text.split_once('/') {
+        Some((deliverable, part)) => (deliverable.to_owned(), Some(part.to_owned())),
+        None => (text.to_owned(), None),
+    }
+}
+
+fn refuse_blank(what: &str, text: &str) -> Result<(), PlanError> {
+    if text.trim().is_empty() {
+        return Err(PlanError::refused(format!("{what} is blank")));
+    }
+    Ok(())
+}
+
+fn check_name(what: &str, name: &str) -> Result<(), PlanError> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(PlanError::refused(format!(
+            "{name:?} is not a {what} name: one word of letters, digits, '-', '_' and '.'"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses records that name something the plan does not hold.
+#[implements("FR-096-AC-6")]
+fn check(plan: &Plan) -> Result<(), PlanError> {
+    let delivery = &plan.delivery;
+    let ticket = |what: &str, id: &str| {
+        plan.change(id).map(|_| ()).ok_or_else(|| {
+            PlanError::refused(format!(
+                "{what} names {id}, which is not a change of the plan; `ix-board plan add` puts it in"
+            ))
+        })
+    };
+    let piece = |what: &str, deliverable: &str, part: Option<&String>| {
+        if delivery.deliverable(deliverable).is_none() {
+            return Err(PlanError::refused(format!(
+                "{what} names the deliverable {deliverable}, which the plan does not hold"
+            )));
+        }
+        if let Some(part) = part
+            && !delivery
+                .delivers
+                .iter()
+                .any(|entry| entry.deliverable == deliverable && entry.part.as_ref() == Some(part))
+        {
+            return Err(PlanError::refused(format!(
+                "{what} names {deliverable}/{part}, a part that no ticket delivers"
+            )));
+        }
+        Ok(())
+    };
+    for item in &delivery.deliverables {
+        check_name("deliverable", &item.name)?;
+        refuse_blank(&format!("the title of {}", item.name), &item.title)?;
+        refuse_blank(&format!("done_when of {}", item.name), &item.done_when)?;
+    }
+    for entry in &delivery.delivers {
+        let what = format!("what {} delivers", entry.ticket);
+        ticket(&what, &entry.ticket)?;
+        piece(&what, &entry.deliverable, None)?;
+        if let Some(part) = &entry.part {
+            check_name("part", part)?;
+        }
+        if let Some(output) = &entry.output
+            && (output.provider != entry.ticket || plan.handoffs.output(output).is_none())
+        {
+            return Err(PlanError::refused(format!(
+                "{what} names {output}, which is not a named output of {}",
+                entry.ticket
+            )));
+        }
+    }
+    for need in &delivery.needs {
+        let what = format!("what {} needs", need.ticket);
+        ticket(&what, &need.ticket)?;
+        piece(&what, &need.deliverable, need.part.as_ref())?;
+        refuse_blank(&format!("the reason of {what}"), &need.reason)?;
+    }
+    for milestone in &delivery.milestones {
+        check_milestone(plan, milestone, &ticket, &piece)?;
+    }
+    for target in &delivery.targets {
+        check_name("target", &target.name)?;
+        refuse_blank(&format!("the title of {}", target.name), &target.title)?;
+        let what = format!("target {}", target.name);
+        match &target.on {
+            On::Deliverable(name) => piece(&what, name, None)?,
+            On::Milestone(name) if delivery.milestone(name).is_none() => {
+                return Err(PlanError::refused(format!(
+                    "{what} names the milestone {name}, which the plan does not hold"
+                )));
+            }
+            On::Milestone(_) => {}
+        }
+    }
+    for mark in &delivery.marks {
+        piece("a mark", &mark.deliverable, mark.part.as_ref())?;
+    }
+    Ok(())
+}
+
+fn check_milestone(
+    plan: &Plan,
+    milestone: &Milestone,
+    ticket: &impl Fn(&str, &str) -> Result<(), PlanError>,
+    piece: &impl Fn(&str, &str, Option<&String>) -> Result<(), PlanError>,
+) -> Result<(), PlanError> {
+    check_name("milestone", &milestone.name)?;
+    refuse_blank(
+        &format!("the title of {}", milestone.name),
+        &milestone.title,
+    )?;
+    let what = format!("milestone {}", milestone.name);
+    if milestone.contents.is_empty() {
+        return Err(PlanError::refused(format!("{what} has no contents")));
+    }
+    let mut contents = BTreeSet::new();
+    for Content {
+        deliverable, part, ..
+    } in &milestone.contents
+    {
+        piece(&what, deliverable, part.as_ref())?;
+        if !contents.insert((deliverable, part)) {
+            return Err(PlanError::refused(format!(
+                "{what} holds {} twice",
+                Piece::new(deliverable, part.as_ref())
+            )));
+        }
+    }
+    let mut opened = BTreeSet::new();
+    for entry in &milestone.opens {
+        if !opened.insert(entry) {
+            return Err(PlanError::refused(format!("{what} opens {entry:?} twice")));
+        }
+        match entry {
+            Opens::Ticket(id) => ticket(&what, id)?,
+            Opens::Batch(name) if plan.batch(name).is_none() => {
+                return Err(PlanError::refused(format!(
+                    "{what} opens the batch {name}, which the plan does not hold"
+                )));
+            }
+            Opens::Wave(id) if !plan.handoffs.waves.iter().any(|w| w.id.as_str() == id) => {
+                return Err(PlanError::refused(format!(
+                    "{what} opens the delivery wave {id}, which the plan does not hold"
+                )));
+            }
+            Opens::Batch(_) | Opens::Wave(_) => {}
+        }
+    }
+    if let Some(release) = &milestone.release {
+        refuse_blank(&format!("the version of {what}"), &release.version)?;
+        if let Some(id) = &release.ticket {
+            ticket(&format!("the release of {what}"), id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether two plans record the same waits, leaving aside the evidence of what is there.
+fn same_waits(one: &Plan, other: &Plan) -> bool {
+    let depends_on = |plan: &Plan| {
+        plan.changes
+            .iter()
+            .filter_map(|change| Some((change.ticket.clone(), change.radius.as_ref()?)))
+            .map(|(ticket, radius)| (ticket, radius.depends_on.clone()))
+            .collect::<Vec<_>>()
+    };
+    let batches = |plan: &Plan| {
+        plan.batches
+            .iter()
+            .map(|batch| {
+                (
+                    batch.name.clone(),
+                    batch.members.clone(),
+                    batch.waits_on.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (&one.delivery, &other.delivery);
+    let (c, d) = (&one.handoffs, &other.handoffs);
+    a.deliverables == b.deliverables
+        && a.delivers == b.delivers
+        && a.needs == b.needs
+        && a.milestones == b.milestones
+        && c.paths == d.paths
+        && c.outputs == d.outputs
+        && c.uses == d.uses
+        && c.waves == d.waves
+        && depends_on(one) == depends_on(other)
+        && batches(one) == batches(other)
+}
+
+/// Refuses a command that makes waits lead back to themselves through what the tickets need. One
+/// that only moves work or withdraws evidence is never refused for it.
+#[implements("FR-096-AC-7")]
+fn check_cycle(earlier: &Plan, plan: &Plan) -> Result<(), PlanError> {
+    if same_waits(earlier, plan) {
+        return Ok(());
+    }
+    match cycle(plan) {
+        Some(path) if cycle(earlier).is_none() => Err(PlanError::refused(format!(
+            "the plan would wait on itself: {path}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn cycle(plan: &Plan) -> Option<String> {
+    let state = State::new(plan, None);
+    let mut before = Vec::new();
+    for change in plan.changes.iter().filter(|change| !change.status.ended) {
+        for first in state.before(&change.ticket) {
+            if let Some(first) = plan.change(&first) {
+                before.push((first.ticket.as_str(), change.ticket.as_str()));
+            }
+        }
+    }
+    Graph::cycle_with(plan, before)
+}
+
+fn read(path: &Path) -> Result<Input, PlanError> {
+    let error =
+        |why: &dyn std::fmt::Display| PlanError::refused(format!("{}: {why}", path.display()));
+    let file = std::fs::File::open(path).map_err(|why| error(&why))?;
+    serde_json::from_reader(file).map_err(|why| error(&why))
+}
+
+impl Command {
+    /// The command as the history names it.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Apply { .. } => "delivery apply",
+            Self::Deliver { .. } => "delivery deliver",
+            Self::Need { .. } => "delivery need",
+            Self::Mark { .. } => "delivery mark",
+            Self::Show { .. } => "delivery show",
+        }
+    }
+
+    /// Makes the command's change; `show` makes none.
+    #[implements("FR-096-AC-1")]
+    pub(crate) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
+        let upper = crate::plan::cli::id;
+        match self {
+            Self::Show { .. } => Ok(()),
+            Self::Apply { file } => put(editor, &read(file)?),
+            Self::Deliver {
+                ticket,
+                piece,
+                level,
+                output,
+                remove,
+            } => {
+                let (deliverable, part) = piece_of(piece);
+                let entry = Delivers {
+                    ticket: upper(ticket),
+                    deliverable,
+                    part,
+                    level: *level,
+                    output: output.clone(),
+                    dropped: false,
+                };
+                let mut input = Input::default();
+                if *remove {
+                    input.remove.delivers.push(entry.key());
+                } else {
+                    input.delivers.push(entry);
+                }
+                put(editor, &input)
+            }
+            Self::Need {
+                ticket,
+                piece,
+                level,
+                because,
+                remove,
+            } => {
+                let (deliverable, part) = piece_of(piece);
+                let entry = Need {
+                    ticket: upper(ticket),
+                    deliverable,
+                    part,
+                    level: *level,
+                    reason: because.clone().unwrap_or_default(),
+                };
+                let mut input = Input::default();
+                if *remove {
+                    input.remove.needs.push(entry.key());
+                } else {
+                    input.needs.push(entry);
+                }
+                put(editor, &input)
+            }
+            Self::Mark {
+                piece,
+                level,
+                evidence,
+                withdraw,
+            } => {
+                let (deliverable, part) = piece_of(piece);
+                mark(
+                    editor,
+                    (deliverable, part),
+                    *level,
+                    evidence.as_deref().filter(|_| !withdraw),
+                )
+            }
+        }
+    }
+}
+
+fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
+    let before = editor.plan.delivery.clone();
+    if input.delivers.iter().any(|entry| entry.dropped) {
+        return Err(PlanError::refused(
+            "dropped is recorded when a ticket is cancelled and cannot be given",
+        ));
+    }
+    let ended = |id: &str| editor.plan.status(id).is_some_and(|status| status.ended);
+    if input.delivers.iter().any(|entry| ended(&entry.ticket)) {
+        // Only the pack says whether a ticket that is over was done or cancelled.
+        editor.rules().of(Kind::Change)?;
+    }
+    let next = &mut editor.plan.delivery;
+    merge(
+        &mut next.deliverables,
+        &input.deliverables,
+        &input.remove.deliverables,
+    )?;
+    merge(&mut next.delivers, &input.delivers, &input.remove.delivers)?;
+    merge(&mut next.needs, &input.needs, &input.remove.needs)?;
+    merge(
+        &mut next.milestones,
+        &input.milestones,
+        &input.remove.milestones,
+    )?;
+    merge(&mut next.targets, &input.targets, &input.remove.targets)?;
+    // What was said of a deliverable or a part goes with it.
+    let Delivery {
+        deliverables,
+        delivers,
+        marks,
+        ..
+    } = next;
+    marks.retain(|mark| {
+        deliverables.iter().any(|d| d.name == mark.deliverable)
+            && (mark.part.is_none()
+                || delivers
+                    .iter()
+                    .any(|d| d.deliverable == mark.deliverable && d.part == mark.part))
+    });
+    drop_cancelled(editor, &before, &BTreeSet::new());
+    finish(editor, &before)
+}
+
+fn mark(
+    editor: &mut Editor<'_>,
+    (deliverable, part): (String, Option<String>),
+    level: Level,
+    evidence: Option<&str>,
+) -> Result<(), PlanError> {
+    let before = editor.plan.delivery.clone();
+    let name = Piece::new(&deliverable, part.as_ref()).to_string();
+    let same =
+        |mark: &Mark| mark.deliverable == deliverable && mark.part == part && mark.level == level;
+    let Some(evidence) = evidence else {
+        if !before.marks.iter().any(same) {
+            return Err(PlanError::refused(format!(
+                "{name} has no mark that it is {level}"
+            )));
+        }
+        editor.plan.delivery.marks.retain(|mark| !same(mark));
+        return finish(editor, &before);
+    };
+    refuse_blank("--evidence", evidence)?;
+    let event = editor.event(&name);
+    match level {
+        Level::InPlace => {
+            return Err(PlanError::refused(
+                "a deliverable is in place when the tickets that deliver it are done; mark agreed or proven",
+            ));
+        }
+        Level::Proven => {
+            let piece = Piece::new(&deliverable, part.as_ref());
+            if !State::new(&editor.plan, None).reached(piece, Level::InPlace) {
+                return Err(PlanError::refused(format!(
+                    "{name} is not in place, so it cannot be proven yet"
+                )));
+            }
+            let maker = editor
+                .plan
+                .delivery
+                .delivers
+                .iter()
+                .filter(|entry| {
+                    entry.level == Level::InPlace
+                        && entry.deliverable == deliverable
+                        && (part.is_none() || entry.part.is_none() || entry.part == part)
+                })
+                .find(|entry| works_on(&editor.plan, &entry.ticket, &event.by));
+            if let Some(maker) = maker {
+                return Err(PlanError::refused(format!(
+                    "{} made {name} with {}, so someone else has to record that it is proven",
+                    event.by, maker.ticket
+                )));
+            }
+        }
+        Level::Agreed => {}
+    }
+    let marks = &mut editor.plan.delivery.marks;
+    marks.retain(|mark| !same(mark));
+    marks.push(Mark {
+        deliverable,
+        part,
+        level,
+        evidence: evidence.to_owned(),
+        by: event.by,
+        at_ms: event.at_ms,
+    });
+    finish(editor, &before)
+}
+
+/// Whether a ticket in this final state was cancelled; `None` where the lifecycle reaches the state
+/// by cancelling and by other moves, so that the state alone does not say.
+pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
+    if !status.ended {
+        return Some(false);
+    }
+    let cancels: BTreeSet<_> = rules
+        .lifecycle
+        .operations_into(&status.state)
+        .map(|operation| {
+            let declared = rules.pack.operations.get(operation);
+            declared.is_some_and(|declared| declared.cancels)
+        })
+        .collect();
+    (cancels.len() < 2).then(|| cancels.contains(&true))
+}
+
+/// Marks what a cancelled ticket was to deliver as dropped, and what one taken up again delivers as
+/// not dropped. `now` names the tickets that this command cancelled.
+fn drop_cancelled(editor: &mut Editor<'_>, before: &Delivery, now: &BTreeSet<String>) {
+    let rules = editor.rules().of(Kind::Change).ok().cloned();
+    let plan = &mut editor.plan;
+    for entry in &mut plan.delivery.delivers {
+        let status = plan
+            .changes
+            .iter()
+            .find(|change| change.ticket == entry.ticket)
+            .map(|change| &change.status);
+        let was = || {
+            before
+                .delivers
+                .iter()
+                .any(|old| old.ticket == entry.ticket && old.dropped)
+        };
+        entry.dropped = status.is_some_and(|status| status.ended)
+            && (now.contains(&entry.ticket)
+                || rules
+                    .as_ref()
+                    .zip(status)
+                    .and_then(|(rules, status)| cancelled(rules, status))
+                    .unwrap_or_else(was));
+    }
+}
+
+/// Whether `lane` works on the ticket, alone or in its batch.
+fn works_on(plan: &Plan, ticket: &str, lane: &str) -> bool {
+    let holds = |held: Option<&String>| held.is_some_and(|held| held.eq_ignore_ascii_case(lane));
+    plan.status(ticket)
+        .is_some_and(|status| holds(status.lane.as_ref()))
+        || plan
+            .batches
+            .iter()
+            .filter(|batch| batch.members.iter().any(|member| member == ticket))
+            .any(|batch| {
+                holds(batch.status.lane.as_ref())
+                    || holds(batch.dispatch.as_ref().map(|dispatch| &dispatch.lane))
+            })
+}
+
+/// Checks the records as a whole and journals what changed.
+fn finish(editor: &mut Editor<'_>, before: &Delivery) -> Result<(), PlanError> {
+    let next = &mut editor.plan.delivery;
+    next.deliverables.sort_by(|a, b| a.name.cmp(&b.name));
+    next.milestones.sort_by(|a, b| a.name.cmp(&b.name));
+    next.targets.sort_by(|a, b| a.name.cmp(&b.name));
+    next.delivers.sort_by(|a, b| {
+        (&a.ticket, &a.deliverable, &a.part, a.level).cmp(&(
+            &b.ticket,
+            &b.deliverable,
+            &b.part,
+            b.level,
+        ))
+    });
+    next.needs.sort_by(|a, b| {
+        (&a.ticket, &a.deliverable, &a.part, a.level).cmp(&(
+            &b.ticket,
+            &b.deliverable,
+            &b.part,
+            b.level,
+        ))
+    });
+    next.marks.sort_by(|a, b| {
+        (&a.deliverable, &a.part, a.level).cmp(&(&b.deliverable, &b.part, b.level))
+    });
+    if next == before {
+        return Err(PlanError::refused(
+            "the plan already says that; nothing was written",
+        ));
+    }
+    check(&editor.plan)?;
+    journal(editor, before)
+}
+
+fn journal(editor: &mut Editor<'_>, before: &Delivery) -> Result<(), PlanError> {
+    let edits = differences(before, &editor.plan.delivery);
+    editor.record_journal(edits)
+}
+
+type Edit = (HandoffRecord, HandoffRecord);
+
+/// One pair of records, before and after, for each key whose record changed.
+fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
+    fn keys<'a, T>(
+        before: &'a [T],
+        after: &'a [T],
+        key: fn(&T) -> &String,
+    ) -> BTreeSet<&'a String> {
+        before.iter().chain(after).map(key).collect()
+    }
+    fn one<T: Clone>(list: &[T], name: &String, key: fn(&T) -> &String) -> Option<Box<T>> {
+        list.iter()
+            .find(|item| key(item) == name)
+            .map(|item| Box::new(item.clone()))
+    }
+    fn all<T: Clone>(list: &[T], name: &String, key: fn(&T) -> &String) -> Vec<T> {
+        list.iter()
+            .filter(|item| key(item) == name)
+            .cloned()
+            .collect()
+    }
+    let mut edits = Vec::new();
+    macro_rules! diff {
+        ($list:ident, $read:ident, $field:ident, $record:ident) => {
+            for name in keys(&before.$list, &after.$list, |item| &item.$field) {
+                let old = $read(&before.$list, name, |item| &item.$field);
+                let new = $read(&after.$list, name, |item| &item.$field);
+                if old != new {
+                    let record = |value| HandoffRecord::$record {
+                        key: name.clone(),
+                        value,
+                    };
+                    edits.push((record(old), record(new)));
+                }
+            }
+        };
+    }
+    diff!(deliverables, one, name, Deliverable);
+    diff!(delivers, all, ticket, Delivers);
+    diff!(needs, all, ticket, Needs);
+    diff!(milestones, one, name, Milestone);
+    diff!(targets, one, name, Target);
+    diff!(marks, all, deliverable, Marks);
+    edits
+}
+
+/// Keeps the delivery records true to what any plan command did: a cancelled ticket no longer
+/// delivers, a milestone follows a batch that was split or merged, and no wait leads back to
+/// itself.
+///
+/// # Errors
+///
+/// The command takes away something the records name, or makes a chain of waits that leads back to
+/// its start.
+#[implements("FR-096-AC-7", "FR-096-AC-8")]
+pub(crate) fn settle(earlier: &Plan, editor: &mut Editor<'_>) -> Result<(), PlanError> {
+    if editor.plan.delivery.is_empty() {
+        return Ok(());
+    }
+    let before = editor.plan.delivery.clone();
+    let now: BTreeSet<String> = editor
+        .events()
+        .iter()
+        .filter(|event| {
+            editor.plan.kind(&event.item) == Some(Kind::Change)
+                && event.from.is_some()
+                && event.to.is_some()
+                && event.operation.as_ref().is_some_and(|operation| {
+                    editor.rules().of(Kind::Change).is_ok_and(|rules| {
+                        rules
+                            .pack
+                            .operations
+                            .get(operation)
+                            .is_some_and(|declared| declared.cancels)
+                    })
+                })
+        })
+        .map(|event| event.item.clone())
+        .collect();
+    let batches = &editor.plan.batches;
+    let mut next = before.clone();
+    for milestone in &mut next.milestones {
+        let mut opens: Vec<Opens> = Vec::new();
+        for entry in &milestone.opens {
+            let mut follow = vec![entry.clone()];
+            if let Opens::Batch(name) = entry
+                && let Some(old) = earlier.batch(name)
+            {
+                let gone = !batches.iter().any(|batch| batch.name == *name);
+                if gone {
+                    follow.clear();
+                }
+                follow.extend(
+                    batches
+                        .iter()
+                        .filter(|batch| batch.name != *name)
+                        .filter(|batch| gone || earlier.batch(&batch.name).is_none())
+                        .filter(|batch| batch.members.iter().any(|m| old.members.contains(m)))
+                        .map(|batch| Opens::Batch(batch.name.clone())),
+                );
+            }
+            for entry in follow {
+                if !opens.contains(&entry) {
+                    opens.push(entry);
+                }
+            }
+        }
+        milestone.opens = opens;
+    }
+    editor.plan.delivery = next;
+    drop_cancelled(editor, &before, &now);
+    if editor.plan.delivery != before {
+        journal(editor, &before)?;
+    }
+    check(&editor.plan)?;
+    check_cycle(earlier, &editor.plan)
+}
