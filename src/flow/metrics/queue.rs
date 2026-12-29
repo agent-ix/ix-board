@@ -47,7 +47,7 @@ pub(super) struct Queue {
     /// Unix seconds of each eject from it.
     pub ejected: Vec<i64>,
     /// Unix seconds of each time a batch left it in any way, and whether the plan recorded the
-    /// joining of every stay the batch had had.
+    /// joining and the end of every stay the batch had had.
     left: Vec<(i64, bool)>,
     /// The tests of its groups that the log holds, oldest first.
     pub tests: Vec<Test>,
@@ -89,7 +89,10 @@ impl Queue {
             }
             if operation == JOIN {
                 let group = event.other.as_deref().unwrap_or_default();
-                inside.insert(batch, (event.at_ms, group));
+                // A batch that joins while it is in the queue has left it unrecorded.
+                if inside.insert(batch, (event.at_ms, group)).is_some() {
+                    partial.insert(batch);
+                }
                 continue;
             }
             let landed = event.to.as_deref() == Some(landed_state);

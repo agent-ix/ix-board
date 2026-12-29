@@ -261,6 +261,15 @@ fn an_exit_from_the_queue_without_a_recorded_join_leaves_its_figures_unrecorded(
         }
     }
 
+    // B1 joins again with its eject missing.
+    let mut plan = desk.plan.clone();
+    plan.history
+        .retain(|event| event.item != "B1" || event.operation.as_deref() != Some("eject"));
+    let reading = read(&plan, &two_tests());
+    for kind in OF_QUEUE {
+        missing(&reading, kind, "1 of 4 exits");
+    }
+
     // A batch still in the queue took no exit, and an exit before the window is not in it.
     let inside = without_join(&desk.plan, "B4", START - 4 * HOUR);
     let mut old = Desk::new(3, START - 30 * DAY);
