@@ -280,6 +280,50 @@ method. A record that cannot be read, or that lost its SR id, is listed under
 Exit status 0, or 4 when a ticket cannot be read (the others are still reported
 and the failed ones are under `unreadable`).
 
+## ix-board review approval
+
+Read one issue's complete history from Linear and print the evidence that one
+person approved a change by moving the issue into one workflow state. It is made
+for another program that must check who approved. Nothing is written to Linear.
+
+```bash
+ix-board review approval --workspace-id <organization id> --issue-id <issue id> \
+  --state-id <state id> --event-id <history event id> --actor-id <user id> \
+  --max-age-seconds <seconds>
+```
+
+Every pin is an id. Names and issue keys are never matched. Give
+`--max-age-seconds`, `--expires-at <RFC 3339 time>` or both; with both, the
+earlier end counts. The command reads every page of the history, then reads the
+first page again and refuses when anything changed meanwhile.
+
+The evidence says who moved the issue and when. Whether that person was entitled
+to approve is for the caller to decide, and so is comparing the ids with its own
+configuration.
+
+| Field | Meaning |
+|-------|---------|
+| `format` | `linear-approval/1` |
+| `workspace_id`, `issue_id`, `state_id`, `event_id`, `actor_id` | the pinned ids |
+| `ticket` | the issue's current key, reported and not matched |
+| `event_at`, `expires_at`, `read_at` | when the issue was moved, when the approval ends and when the read finished |
+| `events_read` | the number of events in the complete history |
+| `history_digest` | SHA-256 of the ids, times, states and actors of every event; the same history gives the same value |
+| `digest` | SHA-256 of the other fields as canonical JSON (sorted keys, no whitespace) |
+
+A refusal prints `{"error": <reason>, "message": ...}` with fixed text that holds
+nothing Linear answered.
+
+| Exit | `review approval` |
+|------|-------------------|
+| 0 | the approval holds |
+| 1 | refused: `expired`, `wrong_workspace`, `wrong_issue`, `event_repeated`, `event_out_of_order`, `event_missing`, `history_broken`, `wrong_state`, `not_a_person`, `wrong_actor`, `actor_inactive` or `moved_out` |
+| 3 | `invalid_request` |
+| 4 | the history was not read: `read_failed`, `history_truncated`, `changed_during_read`, or `tracker` when there is no credential |
+
+After `changed_during_read` run the command again. See
+[FR-096](../spec/functional/FR-096-linear-approval-evidence.md) for each reason.
+
 ## ix-board review gate
 
 Refuse a shell command that merges a pull request whose review record does not

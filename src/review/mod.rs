@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Review records on the tracker ticket: `review post` writes one,
-//! `review merge-ready` reads them for a merge decision.
+//! `review merge-ready` reads them for a merge decision and `review approval` reads who
+//! approved a change in the tracker.
 
+mod approval;
 mod diff;
 mod gate;
 mod post;
@@ -22,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -31,6 +34,7 @@ use crate::flow::PackDir;
 use crate::program_registry::{Programs, recorded_risks};
 use crate::tracker::{LinearTracker, Tracker};
 
+pub use approval::ApprovalArgs;
 pub use diff::{Diff, GitDiff};
 pub use gate::GateArgs;
 pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
@@ -281,6 +285,9 @@ pub enum Command {
     /// Count review methods, rounds and findings per ticket from the review records.
     #[command(long_about = STATS_HELP)]
     Stats(StatsArgs),
+    /// Prove from Linear's history that a person approved a change by moving its issue.
+    #[command(long_about = approval::HELP)]
+    Approval(ApprovalArgs),
     /// Serve one host-pinned protected review operation from a private configuration.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -536,6 +543,7 @@ pub(crate) struct Env<'a> {
     pub records: ReadRecords<'a>,
     pub programs: &'a dyn Fn() -> Result<Programs, String>,
     pub gate: &'a dyn Fn(&GateArgs, &mut dyn Write) -> u8,
+    pub clock: &'a dyn Fn() -> DateTime<Utc>,
 }
 
 fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
@@ -647,6 +655,36 @@ fn run_stats(args: &StatsArgs, env: &Env<'_>, out: &mut dyn Write, err: &mut dyn
     stats::exit_status(&report)
 }
 
+fn run_approval(
+    args: &ApprovalArgs,
+    env: &Env<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let evidence = match args.expiry((env.clock)()) {
+        Ok(expiry) => match (env.tracker)() {
+            Ok(tracker) => approval::read(args, expiry, tracker.as_ref(), env.clock),
+            Err(error) => return fail(out, err, &error),
+        },
+        Err(refusal) => Err(refusal),
+    };
+    match evidence {
+        Ok(evidence) => {
+            emit(out, &evidence);
+            0
+        }
+        Err(refusal) => {
+            let message = refusal.to_string();
+            let _ = writeln!(err, "{message}");
+            emit(
+                out,
+                &serde_json::json!({"error": refusal, "message": message}),
+            );
+            refusal.exit()
+        }
+    }
+}
+
 /// Run a parsed command against the given tracker and repository; JSON on `out`.
 #[implements(
     "FR-066-AC-7",
@@ -685,6 +723,7 @@ pub(crate) fn run_with(
         },
         Command::Gate(args) => (env.gate)(&args, err),
         Command::Stats(args) => run_stats(&args, env, out, err),
+        Command::Approval(args) => run_approval(&args, env, out, err),
         #[cfg(target_os = "linux")]
         Command::ProtectedProvider { config } => match protected::serve(&config) {
             Ok(()) => 0,
@@ -714,6 +753,7 @@ pub fn run(command: Command) -> ExitCode {
         records: &records,
         programs: &programs,
         gate: &|args, err| gate::run(args, err),
+        clock: &|| DateTime::from(std::time::SystemTime::now()),
     };
     ExitCode::from(run_with(
         command,

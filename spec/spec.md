@@ -66,6 +66,8 @@ disposition round on the ticket in one command, and
 a pull request's review record allows a merge.
 [FR-072](./functional/FR-072-merge-gate.md) refuses a merge command that
 record does not allow, as a hook that runs before the command.
+[FR-096](./functional/FR-096-linear-approval-evidence.md) reads from Linear's own
+history who approved a change by moving its issue.
 [FR-073](./functional/FR-073-flow-snapshot-check.md) checks saved metric and trace
 snapshots against a rule pack.
 
