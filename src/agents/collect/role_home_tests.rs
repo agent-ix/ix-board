@@ -222,6 +222,7 @@ exec "$IX_BOARD_TEST_PROBE_BINARY" --exact agents::collect::role_home_tests::rec
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", fixture.home.path())
             .env("CODEX_HOME", watcher_home)
+            .env("IX_BOARD_TEST_RECIPIENT_HOME", &fixture.scope.role_home)
             .env("IX_BOARD_TEST_PROBE_BINARY", &executable),
         None,
         Duration::from_secs(15),
@@ -236,6 +237,7 @@ exec "$IX_BOARD_TEST_PROBE_BINARY" --exact agents::collect::role_home_tests::rec
 fn recipient_watcher_fixture() {
     use crate::agents::codex_recipient::CodexProcess;
     use crate::agents::{Host, SystemHost};
+    use std::io::Read;
     use std::process::{Command, Stdio};
 
     if std::env::var_os("IX_BOARD_TEST_PROBE_BINARY").is_none() {
@@ -255,22 +257,37 @@ fn recipient_watcher_fixture() {
     let ordinary = &ordinary.sessions[PARENT];
     assert_eq!(ordinary.transcript_availability, Availability::available());
     assert_eq!(ordinary.workers.len(), 2);
-    assert!(ordinary.workers.iter().all(|worker| {
-        worker
-            .issues
-            .iter()
-            .any(|issue| issue == "referenced_child_missing")
-    }));
+    assert!(
+        ordinary.workers.iter().all(|worker| {
+            worker
+                .issues
+                .iter()
+                .any(|issue| issue == "referenced_child_missing")
+        }),
+        "ordinary probe workers: {:?}",
+        ordinary.workers
+    );
 
+    let role_home = std::env::var_os("IX_BOARD_TEST_RECIPIENT_HOME").unwrap();
     let mut recipient = Command::new("/bin/sh")
-        .args(["-c", "read -r keep_alive"])
+        .args(["-c", "printf R; read -r keep_alive"])
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .env_clear()
-        .env("CODEX_HOME", home.join("role-homes/current"))
+        .env("CODEX_HOME", role_home)
         .env("HERDR_SOCKET_PATH", SOCKET)
         .env("HERDR_PANE_ID", "w1:p2")
         .spawn()
         .unwrap();
+    // Linux can return from spawn before /proc exposes the new environment.
+    let mut ready = [0];
+    recipient
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .expect("recipient reached its shell entry point");
+    assert_eq!(&ready, b"R");
     let binding = relay_work_wire::Binding {
         address: LANE.into(),
         machine: "host".into(),
@@ -293,7 +310,9 @@ fn recipient_watcher_fixture() {
         scoped
             .workers
             .iter()
-            .all(|worker| worker.state == WorkerState::Completed)
+            .all(|worker| worker.state == WorkerState::Completed),
+        "recipient probe workers: {:?}",
+        scoped.workers
     );
     println!("recipient watcher verified");
 }
