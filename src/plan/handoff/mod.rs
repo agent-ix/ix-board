@@ -115,6 +115,8 @@ pub struct OutputProjection {
     pub missing: Option<Missing>,
     /// Original observations available at this cut.
     pub observations: Vec<Observation>,
+    /// Historical claims without a typed source or occurrence time.
+    pub legacy_observations: usize,
     /// Operation paths reachable from each direct use.
     pub paths: Vec<Vec<Operation>>,
 }

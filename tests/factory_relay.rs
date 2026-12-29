@@ -40,6 +40,95 @@ impl TestRelay {
     }
 }
 
+#[test]
+#[trace("FR-089-AC-1", "FR-090-AC-1")]
+fn handoff_version_one_remains_readable_by_installed_consumers() {
+    use ix_board::factory::{
+        event::{ActivityRecorded, NewEvent, Payload},
+        log::FactoryLog,
+        model::{ProgramId, Subject, Timestamp},
+    };
+    let mut scope = ProgramScope::new("demo");
+    scope.plan = serde_json::from_value(serde_json::json!({
+        "changes": [{"ticket":"EX-1","repository":"example/repo","status":{
+            "lifecycle":"EXAMPLE-JOB","state":"Listed","since_ms":0
+        }}],
+        "handoffs": {
+            "paths":[{"change":"EX-1","lifecycle":"legacy","operations":[
+                {"change":"EX-1","from":"Listed","operation":"clear","to":"Cleared"}
+            ]}],
+            "outputs":[],"uses":[],"observations":[]
+        }
+    }))
+    .unwrap();
+    let relay = TestRelay::isolated([scope]);
+    let mut store = relay.store();
+    let id = ProgramId::new("demo").unwrap();
+    let activity = serde_json::from_value(serde_json::json!({
+        "at_ms":1,"by":"host:demo:editor","command":"handoff edit","item":"demo",
+        "from":"{\"record\":\"uses\",\"key\":{\"provider\":\"outside\",\"output\":\"decision\"},\"value\":[]}",
+        "to":"{\"record\":\"uses\",\"key\":{\"provider\":\"outside\",\"output\":\"decision\"},\"value\":[]}"
+    })).unwrap();
+    let at = Timestamp::from_millis(1).unwrap();
+    let fact = NewEvent::exact(
+        "demo:1:0",
+        at,
+        Subject::Program(id.clone()),
+        Payload::PlanActivityRecorded(ActivityRecorded {
+            revision: 1,
+            activity,
+        }),
+    )
+    .unwrap();
+    FactoryLog::new(&mut store, &id)
+        .append(vec![fact], at)
+        .unwrap();
+
+    let (code, body) = relay.run(&["factory", "view", "--program", "demo", "--gantt-details"]);
+    assert_eq!(code, Some(0), "{body}");
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["format"], "factory-view/1");
+    let handoffs = &view["gantt"]["handoffs"];
+    assert!(handoffs.get("identity").is_none());
+    assert!(handoffs["operations"][0].get("planned_state").is_none());
+    assert!(handoffs["operations"][0].get("forecast_status").is_none());
+
+    if let Some(board) = std::env::var_os("IX_BOARD_TEST_INSTALLED_READER") {
+        let logged = relay
+            .env(&mut std::process::Command::new(board))
+            .args(["factory", "log", "--program", "demo"])
+            .output()
+            .unwrap();
+        assert!(logged.status.success(), "{:?}", logged.stderr);
+        let decoded: Value = serde_json::from_slice(&logged.stdout).unwrap();
+        assert_eq!(decoded["format"], "factory-event/1");
+        assert_eq!(decoded["kind"], "activity_recorded");
+    }
+    if let Some(panels) = std::env::var_os("IX_BOARD_TEST_INSTALLED_PANELS") {
+        let out = tempfile::tempdir().unwrap();
+        let published = relay
+            .env(&mut std::process::Command::new(panels))
+            .args(["gantt", "--out"])
+            .arg(out.path())
+            .args([
+                "--board",
+                env!("CARGO_BIN_EXE_ix-board"),
+                "--gantt-details",
+                "--timeline-only",
+                "demo",
+            ])
+            .output()
+            .unwrap();
+        let panel: Value = serde_json::from_slice(
+            &std::fs::read(out.path().join("gantt.json")).unwrap_or_else(|error| {
+                panic!("{error}: {}", String::from_utf8_lossy(&published.stderr))
+            }),
+        )
+        .unwrap();
+        assert!(panel["plans"][0]["unavailable"].is_null(), "{panel}");
+    }
+}
+
 fn build_line(phase: &str, at_ms: i64, extra: &str) -> String {
     format!(
         r#"{{"format":"build-event/1","event_id":"s:r1:{phase}","store_id":"s","request_id":"r1","phase":"{phase}","at_ms":{at_ms},"subjects":[{{"kind":"ticket","id":"T-1","head":"h1"}}]{extra}}}"#

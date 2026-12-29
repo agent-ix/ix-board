@@ -957,7 +957,7 @@ fn view_history(
 mod operation_view_tests {
     use super::*;
     use crate::factory::{
-        event::{Event, ForecastIssued, NewEvent, Payload},
+        event::{Blocker, Event, ForecastIssued, NewEvent, Payload},
         forecast::{
             Finish, Issued, OperationForecast,
             archive_store::{Entry, append},
@@ -991,12 +991,23 @@ mod operation_view_tests {
             planning_details: false,
         };
         let at = Timestamp::from_millis(10).unwrap();
+        let end = Timestamp::from_millis(50).unwrap();
+        let hidden_operation =
+            json!({"change":"EX-2","from":"Ready","operation":"start","to":"Doing"});
+        let need = json!({"operation":hidden_operation,"resource":"lab"});
         let plan: crate::plan::document::Plan = serde_json::from_value(json!({
             "changes":[{"ticket":"EX-1","repository":"example/repo","status":{
+                "lifecycle":"EX","state":"Ready","since_ms":0}},{"ticket":"EX-2","repository":"example/repo","status":{
                 "lifecycle":"EX","state":"Ready","since_ms":0}}],
             "handoffs":{"operation_model":true,"paths":[{"change":"EX-1","lifecycle":"unset",
-                "operations":[{"change":"EX-1","from":"Ready","operation":"start","to":"Doing"}]}],
-                "outputs":[],"uses":[],"observations":[]}
+                "operations":[{"change":"EX-1","from":"Ready","operation":"start","to":"Doing"}]},
+                {"change":"EX-2","lifecycle":"unset","operations":[hidden_operation]}],
+                "outputs":[],"uses":[],"observations":[],
+                "environments":[{"id":"lab","owner":"host:demo:lab","source":"calendar"}],
+                "resource_needs":[need],
+                "reservations":[{"owner":"host:demo:lab","recorded_at":at,
+                    "window":{"program":"P","need":need,"booking":"hidden","source":"calendar",
+                        "from":at,"until":end,"observed_at":at}}]}
         }))
         .unwrap();
         let op = plan.handoffs.paths[0].operations[0].clone();
@@ -1059,6 +1070,18 @@ mod operation_view_tests {
             .unwrap(),
             observed_time: at,
         });
+        events.push(Event {
+            fact: NewEvent::exact(
+                "outside-wait",
+                at,
+                Subject::Change(Ticket::new("EX-1").unwrap()),
+                Payload::TrackerBlockerAdded(Blocker {
+                    blocker: Ticket::new("OUTSIDE").unwrap(),
+                }),
+            )
+            .unwrap(),
+            observed_time: at,
+        });
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("forecast.operations.jsonl");
         append(
@@ -1105,6 +1128,22 @@ mod operation_view_tests {
         let row = &narrow.gantt.as_ref().unwrap().handoffs.operations[0];
         assert_eq!(row.forecast_status, Some(ForecastStatus::Joined));
         assert_eq!(row.forecasts[0].placement, record.operations[0]);
+        assert_eq!(
+            narrow.gantt.as_ref().unwrap().handoffs.reservations[0]
+                .window
+                .booking,
+            "hidden"
+        );
+        let Some(super::super::view::SectionResult::Available { data, .. }) =
+            &narrow.why_not_moving
+        else {
+            panic!("missing same-cut holds");
+        };
+        assert!(data["EX-1"].iter().any(
+            |hold| matches!(hold, super::super::view::Hold::DependencyOpen {
+            ticket, source: Source::Tracker, ..
+        } if ticket == "OUTSIDE")
+        ));
         args.operation_model = false;
         let v1 = serde_json::to_value(read_view(&args)).unwrap();
         assert_eq!(v1["format"], "factory-view/1");
@@ -1120,6 +1159,20 @@ mod operation_view_tests {
         assert_eq!(
             missing.gantt.unwrap().handoffs.operations[0].forecast_status,
             Some(ForecastStatus::ArchiveUnavailable)
+        );
+        let mut mismatched = record;
+        mismatched.plan_revision = 2;
+        append(
+            &archive,
+            &[Entry::Issued {
+                forecast: Box::new(mismatched),
+            }],
+        )
+        .unwrap();
+        let mismatch = read_view(&args);
+        assert_eq!(
+            mismatch.gantt.unwrap().handoffs.operations[0].forecast_status,
+            Some(ForecastStatus::RevisionMismatch)
         );
     }
 }

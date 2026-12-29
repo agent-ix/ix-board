@@ -25,7 +25,7 @@ use crate::{
         pack::{FactValue, Operation, Rule, Trigger},
     },
     plan::{
-        document::Plan,
+        document::{Kind, Plan},
         handoff,
         lifecycle::Move,
         rules::{KindRules, RuleRunner},

@@ -448,16 +448,21 @@ pub(crate) fn derive_with_history_at(
         Some(input.plan_revision)
     };
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
-    let projection = Replay {
-        plan: intent.as_ref(),
-        ..*input
-    };
-    let fold = fold::project_at(&projection, input.plan, log, cut);
+    let fold = fold::project_at(
+        &Replay {
+            plan: intent.as_ref(),
+            ..*input
+        },
+        input.plan,
+        log,
+        cut,
+    );
     let mut intent = intent;
     if !fold.admitted.is_empty() {
         intent.to_mut().handoffs.admitted.clone_from(&fold.admitted);
     }
     let plan = intent.as_ref();
+    let projection = Replay { plan, ..*input };
     let at = cut
         .at
         .or(cut.known_at)

@@ -747,6 +747,17 @@ impl<'a> Graph<'a> {
                     OutputProjection {
                         declaration: declaration.clone(),
                         missing: self.missing(id),
+                        legacy_observations: self
+                            .handoffs
+                            .observations
+                            .iter()
+                            .filter(|observation| {
+                                observation.claim.output == *id
+                                    && observation.at_ms <= self.at
+                                    && (observation.claim.source.is_none()
+                                        || observation.claim.occurred_at.is_none())
+                            })
+                            .count(),
                         observations: self
                             .handoffs
                             .observations

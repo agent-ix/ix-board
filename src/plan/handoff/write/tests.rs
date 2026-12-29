@@ -358,6 +358,102 @@ fn handoff_member_admission_survives_split_and_rejects_export_drift() {
     );
 }
 
+#[test]
+#[trace("FR-081-AC-9", "FR-088-AC-26")]
+fn handoff_code_admission_remains_a_dependency_after_testing_and_rebatching() {
+    let Some(root) = std::env::var_os("IX_BOARD_TEST_HANDOFF_RULES").map(PathBuf::from) else {
+        return;
+    };
+    let rules = Rules::load(
+        &PackDirs {
+            change_pack: Some(root.join("code-factory-change")),
+            batch_pack: Some(root.join("code-factory-batch")),
+            landing_pack: None,
+            fsl: "fsl".into(),
+        },
+        Box::new(GuardRunner),
+    )
+    .unwrap();
+    let change = rules.of(Kind::Change).unwrap();
+    let change_binding = Bindings::load(change).unwrap();
+    let batch = Bindings::load(rules.of(Kind::Batch).unwrap()).unwrap();
+    let code = batch
+        .for_effect(Effect::Dispatch, OperationSubject::BatchMember)
+        .map(|binding| binding.operation("EX-1"))
+        .find(|operation| operation.operation == "start_code" && operation.from == "Planned")
+        .unwrap();
+    let start = change_binding
+        .for_effect(Effect::StartBuild, OperationSubject::Change)
+        .next()
+        .unwrap()
+        .operation("EX-1");
+    let mut plan: Plan = serde_json::from_value(json!({
+        "changes":[{"ticket":"EX-1","repository":"example/repo","status":{"lifecycle":change.lifecycle.id,
+            "state":"Assigned","since_ms":0}}],
+        "batches":[{"name":"old","repository":"example/repo","members":["EX-1"],
+            "status":{"lifecycle":"SM-CODE-FACTORY-BATCH","state":"Planned","since_ms":0}}]
+    })).unwrap();
+    let id = OutputId {
+        provider: "outside".into(),
+        output: "agreement".into(),
+    };
+    plan.handoffs.operation_model = true;
+    plan.handoffs.paths.push(ForwardPath {
+        change: "EX-1".into(),
+        lifecycle: change.lifecycle.fingerprint().into(),
+        change_binding_revision: Some(change_binding.revision),
+        operations: vec![start.clone()],
+        admissions: vec![code.clone()],
+        admission_revision: Some(batch.revision),
+    });
+    plan.handoffs.outputs.push(Declaration {
+        output: Output {
+            id: id.clone(),
+            produced_at: None,
+            owner: OWNER.into(),
+            issuer: VERIFIER.into(),
+            scope: Scope::AgreedInterface {
+                contract: "v1".into(),
+            },
+        },
+        revision: 1,
+    });
+    plan.handoffs.uses.push(Use {
+        input: id.clone(),
+        operation: code.clone(),
+    });
+    let mut observation = claim(&plan, "agreement");
+    observation.source = Some(EvidenceSource::Decision {
+        record: "decision-1".into(),
+    });
+    observation.occurred_at = Some(Timestamp::EPOCH);
+    let evidence = attest(&plan, VERIFIER, observation, 2).unwrap();
+    apply(&mut plan, evidence);
+    let mut editor = Editor::new(plan, &rules, "move", OWNER, 3);
+    editor.move_item("old", "start_code", None).unwrap();
+    editor.move_item("old", "start_test", None).unwrap();
+    let mut plan = editor.plan;
+    assert_eq!(plan.batches[0].status.state, "Testing");
+    assert_eq!(plan.handoffs.admitted, [code.clone()]);
+    let mut replacement = plan.batches[0].clone();
+    replacement.name = "replacement".into();
+    replacement.status.state = "Planned".into();
+    plan.batches[0].members.clear();
+    plan.batches.push(replacement);
+    let withdrawal = revoke(&plan, VERIFIER, false, id).unwrap();
+    apply(&mut plan, withdrawal);
+    let graph = Graph::new(&plan, &plan.handoffs, Some(&change.lifecycle), 4)
+        .with_admissions(rules.of(Kind::Batch).ok(), Some(change));
+    assert_eq!(graph.holds(&start)[0].reason, Missing::Withdrawn);
+    assert!(
+        graph
+            .projection()
+            .edges
+            .iter()
+            .any(|edge| edge.from.as_ref() == Some(&code) && edge.to == start)
+    );
+}
+
 struct GuardRunner;
 
 impl RuleRunner for GuardRunner {

@@ -284,7 +284,11 @@ pub(super) fn forecast_for_model(
     remaining.handoffs.admitted.clone_from(&report.admitted);
     let events = observations.as_slice();
     let default_scenario = Scenario::default();
-    let capacity = scenario.unwrap_or(&default_scenario);
+    let capacity = if operation_model {
+        scenario.unwrap_or(&default_scenario)
+    } else {
+        &default_scenario
+    };
     if capacity.lane_slots.iter().any(|(name, slots)| {
         *slots == 0
             || !lanes
@@ -389,7 +393,11 @@ pub(super) fn forecast_for_model(
         items,
         chain,
         operations,
-        scenario: scenario.cloned(),
+        scenario: if operation_model {
+            scenario.cloned()
+        } else {
+            None
+        },
     };
     // Include resource observations, order and model assumptions in the identity.
     use sha2::{Digest, Sha256};

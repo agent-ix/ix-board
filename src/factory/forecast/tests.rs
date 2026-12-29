@@ -11,7 +11,7 @@ use super::{
 };
 use crate::factory::{
     event::{CapacitySampled, Event, NewEvent, Payload},
-    fold::{FoldRules, Replay, Stay},
+    fold::{FoldKind, FoldRules, Replay, Stay},
 };
 
 #[test]
@@ -132,6 +132,216 @@ fn handoff_capacity_scenario_retains_the_booked_calendar() {
             if capacity == 1 { 30 } else { 0 }
         );
         assert_eq!(results[&id("held")], held);
+    }
+}
+
+#[test]
+#[trace("FR-091-AC-14")]
+fn handoff_forecast_places_real_member_admissions_without_releasing_holds() {
+    use super::{ForecastModel, Scenario, forecast_for_model};
+    use crate::factory::{
+        event::{Blocker, ItemAdded, Moved, Origin},
+        model::{BatchName, EnvironmentId, Ticket},
+    };
+    use crate::plan::{
+        document::Kind,
+        rules::{PackDirs, Rules},
+    };
+
+    let Some(root) = std::env::var_os("IX_BOARD_TEST_HANDOFF_RULES").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let rules = Rules::load(
+        &PackDirs {
+            change_pack: Some(root.join("code-factory-change")),
+            batch_pack: Some(root.join("code-factory-batch")),
+            landing_pack: None,
+            fsl: "fsl".into(),
+        },
+        Box::new(Fsl("fsl".into())),
+    )
+    .unwrap();
+    let batch_rules = rules.of(Kind::Batch).unwrap().clone();
+    let change_rules = rules.of(Kind::Change).unwrap().clone();
+    let bindings = crate::plan::handoff::Bindings::load(&batch_rules).unwrap();
+    let fold_rules = FoldRules::new()
+        .with(FoldKind::Batch, batch_rules)
+        .with(FoldKind::Change, change_rules);
+    let t = |ms| Timestamp::from_millis(ms).unwrap();
+    let worker = "host:forecast:worker";
+    let lab_worker = "host:forecast:lab";
+    let rows = [
+        ("SPEC", "Planned", "start_spec", "Speccing", worker),
+        ("CODE-P", "Planned", "start_code", "Coding", worker),
+        ("CODE-S", "Speccing", "start_code", "Coding", worker),
+        ("SHARED", "Planned", "start_code", "Coding", worker),
+        ("HIDDEN", "Planned", "start_code", "Coding", lab_worker),
+        ("TRACKER", "Planned", "start_spec", "Speccing", worker),
+        ("EVIDENCE", "Planned", "start_spec", "Speccing", worker),
+        ("UNKNOWN", "Planned", "start_code", "Coding", worker),
+        (
+            "NO-LANE",
+            "Planned",
+            "start_code",
+            "Coding",
+            "host:forecast:missing",
+        ),
+    ];
+    let changes: Vec<_> = rows.iter().map(|(ticket, _, _, _, lane)| json!({
+        "ticket": ticket, "repository":"example/repo",
+        "status":{"lifecycle":"SM-CODE-FACTORY-CHANGE","state":"Ready","since_ms":0,"lane":lane}
+    })).collect();
+    let mut batches: Vec<_> = rows.iter().map(|(ticket, state, _, _, lane)| json!({
+        "name": format!("batch-{ticket}"), "repository":"example/repo","members":[ticket],
+        "status":{"lifecycle":"SM-CODE-FACTORY-BATCH","state":state,"since_ms":0,"lane":lane}
+    })).collect();
+    let mut log = Vec::new();
+    let mut fact = |subject, at, payload| {
+        let key = format!("example:{}", log.len());
+        log.push(Event {
+            fact: NewEvent::exact(&key, t(at), subject, payload).unwrap(),
+            observed_time: t(at),
+        });
+    };
+    for with_spec in [false, true] {
+        for journey in 0..3 {
+            let batch = format!("history-{with_spec}-{journey}");
+            batches.push(json!({
+                "name":batch,"repository":"example/repo","members":[],
+                "status":{"lifecycle":"SM-CODE-FACTORY-BATCH","state":"Planned","since_ms":0}
+            }));
+            let subject = Subject::Batch(BatchName::new(&batch).unwrap());
+            let item = ItemId::new(&batch).unwrap();
+            fact(
+                subject.clone(),
+                100,
+                Payload::PlanItemAdded(ItemAdded {
+                    revision: 1,
+                    item: item.clone(),
+                    item_kind: Kind::Batch,
+                    repository: None,
+                }),
+            );
+            let mut move_at = |at, from: &str, operation: &str, to: &str, ended| {
+                fact(
+                    subject.clone(),
+                    at,
+                    Payload::PlanMoved(Moved {
+                        revision: 1,
+                        item: item.clone(),
+                        operation: operation.into(),
+                        from: from.into(),
+                        to: to.into(),
+                        guard_not_checked: None,
+                        r#final: ended,
+                        origin: Origin::Command,
+                        source: None,
+                    }),
+                );
+            };
+            if with_spec {
+                move_at(110, "Planned", "start_spec", "Speccing", false);
+            }
+            move_at(
+                120,
+                if with_spec { "Speccing" } else { "Planned" },
+                "start_code",
+                "Coding",
+                false,
+            );
+            move_at(130, "Coding", "cancel", "Cancelled", true);
+        }
+    }
+    fact(
+        Subject::Change(Ticket::new("TRACKER").unwrap()),
+        990,
+        Payload::TrackerBlockerAdded(Blocker {
+            blocker: Ticket::new("OUTSIDE").unwrap(),
+        }),
+    );
+    let paths: Vec<_> = rows.iter().map(|(ticket, from, operation, to, _)| json!({
+        "change":ticket, "operations":[], "admission_revision":bindings.revision,
+        "admissions":[{"change":ticket,"subject":"batch_member","from":from,"operation":operation,"to":to}]
+    })).collect();
+    let hidden = json!({"operation":paths[4]["admissions"][0],"resource":"lab"});
+    let shared = json!({"operation":paths[3]["admissions"][0],"resource":"lab"});
+    let unknown = json!({"operation":paths[7]["admissions"][0],"resource":"offline"});
+    let output = json!({"provider":"outside","output":"decision"});
+    let plan: Plan = serde_json::from_value(json!({
+        "changes":changes,"batches":batches,
+        "handoffs":{
+            "operation_model":true,"paths":paths,
+            "outputs":[{"output":{"id":output,"owner":"host:forecast:owner","issuer":"host:forecast:witness",
+                "scope":{"kind":"agreed_interface","contract":"v1"}},"revision":1}],
+            "uses":[{"input":output,"operation":paths[6]["admissions"][0]}],"observations":[],
+            "environments":[{"id":"lab","owner":"host:forecast:lab","source":"calendar"},
+                {"id":"offline","owner":"host:forecast:lab","source":"calendar"}],
+            "resource_needs":[hidden,shared,unknown],
+            "reservations":[{"owner":"host:forecast:lab","recorded_at":t(990),"window":{
+                "program":"P","need":hidden,"booking":"booking-1","source":"calendar",
+                "from":t(1000),"until":t(1060),"observed_at":t(990)}}]
+        }
+    })).unwrap();
+    let lanes: Vec<LaneRef> = [worker, lab_worker]
+        .map(|address| {
+            serde_json::from_value(json!({
+                "address": address, "slots":1
+            }))
+            .unwrap()
+        })
+        .into();
+    let runner = Fsl("fsl".into());
+    let replay = Replay {
+        rules: &fold_rules,
+        plan: &plan,
+        program: "P",
+        plan_revision: 1,
+        runner: &runner,
+    };
+    for slots in [1, 2] {
+        let scenario = Scenario {
+            lane_slots: [(worker.to_owned(), slots)].into(),
+            environment_slots: [(EnvironmentId::new("lab").unwrap(), slots)].into(),
+        };
+        let forecast = forecast_for_model(
+            &replay,
+            &lanes,
+            &log,
+            t(1000),
+            1,
+            1000,
+            ForecastModel {
+                order: &[],
+                scenario: Some(&scenario),
+                operations: true,
+            },
+        )
+        .unwrap();
+        let row = |ticket| {
+            forecast
+                .operations
+                .iter()
+                .find(|row| row.operation.change == ticket)
+                .unwrap()
+        };
+        let start = |ticket| row(ticket).start.as_ref().unwrap().median_ms;
+        assert_eq!(start("SPEC"), 1000);
+        assert_eq!(start("CODE-P"), if slots == 1 { 1010 } else { 1000 });
+        assert!(start("CODE-S") >= 1010);
+        assert_eq!(start("SHARED") >= 1060, slots == 1);
+        for (ticket, reason) in [
+            ("EVIDENCE", "Unobserved"),
+            ("TRACKER", "tracker blocker"),
+            ("UNKNOWN", "availability for offline"),
+            ("NO-LANE", "compatible work lane"),
+        ] {
+            assert!(
+                matches!(&row(ticket).finish, Finish::NoEstimate { reason: refused, .. } if refused.contains(reason)),
+                "{ticket}: {:?}",
+                row(ticket).finish
+            );
+        }
     }
 }
 
