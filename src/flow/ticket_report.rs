@@ -810,13 +810,17 @@ pub(super) struct Gathered {
     log: Result<Vec<(i64, Observation)>, String>,
     builds: Result<BTreeMap<String, Builds>, String>,
     build_sources: Option<BuildSources>,
-    builds_from: Option<i64>,
+    builds_from: Option<(String, i64)>,
     token_files: Vec<TokenFileFreshness>,
     durable: Result<Vec<TokenRecord>, String>,
     live: Result<BTreeMap<SeriesKey, Counts>, String>,
     tracker: Result<Box<dyn Tracker>, String>,
     /// Sources that were named and not read.
     pub(super) unavailable: Vec<Unavailable>,
+}
+
+fn latest(first: BTreeMap<String, i64>) -> Option<(String, i64)> {
+    first.into_iter().max_by_key(|(_, at)| *at)
 }
 
 impl Gathered {
@@ -829,20 +833,19 @@ impl Gathered {
         self.build_sources.clone()
     }
 
-    /// Unix seconds from which every host that has build records has them: the latest of the
-    /// hosts' first records.
-    pub(super) fn builds_from(&self) -> Option<i64> {
-        self.builds_from
+    /// The host whose first build record is the latest of the hosts', and its Unix seconds.
+    pub(super) fn builds_from(&self) -> Option<(String, i64)> {
+        self.builds_from.clone()
     }
 
-    /// Unix seconds from which every host that has token records has them.
-    pub(super) fn tokens_from(&self) -> Option<i64> {
-        let mut first = BTreeMap::<&str, i64>::new();
+    /// The host whose first token record is the latest of the hosts', and its Unix seconds.
+    pub(super) fn tokens_from(&self) -> Option<(String, i64)> {
+        let mut first = BTreeMap::new();
         for record in self.durable.as_ref().ok()? {
-            let held = first.entry(&record.host).or_insert(record.born);
+            let held = first.entry(record.host.clone()).or_insert(record.born);
             *held = (*held).min(record.born);
         }
-        first.into_values().max()
+        latest(first)
     }
 
     /// The token state files read and how fresh each is.
@@ -933,7 +936,7 @@ pub(super) fn gather(
     let mut builds_from = None;
     let builds = read_build_files(&args.builds, &mut note).map(|files| {
         let read = self::builds(&joined(&files), tickets, groups);
-        builds_from = read.first.values().max().map(|ms| ms.div_euclid(1000));
+        builds_from = latest(read.first).map(|(host, ms)| (host, ms.div_euclid(1000)));
         build_sources = Some(BuildSources {
             matched: read.matched,
             unmatched: read.unmatched,

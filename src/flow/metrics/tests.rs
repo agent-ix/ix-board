@@ -17,7 +17,7 @@ use crate::factory::model::{
 };
 use crate::flow::batch_report::Extent;
 use crate::flow::measures::ReviewSum;
-use crate::flow::{BUILD_RECORDS, OBSERVATION_LOG, REVIEW_RECORDS, TOKEN_RECORDS};
+use crate::flow::{BUILD_RECORDS, REVIEW_RECORDS, TOKEN_RECORDS};
 use crate::plan::document::{
     Actuals, Batch, Change, Estimate, Event as PlanEvent, Plan, Radius, Status as PlanStatus,
 };
@@ -232,7 +232,8 @@ fn report(plan: &Plan, all: &[Work]) -> (batch_report::Report, Extent) {
             },
         };
     }
-    (extent.builds_from, extent.tokens_from) = (Some(START - 60 * DAY), Some(START - 60 * DAY));
+    let from = Some(("host-a".to_owned(), START - 60 * DAY));
+    (extent.builds_from, extent.tokens_from) = (from.clone(), from);
     (report, extent)
 }
 
@@ -399,7 +400,6 @@ fn a_ticket_lands_once_when_all_its_work_is_seen_to_end() {
     old.name = "OLD".to_owned();
     plan.batches.insert(0, old);
     let (report, mut extent) = report(&plan, &[]);
-    assert!(!extent.courses.contains_key("T-6"));
     let events = week_events();
     let declared = declaration(&declared()).unwrap();
     let read = |extent: &Extent| {
@@ -407,22 +407,19 @@ fn a_ticket_lands_once_when_all_its_work_is_seen_to_end() {
         compute("p", &declared, &facts, &[], START)
     };
     let reading = read(&extent);
-    assert_eq!(figure(&reading, K::LandedTickets), Ok((2.0, 2)));
+    // It landed in the week or before it, which nobody recorded.
+    let reason = figure(&reading, K::LandedTickets).unwrap_err();
+    assert!(reason.contains("1 of 3"), "{reason}");
+    assert_eq!(figure(&reading, K::WaitingTime), Ok((2.0 * 3600.0, 2)));
     assert_eq!(figure(&reading, K::BatchTime), Ok((12.0 * 3600.0, 2)));
 
-    // One pull request of T-1 was dropped and another landed.
-    extent
-        .courses
-        .get_mut("T-1")
-        .unwrap()
-        .ended_in
-        .insert("Dropped".to_owned());
+    extent.courses.remove("T-6");
     assert_eq!(figure(&read(&extent), K::LandedTickets), Ok((2.0, 2)));
 }
 
 #[test]
 #[trace("FR-095-AC-2")]
-fn a_course_is_over_when_every_journey_is() {
+fn a_course_is_over_in_a_final_state_and_has_a_start_only_when_it_was_seen() {
     use crate::flow::measures::course;
     use crate::flow::samples::{Journey, Visit};
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change");
@@ -441,19 +438,20 @@ fn a_course_is_over_when_every_journey_is() {
             })
             .collect(),
     };
-    let done = journey(&[("Making", 10), ("Done", 50)]);
-    let dropped = journey(&[("Making", 20), ("Dropped", 40)]);
-    let open = journey(&[("Making", 20), ("Checking", 60)]);
-    let seen = journey(&[("Done", 90)]);
-    let of = |journeys: &[Journey]| course(journeys, Some(&lifecycle));
-    let both = of(&[done.clone(), dropped]).unwrap();
-    assert_eq!((both.work_start, both.ended_at), (10, 50));
-    assert_eq!(both.ended_in.len(), 2);
-    assert_eq!(of(&[done.clone(), open]), None);
-    assert_eq!(of(&[seen]), None);
-    assert_eq!(of(&[journey(&[("Making", 50), ("Done", 50)])]), None);
+    let of = |stays: &[(&str, i64)]| {
+        course(&journey(stays), &lifecycle)
+            .map(|course| (course.work_start, course.ended_at, course.ended_in))
+    };
+    let done = |start, end| Some((start, end, "Done".to_owned()));
+    assert_eq!(
+        of(&[("Listed", 1), ("Making", 10), ("Done", 50)]),
+        done(Some(10), 50)
+    );
+    assert_eq!(of(&[("Making", 50), ("Done", 50)]), done(None, 50));
+    assert_eq!(of(&[("Done", 90)]), done(None, 90));
+    assert_eq!(of(&[("Making", 20), ("Checking", 60)]), None);
+    assert_eq!(of(&[("Making", 1), ("Done", 2), ("Making", 3)]), None);
     assert_eq!(of(&[]), None);
-    assert_eq!(course(&[done], None), None);
 }
 
 #[test]
@@ -514,12 +512,15 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
 
     // The work on T-1 began before the build records of a host did.
     let mut partial = report_extent(&extent);
-    partial.builds_from = Some(START - DAY - 12 * HOUR);
+    partial.builds_from = Some(("host-b".to_owned(), START - DAY - 12 * HOUR));
     partial.tokens_from = None;
     let facts = Facts::new(&report, &partial, &plan, &[]);
     let reading = compute("p", &declaration(&declared()).unwrap(), &facts, &[], START);
     let reason = figure(&reading, K::Builds).unwrap_err();
-    assert!(reason.contains("1 landed tickets"), "{reason}");
+    assert!(
+        reason.contains("1 landed tickets") && reason.contains("host-b"),
+        "{reason}"
+    );
     assert!(
         figure(&reading, K::Tokens)
             .unwrap_err()
@@ -570,8 +571,7 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     };
     assert_eq!(gaps(BUILD_RECORDS), [K::Builds]);
     assert_eq!(gaps(TOKEN_RECORDS), [K::Tokens]);
-    assert_eq!(gaps(REVIEW_RECORDS), [K::ReviewRounds]);
-    assert_eq!(gaps(OBSERVATION_LOG).len(), 8);
+    assert_eq!(gaps(REVIEW_RECORDS), []);
     report.unavailable.clear();
     assert!(read(&report, &week_events(), &declared()).clean());
 }

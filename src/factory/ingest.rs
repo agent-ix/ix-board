@@ -441,7 +441,7 @@ pub(super) fn source_changes(
 
 /// Use replay order. A slower host can append a resume dated before the gap.
 #[implements("FR-088-AC-6")]
-fn gap_open(events: &[super::event::Event], source: Source) -> bool {
+pub(crate) fn gap_open(events: &[super::event::Event], source: Source) -> bool {
     events
         .iter()
         .filter(|event| match &event.payload {

@@ -16,7 +16,7 @@ provenance:
 
 ## Description
 
-`ix-board flow metrics --program <P> --store <FILE> [--record] [--at <TIME>] [sources of flow round]` SHALL read each general metric the change pack declares over the tickets that landed in one window, compare it with the program's own baseline, and flag a metric that is worse than its limit. A limit starts at the baseline and moves only in the better direction. With `--record` the reading is appended as one JSON line to the store; without it the command only prints.
+`ix-board flow metrics --program <P> --store <FILE> [--record] [--at <TIME>] [--change-pack <DIR>] [--builds <FILE>]… [--tokens <FILE>]…` SHALL read each general metric the change pack declares over the tickets that landed in one window, compare it with the program's own baseline, and flag a metric that is worse than its limit. A limit starts at the baseline and moves only in the better direction. With `--record` the reading is appended as one JSON line to the store; without it the command only prints.
 
 The metrics describe the work of a program. Nothing compares one agent, model or role with another.
 
@@ -39,7 +39,7 @@ A reading is listed once. An unknown field, an unknown reading or another format
 
 ### Readings
 
-The window of a reading made at `at` runs from `at - window_seconds`, excluded, to `at`, included. A ticket landed when it is a member of a batch of the plan, each of its recorded courses has reached a final state, one of them `landed_state`, and the last of them did so inside the window. A ticket whose work and end were recorded at one moment does not count: that is when it was seen, not when it was done. `--at` moves the window; the figures of the tickets in it are those recorded now.
+The window of a reading made at `at` runs from `at - window_seconds`, excluded, to `at`, included. A ticket landed when it is a member of a batch of the plan and the last move the plan records of it, inside the window, is into `landed_state`. The plan's moves are the one record of a ticket's course, and the observation log is not read: a pull request that was given up or replaced changes nothing. A landed ticket with no recorded working stage before its end was first seen when it was over, so its figures are left out. `--at` moves the window; the figures of the tickets in it are those recorded now.
 
 | Reading | Figure | Better |
 |---------|--------|--------|
@@ -59,11 +59,12 @@ Pull request and review facts are the events of the factory log ([FR-088](./FR-0
 A figure is `not_recorded` with the reason, and is never a zero in its place, when:
 
 - a median has fewer items than `minimum`;
-- for `landed_tickets`, the plan's records start after the window does, and for `unreviewed_merges`, the log's first merge or its first review is later than the start of the window, or no such pull request merged;
-- for `merge_time`, more than a quarter of the merged pull requests have no recorded opening;
-- a source the figure rests on was named and not read, because a part of the records would read as a change in the work. The sources are the build records for `builds`, the token records for `tokens`, the review records for `review_rounds`, and the observation log and the tickets' pull requests for every reading of tickets or batches, each on this host and on the hosts of `[flow] hosts`. For `merge_time` and `unreviewed_merges` it is a source the factory log itself records as not read.
+- for `landed_tickets`, the plan's records start after the window does, or a ticket in the window was first seen when it was over: when it landed is not known;
+- for `unreviewed_merges`, the log's first merge or its first review is later than the start of the window, or no such pull request merged;
+- for `merge_time`, more than one in ten of the merged pull requests have no recorded opening;
+- a source the figure rests on was named and not read, because a part of the records would read as a change in the work: the build records for `builds` and the token records for `tokens`, on this host and on the hosts of `[flow] hosts`, and a source of pull requests or reviews in which the factory log records a gap that has not ended.
 
-For `builds` and `tokens`, a ticket whose work began before every host that has such records had its first one is left out, because only a part of it was recorded. A host that never kept a file of a kind is not a source of it.
+For `builds` and `tokens`, a ticket whose work began before every host that has such records had its first one is left out, because only a part of it was recorded; when too few are left, the reason names the host with the latest start. A host that keeps no file of a kind is not a source of it. A host whose records stop while its file stays cannot be told from one that did no work.
 
 ### Baseline, limit and flag
 
@@ -82,6 +83,8 @@ A reading is one `flow-metrics-reading/1` object: `format`, `program`, `at`, `la
 
 `--at` makes the reading for a past time, so that how work went before is recorded from the same records and by the same rules as the readings that follow. A time after now, or not after the store's last line, is refused.
 
+A `[flow]` key of the configuration file gives each source the command line leaves out, as for `flow round`.
+
 The store is a JSON-lines file. Removing it is the only way to start a program over. A missing file is an empty store. A line that is not a reading, or is a reading of another program, is an error with its line number. `--record` appends and nothing rewrites a line.
 
 ### Schedule
@@ -97,7 +100,7 @@ The repository ships `ix-board-flow-metrics@.service` and `.timer`, which record
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-095-AC-1 | The metrics, the window, the hold time, the minimum and each tolerance are read from `metrics.json` of the change pack. An unknown field or reading, a repeated reading, a `landed_state` that is not final, or a value outside its range is refused. | Test |
-| FR-095-AC-2 | Each reading of the table is computed over the tickets, batches and pull requests of its window. A ticket that was cancelled, that landed outside the window, that has work not ended, or that was first seen when it had ended does not count, and a ticket in two batches counts once. | Test |
+| FR-095-AC-2 | Each reading of the table is computed over the tickets, batches and pull requests of its window. A ticket that was cancelled, that landed outside the window or that is not over does not count, one first seen when it was over gives no figure, and one in two batches counts once. | Test |
 | FR-095-AC-3 | A figure with too few items, with records that start inside the window or after the work did, or with an unread source is `not_recorded` with the reason, and moves neither the baseline nor the limit. | Test |
 | FR-095-AC-4 | The first recorded figure is the baseline and later readings show their change from it. The baseline stays when the limit moves. | Test |
 | FR-095-AC-5 | The limit moves to the worst figure of the hold time only when that is better and each window of the hold time has a recorded figure. It never moves in the worse direction, and does not move for a metric with `ratchet` false. | Test |

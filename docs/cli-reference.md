@@ -586,7 +586,7 @@ in a final state or its stays reach one, so a change merged outside the plan cou
 ### ix-board flow metrics
 
 ```bash
-ix-board flow metrics --program P --store FILE [--record] [--at TIME] [the sources of flow batch-report] [--json]
+ix-board flow metrics --program P --store FILE [--record] [--at TIME] [--change-pack DIR] [--builds FILE]... [--tokens FILE]... [--json]
 ```
 
 The program's general metrics over the last window, each beside the program's own baseline and its
@@ -609,7 +609,8 @@ for week in 2026-12-07 2026-12-14 2026-12-21; do
 done
 ```
 
-The sources the command line leaves out are found as for `flow round`. `--json` is the
+The sources the command line leaves out are found as for `flow round`. A ticket's course is read from
+the plan's own moves, not from the observation log. `--json` is the
 `flow-metrics-reading/1` record. See [FR-095](../spec/functional/FR-095-general-metrics.md).
 
 ## ix-board plan

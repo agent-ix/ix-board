@@ -48,9 +48,16 @@ pub struct MetricsArgs {
     /// Make the reading for this past RFC 3339 time, later than the store's last line.
     #[arg(long, value_name = "TIME")]
     pub at: Option<String>,
-    /// Where the recorded figures are read from, as for `flow round`.
-    #[command(flatten)]
-    pub sources: SourceArgs,
+    /// The change pack whose metrics.json declares the metrics; `[flow] pack` by default.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_PLAN_CHANGE_PACK")]
+    pub change_pack: Option<PathBuf>,
+    /// An ix-build `builds.jsonl`; repeatable, one per host. Found as for `flow round` by default.
+    #[arg(long = "builds", value_name = "FILE")]
+    pub builds: Vec<PathBuf>,
+    /// A session-cost collector state file; repeatable, one per host. Found as for `flow round` by
+    /// default.
+    #[arg(long = "tokens", value_name = "FILE")]
+    pub tokens: Vec<PathBuf>,
 }
 
 /// Where a figure stands against its limit.
@@ -406,14 +413,21 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
     let at = reading_time(args.at.as_deref(), &history, now)?;
     let config = super::declared_config()?;
     let home = std::env::home_dir();
-    let mut sources = SourceArgs {
+    let flags = SourceArgs {
+        changes: Vec::new(),
+        log: None,
+        lifecycle: None,
+        change_pack: args.change_pack.clone(),
+        builds: args.builds.clone(),
+        tokens: args.tokens.clone(),
+        live_since: None,
         reviews: true,
-        ..round::with_defaults(
-            args.sources.clone(),
-            &args.program,
-            config.as_ref(),
-            home.as_deref(),
-        )?
+    };
+    // The plan's own moves are the one record of a ticket's course: the observation log is not
+    // read, so a pull request that was given up or replaced changes nothing.
+    let mut sources = SourceArgs {
+        log: None,
+        ..round::report_sources(flags.clone(), Some(&args.program))?
     };
     let declared = Declaration::load(sources.change_pack.as_deref().ok_or_else(|| {
         FlowError::new(
@@ -424,7 +438,7 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
     let gaps = round::add_host_files_in(
         &format!("metrics/{}", args.program),
         &mut sources,
-        &args.sources,
+        &flags,
         config.as_ref(),
         home.as_deref(),
         &super::hosts::ssh_cat,
@@ -445,6 +459,10 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
         plan,
         &events,
     )?;
+    // Only the observation log is read by pull request.
+    report
+        .unavailable
+        .retain(|gap| gap.source != super::TICKET_PULLS);
     report.unavailable.extend(gaps);
     let facts = Facts::new(&report, &extent, plan, &events);
     let reading = compute(&args.program, &declared, &facts, &history, at);

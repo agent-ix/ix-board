@@ -299,12 +299,13 @@ fn report_of_with_events(
 /// What the report's records reach over.
 #[derive(Debug, Default)]
 pub(super) struct Extent {
-    /// The course of each ticket whose work is over.
+    /// The course of each ticket whose work is over, as the plan recorded it.
     pub courses: BTreeMap<String, measures::Course>,
-    /// Unix seconds from which every host that has build records has them.
-    pub builds_from: Option<i64>,
-    /// Unix seconds from which every host that has token records has them.
-    pub tokens_from: Option<i64>,
+    /// The host whose first build record is the latest, and its Unix seconds: from then on every
+    /// host that has build records has them.
+    pub builds_from: Option<(String, i64)>,
+    /// The same for token records.
+    pub tokens_from: Option<(String, i64)>,
 }
 
 /// The report, and what its records reach over.
@@ -340,10 +341,20 @@ pub(super) fn report_and_extent(
     let mut gathered = gather(&args.sources, &tickets, &group_members(plan))?;
     let plan_journeys = samples::from_factory_events(plan, factory_events);
     let mut lines = Vec::new();
-    let mut extent = Extent {
+    let extent = Extent {
+        courses: gathered
+            .lifecycle()
+            .map_or_else(BTreeMap::new, |lifecycle| {
+                plan_journeys
+                    .iter()
+                    .filter_map(|journey| {
+                        let course = measures::course(journey, lifecycle)?;
+                        Some((journey.item.clone(), course))
+                    })
+                    .collect()
+            }),
         builds_from: gathered.builds_from(),
         tokens_from: gathered.tokens_from(),
-        ..Extent::default()
     };
     for batch in batches {
         let mut tickets = Vec::new();
@@ -364,13 +375,6 @@ pub(super) fn report_and_extent(
                 .map(|journeys| measures::span(journeys, gathered.lifecycle()));
             spans.push((member.as_str(), span));
             let work_wait = report.work_wait.clone();
-            if let Some(course) = journeys
-                .as_ref()
-                .ok()
-                .and_then(|journeys| measures::course(journeys, gathered.lifecycle()))
-            {
-                extent.courses.insert(member.clone(), course);
-            }
             tickets.push(measures::ticket_line(change, &report, span, work_wait));
         }
         let refs: Vec<&TicketLine> = tickets.iter().collect();
