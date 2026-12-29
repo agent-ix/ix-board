@@ -263,7 +263,7 @@ impl Report {
                 "Coordinator completion is unverified. {detail} Resolve the source or wait for its recorded reevaluation. Do not push work using unknown evidence."
             ));
         }
-        let mut open = BTreeSet::new();
+        let mut open = BTreeMap::<String, BTreeSet<String>>::new();
         for lane in &self.lanes {
             let recorded_pause = lane.pause.as_ref().is_some_and(|pause| {
                 pause.at_ms <= now
@@ -317,14 +317,21 @@ impl Report {
                             )
                         })
                 {
-                    open.insert(ticket);
+                    open.entry(ticket).or_default().insert(lane.lane.clone());
                 }
             }
         }
         if !open.is_empty() {
             return Some(format!(
                 "Assigned work remains open: {}. Continue the next verified action or wait for owned work. Record a real blocker before stopping.",
-                open.into_iter().take(8).collect::<Vec<_>>().join(", ")
+                open.into_iter()
+                    .take(8)
+                    .map(|(ticket, lanes)| format!(
+                        "{ticket} on {}",
+                        lanes.into_iter().collect::<Vec<_>>().join(", ")
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ));
         }
         (self.result == ResultKind::ActionRequired).then(|| {
@@ -385,7 +392,7 @@ pub(crate) fn load_from(
         scope: Box::new(definition.scope().clone()),
         enforce: definition.enforce(),
     };
-    Ok((config, definition.name().to_lowercase(), entry))
+    Ok((config, definition.name().to_owned(), entry))
 }
 
 pub(crate) fn digest(value: &impl Serialize) -> Result<String, GuardError> {

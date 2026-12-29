@@ -6,7 +6,13 @@
 use std::time::Duration;
 
 use assert_cmd::Command;
+use ix_board::program_review::LaneRef;
+use ix_board::program_review::ProgramScope;
+use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_trace_rs::trace;
+
+#[path = "support/relay.rs"]
+mod relay_support;
 
 #[test]
 #[trace("FR-054-AC-25")]
@@ -64,6 +70,77 @@ fn coordinator_scoped_refresh_continuation_cannot_end_after_one_nudge() {
         .clone();
     let decision: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(decision["decision"], "block");
+}
+
+#[test]
+#[trace("FR-054-AC-25")]
+fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let state = directory.path().join("guard.sqlite3");
+    let config = directory.path().join("config.toml");
+    std::fs::write(&config, format!("[coordinator]\nstate_path={state:?}\n"))
+        .expect("scratch guard configuration");
+
+    let mut program = ProgramScope::new("AIDLC");
+    program.coordinator = Some("test-host:aidlc:coord".into());
+    program.enforce = true;
+    program.linear_team = Some("SWM".into());
+    program.lanes.push(LaneRef {
+        address: "test-host:aidlc:worker".into(),
+        slots: None,
+        binding: None,
+    });
+    program.scope = Some(Scope::new(
+        vec![ScopeRef {
+            kind: ScopeRefKind::Ticket,
+            id: "SWM-1389".into(),
+            label: Some("Case-sensitive coordinator regression".into()),
+        }],
+        None,
+        "test-host:aidlc:coord",
+    ));
+    let relay = relay_support::TestRelay::with_programs([program]);
+
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
+    let output = command
+        .envs(relay.vars())
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("IX_RELAY_MACHINE", "test-host")
+        .env("HERDR_PANE_ID", "w1:p1")
+        .args([
+            "coordinator",
+            "hook",
+            "--program",
+            "AIDLC",
+            "--refresh",
+            "--require-complete",
+            "--require-halt",
+            "--timeout",
+            "2s",
+        ])
+        .write_stdin(
+            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
+        )
+        .timeout(Duration::from_secs(5))
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let decision: serde_json::Value = serde_json::from_slice(&output.stdout).expect("hook JSON");
+    assert_eq!(decision["decision"], "block");
+    let reason = decision["reason"].as_str().expect("block reason");
+    assert!(
+        reason.contains("fresh coordinator identity unavailable"),
+        "the exact AIDLC program and its real roster must resolve before the intentional missing-caller block: {decision}"
+    );
+    assert!(
+        !reason.contains("no program aidlc"),
+        "program lookup must preserve the registered case: {decision}"
+    );
+    assert!(
+        !state.exists(),
+        "missing verified identity must stop before a coordinator report is written"
+    );
 }
 
 #[test]
