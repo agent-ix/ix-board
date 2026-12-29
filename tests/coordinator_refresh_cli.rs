@@ -78,6 +78,10 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let state = directory.path().join("guard.sqlite3");
     let config = directory.path().join("config.toml");
+    let cache = directory.path().join("xdg-cache");
+    let xdg_config = directory.path().join("xdg-config");
+    std::fs::create_dir_all(&cache).expect("isolated cache directory");
+    std::fs::create_dir_all(&xdg_config).expect("isolated config directory");
     std::fs::write(&config, format!("[coordinator]\nstate_path={state:?}\n"))
         .expect("scratch guard configuration");
 
@@ -132,7 +136,10 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
         .env("IX_BOARD_CONFIG_PATH", &config)
         .env("IX_RELAY_MACHINE", "test-host")
         .env("HERDR_PANE_ID", "w1:p1")
+        .env("XDG_CACHE_HOME", &cache)
+        .env("XDG_CONFIG_HOME", &xdg_config)
         .env("LINEAR_API_KEY", "lin_api_test")
+        .env_remove("IX_PROMETHEUS_URL")
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .env("HTTP_PROXY", "http://127.0.0.1:1")
         .args([
@@ -172,6 +179,13 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
         reason.contains("test-host:aidlc:worker"),
         "the live report must retain the exact worker from the seeded AIDLC roster: {decision}"
     );
+    let database = rusqlite::Connection::open(&state).expect("coordinator state");
+    let stored_program: String = database
+        .query_row("SELECT program FROM guard_reports LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .expect("normalized coordinator state key");
+    assert_eq!(stored_program, "aidlc", "state keys remain normalized");
 }
 
 #[test]

@@ -392,7 +392,7 @@ pub(crate) fn load_from(
         scope: Box::new(definition.scope().clone()),
         enforce: definition.enforce(),
     };
-    Ok((config, definition.name().to_owned(), entry))
+    Ok((config, definition.name().to_lowercase(), entry))
 }
 
 pub(crate) fn digest(value: &impl Serialize) -> Result<String, GuardError> {

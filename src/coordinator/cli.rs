@@ -657,7 +657,7 @@ fn require_completion_with_halt_evidence(
         // Completion Stop is an admission decision, so every attempt refreshes
         // scoped lane assignments and blocker evidence before reading the report.
         // A currently-clear cache can be stale after a lane receives new work.
-        (reads.refresh)(name, remaining)?;
+        (reads.refresh)(&entry.scope.program, remaining)?;
         let mut store = Store::open(&config.state_path)?;
         let cached = store.read_current(&entry.coordinator, name)?;
         if started.elapsed() >= timeout {
