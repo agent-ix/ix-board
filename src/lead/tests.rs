@@ -350,6 +350,21 @@ fn one_actionable_open_head_is_independent_of_historical_link_order() {
 
 #[test]
 #[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn closed_and_merged_history_does_not_need_a_current_github_head() {
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let links = &mut data.issues[1].pull_requests;
+    links[0].status = crate::PullRequestStatus::Closed;
+    pulls.get_mut(&links[0].url).unwrap().at -= 60_000;
+    pulls.remove(&links[1].url);
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("CHECK_BUILD"));
+    assert!(report.subject.unwrap().contains("/pull/5707@"));
+    assert!(report.gaps.is_empty());
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
 fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
     for case in [
         "missing",
@@ -359,6 +374,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
         "missing metadata",
         "mismatch",
         "number",
+        "invalid history URL",
         "draft",
         "no action",
         "all merged",
@@ -372,9 +388,9 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
         let open = issue.pull_requests[4].url.clone();
         match case {
             "missing" => {
-                pulls.remove(&history);
+                pulls.remove(&open);
             }
-            "stale" => pulls.get_mut(&history).unwrap().at -= 60_000,
+            "stale" => pulls.get_mut(&open).unwrap().at -= 60_000,
             "duplicate" => issue.pull_requests.push(issue.pull_requests[0].clone()),
             "duplicate attachment" => issue.attachment_urls.push(history),
             "missing metadata" => issue
@@ -382,6 +398,16 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
                 .push("https://github.com/agent-ix/example/pull/5999".into()),
             "mismatch" => pulls.get_mut(&history).unwrap().state = "CLOSED".into(),
             "number" => issue.pull_requests[0].number += 1,
+            "invalid history URL" => {
+                let invalid = history.replace("https://github.com", "https://example.com");
+                issue.pull_requests[0].url = invalid.clone();
+                let attachment = issue
+                    .attachment_urls
+                    .iter_mut()
+                    .find(|url| **url == history);
+                *attachment.expect("historical PR attachment") = invalid;
+                pulls.remove(&history);
+            }
             "draft" => {
                 issue.pull_requests[4].draft = true;
                 pulls.get_mut(&open).unwrap().draft = true;
@@ -402,6 +428,63 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
         let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
         assert_eq!(report.status, "UNKNOWN", "{case}");
         assert!(report.next.is_none(), "{case}");
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-15", "FR-057-AC-18")]
+fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let pr = data.issues[1].pull_requests.last_mut().unwrap();
+    pr.status = crate::PullRequestStatus::Draft;
+    pr.draft = true;
+    pulls.get_mut(&pr.url).unwrap().draft = true;
+    let context = crate::halt::Context {
+        program: "QSL",
+        lane: LANE,
+        session: "session",
+        child: None,
+    };
+    for (result, expected) in [
+        (
+            decide(LANE, &program, &work, &data, NOW, &pulls),
+            "QSL-2: linked PR is still a draft",
+        ),
+        (
+            Err("tracker cache unavailable"),
+            "tracker cache unavailable",
+        ),
+    ] {
+        let assignment = halt_assignment(&result);
+        for message in [
+            r#"HALT {"ticket":"QSL-2","state":"blocked","blocker":"QSL-4","evidence":"linear:QSL-4"}"#,
+            "HALT invalid",
+            "",
+        ] {
+            let input: crate::halt::Input =
+                from_value(json!({"last_assistant_message": message})).unwrap();
+            let refusal = input.check_with_journal(
+                &context,
+                assignment.as_deref().map_err(String::as_str),
+                None,
+                |events| {
+                    let decision = events.last().unwrap();
+                    assert_eq!(decision["answer"], "cannot_decide");
+                    assert_eq!(decision["action"], "refuse");
+                    assert_eq!(decision["reason"], expected);
+                    if message.starts_with("HALT {") {
+                        assert_eq!(events[0]["outcome"], "cannot_decide");
+                        assert_eq!(events[0]["reason"], expected);
+                    }
+                    Ok(())
+                },
+            );
+            assert!(
+                refusal
+                    .unwrap()
+                    .starts_with(&format!("Halt refused. {expected}."))
+            );
+        }
     }
 }
 
