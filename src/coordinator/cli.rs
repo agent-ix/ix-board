@@ -784,17 +784,6 @@ fn coordinator_open_obligation(
         .chain(eligible.iter())
         .find(|ticket| eligible.contains(&ticket.to_ascii_uppercase()) && !serviced(ticket))
     {
-        if let Some(lane) = report.lanes.iter().find(|lane| {
-            lane.class == crate::fleet::ClassKind::Idle
-                && lane.assignments.as_ref().is_some_and(|assigned| {
-                    assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
-                })
-        }) {
-            return Some(format!(
-                "{ticket} has eligible work assigned to idle lane {}. Run the current coordinator check to route that duty.",
-                lane.lane
-            ));
-        }
         return Some(format!(
             "{ticket} has eligible work without a verified working lane. Run the current coordinator check to route that duty."
         ));

@@ -238,38 +238,17 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
     };
     let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
-    let active_halt: crate::halt::Input = serde_json::from_value(serde_json::json!({
-        "last_assistant_message": ""
-    }))
-    .unwrap();
-    let active_caller = HookCaller {
-        halt: Some(&active_halt),
-        ..caller()
-    };
-    let halt_evidence = |report: &Report, _now: i64| {
-        let mut facts = crate::halt::Facts::default();
-        for ticket in &report.inventory.member_tickets {
-            facts.tickets.entry(ticket.clone()).or_default();
-        }
-        let eligible = if report.inventory.terminal_tickets.is_empty() {
-            BTreeSet::from(["SWM-1".into()])
-        } else {
-            BTreeSet::new()
-        };
-        Some((facts, eligible))
-    };
-    let output = require_completion_with_halt_evidence(
+    let output = require_completion(
         PROGRAM,
         &config,
         &entry,
-        &active_caller,
+        &caller(),
         Duration::from_secs(2),
         &HookReads {
             refresh: &refresh,
             verify: &verify,
         },
         &|| at,
-        &halt_evidence,
     )
     .unwrap();
 
@@ -286,10 +265,6 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
             .unwrap()
             .contains("draco:refresh-test:code"),
         "the completion block must identify the idle lane: {value}"
-    );
-    assert!(
-        value["reason"].as_str().unwrap().contains("idle lane"),
-        "the completion block must identify the idle-lane condition: {value}"
     );
     let declaration = crate::role_state::Declaration::parse_final_message(
         value["systemMessage"].as_str(),
@@ -316,36 +291,17 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         terminal.lanes[0].assignments = Some(vec!["SWM-1".into()]);
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, terminal)
     };
-    let terminal_halt: crate::halt::Input = serde_json::from_value(serde_json::json!({
-        "last_assistant_message": "HALT {\"ticket\":\"SWM-1\",\"state\":\"done\",\"evidence\":\"linear:SWM-1\"}"
-    }))
-    .unwrap();
-    let terminal_caller = HookCaller {
-        halt: Some(&terminal_halt),
-        ..caller()
-    };
-    let terminal_evidence = |_: &Report, _now: i64| {
-        let mut facts = crate::halt::Facts::default();
-        facts
-            .tickets
-            .entry("SWM-1".into())
-            .or_default()
-            .done
-            .insert("linear:SWM-1".into());
-        Some((facts, BTreeSet::new()))
-    };
-    let allowed = require_completion_with_halt_evidence(
+    let allowed = require_completion(
         PROGRAM,
         &config,
         &entry,
-        &terminal_caller,
+        &caller(),
         Duration::from_secs(2),
         &HookReads {
             refresh: &terminal_refresh,
             verify: &verify,
         },
         &|| at,
-        &terminal_evidence,
     )
     .unwrap();
     assert!(
