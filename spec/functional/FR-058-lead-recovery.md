@@ -33,7 +33,8 @@ record for the exact lane and native session, with the original audit reference.
 A later main Stop of that same session supersedes it. The watch refreshes this
 record while checking the current lease. Audit rotation and elapsed build time
 do not expire an accepted wait while its exact build lease continues to renew.
-Both the hook and watcher must use this record when registering a new wait.
+The watcher returns a version-2 wake reference. A hook that cannot retain its
+Stop refuses that reference, and the current hook refuses a version-1 wake.
 Resume an accepted native Stop only after a terminal observation of
 that same attempt and a fresh check of the live lease, idle session, and active
 tracker assignment. The accepted Stop and attempt identify the continuation for

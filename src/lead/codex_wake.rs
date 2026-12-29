@@ -25,7 +25,8 @@ use crate::{
     program_registry::ProgramDefinition,
 };
 
-const ID_PREFIX: &str = "codex-wake:";
+// A hook predating the retained Stop journal must never accept a new wait.
+const ID_PREFIX: &str = "codex-wake-v2:";
 pub(super) const RECHECK_INTERVAL: Duration = Duration::from_secs(20);
 const SOURCE_AGE_MS: i64 = 10_000;
 

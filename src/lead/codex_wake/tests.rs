@@ -138,6 +138,8 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
     };
     let receipt = RegisteredWake::new(&lease, None, None);
     assert_eq!(lease_id(&receipt.wake), Some(lease.id.as_str()));
+    assert!(lease_id(&format!("codex-wake:{}", lease.id)).is_none());
+    assert!(!receipt.wake.starts_with("codex-wake:"));
     assert!(lease_id("wake-1").is_none());
     assert!(stop_match(&lease, &expected, NOW));
     assert!(!stop_match(&lease, &expected, lease.expires_at_ms));
@@ -223,11 +225,15 @@ fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
         expires_at_ms: terminal["expires_at_ms"].as_i64().unwrap(),
         request,
     };
-    let record = StopRecord {
+    let mut record = StopRecord {
         stream_id: "1798579803025-1".into(),
         observed_at_ms: stop["observed_ms"].as_i64().unwrap(),
         decision: stop["event"].clone(),
     };
+    assert!(accepted_wait(&record, &report).is_none());
+    // Replay the recorded attempt using the version that commits the durable Stop.
+    record.decision["facts"]["source_evidence"][0]["source_evidence"]["registry"]["requested_id"] =
+        json!(format!("{ID_PREFIX}{}", completion.lease_id));
     let accepted = accepted_wait(&record, &report).unwrap();
     assert_eq!(
         completion.finished_at_ms - accepted.stop.observed_at_ms,
