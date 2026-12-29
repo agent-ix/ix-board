@@ -581,8 +581,8 @@ fn read_workspace(timeout: Duration) -> Result<crate::WorkspaceSnapshot, GuardEr
     let mut service =
         ReadService::open_default(source).map_err(|error| GuardError::Source(error.to_string()))?;
     service
-        .workspace_snapshot_bounded(&ReadPolicy {
-            max_age: Duration::from_secs(120),
+        .force_refresh_workspace_bounded(&ReadPolicy {
+            max_age: Duration::ZERO,
             deadline: timeout,
         })
         .map_err(|error| GuardError::Source(error.to_string()))

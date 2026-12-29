@@ -1072,6 +1072,27 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
             policy,
             &deadline,
             &mut self.outcome,
+            false,
+        )
+    }
+
+    /// Fetches a new workspace snapshot under the bounded deadline, even when cached data is
+    /// still within the requested age. A failed fetch does not return stale cache data.
+    pub(crate) fn force_refresh_workspace_bounded(
+        &mut self,
+        policy: &ReadPolicy,
+    ) -> Result<WorkspaceSnapshot, Error> {
+        self.admit_bounded(policy)?;
+        let clock: &dyn Clock = &self.clock;
+        let deadline = Deadline::start(clock, policy.deadline);
+        read_within(
+            &self.source,
+            &mut self.cache,
+            clock,
+            policy,
+            &deadline,
+            &mut self.outcome,
+            true,
         )
     }
 
@@ -1246,17 +1267,24 @@ fn read_within<S: WorkspaceSource>(
     policy: &ReadPolicy,
     deadline: &Deadline<'_>,
     outcome: &mut RefreshOutcome,
+    force_refresh: bool,
 ) -> Result<WorkspaceSnapshot, Error> {
     *outcome = RefreshOutcome::CacheReused;
     let result = (|| {
         let max_age = i64::try_from(policy.max_age.as_secs()).unwrap_or(i64::MAX);
-        if let Some(snapshot) = cache.fresh_within(clock.now_epoch_seconds(), max_age, deadline)? {
+        if !force_refresh
+            && let Some(snapshot) =
+                cache.fresh_within(clock.now_epoch_seconds(), max_age, deadline)?
+        {
             deadline.remaining()?;
             return Ok(snapshot);
         }
         deadline.remaining()?;
         let _lock = cache.refresh_lock(Some(deadline))?;
-        if let Some(snapshot) = cache.fresh_within(clock.now_epoch_seconds(), max_age, deadline)? {
+        if !force_refresh
+            && let Some(snapshot) =
+                cache.fresh_within(clock.now_epoch_seconds(), max_age, deadline)?
+        {
             return Ok(snapshot);
         }
         let read_started_at = clock.now_epoch_seconds();

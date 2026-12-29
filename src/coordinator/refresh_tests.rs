@@ -190,6 +190,164 @@ fn strict_completion_requires_terminal_work_or_an_explicit_pause() {
 }
 
 #[test]
+#[trace("FR-054-AC-25")]
+fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+
+    // The previous check was clear. A new assignment arrives before Stop.
+    let mut clear = fault_observation(at, Some(binding(at)));
+    clear.faults.clear();
+    clear.inventory.unavailable.clear();
+    clear.inventory.evidence_complete = true;
+    clear.inventory.ready.push("SWM-1".into());
+    clear.inventory.member_tickets.insert("SWM-1".into());
+    clear
+        .inventory
+        .open_tickets
+        .insert("SWM-1".into(), "Ready".into());
+    clear.lanes[0].class = ClassKind::Idle;
+    clear.lanes[0].unavailable = None;
+    clear.lanes[0].assignments = Some(Vec::new());
+    clear.lanes[0].idle_epoch = Some("closed-turn-before-assignment".into());
+    let cached = Store::open(&config.state_path)
+        .unwrap()
+        .observe(PROGRAM, &entry, clear)
+        .unwrap();
+    assert_eq!(cached.result, super::super::ResultKind::Clear);
+    assert!(cached.completion_hold(at).is_none());
+
+    let refreshes = Cell::new(0);
+    let refresh = |_: &str, _: Duration| {
+        refreshes.set(refreshes.get() + 1);
+        let mut fresh = fault_observation(at, Some(binding(at)));
+        fresh.faults.clear();
+        fresh.inventory.unavailable.clear();
+        fresh.inventory.evidence_complete = true;
+        fresh.inventory.ready.push("SWM-1".into());
+        fresh.inventory.member_tickets.insert("SWM-1".into());
+        fresh
+            .inventory
+            .open_tickets
+            .insert("SWM-1".into(), "Ready".into());
+        fresh.lanes[0].class = ClassKind::Idle;
+        fresh.lanes[0].unavailable = None;
+        fresh.lanes[0].idle_epoch = Some("new-assignment-after-clear".into());
+        fresh.lanes[0].assignments = Some(vec!["SWM-1".into()]);
+        Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
+    };
+    let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
+    let output = require_completion(
+        PROGRAM,
+        &config,
+        &entry,
+        &caller(),
+        Duration::from_secs(2),
+        &HookReads {
+            refresh: &refresh,
+            verify: &verify,
+        },
+        &|| at,
+    )
+    .unwrap();
+
+    assert_eq!(refreshes.get(), 1);
+    assert!(matches!(output.decision, Some(HookDecision::Block)));
+    let value = serde_json::to_value(output).unwrap();
+    assert!(
+        value["reason"].as_str().unwrap().contains("SWM-1"),
+        "unexpected coordinator Stop response: {value}"
+    );
+    let declaration = crate::role_state::Declaration::parse_final_message(
+        value["systemMessage"].as_str(),
+        Role::Coordinator,
+    )
+    .unwrap();
+    assert_eq!(declaration.state, State::Working);
+    assert_eq!(declaration.result, TurnResult::Move);
+    assert_eq!(declaration.next_move, Some(RoleMove::RecordProgress));
+}
+
+#[test]
+#[trace("FR-054-AC-25", "FR-054-AC-26", "FR-057-AC-20")]
+fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let refresh = |_: &str, _: Duration| {
+        let mut fresh = fault_observation(at, Some(binding(at)));
+        fresh.faults.clear();
+        fresh.inventory.unavailable.clear();
+        fresh.inventory.evidence_complete = true;
+        fresh.inventory.ready.push("SWM-1".into());
+        fresh.inventory.member_tickets.insert("SWM-1".into());
+        fresh
+            .inventory
+            .open_tickets
+            .insert("SWM-1".into(), "Ready".into());
+        fresh.lanes[0].class = ClassKind::Idle;
+        fresh.lanes[0].unavailable = None;
+        fresh.lanes[0].idle_epoch = Some("operator-paused-assignment".into());
+        fresh.lanes[0].assignments = Some(vec!["SWM-1".into()]);
+        fresh.lanes[0].pause = Some(relay_work_wire::LanePauseRecord {
+            lane: fresh.lanes[0].lane.clone(),
+            at_ms: at,
+            until_ms: Some(at + 10_000),
+            reason: Some("verified upstream dependency".into()),
+            by: COORDINATOR.into(),
+        });
+        Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
+    };
+    let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
+    let pause_evidence = format!("pause:{at}");
+    let halt = serde_json::from_value(serde_json::json!({
+        "last_assistant_message": format!(
+            "ROLE_STATE {{\"role\":\"coordinator\",\"state\":\"blocked\",\"result\":\"blocked\",\"next_move\":null}}\nHALT {{\"ticket\":\"SWM-1\",\"state\":\"blocked\",\"blocker\":\"OPERATOR-PAUSE\",\"evidence\":\"{pause_evidence}\"}}"
+        )
+    }))
+    .unwrap();
+    let caller = HookCaller {
+        halt: Some(&halt),
+        ..caller()
+    };
+    let halt_evidence = |_: &Report, _: i64| {
+        let mut facts = crate::halt::Facts::default();
+        let mut ticket = crate::halt::TicketFacts::default();
+        ticket
+            .blockers
+            .insert("OPERATOR-PAUSE".into(), pause_evidence.clone());
+        facts.tickets.insert("SWM-1".into(), ticket);
+        Some((facts, BTreeSet::from(["SWM-1".into()])))
+    };
+    let output = require_completion_with_halt_evidence(
+        PROGRAM,
+        &config,
+        &entry,
+        &caller,
+        Duration::from_secs(2),
+        &HookReads {
+            refresh: &refresh,
+            verify: &verify,
+        },
+        &|| at,
+        &halt_evidence,
+    )
+    .unwrap();
+
+    assert!(output.decision.is_none());
+    let value = serde_json::to_value(output).unwrap();
+    let declaration = crate::role_state::Declaration::parse_final_message(
+        value["systemMessage"].as_str(),
+        Role::Coordinator,
+    )
+    .unwrap();
+    assert_eq!(declaration.role, Role::Coordinator);
+    assert_eq!(declaration.state, State::Blocked);
+    assert_eq!(declaration.result, TurnResult::Blocked);
+}
+
+#[test]
 #[trace("FR-054-AC-26")]
 fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
     let directory = tempfile::tempdir().unwrap();
