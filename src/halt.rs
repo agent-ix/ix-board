@@ -174,13 +174,13 @@ struct ReceiptPage {
     has_more: bool,
 }
 
-enum EvidenceFailure {
-    Refused(&'static str),
-    Unknown(&'static str),
+enum EvidenceFailure<'a> {
+    Refused(&'a str),
+    Unknown(&'a str),
 }
 
-impl EvidenceFailure {
-    fn reason(&self) -> &'static str {
+impl<'a> EvidenceFailure<'a> {
+    fn reason(&self) -> &'a str {
         match self {
             Self::Refused(reason) | Self::Unknown(reason) => reason,
         }
@@ -319,7 +319,7 @@ fn verify_codex_wait(
     item: &TicketFacts,
     (job, wake): (&str, &str),
     source_evidence: &mut Option<SourceEvidence>,
-) -> Result<(), EvidenceFailure> {
+) -> Result<(), EvidenceFailure<'static>> {
     use crate::lead::codex_wake::{self, StopExpected};
     let mut attempts = item
         .running_attempts
@@ -667,7 +667,7 @@ impl Input {
         declaration: &Declaration,
         facts: &Facts,
         source_evidence: &mut Option<SourceEvidence>,
-    ) -> Result<(), EvidenceFailure> {
+    ) -> Result<(), EvidenceFailure<'static>> {
         let ticket = declaration.ticket.to_ascii_uppercase();
         let Some(facts_for_ticket) = facts.tickets.get(&ticket) else {
             *source_evidence = Some(SourceEvidence::Assignment {
@@ -819,7 +819,21 @@ impl Input {
         facts: Option<&Facts>,
         open_obligation: Option<&str>,
     ) -> Option<String> {
-        self.check_with_journal(context, facts, open_obligation, |events| {
+        self.check_assignment(
+            context,
+            facts.ok_or("assignment evidence is unavailable"),
+            open_obligation,
+        )
+    }
+
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    pub(crate) fn check_assignment(
+        &self,
+        context: &Context<'_>,
+        assignment: Result<&Facts, &str>,
+        open_obligation: Option<&str>,
+    ) -> Option<String> {
+        self.check_with_journal(context, assignment, open_obligation, |events| {
             append(context, events)
         })
     }
@@ -828,7 +842,7 @@ impl Input {
     pub(crate) fn check_with_journal(
         &self,
         context: &Context<'_>,
-        facts: Option<&Facts>,
+        assignment: Result<&Facts, &str>,
         open_obligation: Option<&str>,
         record: impl FnOnce(Vec<Value>) -> Result<(), &'static str>,
     ) -> Option<String> {
@@ -837,7 +851,8 @@ impl Input {
         let mut source_summary = Vec::new();
         let message = self.last_assistant_message.as_deref().unwrap_or_default();
         let mut failures: Vec<_> = open_obligation.into_iter().collect();
-        let mut unknown = facts.is_none();
+        let facts = assignment.ok();
+        let mut missing_fact = assignment.err();
         for payload in message
             .lines()
             .filter_map(|line| line.strip_prefix("HALT "))
@@ -866,17 +881,17 @@ impl Input {
                     });
                     Some(EvidenceFailure::Refused("duplicate declaration for ticket"))
                 }
-                Some(declaration) => facts
-                    .ok_or(EvidenceFailure::Unknown(
-                        "assignment evidence is unavailable",
-                    ))
+                Some(declaration) => assignment
+                    .map_err(EvidenceFailure::Unknown)
                     .and_then(|facts| {
                         self.verify(context, declaration, facts, &mut source_evidence)
                     })
                     .err(),
                 None => Some(EvidenceFailure::Refused("invalid halt declaration")),
             };
-            unknown |= matches!(&failure, Some(EvidenceFailure::Unknown(_)));
+            if let Some(EvidenceFailure::Unknown(reason)) = &failure {
+                missing_fact.get_or_insert(*reason);
+            }
             let reason = failure.as_ref().map(EvidenceFailure::reason);
             events.push(
                 json!({"declaration":parsed,"digest":format!("{:x}", Sha256::digest(payload)),
@@ -911,7 +926,7 @@ impl Input {
         }
         let decision_facts = StopDecisionFacts {
             refusal_present: !failures.is_empty(),
-            evidence_unavailable: unknown,
+            evidence_unavailable: missing_fact.is_some(),
         };
         let answer = STOP_DECIDER(&decision_facts);
         if answer != StopAnswer::Allow && failures.is_empty() {
@@ -922,6 +937,9 @@ impl Input {
         } else {
             "refuse"
         };
+        let mut reason = open_obligation
+            .or(missing_fact)
+            .or_else(|| failures.first().copied());
         events.push(json!({
             "decision_point":"stop_legitimacy",
             "facts":{"decision_inputs":decision_facts,"assignment":facts,
@@ -929,18 +947,18 @@ impl Input {
             "answer":answer,
             "action":decision,
             "stage":"computed",
-            "reason":failures.first(),
+            "reason":reason,
             "decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
             "outcome":if !failures.is_empty() {"blocked"} else if unassigned {"no_assignment"} else {"allowed"},
             "later_outcome":null
         }));
         if record(events).is_err() {
-            failures.push("halt event journal unavailable");
+            reason.get_or_insert("halt event journal unavailable");
         }
         if let Some(obligation) = open_obligation {
             return Some(format!("Halt refused. {obligation}"));
         }
-        failures.first().map(|reason| format!("Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."))
+        reason.map(|reason| format!("Halt refused. {reason}. Declare done, blocked, waiting or handed_off with the assigned ticket and verifiable evidence."))
     }
 }
 

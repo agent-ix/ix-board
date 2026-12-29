@@ -197,8 +197,7 @@ fn service(
     }))
 }
 
-/// A started delivery may have a history of already closed slices. Require
-/// positive evidence for *every* link before selecting the sole open head.
+/// A started delivery may have closed slices alongside its sole open head.
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
 fn sole_open_pr<'a>(
     issue: &'a Issue,
@@ -211,26 +210,35 @@ fn sole_open_pr<'a>(
     let mut seen = BTreeSet::new();
     let mut open = None;
     for pr in &issue.pull_requests {
-        // Pulls already contains only registered repository URLs. Cross-check
-        // the tracker metadata too, including duplicate or inconsistent links.
-        let suffix = format!("/{}/pull/{}", pr.repo, pr.number);
+        let url = format!("https://github.com/{}/pull/{}", pr.repo, pr.number);
         if pr.number == 0
-            || pr.repo.is_empty()
-            || !pr.url.ends_with(&suffix)
+            || pr.url != url
+            || crate::fleet::github::parse_pull_request_url(&pr.url).is_err()
             || !seen.insert(pr.url.to_ascii_lowercase())
         {
             return Err("duplicate or conflicting PR links");
         }
-        let fact = pulls
-            .get(&pr.url)
-            .filter(|p| p.fresh(now))
-            .ok_or("missing or stale GitHub head")?;
+        let fact = pulls.get(&pr.url).filter(|p| p.fresh(now));
+        let historical_state = match pr.status {
+            PullRequestStatus::Closed => Some("CLOSED"),
+            PullRequestStatus::Merged => Some("MERGED"),
+            _ => None,
+        };
+        if let Some(state) = historical_state {
+            if fact.is_some_and(|fact| fact.state != state || fact.draft != pr.draft) {
+                return Err("conflicting tracker and GitHub states for historical PR");
+            }
+            continue;
+        }
+        let fact = fact.ok_or("missing or stale GitHub head")?;
         if fact.draft != pr.draft {
             return Err("conflicting PR draft status");
         }
         match (pr.status, fact.state.as_str()) {
-            (PullRequestStatus::Closed, "CLOSED") | (PullRequestStatus::Merged, "MERGED") => {}
-            (PullRequestStatus::Open, "OPEN") if !pr.draft && open.is_none() => open = Some(pr),
+            (PullRequestStatus::Draft | PullRequestStatus::Open, "OPEN") if pr.draft => {
+                return Err("linked PR is still a draft");
+            }
+            (PullRequestStatus::Open, "OPEN") if open.is_none() => open = Some(pr),
             _ => return Err("ambiguous or conflicting linked PRs"),
         }
     }
