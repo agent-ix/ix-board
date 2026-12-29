@@ -42,8 +42,8 @@ The command SHALL locate Claude Code records in
 Discovery SHALL include quiet children without a transcript-mtime cutoff.
 A local lead probe bound to a configured Codex lane SHALL also read its active
 owner-private role home. Sibling homes SHALL only be read when the registry
-directory is owner-private and the homes share the same lane and Herdr socket
-binding. The probe SHALL count a linked host rollout only once when the
+directory is writable only by its owner and the homes share the same lane and
+Herdr socket binding. The probe SHALL count a linked host rollout only once when the
 alias names the same already-discovered host file. Other symlinks and distinct
 rollouts with duplicate identities remain subject to the normal uncertainty
 rules.

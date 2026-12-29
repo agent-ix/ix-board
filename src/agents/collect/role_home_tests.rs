@@ -222,10 +222,10 @@ fn configured_role_accepts_the_exact_alias_under_a_linked_host_sessions_root() {
 
 #[test]
 #[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
-fn configured_role_outside_host_home_only_reads_siblings_in_a_private_registry() {
+fn configured_role_outside_host_home_ignores_siblings_when_others_can_write_the_registry() {
     let mut fixture = ResumedRole::new();
     let external = tempfile::tempdir().unwrap();
-    fs::set_permissions(external.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(external.path(), fs::Permissions::from_mode(0o755)).unwrap();
     let previous = external.path().join("previous");
     let current = external.path().join("current");
     fs::rename(&fixture.previous, previous).unwrap();

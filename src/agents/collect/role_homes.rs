@@ -109,10 +109,9 @@ pub(super) fn session_roots(
     let Some(registry) = active.parent() else {
         return roots;
     };
-    // A private active home can live under a shared directory, but that
-    // directory cannot establish the provenance of its siblings.
+    // A writable shared registry cannot establish the provenance of siblings.
     if !fs::metadata(registry)
-        .is_ok_and(|dir| dir.is_dir() && owned_with_permissions(&dir, &owner, 0o077))
+        .is_ok_and(|dir| dir.is_dir() && owned_with_permissions(&dir, &owner, 0o022))
     {
         return roots;
     }
