@@ -300,7 +300,7 @@ pub(super) fn collect(
             source_deadline(started, timeout),
         );
     }
-    let annotation_timeout = source_remaining_timeout(started, timeout).unwrap_or_default();
+    let annotation_timeout = annotation_remaining_timeout(started, timeout).unwrap_or_default();
     if !annotation_timeout.is_zero() {
         crate::fleet::signals::annotate(
             &mut report,
@@ -404,12 +404,18 @@ pub(super) fn test_source_fixture() -> Result<Option<TestSourceFixture>, GuardEr
         .map_err(|error| GuardError::Source(format!("coordinator test fixture: {error}")))
 }
 
-/// The final part of the configured deadline belongs to normalization and state commit.
+/// Source reads finish early enough to leave one annotation window and the commit reserve.
 fn source_deadline(started: Instant, timeout: Duration) -> Instant {
+    let reserve = deadline_reserve(timeout);
+    started + timeout.saturating_sub(reserve.saturating_add(reserve))
+}
+
+/// The annotation window ends before the existing normalization and commit reserve.
+fn annotation_deadline(started: Instant, timeout: Duration) -> Instant {
     started + timeout.saturating_sub(deadline_reserve(timeout))
 }
 
-/// Reserve time for coordinator state normalization and the atomic report commit.
+/// Reserve one bounded interval for each deadline phase.
 fn deadline_reserve(timeout: Duration) -> Duration {
     (timeout / 10)
         .max(Duration::from_millis(100))
@@ -422,6 +428,21 @@ fn source_remaining_timeout(started: Instant, timeout: Duration) -> Result<Durat
     if remaining.is_zero() {
         Err(GuardError::Source(
             "coordinator source deadline reserve reached before stage completion".into(),
+        ))
+    } else {
+        Ok(remaining)
+    }
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn annotation_remaining_timeout(
+    started: Instant,
+    timeout: Duration,
+) -> Result<Duration, GuardError> {
+    let remaining = annotation_deadline(started, timeout).saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(GuardError::Source(
+            "coordinator annotation deadline reached before annotations completed".into(),
         ))
     } else {
         Ok(remaining)
@@ -865,13 +886,24 @@ mod tests {
         let annotation = source_remaining_timeout(Instant::now(), Duration::from_secs(1))
             .expect("fresh source check leaves source budget");
         assert!(annotation > Duration::ZERO);
-        assert!(annotation <= Duration::from_millis(900));
+        assert!(annotation <= Duration::from_millis(800));
         assert!(
             source_remaining_timeout(
                 Instant::now() - Duration::from_millis(950),
                 Duration::from_secs(1),
             )
             .is_err()
+        );
+        let late_inventory = Instant::now() - Duration::from_millis(850);
+        assert!(source_remaining_timeout(late_inventory, Duration::from_secs(1)).is_err());
+        let late_annotation = annotation_remaining_timeout(late_inventory, Duration::from_secs(1))
+            .expect("source cutoff leaves an annotation window");
+        assert!(late_annotation > Duration::ZERO);
+        assert!(late_annotation <= Duration::from_millis(150));
+        assert!(
+            annotation_deadline(late_inventory, Duration::from_secs(1))
+                + deadline_reserve(Duration::from_secs(1))
+                <= late_inventory + Duration::from_secs(1)
         );
         let host_cap = source_timeout(
             Instant::now(),
