@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Actual refresh-hook CLI boundaries that must skip all remote source work.
+//! Actual refresh-hook CLI boundaries, including case-sensitive program resolution.
 
 use std::time::Duration;
 
@@ -80,6 +80,7 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
     let config = directory.path().join("config.toml");
     let cache = directory.path().join("xdg-cache");
     let xdg_config = directory.path().join("xdg-config");
+    let board_cache = directory.path().join("linear-cache.sqlite3");
     std::fs::create_dir_all(&cache).expect("isolated cache directory");
     std::fs::create_dir_all(&xdg_config).expect("isolated config directory");
     std::fs::write(&config, format!("[coordinator]\nstate_path={state:?}\n"))
@@ -138,6 +139,8 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
         .env("HERDR_PANE_ID", "w1:p1")
         .env("XDG_CACHE_HOME", &cache)
         .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("IX_BOARD_CACHE_PATH", &board_cache)
+        .env("IX_BOARD_CACHE_TTL_SECONDS", "3600")
         .env("LINEAR_API_KEY", "lin_api_test")
         .env_remove("IX_PROMETHEUS_URL")
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
@@ -149,11 +152,12 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
             "AIDLC",
             "--refresh",
             "--require-complete",
+            "--require-halt",
             "--timeout",
             "2s",
         ])
         .write_stdin(
-            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
+            r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true,"last_assistant_message":"HALT {\"ticket\":\"SWM-1389\",\"state\":\"blocked\",\"blocker\":\"SWM-1389\",\"evidence\":\"linear:SWM-1389\"}"}"#,
         )
         .timeout(Duration::from_secs(5))
         .assert()
@@ -186,6 +190,10 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
         })
         .expect("normalized coordinator state key");
     assert_eq!(stored_program, "aidlc", "state keys remain normalized");
+    // The executable-level fixture cannot control Linear's forced external refresh: the
+    // production endpoint is fixed, and a cache seed is not fresh evidence for that path.
+    // The controlled `require_completion_with_halt_evidence` test covers the lane/ticket block
+    // and terminal allow while this test proves exact AIDLC resolution under both deployed gates.
 }
 
 #[test]

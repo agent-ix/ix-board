@@ -238,17 +238,38 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
     };
     let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
-    let output = require_completion(
+    let active_halt: crate::halt::Input = serde_json::from_value(serde_json::json!({
+        "last_assistant_message": ""
+    }))
+    .unwrap();
+    let active_caller = HookCaller {
+        halt: Some(&active_halt),
+        ..caller()
+    };
+    let halt_evidence = |report: &Report, _now: i64| {
+        let mut facts = crate::halt::Facts::default();
+        for ticket in &report.inventory.member_tickets {
+            facts.tickets.entry(ticket.clone()).or_default();
+        }
+        let eligible = if report.inventory.terminal_tickets.is_empty() {
+            BTreeSet::from(["SWM-1".into()])
+        } else {
+            BTreeSet::new()
+        };
+        Some((facts, eligible))
+    };
+    let output = require_completion_with_halt_evidence(
         PROGRAM,
         &config,
         &entry,
-        &caller(),
+        &active_caller,
         Duration::from_secs(2),
         &HookReads {
             refresh: &refresh,
             verify: &verify,
         },
         &|| at,
+        &halt_evidence,
     )
     .unwrap();
 
@@ -291,17 +312,35 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         terminal.lanes[0].assignments = Some(vec!["SWM-1".into()]);
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, terminal)
     };
-    let allowed = require_completion(
+    let terminal_halt: crate::halt::Input = serde_json::from_value(serde_json::json!({
+        "last_assistant_message": "HALT {\"ticket\":\"SWM-1\",\"state\":\"done\",\"evidence\":\"linear:SWM-1\"}"
+    }))
+    .unwrap();
+    let mut terminal_facts = crate::halt::Facts::default();
+    terminal_facts
+        .tickets
+        .entry("SWM-1".into())
+        .or_default()
+        .done
+        .insert("linear:SWM-1".into());
+    let terminal_caller = HookCaller {
+        halt: Some(&terminal_halt),
+        ..caller()
+    };
+    let terminal_evidence =
+        move |_: &Report, _now: i64| Some((terminal_facts.clone(), BTreeSet::new()));
+    let allowed = require_completion_with_halt_evidence(
         PROGRAM,
         &config,
         &entry,
-        &caller(),
+        &terminal_caller,
         Duration::from_secs(2),
         &HookReads {
             refresh: &terminal_refresh,
             verify: &verify,
         },
         &|| at,
+        &terminal_evidence,
     )
     .unwrap();
     assert!(
