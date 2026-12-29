@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use assert_cmd::Command;
-use ix_board::program_review::LaneRef;
-use ix_board::program_review::ProgramScope;
+use ix_board::program_review::{LaneRef, ProgramScope};
 use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_trace_rs::trace;
+use relay_core::{AgentName, HerdrPlaceIds, Place, Registration, SessionId};
 
 #[path = "support/relay.rs"]
 mod relay_support;
@@ -100,6 +100,31 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
         "test-host:aidlc:coord",
     ));
     let relay = relay_support::TestRelay::with_programs([program]);
+    let mut bus = relay.connect();
+    let machine = "test-host".parse().expect("fixture machine name");
+    let session: SessionId = "native-session".parse().expect("fixture session ID");
+    let observed_ms = bus.lane_lists().expect("fixture relay clock").now_ms;
+    bus.register(&Registration {
+        name: AgentName::for_session(&machine, &session),
+        machine,
+        kind: "codex".into(),
+        session_id: Some(session.clone()),
+        cwd: None,
+        herdr_pane: Some("w1:p1".parse().expect("fixture pane ID")),
+        place: Some(Place {
+            workspace: "aidlc".into(),
+            tab: "coord".into(),
+            herdr_ids: Some(HerdrPlaceIds {
+                workspace: "w1".parse().expect("fixture workspace ID"),
+                tab: "w1:t1".parse().expect("fixture tab ID"),
+                pane: "w1:p1".parse().expect("fixture pane ID"),
+                session_id: session,
+                verified_at_ms: observed_ms,
+            }),
+        }),
+        last_seen_ms: observed_ms,
+    })
+    .expect("verified coordinator binding");
 
     let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
     let output = command
@@ -107,6 +132,9 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
         .env("IX_BOARD_CONFIG_PATH", &config)
         .env("IX_RELAY_MACHINE", "test-host")
         .env("HERDR_PANE_ID", "w1:p1")
+        .env("LINEAR_API_KEY", "lin_api_test")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
         .args([
             "coordinator",
             "hook",
@@ -130,16 +158,16 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
     assert_eq!(decision["decision"], "block");
     let reason = decision["reason"].as_str().expect("block reason");
     assert!(
-        reason.contains("fresh coordinator identity unavailable"),
-        "the exact AIDLC program and its real roster must resolve before the intentional missing-caller block: {decision}"
+        reason.contains("fresh coordinator report unavailable"),
+        "the exact AIDLC program and its real roster must resolve before the intentionally unavailable live inventory block: {decision}"
     );
     assert!(
         !reason.contains("no program aidlc"),
         "program lookup must preserve the registered case: {decision}"
     );
     assert!(
-        !state.exists(),
-        "missing verified identity must stop before a coordinator report is written"
+        state.exists(),
+        "the exact AIDLC program must enter the coordinator refresh path before the source block"
     );
 }
 
