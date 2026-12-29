@@ -167,31 +167,40 @@ mod tests {
             session: "session-1",
             child: None,
         };
-        for (evidence, allowed) in [("current blocker", true), ("superseded blocker", false)] {
-            let facts = Facts {
-                tickets: [(
-                    "QSL-123".into(),
-                    TicketFacts {
-                        blockers: [("QSL-124".into(), evidence.into())].into(),
-                        ..Default::default()
-                    },
-                )]
-                .into(),
-                ..Default::default()
-            };
-            let refusal = event
-                .halt
-                .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
-            assert_eq!(refusal.is_none(), allowed);
-        }
+        let facts = Facts {
+            tickets: [(
+                "QSL-123".into(),
+                TicketFacts {
+                    blockers: [("QSL-124".into(), "current blocker".into())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let allowed = event
+            .halt
+            .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
+        assert!(allowed.is_none());
+        let stale = Facts {
+            tickets: [(
+                "QSL-123".into(),
+                TicketFacts {
+                    blockers: [("QSL-124".into(), "superseded blocker".into())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let refused = event
+            .halt
+            .check_with_journal(&context, Ok(&stale), None, |_| Ok(()));
+        assert!(refused.is_some());
         crate::role_state::replay_case(
             "truthful-blocked-without-operator-pause",
             "blocked_accepted",
-            if event
-                .halt
-                .check_with_journal(&context, Ok(&facts), None, |_| Ok(()))
-                .is_none()
-            {
+            if allowed.is_none() {
                 "blocked_accepted"
             } else {
                 "blocked_refused"
@@ -201,11 +210,7 @@ mod tests {
         crate::role_state::replay_case(
             "blocked-without-current-blocker-evidence",
             "blocked_refused",
-            if event
-                .halt
-                .check_with_journal(&context, Ok(&Facts::default()), None, |_| Ok(()))
-                .is_some()
-            {
+            if refused.is_some() {
                 "blocked_refused"
             } else {
                 "blocked_accepted"
