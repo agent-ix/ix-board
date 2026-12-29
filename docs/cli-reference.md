@@ -1120,8 +1120,9 @@ For a sandbox main Stop without a native lane registration, pass
 root-owned file has exactly `ticket`, `repository` (owner/name), and
 `lane` (the exact CLI lane). Keep the file and its directories protected
 from sandbox writes. The file scopes the declaration to one ticket.
-The guard refuses a Stop without a persisted Codex transcript and one final
-assistant message containing exactly one declaration for that ticket. Use
+The guard requires the persisted Codex transcript to record the current
+session and turn's final assistant message with exactly one declaration for
+that ticket. Use
 `HALT {"ticket":"ABC-123","state":"done","evidence":"https://github.com/owner/repo/pull/123"}`
 with a PR URL in the assigned repository, or
 `HALT {"ticket":"ABC-123","state":"blocked","reason":"Coordinator input required"}`

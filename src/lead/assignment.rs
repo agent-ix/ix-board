@@ -13,6 +13,8 @@ use super::{Event, Target};
 use crate::fleet::github::parse_pull_request_url;
 use crate::halt::{Context, Facts, Input, TicketFacts};
 
+mod transcript;
+
 #[cfg(any(unix, test))]
 const MAX_BYTES: u64 = 4096;
 const MAX_DECLARATION_BYTES: usize = 2048;
@@ -69,10 +71,8 @@ impl Assignment {
 
     #[implements("FR-057-AC-19")]
     fn require_turn_declaration(&self, event: &Event) -> Result<(), &'static str> {
-        let mut declarations = event
-            .halt
-            .last_assistant_message()
-            .unwrap_or_default()
+        let message = event.halt.last_assistant_message().unwrap_or_default();
+        let mut declarations = message
             .lines()
             .filter_map(|line| line.strip_prefix("HALT "));
         let Some(payload) = declarations.next() else {
@@ -118,42 +118,13 @@ impl Assignment {
         }
         validation?;
 
-        // Codex materializes its rollout when producing the hook envelope.
-        // The envelope supplies the final message and rollout path.
-        let transcript_available = event
-            .transcript_path
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(Path::new)
-            .is_some_and(persisted_transcript_available);
-        if !transcript_available {
+        if !transcript::records_message(event, message) {
             return Err(
-                "An available persisted Codex transcript is required. Retry in the persisted session.",
+                "The current turn's final message must be present in the persisted Codex transcript. Retry in the persisted session.",
             );
         }
         Ok(())
     }
-}
-
-#[cfg(unix)]
-#[implements("FR-057-AC-19")]
-fn persisted_transcript_available(path: &Path) -> bool {
-    use rustix::fs::{Mode, OFlags, open};
-
-    if !path.is_absolute() {
-        return false;
-    }
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    open(path, flags, Mode::empty()).is_ok_and(|fd| {
-        std::fs::File::from(fd)
-            .metadata()
-            .is_ok_and(|info| info.is_file() && info.len() > 0)
-    })
-}
-
-#[cfg(not(unix))]
-fn persisted_transcript_available(_: &Path) -> bool {
-    false
 }
 
 #[cfg(unix)]
@@ -269,12 +240,18 @@ fn scoped_response(
         Err(refusal) => {
             let facts = assignment.map(Assignment::facts);
             observe(input, &context, Some((refusal, facts.as_ref())));
-            let ticket = assignment.map_or("<assigned ticket>", |assignment| &assignment.ticket);
-            let scope = assignment
-                .map_or_else(String::new, |assignment| format!("{}: ", assignment.ticket));
-            let reason = format!(
-                r#"{scope}Halt refused. {refusal} Include exactly one of these lines: HALT {{"ticket":"{ticket}","state":"done","evidence":"<same-repository GitHub PR URL>"}} or HALT {{"ticket":"{ticket}","state":"blocked","reason":"<nonempty reason>"}}."#,
-            );
+            let reason = match (event, assignment) {
+                (Some(_), Some(assignment)) => {
+                    let ticket = &assignment.ticket;
+                    format!(
+                        r#"{ticket}: Halt refused. {refusal} Include exactly one of these lines: HALT {{"ticket":"{ticket}","state":"done","evidence":"<same-repository GitHub PR URL>"}} or HALT {{"ticket":"{ticket}","state":"blocked","reason":"<nonempty reason>"}}."#,
+                    )
+                }
+                (None, Some(assignment)) => {
+                    format!("{}: Halt refused. {refusal}", assignment.ticket)
+                }
+                (_, None) => format!("Halt refused. {refusal}"),
+            };
             json!({"decision":"block","reason":reason})
         }
     }
@@ -439,25 +416,50 @@ mod tests {
                 },
             );
             assert_eq!(answer["decision"], "block");
-            assert!(answer["reason"].as_str().unwrap().starts_with(
+            assert_eq!(
+                answer["reason"],
                 "QSL-123: Halt refused. A valid native sandbox main Stop event is required."
-            ));
+            );
         }
     }
 
     const DONE: &str = r#"HALT {"ticket":"QSL-123","state":"done","evidence":"https://github.com/agent-ix/ix-board/pull/361"}"#;
     const BLOCKED: &str =
         r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"Coordinator input required"}"#;
+    const TURN: &str = "01a2bc3e-ea3e-7a42-a5e1-8a5204ea7300";
 
     fn codex_stop(message: &str, transcript: Value, stop_hook_active: bool) -> Event {
         native_event(json!({
             "hook_event_name":"Stop",
             "session_id":NATIVE_SESSION,
-            "turn_id":"01a2bc3e-ea3e-7a42-a5e1-8a5204ea7300",
+            "turn_id":TURN,
             "stop_hook_active":stop_hook_active,
             "last_assistant_message":message,
             "transcript_path":transcript,
         }))
+    }
+
+    #[cfg(unix)]
+    fn record(kind: &str, payload: Value) -> String {
+        format!("{}\n", json!({"type":kind,"payload":payload}))
+    }
+
+    #[cfg(unix)]
+    fn start_turn(turn: &str) -> String {
+        record("event_msg", json!({"type":"task_started","turn_id":turn}))
+            + &record("turn_context", json!({"turn_id":turn}))
+    }
+
+    #[cfg(unix)]
+    fn assistant_output(turn: &str, message: &str, phase: Option<&str>) -> String {
+        record(
+            "response_item",
+            json!({
+                "type":"message", "role":"assistant", "status":"completed", "phase":phase,
+                "internal_chat_message_metadata_passthrough":{"turn_id":turn},
+                "content":[{"type":"output_text","text":message}],
+            }),
+        )
     }
 
     #[test]
@@ -468,7 +470,10 @@ mod tests {
         let summary =
             format!("I need the coordinator's input.\n{BLOCKED}\nThe worktree is ready to resume.");
         for (message, stop_hook_active) in [(DONE, false), (summary.as_str(), true)] {
-            std::fs::write(fixture.path(), message)?;
+            let rollout = record("session_meta", json!({"id":NATIVE_SESSION}))
+                + &start_turn(TURN)
+                + &assistant_output(TURN, message, stop_hook_active.then_some("final_answer"));
+            std::fs::write(fixture.path(), rollout)?;
             let main = codex_stop(message, json!(fixture.path()), stop_hook_active);
             let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
             let answer = scoped_response(
@@ -513,8 +518,56 @@ mod tests {
             );
             assert_eq!(answer["decision"], "block");
             assert!(answer["reason"].as_str().unwrap().starts_with(
-                "QSL-123: Halt refused. An available persisted Codex transcript is required."
+                "QSL-123: Halt refused. The current turn's final message must be present"
             ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-057-AC-19")]
+    fn assignment_stop_refuses_transcript_without_current_final_message() -> std::io::Result<()> {
+        let fixture = tempfile::NamedTempFile::new()?;
+        let assignment = Assignment::parse(LANE, VALID).expect("valid scope");
+        let header = record("session_meta", json!({"id":NATIVE_SESSION}));
+        let earlier = "01a2bc3e-ea3e-7a42-a5e1-8a5204ea7299";
+        let current = start_turn(TURN) + &assistant_output(TURN, DONE, Some("final_answer"));
+        let old = start_turn(earlier)
+            + &assistant_output(earlier, DONE, None)
+            + &record(
+                "event_msg",
+                json!({"type":"task_complete","turn_id":earlier}),
+            );
+        for rollout in [
+            DONE.to_owned(),
+            record("session_meta", json!({"id":"wrong-session"})) + &current,
+            header.clone() + &old + &start_turn(TURN),
+            header.clone() + &current + &assistant_output(TURN, "different final message", None),
+            header.clone() + &start_turn(TURN) + &assistant_output(TURN, DONE, Some("commentary")),
+            header.clone() + &start_turn(TURN) + &assistant_output(earlier, DONE, None),
+            header.clone() + &current + &start_turn(earlier),
+            header
+                + &current
+                + &record("event_msg", json!({"type":"task_complete","turn_id":TURN})),
+        ] {
+            std::fs::write(fixture.path(), rollout)?;
+            let main = codex_stop(DONE, json!(fixture.path()), false);
+            let answer = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                |_, _, refusal| {
+                    assert!(refusal.is_some());
+                },
+            );
+            assert_eq!(answer["decision"], "block");
+            assert!(
+                answer["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("current turn's final message")
+            );
         }
         Ok(())
     }
@@ -551,6 +604,13 @@ mod tests {
                 },
             );
             assert_eq!(answer["decision"], "block", "{message}");
+            assert!(
+                !answer["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("persisted Codex transcript"),
+                "{message}"
+            );
         }
         Ok(())
     }
