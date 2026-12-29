@@ -114,12 +114,13 @@ The checks run in the order of this table and the first that fails is returned. 
   same admission of every member of the batch, as the gate of a batch admission does.
 - For `assign` the answer covers the member admission that is still ahead of the change too,
   as the gate of `plan assign` does.
-- For `assign` and `dispatch` the evidence is judged with the change, or
-  every member of the batch, on the proposed `lane`,
-  because a lane cannot supply its own witnessed proof.
+- For `assign` and `dispatch` the evidence is judged twice: with the lanes the plan holds, and
+  with the change, or every member of the batch, on the proposed `lane`. Both must meet the
+  inputs, because a lane cannot supply its own witnessed proof.
 - An operation in its target state is answered too, however the item got there, because the
-  plan can record a move before the caller makes its effect. Whether that effect was already
-  made is the caller's to know.
+  plan can record a move before the caller makes its effect. The answer is about the
+  operation asked, never the one after it. Whether that effect was already made is the
+  caller's to know.
 - A plan at another revision is never evaluated in place of the expected one.
 - Every request reads the plan and the exports again and uses the service's clock for
   expiry. No answer is kept or repeated for a later request.

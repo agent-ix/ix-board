@@ -751,8 +751,8 @@ fn a_member_needs_the_change_export_that_links_admissions_to_builds() {
 }
 
 #[test]
-#[trace("FR-094-AC-4")]
-fn a_dispatch_gives_every_member_of_the_batch_the_lane() {
+#[trace("FR-094-AC-4", "FR-094-AC-6")]
+fn a_dispatch_is_judged_on_the_lanes_of_every_member_now_and_after() {
     let fixture = fixture();
     let proof = json!({"kind":"witnessed_proof","criterion":"criterion","candidate":"candidate",
         "case":"case-7","policy":"policy","environment":"example","executor":"host:demo:other"});
@@ -775,8 +775,23 @@ fn a_dispatch_gives_every_member_of_the_batch_the_lane() {
     // EX-3 has no admission of its own, and it supplies the proof.
     plan.batches[0].members.push("EX-3".into());
     let mut request = request(&fixture, &member(), "dispatch");
+    let rules = Rules::load(&fixture.packs, Box::new(Fsl("fsl".into()))).unwrap();
+    let gate = |plan: &Plan| {
+        super::super::check_members(plan, &rules, &plan.batches[0].members, NOW, |op| {
+            op.operation == "code"
+        })
+    };
+    assert!(gate(&plan).is_ok());
     assert_eq!(decision(&fixture, &plan, &request)["verdict"], "satisfied");
     request["request"]["lane"] = json!(VERIFIER);
+    assert_eq!(
+        decision(&fixture, &plan, &request)["holds"][0]["reason"],
+        "unverified"
+    );
+    // The supplier already works on the witness's lane, and a dispatch leaves it there.
+    request["request"]["lane"] = json!(LANE);
+    plan.status_mut("EX-3").unwrap().lane = Some(VERIFIER.into());
+    assert!(gate(&plan).is_err());
     assert_eq!(
         decision(&fixture, &plan, &request)["holds"][0]["reason"],
         "unverified"

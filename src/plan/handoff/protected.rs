@@ -6,7 +6,6 @@
 //! The answer covers named inputs at one plan revision. It is not a permission to act.
 
 use std::{
-    borrow::Cow,
     collections::BTreeMap,
     io,
     os::unix::net::UnixStream,
@@ -255,18 +254,16 @@ impl Question {
             .map_or(&[], |batch| &batch.members)
     }
 
-    /// The plan as it will be when the effect gives the work to the proposed lane.
-    fn proposed<'a>(&self, plan: &'a Plan) -> Cow<'a, Plan> {
-        let Some(lane) = &self.lane else {
-            return Cow::Borrowed(plan);
-        };
+    /// The plan as it will be when the effect gives the work to another lane.
+    fn proposed(&self, plan: &Plan) -> Option<Plan> {
+        let lane = self.lane.as_ref()?;
         let mut proposed = plan.clone();
         for ticket in std::iter::once(&self.operation.change).chain(self.members(plan)) {
             if let Some(status) = proposed.status_mut(ticket) {
                 status.lane = Some(lane.clone());
             }
         }
-        Cow::Owned(proposed)
+        Some(proposed)
     }
 
     /// Whether the approved export governs the operation and the items it moves.
@@ -293,9 +290,18 @@ impl Question {
                 .is_none_or(|batch| follows(Kind::Batch, batch))
     }
 
-    /// Decides on one read of the plan document at one revision.
+    /// Decides on one read of the plan document at one revision. A proposed lane must meet the
+    /// inputs beside the lanes the plan holds, because the gates judge the evidence with both.
     #[implements("FR-094-AC-3", "FR-094-AC-4", "FR-094-AC-5", "FR-094-AC-6")]
     fn decide(&self, plan: &Plan, rules: &Rules, now: Timestamp) -> Result<Decision, Reason> {
+        let stored = self.decide_on(plan, rules, now)?;
+        match (&stored, self.proposed(plan)) {
+            (Decision::Satisfied { .. }, Some(proposed)) => self.decide_on(&proposed, rules, now),
+            _ => Ok(stored),
+        }
+    }
+
+    fn decide_on(&self, plan: &Plan, rules: &Rules, now: Timestamp) -> Result<Decision, Reason> {
         let op = &self.operation;
         let (change, batch) = (rules.of(Kind::Change).ok(), rules.of(Kind::Batch).ok());
         let kind = if op.subject.is_change() {
@@ -311,8 +317,6 @@ impl Question {
         {
             return Err(Reason::ModelUnverified);
         }
-        let plan = self.proposed(plan);
-        let plan = plan.as_ref();
         let moves = self.moves(plan, rules)?;
         let graph = Graph::new(
             plan,
