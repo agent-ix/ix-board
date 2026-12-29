@@ -98,10 +98,7 @@ pub struct RolloutFacts {
 /// `rollout_turn_close_without_open`.
 #[implements("FR-053-AC-6")]
 pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
-    let mut facts = RolloutFacts::default();
-    let mut opened = BTreeSet::new();
-    let mut closed = BTreeSet::new();
-    let mut current: Option<OpenTurn> = None;
+    let mut accumulator = Accumulator::new(window);
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -109,11 +106,46 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
         let record: Value = serde_json::from_str(line).map_err(|e| {
             Violation::new(Rule::RolloutRecordDecode, &format!("line {index}: {e}"))
         })?;
+        accumulator.observe(index, &record)?;
+    }
+    Ok(accumulator.finish())
+}
+
+/// Checks already decoded records in one rollout window.
+pub(crate) struct Accumulator {
+    window: Window,
+    facts: RolloutFacts,
+    opened: BTreeSet<String>,
+    closed: BTreeSet<String>,
+    current: Option<OpenTurn>,
+}
+
+impl Accumulator {
+    pub(crate) fn new(window: Window) -> Self {
+        Self {
+            window,
+            facts: RolloutFacts::default(),
+            opened: BTreeSet::new(),
+            closed: BTreeSet::new(),
+            current: None,
+        }
+    }
+
+    /// Observe a nonblank record in file order. The caller stops on the first violation.
+    #[implements("FR-053-AC-6")]
+    pub(crate) fn observe(&mut self, index: usize, record: &Value) -> Result<(), Violation> {
+        let Self {
+            window,
+            facts,
+            opened,
+            closed,
+            current,
+        } = self;
         let kind = record.get("type").and_then(Value::as_str).ok_or_else(|| {
             Violation::new(Rule::RolloutRecordDecode, &format!("line {index}: no type"))
         })?;
         facts.records += 1;
-        if window == Window::Head && facts.records == 1 && kind != "session_meta" {
+        if *window == Window::Head && facts.records == 1 && kind != "session_meta" {
             return Err(Violation::new(
                 Rule::RolloutSessionMetaMissing,
                 &format!("first record type {kind}"),
@@ -129,7 +161,7 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
         let turn_id = payload["turn_id"].as_str().map(str::to_owned);
         if !RECORD_TYPES.contains(&kind) {
             *facts.other_record_types.entry(kind.to_owned()).or_insert(0) += 1;
-            continue;
+            return Ok(());
         }
         match (kind, payload_type) {
             ("session_meta", _) if facts.session_id.is_none() => {
@@ -141,7 +173,7 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
                     opened.insert(id.clone());
                     closed.remove(id);
                 }
-                current = Some(OpenTurn {
+                *current = Some(OpenTurn {
                     turn_id: turn_id.unwrap_or_default(),
                     started_at: at,
                 });
@@ -156,7 +188,7 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
                     }
                     None => current.is_some(),
                 };
-                let before_first_open = window == Window::Tail && opened.is_empty();
+                let before_first_open = *window == Window::Tail && opened.is_empty();
                 if !known && !before_first_open {
                     return Err(Violation::new(
                         Rule::RolloutTurnCloseWithoutOpen,
@@ -173,7 +205,7 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
                     .as_ref()
                     .is_some_and(|t| turn_id.as_ref().is_none_or(|id| &t.turn_id == id))
                 {
-                    current = None;
+                    *current = None;
                 }
                 facts.open_calls.clear();
                 facts.last_turn_closed_at = facts.last_turn_closed_at.max(at);
@@ -201,17 +233,23 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
         }
         // In a tail window a turn is visible through any record that names it.
         if current.is_none()
-            && let Some(id) = turn_id_of(&record)
+            && let Some(id) = turn_id_of(record)
             && !closed.contains(id)
         {
-            current = Some(OpenTurn {
+            *current = Some(OpenTurn {
                 turn_id: id.to_owned(),
                 started_at: None,
             });
         }
+        Ok(())
     }
-    facts.open_turn = current.filter(|turn| !closed.contains(&turn.turn_id));
-    Ok(facts)
+
+    fn finish(mut self) -> RolloutFacts {
+        self.facts.open_turn = self
+            .current
+            .filter(|turn| !self.closed.contains(&turn.turn_id));
+        self.facts
+    }
 }
 
 /// The turn a record belongs to, from the payload or its chat metadata.
