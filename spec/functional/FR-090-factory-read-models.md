@@ -71,7 +71,7 @@ A successful read of a plan with no batch and no change is `no plan recorded`. A
 
 The versioned operation projection identifies the program, plan revision, observation cut and governing model. It carries explicit delivery waves, operation edges, direct and downstream consumers, evidence decisions, planned and observed stages, and operation joins to forecast and resource coverage. Compute the complete projection before section selection.
 
-`factory view --operation-model` requests the version 2 result. Gantt loads the required issue archive even when it is the only consumer of forecasts. An unavailable archive, an absent operation range, and an issued range from another revision remain distinguishable.
+`factory view --operation-model` requests the version 2 result. Gantt loads the required issue archive even when it is the only consumer of forecasts. Each view joins the issuance events for its own archive contract at the requested cut. An unavailable archive, an absent operation range, and an issued range from another revision remain distinguishable.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|

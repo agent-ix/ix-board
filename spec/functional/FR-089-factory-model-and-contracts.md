@@ -62,7 +62,7 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
-| `factory-event` | 1, 2 | ix-board ingest, plan and factory commands. The revised plan editor writes typed handoff records in version 2 only for a program that explicitly enabled the operation model. | ix-board folds | unknown field, kind, format |
+| `factory-event` | 1, 2 | ix-board ingest, plan and factory commands. Typed handoff and operation forecast issuance records use version 2 only for a program that explicitly enabled the operation model. Legacy forecasts retain their version 1 events. | ix-board folds | unknown field, kind, format |
 | `plan-show` | 1 | ix-board | agents | unknown field, format |
 | `factory-replay` | 1 | ix-board `factory replay` (`factory::fold::ReplayReport`) | ix-board folds, `factory-view` ([FR-090](./FR-090-factory-read-models.md)) | unknown field, format |
 | `factory-view` | 1, 2 | ix-board. The default publishes version 1. The operation model view explicitly requests version 2. | ix-display and version-aware ix-board consumers | unknown field, format |

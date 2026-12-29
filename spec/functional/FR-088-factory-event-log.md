@@ -16,7 +16,7 @@ provenance:
 
 ## Description
 
-`ix-board factory` SHALL keep, for each program, one append-only log of typed events, `factory-event/1`, as one stream in the relay (the Redis bus that holds the program document), that holds every fact about the program's work that a read model needs: what the plan says, what the code host, tracker, review records, build service, token collector and lanes did, and what the factory itself issued (forecasts, interventions). A read model ([FR-090](./FR-090-factory-read-models.md)) is a pure fold of the log. Nothing a read model derives is stored, apart from a cache that can be deleted without loss.
+`ix-board factory` SHALL keep, for each program, one append-only log of typed events as one stream in the relay (the Redis bus that holds the program document), that holds every fact about the program's work that a read model needs: what the plan says, what the code host, tracker, review records, build service, token collector and lanes did, and what the factory itself issued (forecasts, interventions). A read model ([FR-090](./FR-090-factory-read-models.md)) is a pure fold of the log. Nothing a read model derives is stored, apart from a cache that can be deleted without loss.
 
 Each source keeps its own durable record, and the log is the normalised union of them: ix-build its `builds.jsonl`, the collector its token records, the tracker its review comments, the code host its pull requests. The log copies no source's record. It holds an event naming the source record by its id. The plan and the factory's own commands are not read from anywhere: they append their events to the log themselves, and the plan keeps its intent (items, order, waits, groups) and no history. What needs a past move of the plan (`plan next`'s withholding rule of [FR-075](./FR-075-stored-plan.md), the shared `eligibility` of [FR-090](./FR-090-factory-read-models.md), and the ticket stays of `flow batch-report`) reads the plan events from this log.
 
@@ -30,7 +30,7 @@ An event is one JSON object on one line, at most 64 KiB:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `format` | text | `factory-event/1` |
+| `format` | text | `factory-event/2` for typed handoffs and operation forecast issuance, `factory-event/1` for all other event kinds |
 | `id` | `EventId` | `<source>:<source_id>`: the source and the id the source gives the fact. The log's identity and dedupe key. |
 | `source` | `Source` | `plan`, `repo`, `tracker`, `review`, `build`, `token`, `lane`, `controller`, `factory` or `log` |
 | `host` | text | the host the fact came from; absent for a source that is not on a host |
@@ -56,7 +56,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 | `token` | `usage_recorded` (series, role, model, counts) |
 | `lane` | `assigned`, `turn_ended`, `went_quiet` |
 | `controller` | `merge_observed`, `close_observed` |
-| `factory` | `forecast_issued`, `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
+| `factory` | `forecast_issued`, `operation_forecast_issued` (version 2), `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
 | `log` | `source_gap`, `source_resumed`, `source_conflict` |
 
 ### Ingest
@@ -149,6 +149,8 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 ## Acceptance Criteria
 
 Write typed declarations, accepted observations, withdrawals and replacements to the existing atomic plan journal. Older named handoff activity entries restore the same model. Apply provider observations at the operation's actual cut and report divergence when the governing operation remains held.
+
+The forecast issuance kind names the archive contract for that record. Both issuance kinds supply the same lifecycle observation.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
