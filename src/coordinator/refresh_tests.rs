@@ -230,6 +230,7 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
             .insert("SWM-1".into(), "Ready".into());
         fresh.lanes[0].class = ClassKind::Idle;
         fresh.lanes[0].unavailable = None;
+        fresh.lanes[0].idle_epoch = Some("new-assignment-after-clear".into());
         fresh.lanes[0].assignments = Some(vec!["SWM-1".into()]);
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
     };
