@@ -157,7 +157,7 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
     assert_eq!(decision["decision"], "block");
     let reason = decision["reason"].as_str().expect("block reason");
     assert!(
-        reason.contains("fresh coordinator report unavailable"),
+        reason.contains("Linear request failed"),
         "the exact AIDLC program and its real roster must resolve before the intentionally unavailable live inventory block: {decision}"
     );
     assert!(
@@ -167,6 +167,10 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
     assert!(
         state.exists(),
         "the exact AIDLC program must enter the coordinator refresh path before the source block"
+    );
+    assert!(
+        reason.contains("test-host:aidlc:worker"),
+        "the live report must retain the exact worker from the seeded AIDLC roster: {decision}"
     );
 }
 
