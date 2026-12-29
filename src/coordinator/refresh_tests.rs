@@ -287,6 +287,10 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
             .contains("draco:refresh-test:code"),
         "the completion block must identify the idle lane: {value}"
     );
+    assert!(
+        value["reason"].as_str().unwrap().contains("idle lane"),
+        "the completion block must identify the idle-lane condition: {value}"
+    );
     let declaration = crate::role_state::Declaration::parse_final_message(
         value["systemMessage"].as_str(),
         Role::Coordinator,
