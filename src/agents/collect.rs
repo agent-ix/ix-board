@@ -204,17 +204,19 @@ fn codex_paths(
     let canonical_host_root = host_root.canonicalize().ok();
     for root in role_homes::session_roots(home, scope, availability, budget) {
         let known_alias = |path: &Path| {
-            let (Ok(relative), Some(canonical)) =
-                (path.strip_prefix(&root), canonical_host_root.as_ref())
-            else {
+            let Ok(relative) = path.strip_prefix(&root) else {
                 return false;
             };
             // The generator links the exact host rollout at the same relative path.
             // Read the host copy once and never follow the role home's symlink.
-            files[..host_files]
-                .binary_search(&host_root.join(relative))
-                .is_ok()
-                && fs::read_link(path).is_ok_and(|target| target == canonical.join(relative))
+            let expected = host_root.join(relative);
+            files[..host_files].binary_search(&expected).is_ok()
+                && fs::read_link(path).is_ok_and(|target| {
+                    target == expected
+                        || canonical_host_root
+                            .as_ref()
+                            .is_some_and(|canonical| target == canonical.join(relative))
+                })
         };
         let extra = walk_source(&root, availability, budget, &mut remaining, known_alias);
         files.extend(extra);

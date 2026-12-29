@@ -42,11 +42,21 @@ struct ResumedRole {
 
 impl ResumedRole {
     fn new() -> Self {
+        Self::with_host_sessions_link(false)
+    }
+
+    fn with_host_sessions_link(linked: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let parent = home.path().join(".codex/sessions").join(PARENT_ROLLOUT);
+        let sessions = home.path().join(".codex/sessions");
+        if linked {
+            fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+            let actual = home.path().join("host-transcripts");
+            fs::create_dir(&actual).unwrap();
+            symlink(actual, &sessions).unwrap();
+        }
+        let parent = sessions.join(PARENT_ROLLOUT);
         fs::create_dir_all(parent.parent().unwrap()).unwrap();
         fs::write(&parent, PARENT_RECORDS).unwrap();
-        let parent = parent.canonicalize().unwrap();
         let registry = home.path().join("role-homes");
 
         let previous = role_home(
@@ -196,4 +206,14 @@ fn configured_role_skips_only_the_exact_host_rollout_alias() {
             .iter()
             .any(|reason| reason == "symlink_source_unsupported")
     );
+}
+
+#[test]
+#[trace("FR-018-AC-13", "FR-018-AC-20", "FR-057-AC-9")]
+fn configured_role_accepts_the_exact_alias_under_a_linked_host_sessions_root() {
+    let fixture = ResumedRole::with_host_sessions_link(true);
+    let scoped = fixture.probe(Some(&fixture.scope));
+    assert_eq!(scoped.transcript_availability, Availability::available());
+    assert_eq!(scoped.lifecycle_availability, Availability::available());
+    assert_eq!(scoped.workers.len(), 2);
 }
