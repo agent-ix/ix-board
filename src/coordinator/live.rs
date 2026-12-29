@@ -406,8 +406,9 @@ pub(super) fn test_source_fixture() -> Result<Option<TestSourceFixture>, GuardEr
 
 /// Source reads finish early enough to leave one annotation window and the commit reserve.
 fn source_deadline(started: Instant, timeout: Duration) -> Instant {
-    let reserve = deadline_reserve(timeout);
-    started + timeout.saturating_sub(reserve.saturating_add(reserve))
+    started
+        + timeout
+            .saturating_sub(annotation_reserve(timeout).saturating_add(deadline_reserve(timeout)))
 }
 
 /// The annotation window ends before the existing normalization and commit reserve.
@@ -420,6 +421,13 @@ fn deadline_reserve(timeout: Duration) -> Duration {
     (timeout / 10)
         .max(Duration::from_millis(100))
         .min(Duration::from_secs(2))
+}
+
+/// Give continuation annotation its own bounded window before the commit reserve.
+fn annotation_reserve(timeout: Duration) -> Duration {
+    (timeout / 3)
+        .max(Duration::from_millis(100))
+        .min(Duration::from_secs(15))
 }
 
 #[implements("FR-054-AC-2", "FR-054-AC-8")]
@@ -894,16 +902,16 @@ mod tests {
             )
             .is_err()
         );
-        let late_inventory = Instant::now() - Duration::from_millis(850);
-        assert!(source_remaining_timeout(late_inventory, Duration::from_secs(1)).is_err());
-        let late_annotation = annotation_remaining_timeout(late_inventory, Duration::from_secs(1))
+        let timeout = Duration::from_secs(30);
+        let late_inventory = Instant::now() - Duration::from_secs(19);
+        assert!(source_remaining_timeout(late_inventory, timeout).is_err());
+        let late_annotation = annotation_remaining_timeout(late_inventory, timeout)
             .expect("source cutoff leaves an annotation window");
-        assert!(late_annotation > Duration::ZERO);
-        assert!(late_annotation <= Duration::from_millis(150));
+        assert!(late_annotation >= Duration::from_secs(7));
+        assert!(late_annotation <= annotation_reserve(timeout));
         assert!(
-            annotation_deadline(late_inventory, Duration::from_secs(1))
-                + deadline_reserve(Duration::from_secs(1))
-                <= late_inventory + Duration::from_secs(1)
+            annotation_deadline(late_inventory, timeout) + deadline_reserve(timeout)
+                <= late_inventory + timeout
         );
         let host_cap = source_timeout(
             Instant::now(),
