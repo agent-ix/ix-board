@@ -10,6 +10,7 @@ use super::lifecycle::{
     AgentId, Availability, EvidenceSource, Lifecycle, WorkerObservation, WorkerRole, WorkerState,
 };
 use super::probe::{GitTimes, PaneProcess, Probe, ProbeRequest, SessionFiles, run};
+use crate::fleet::contract::{Rule, rollout};
 use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde_json::Value;
@@ -258,41 +259,25 @@ struct TailRegion {
     skip: usize,
 }
 
-impl TailRegion {
-    #[implements("FR-053-AC-6")]
-    fn text(&self) -> Result<String, &'static str> {
-        let mut bytes = Vec::new();
-        for (index, chunk) in self.chunks.iter().rev().enumerate() {
-            let start = if index == 0 { self.skip } else { 0 };
-            bytes.extend_from_slice(chunk.get(start..).ok_or("transcript_unreadable")?);
-        }
-        String::from_utf8(bytes).map_err(|_| "malformed_transcript_record")
+#[implements("FR-053-AC-6")]
+fn observe_codex_contract(
+    contract: &mut Result<rollout::Accumulator, Rule>,
+    index: usize,
+    record: &Value,
+) {
+    if let Ok(accumulator) = contract
+        && let Err(violation) = accumulator.observe(index, record)
+    {
+        *contract = Err(violation.rule);
     }
 }
 
 #[implements("FR-053-AC-6")]
-fn contract_violation(
-    adapter: &dyn Harness,
-    text: &str,
-    window: crate::fleet::contract::rollout::Window,
-) -> Option<crate::fleet::contract::Rule> {
-    match adapter.kind() {
-        HarnessKind::Codex => crate::fleet::contract::rollout::check(text, window)
-            .err()
-            .map(|violation| violation.rule),
-        _ => crate::fleet::contract::transcript::check(text, window)
-            .err()
-            .map(|violation| violation.rule),
-    }
-}
-
-#[implements("FR-053-AC-6")]
-fn retain_contract_violation(lifecycle: &mut Lifecycle, rule: crate::fleet::contract::Rule) {
+fn retain_contract_violation(lifecycle: &mut Lifecycle, rule: Rule, index: usize) {
     if !lifecycle.issues.iter().any(|issue| issue == rule.as_str()) {
-        if lifecycle.issues.len() >= 32 {
-            lifecycle.issues.truncate(31);
-        }
-        lifecycle.issue(rule.as_str());
+        lifecycle.issues.truncate(31);
+        let index = index.min(lifecycle.issues.len());
+        lifecycle.issues.insert(index, rule.as_str().into());
     }
 }
 
@@ -393,19 +378,24 @@ fn read_tail_region(
 ///
 /// Memory stays at the scanned region: nothing is concatenated, and a record that
 /// spans chunks is joined in `pending`, which holds at most the configured record limit bytes.
-#[implements("FR-018-AC-20")]
+#[implements("FR-018-AC-20", "FR-018-AC-28", "FR-053-AC-6")]
 fn replay_region(
     mut region: TailRegion,
     adapter: &dyn Harness,
     mut life: Lifecycle,
     budget: &Budget,
 ) -> Result<Lifecycle, &'static str> {
+    let mut contract = Ok(rollout::Accumulator::new(rollout::Window::Tail));
+    let report_at = life.issues.len();
+    let mut index = 0;
     let mut observe = |line: &[u8]| -> Result<(), &'static str> {
         budget.check()?;
+        index += 1;
         if line.iter().all(u8::is_ascii_whitespace) {
             return Ok(());
         }
         let value = serde_json::from_slice(line).map_err(|_| "malformed_transcript_record")?;
+        observe_codex_contract(&mut contract, index - 1, &value);
         adapter.observe_record(&value, &mut life);
         Ok(())
     };
@@ -433,6 +423,9 @@ fn replay_region(
         }
     }
     observe(&pending)?;
+    if let Err(rule) = contract {
+        retain_contract_violation(&mut life, rule, report_at);
+    }
     Ok(life)
 }
 
@@ -457,13 +450,6 @@ fn read_transcript_tail(
                 if header["type"] == "session_meta" {
                     adapter.observe_record(&header, &mut seed);
                 }
-            }
-            if let Some(rule) = contract_violation(
-                adapter,
-                &region.text()?,
-                crate::fleet::contract::rollout::Window::Tail,
-            ) {
-                retain_contract_violation(&mut seed, rule);
             }
             replay_region(region, adapter, seed, budget)
         })();
@@ -492,13 +478,17 @@ fn read_transcript(
         let file = File::open(path).map_err(|_| "transcript_unreadable")?;
         // Read the sampled extent. Appended bytes belong to the retry, rather
         // than consuming uncharged bytes or exposing a partial new record.
-        let mut reader = BufReader::new(file.take(before.0));
+        let mut reader = BufReader::with_capacity(64 * 1024, file.take(before.0));
         let result = (|| {
             let mut life = Lifecycle::default();
-            let mut contract_text = Vec::new();
+            let mut codex_contract = (adapter.kind() == HarnessKind::Codex)
+                .then(|| Ok(rollout::Accumulator::new(rollout::Window::Head)));
+            let mut claude_text = Vec::new();
+            let mut bytes = Vec::new();
+            let mut index = 0;
             loop {
                 budget.check()?;
-                let mut bytes = Vec::new();
+                bytes.clear();
                 let n = reader
                     .by_ref()
                     .take(budget.record_limit + 1)
@@ -513,19 +503,29 @@ fn read_transcript(
                 if bytes.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
-                contract_text.extend_from_slice(&bytes);
                 let value =
                     serde_json::from_slice(&bytes).map_err(|_| "malformed_transcript_record")?;
+                if let Some(contract) = &mut codex_contract {
+                    observe_codex_contract(contract, index, &value);
+                } else {
+                    claude_text.extend_from_slice(&bytes);
+                }
                 adapter.observe_record(&value, &mut life);
+                index += 1;
             }
-            let text =
-                String::from_utf8(contract_text).map_err(|_| "malformed_transcript_record")?;
-            if let Some(rule) = contract_violation(
-                adapter,
-                &text,
-                crate::fleet::contract::rollout::Window::Head,
-            ) {
-                retain_contract_violation(&mut life, rule);
+            let violation = match codex_contract {
+                Some(contract) => contract.err(),
+                None => {
+                    let text = String::from_utf8(claude_text)
+                        .map_err(|_| "malformed_transcript_record")?;
+                    crate::fleet::contract::transcript::check(&text, rollout::Window::Head)
+                        .err()
+                        .map(|violation| violation.rule)
+                }
+            };
+            if let Some(rule) = violation {
+                let report_at = life.issues.len();
+                retain_contract_violation(&mut life, rule, report_at);
             }
             Ok(life)
         })();
@@ -1507,6 +1507,82 @@ mod tests {
             turn.turn_open,
             crate::fleet::contract::Fact::Unknown { .. }
         ));
+    }
+
+    #[test]
+    #[trace("FR-018-AC-20", "FR-018-AC-28", "FR-053-AC-6")]
+    fn rollout_stream_keeps_spawn_history_and_checks_the_current_turn() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let rows = [
+            ("session_meta", json!({"id":"root", "source":"cli"})),
+            (
+                "event_msg",
+                json!({"type":"task_started", "turn_id":"first"}),
+            ),
+            (
+                "response_item",
+                json!({"type":"function_call", "name":"spawn_agent", "call_id":"spawn"}),
+            ),
+            (
+                "response_item",
+                json!({"type":"function_call_output", "call_id":"spawn", "output":r#"{"task_name":"/root/coder"}"#}),
+            ),
+            (
+                "event_msg",
+                json!({"type":"task_complete", "turn_id":"first"}),
+            ),
+            (
+                "event_msg",
+                json!({"type":"task_started", "turn_id":"second"}),
+            ),
+            (
+                "event_msg",
+                json!({"type":"task_complete", "turn_id":"orphan"}),
+            ),
+            (
+                "event_msg",
+                json!({"type":"task_complete", "turn_id":"second"}),
+            ),
+        ];
+        let text: String = rows.into_iter().enumerate().map(|(index, (kind, payload))| {
+            format!("{}\n", json!({"type":kind, "timestamp":format!("2026-10-18T10:00:{index:02}Z"), "payload":payload}))
+        }).collect();
+        fs::write(&path, &text).unwrap();
+        let budget = || Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+            remaining: MAX_READ_BYTES,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let adapter = adapter_for("codex").unwrap();
+        let head = read_transcript(&path, adapter, &mut budget()).unwrap();
+        let tail = read_transcript_tail(&path, adapter, &mut budget()).unwrap();
+        assert_eq!(
+            head.expected_children,
+            BTreeSet::from(["/root/coder".into()])
+        );
+        assert!(tail.expected_children.is_empty());
+        for lifecycle in [head, tail] {
+            assert_eq!(lifecycle.agent_path.as_deref(), Some("/root"));
+            assert_eq!(lifecycle.state, WorkerState::Completed);
+            assert!(
+                lifecycle
+                    .issues
+                    .iter()
+                    .any(|issue| issue == Rule::RolloutTurnCloseWithoutOpen.as_str())
+            );
+        }
+        fs::write(&path, format!("{text}{{\n")).unwrap();
+        assert_eq!(
+            read_transcript(&path, adapter, &mut budget()).unwrap_err(),
+            "malformed_transcript_record"
+        );
+        assert_eq!(
+            read_transcript_tail(&path, adapter, &mut budget()).unwrap_err(),
+            "malformed_transcript_record"
+        );
     }
 
     #[test]
