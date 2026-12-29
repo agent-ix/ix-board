@@ -1092,6 +1092,7 @@ impl ScopedStop<'_> {
                 path,
                 event.as_ref(),
                 self.assignment_harness.unwrap_or_default(),
+                check.as_ref().and_then(|check| check.result),
             )
         } else {
             self.registered_worker(deadline, &raw_event, &mut event)

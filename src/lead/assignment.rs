@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::{AssignmentHarness, Event, Target};
 use crate::fleet::github::parse_pull_request_url;
 use crate::halt::{Context, Facts, Input, TicketFacts};
+use crate::role_state::TurnResult;
 
 mod transcript;
 
@@ -69,11 +70,12 @@ impl Assignment {
         }
     }
 
-    #[implements("FR-057-AC-19", "FR-057-AC-21")]
+    #[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
     fn require_turn_declaration(
         &self,
         event: &Event,
         harness: AssignmentHarness,
+        role_result: Option<TurnResult>,
     ) -> Result<(), &'static str> {
         let message = event.halt.last_assistant_message().unwrap_or_default();
         let mut declarations = message
@@ -90,6 +92,17 @@ impl Assignment {
         let declaration = serde_json::from_str(payload).map_err(|_| {
             "Use HALT JSON with state done and a PR URL in evidence, or state blocked and a reason."
         })?;
+        if let Some(result) = role_result
+            && !matches!(
+                (result, &declaration),
+                (TurnResult::Terminal, TurnDeclaration::Done { .. })
+                    | (TurnResult::Blocked, TurnDeclaration::Blocked { .. })
+            )
+        {
+            return Err(
+                "Match a terminal role result with HALT done, or a blocked role result with HALT blocked.",
+            );
+        }
         let (ticket, validation) = match declaration {
             TurnDeclaration::Done { ticket, evidence } => {
                 let valid = parse_pull_request_url(&evidence).is_ok_and(|pr| {
@@ -196,12 +209,19 @@ fn read(_: &str, _: &Path) -> Option<Assignment> {
     None
 }
 
-#[implements("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-19", "FR-057-AC-21")]
+#[implements(
+    "FR-057-AC-3",
+    "FR-057-AC-18",
+    "FR-057-AC-19",
+    "FR-057-AC-20",
+    "FR-057-AC-21"
+)]
 pub(super) fn response(
     target: &Target,
     path: &Path,
     event: Option<&Event>,
     harness: AssignmentHarness,
+    role_result: Option<TurnResult>,
 ) -> Value {
     if event.is_some_and(|event| event.hook_event_name != "Stop" || event.agent_id.is_some()) {
         return json!({});
@@ -212,6 +232,7 @@ pub(super) fn response(
         assignment.as_ref(),
         event,
         harness,
+        role_result,
         |input, context, refusal| {
             if !context.session.is_empty() {
                 let _ = input.observe(context);
@@ -223,12 +244,13 @@ pub(super) fn response(
     )
 }
 
-#[implements("FR-057-AC-19", "FR-057-AC-21")]
+#[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
 fn scoped_response(
     target: &Target,
     assignment: Option<&Assignment>,
     event: Option<&Event>,
     harness: AssignmentHarness,
+    role_result: Option<TurnResult>,
     observe: impl FnOnce(&Input, &Context<'_>, Option<(&str, Option<&Facts>)>),
 ) -> Value {
     let event =
@@ -245,7 +267,7 @@ fn scoped_response(
         (None, _) => Err("A valid native sandbox main Stop event is required."),
         (Some(_), None) => Err("Sandbox assignment file is unavailable or invalid."),
         (Some(event), Some(assignment)) => assignment
-            .require_turn_declaration(event, harness)
+            .require_turn_declaration(event, harness, role_result)
             .map(|()| assignment),
     };
     match outcome {
@@ -329,15 +351,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[trace("FR-057-AC-19", "FR-057-AC-21")]
+    #[trace("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
     fn assignment_stop_requires_the_current_claude_main_turn() -> std::io::Result<()> {
         const PARENT: &str = "61d691a8-35c6-4147-a64a-7af579ca75ec";
         const ANSWER: &str = "65a69364-9771-4122-bbe9-dccc3e845bc5";
         const LATER: &str = "ecbac028-d95c-4f45-8987-ce2a94154e0a";
         let fixture = tempfile::tempdir()?;
         let path = fixture.path().join(format!("{NATIVE_SESSION}.jsonl"));
-        let halt =
-            r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"Coordinator input required"}"#;
+        let halt = concat!(
+            r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
+            "\n",
+            r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"Coordinator input required"}"#,
+        );
         let main = native_event(json!({
             "hook_event_name":"Stop", "session_id":NATIVE_SESSION, "stop_hook_active":true,
             "transcript_path":path, "last_assistant_message":halt,
@@ -400,6 +425,7 @@ mod tests {
                 Some(&assignment),
                 Some(&main),
                 AssignmentHarness::Claude,
+                Some(TurnResult::Blocked),
                 |_, _, _| {},
             );
             if allowed {
@@ -409,9 +435,28 @@ mod tests {
                 );
                 assert!(
                     assignment
-                        .require_turn_declaration(&main, AssignmentHarness::Codex)
+                        .require_turn_declaration(
+                            &main,
+                            AssignmentHarness::Codex,
+                            Some(TurnResult::Blocked)
+                        )
                         .is_err(),
                     "a missing Codex turn ID never falls back to Claude"
+                );
+                let mismatch = scoped_response(
+                    &target(),
+                    Some(&assignment),
+                    Some(&main),
+                    AssignmentHarness::Claude,
+                    Some(TurnResult::Terminal),
+                    |_, _, _| {},
+                );
+                assert_eq!(mismatch["decision"], "block");
+                assert!(
+                    mismatch["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("terminal role result with HALT done")
                 );
             } else {
                 assert_eq!(response["decision"], "block");
@@ -426,7 +471,11 @@ mod tests {
         std::fs::write(&path, format!("{opener}\n{final_answer}\n{{\n"))?;
         assert!(
             assignment
-                .require_turn_declaration(&main, AssignmentHarness::Claude)
+                .require_turn_declaration(
+                    &main,
+                    AssignmentHarness::Claude,
+                    Some(TurnResult::Blocked)
+                )
                 .is_err()
         );
         Ok(())
@@ -452,6 +501,7 @@ mod tests {
                     Path::new("/assignment-file-is-not-needed"),
                     Some(&event),
                     AssignmentHarness::Codex,
+                    None,
                 ),
                 json!({}),
             );
@@ -495,6 +545,7 @@ mod tests {
                 Some(&assignment),
                 Some(&main),
                 AssignmentHarness::Codex,
+                None,
                 |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert!(context.child.is_none());
@@ -533,6 +584,7 @@ mod tests {
                 Some(&assignment),
                 event,
                 AssignmentHarness::Codex,
+                None,
                 |input, context, refusal| {
                     assert!(context.session.is_empty());
                     let (obligation, facts) = refusal.expect("invalid events retain refusal audit");
@@ -605,6 +657,7 @@ mod tests {
                 Some(&assignment),
                 Some(&main),
                 AssignmentHarness::Codex,
+                None,
                 |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert_eq!(input.last_assistant_message(), Some(message));
@@ -638,6 +691,7 @@ mod tests {
                 Some(&assignment),
                 Some(&main),
                 AssignmentHarness::Codex,
+                None,
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
@@ -684,6 +738,7 @@ mod tests {
                 Some(&assignment),
                 Some(&main),
                 AssignmentHarness::Codex,
+                None,
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
@@ -727,6 +782,7 @@ mod tests {
                 Some(&assignment),
                 Some(&main),
                 AssignmentHarness::Codex,
+                None,
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },

@@ -179,6 +179,59 @@ fn scoped_role_stop_reports_native_main_and_named_child_turns() {
             .unwrap()
             .contains("cannot request a HALT wake")
     );
+
+    const BLOCKED: &str =
+        r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#;
+    const BLOCKER_HALT: &str = r#"HALT {"ticket":"QSL-123","state":"blocked","blocker":"QSL-124","evidence":"QSL-124@blocked"}"#;
+    let unverified = run(
+        "code_lead",
+        "Stop",
+        None,
+        &format!("{BLOCKED}\n{BLOCKER_HALT}"),
+    );
+    assert_eq!(unverified["decision"], "block");
+    assert!(
+        unverified["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Halt refused")
+    );
+    assert!(
+        unverified["systemMessage"]
+            .as_str()
+            .unwrap()
+            .contains("No next move")
+    );
+    let mismatch = run(
+        "code_lead",
+        "Stop",
+        None,
+        &format!(
+            "{BLOCKED}\nHALT {{\"ticket\":\"QSL-123\",\"state\":\"done\",\"evidence\":\"x\"}}"
+        ),
+    );
+    assert_eq!(mismatch["decision"], "block");
+    assert!(
+        mismatch["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requires a HALT blocked declaration")
+    );
+    let mixed_wake = run(
+        "code_lead",
+        "Stop",
+        None,
+        &format!(
+            "{BLOCKED}\n{BLOCKER_HALT}\nHALT {{\"ticket\":\"QSL-125\",\"state\":\"waiting\",\"job\":\"x\",\"wake\":\"y\"}}"
+        ),
+    );
+    assert_eq!(mixed_wake["decision"], "block");
+    assert!(
+        mixed_wake["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cannot request a HALT wake")
+    );
 }
 
 #[test]

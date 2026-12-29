@@ -207,11 +207,11 @@ mod local {
                     return None;
                 }
                 (Some("response_item"), Some("message"))
-                    if active && item["role"] == "assistant" =>
+                    if active
+                        && item["role"] == "assistant"
+                        && (item["phase"].is_null() || item["phase"] == "final_answer") =>
                 {
-                    if item["phase"].is_null() || item["phase"] == "final_answer" {
-                        matches = assistant_message_matches(item, turn, message)?;
-                    }
+                    matches = assistant_message_matches(item, turn, message)?;
                 }
                 _ => {}
             }

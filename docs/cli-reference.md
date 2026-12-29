@@ -1121,8 +1121,11 @@ Format the report from the assigned case with `ix-board role-state`. The command
 `ix-board role-state --role coder --state assigned --result move --next-move start_build`
 prints a `ROLE_STATE` line with exit code 10. Include that line in the final
 assistant message alongside the ticket's `HALT`. The native hook reports the
-role, state and next move and refuses a missing, invalid or unresolved report.
-Terminal and waiting reports still require the corresponding HALT evidence.
+role, state and next move. A pending move, invalid declaration or unavailable
+case state keeps the turn open. An independently verified HALT blocker lets a
+blocked role end the turn. In protected assignment mode, matching `blocked`
+report and `HALT` declarations can yield `waiting-on-coordinator` after the
+assignment and transcript checks.
 
 For a sandbox main Stop without a native lane registration, pass
 `--assignment-file` with `--enforce --require-halt`. The absolute,

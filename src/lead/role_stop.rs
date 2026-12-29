@@ -10,6 +10,7 @@ use crate::role_state::{Declaration, Role, TurnResult};
 pub(super) struct Check {
     status: String,
     refusal: Option<String>,
+    pub(super) result: Option<TurnResult>,
 }
 
 impl Check {
@@ -48,15 +49,22 @@ impl Check {
             Ok(declared) => declared,
             Err(error) => return Some(Self::unavailable(role, &error.to_string())),
         };
-        let refusal = declaration.refusal().or_else(|| match declaration.result {
+        let refusal = match declaration.result {
             TurnResult::Waiting if sandbox || !event.halt.requests_wait() => {
                 Some("A role wait requires a HALT waiting declaration with a verifiable resume.")
             }
             TurnResult::Terminal if event.halt.requests_wait() => {
                 Some("A terminal role result cannot request a HALT wake.")
             }
-            _ => None,
-        });
+            TurnResult::Blocked if event.halt.requests_wait() => {
+                Some("A blocked role result cannot request a HALT wake.")
+            }
+            TurnResult::Blocked if sandbox || event.halt.declares_blocker() => None,
+            TurnResult::Blocked => Some(
+                "A blocked role result requires a HALT blocked declaration with verifiable blocker evidence.",
+            ),
+            _ => declaration.refusal(),
+        };
         let next = if declaration.next_move.is_none() {
             " No next move."
         } else {
@@ -65,6 +73,7 @@ impl Check {
         Some(Self {
             status: format!("Declared {status}.{next}"),
             refusal: refusal.map(str::to_owned),
+            result: Some(declaration.result),
         })
     }
 
@@ -75,6 +84,7 @@ impl Check {
                 role.as_str()
             ),
             refusal: Some(reason.to_owned()),
+            result: None,
         }
     }
 
@@ -97,5 +107,53 @@ impl Check {
         }
         answer["systemMessage"] = json!(status);
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::halt::{Context, Facts, TicketFacts};
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    fn scoped_role_stop_leaves_registered_blocker_verification_with_halt() {
+        let message = concat!(
+            r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
+            "\n",
+            r#"HALT {"ticket":"QSL-123","state":"blocked","blocker":"QSL-124","evidence":"current blocker"}"#,
+        );
+        let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"session-1", "last_assistant_message":message})
+        .to_string();
+        let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+        let gate = Check::read(Role::CodeLead, Some(&event), false).unwrap();
+        assert!(gate.refusal().is_none());
+
+        let context = Context {
+            program: "QSL",
+            lane: "titan:dev:code",
+            session: "session-1",
+            child: None,
+        };
+        for (evidence, allowed) in [("current blocker", true), ("superseded blocker", false)] {
+            let facts = Facts {
+                tickets: [(
+                    "QSL-123".into(),
+                    TicketFacts {
+                        blockers: [("QSL-124".into(), evidence.into())].into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            };
+            let refusal = event
+                .halt
+                .check_with_journal(&context, Some(&facts), None, |_| Ok(()));
+            assert_eq!(refusal.is_none(), allowed);
+        }
     }
 }

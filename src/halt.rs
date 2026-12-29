@@ -611,8 +611,7 @@ impl Input {
         self.last_assistant_message.as_deref()
     }
 
-    #[implements("FR-057-AC-20")]
-    pub(crate) fn requests_wait(&self) -> bool {
+    fn declared_dispositions(&self) -> impl Iterator<Item = Disposition> + '_ {
         self.last_assistant_message
             .as_deref()
             .unwrap_or_default()
@@ -621,19 +620,23 @@ impl Input {
             .take(65)
             .filter(|line| line.len() <= 2048)
             .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
-            .any(|declaration| matches!(declaration.disposition, Disposition::Waiting { .. }))
+            .map(|declaration| declaration.disposition)
+    }
+
+    #[implements("FR-057-AC-20")]
+    pub(crate) fn requests_wait(&self) -> bool {
+        self.declared_dispositions()
+            .any(|disposition| matches!(disposition, Disposition::Waiting { .. }))
+    }
+
+    #[implements("FR-057-AC-20")]
+    pub(crate) fn declares_blocker(&self) -> bool {
+        self.declared_dispositions()
+            .any(|disposition| matches!(disposition, Disposition::Blocked { .. }))
     }
 
     pub(crate) fn requests_codex_wake(&self) -> bool {
-        self.last_assistant_message
-            .as_deref()
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix("HALT "))
-            .take(65)
-            .filter(|line| line.len() <= 2048)
-            .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
-            .any(|declaration| matches!(declaration.disposition,
+        self.declared_dispositions().any(|disposition| matches!(disposition,
                 Disposition::Waiting { wake, .. } if crate::lead::codex_wake::lease_id(&wake).is_some()))
     }
 
