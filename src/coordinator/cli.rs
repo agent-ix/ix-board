@@ -681,18 +681,15 @@ fn require_completion_with_halt_evidence(
                 obligation.as_deref(),
             );
             let completion_hold = report.completion_hold(now);
-            let hold = reason
-                .as_deref()
-                .or(obligation.as_deref())
-                .or(completion_hold.as_deref());
+            let hold = reason.clone().or(obligation).or(completion_hold);
             let result = if hold.is_some() && report.result != super::ResultKind::Unknown {
                 super::ResultKind::ActionRequired
             } else {
                 report.result
             };
             return Ok(match reason {
-                Some(reason) => HookOutput::block_with_state(reason, result, hold),
-                None => HookOutput::state(result, hold),
+                Some(reason) => HookOutput::block_with_state(reason, result, hold.as_deref()),
+                None => HookOutput::state(result, hold.as_deref()),
             });
         }
         let hold = report.completion_hold(now);
