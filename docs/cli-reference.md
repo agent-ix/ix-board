@@ -1115,6 +1115,18 @@ and a live wake whose prompt starts with `RESUME TICKET JOB`. When the
 harness has no verifiable wake, the claim is held. Read decisions with
 `lead events --program P`.
 
+To require the role's turn state, also add `--role-state code_lead`,
+`--role-state coder` or `--role-state reviewer` to that role's hook.
+Format the report from the assigned case with `ix-board role-state`. The command
+`ix-board role-state --role coder --state assigned --result move --next-move start_build`
+prints a `ROLE_STATE` line with exit code 10. Include that line in the final
+assistant message alongside the ticket's `HALT`. The native hook reports the
+role, state and next move. A pending move, invalid declaration or unavailable
+case state keeps the turn open. An independently verified HALT blocker lets a
+blocked role end the turn. In protected assignment mode, matching `blocked`
+report and `HALT` declarations can yield `waiting-on-coordinator` after the
+assignment and transcript checks.
+
 For a sandbox main Stop without a native lane registration, pass
 `--assignment-file` with `--enforce --require-halt`. The absolute,
 root-owned file has exactly `ticket`, `repository` (owner/name), and
@@ -1132,6 +1144,10 @@ with a nonempty reason of at most 1024 bytes. The JSON payload is limited to
 A declaration in either form lets this Codex turn end as
 `waiting-on-coordinator`, subject to the other Stop hooks. The coordinator
 verifies the declaration and decides whether to resume or stop the lead.
+For a Claude sandbox, add `--assignment-harness claude` to use the persisted
+Claude main transcript for the exact session. The final text must match the
+native Stop message on the current open turn. Codex is the default transcript
+format and still needs the event's native turn ID.
 
 Review-backed completion requires `--halt-authority /absolute/path/to/config.json`.
 The managed host supplies a private file owned by the hook caller containing

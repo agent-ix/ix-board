@@ -21,6 +21,7 @@ pub(crate) mod native;
 pub(crate) mod recovery;
 mod review_authority;
 mod reviews;
+mod role_stop;
 pub(crate) mod sources;
 pub mod workers;
 use std::collections::BTreeSet;
@@ -65,6 +66,12 @@ pub enum Command {
         /// Protected operator assignment for a sandbox main Stop.
         #[arg(long, requires = "require_halt", conflicts_with = "halt_authority")]
         assignment_file: Option<std::path::PathBuf>,
+        /// Native transcript format for protected assignment mode (defaults to codex).
+        #[arg(long, value_enum, requires = "assignment_file")]
+        assignment_harness: Option<AssignmentHarness>,
+        /// Require a role-state declaration from this configured factory role.
+        #[arg(long, value_enum, requires = "require_halt")]
+        role_state: Option<crate::role_state::Role>,
         /// Process entry point for the scoped Stop supervisor.
         #[arg(long, hide = true, requires = "require_halt")]
         halt_worker: bool,
@@ -74,6 +81,15 @@ pub enum Command {
 pub(super) struct HaltMode<'a> {
     authority: Option<&'a std::path::Path>,
     deadline: std::time::Instant,
+    raw_event: &'a [u8],
+}
+
+/// A native transcript format supported by protected assignment mode.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum)]
+pub enum AssignmentHarness {
+    #[default]
+    Codex,
+    Claude,
 }
 
 /// Exact target. Only configure Stop on a delivery lane.
@@ -710,31 +726,33 @@ pub(super) fn inspect_with_native(
     event: &mut Option<Event>,
 ) -> Result<Report, &'static str> {
     let require_halt = halt_mode.is_some();
-    let mut raw_event = Vec::new();
     if stop {
-        let (raw, parsed) = read_stop_event(std::io::stdin(), require_halt)?;
-        raw_event = raw;
+        if !require_halt {
+            *event = Some(read_stop_event(std::io::stdin(), false)?.1);
+        }
+        let parsed = event.as_ref().ok_or("invalid hook input")?;
         if require_halt
             && (parsed.hook_event_name == "Stop" && parsed.agent_id.is_none()
                 || parsed.named_child_role().is_some())
         {
-            parsed.halt.observe(&crate::halt::Context {
+            if let Err(error) = parsed.halt.observe(&crate::halt::Context {
                 program: &target.program,
                 lane: &target.lane,
                 session: &parsed.session_id,
                 child: parsed.agent_id.as_deref(),
-            })?;
+            }) {
+                *event = None;
+                return Err(error);
+            }
             if parsed.session_id.trim().is_empty()
                 || (parsed.named_child_role().is_some() && parsed.child_role().is_none())
             {
-                *event = Some(parsed);
                 return Err("native Stop session unavailable");
             }
         }
         if !parsed.main_stop() && parsed.child_role().is_none() {
             return Err("ineligible event");
         }
-        *event = Some(parsed);
     }
     let mut relay = connect_within(Duration::from_secs(1)).map_err(|_| "relay unavailable")?;
     let program = fetch(&mut relay, &target.program).map_err(|_| "program unavailable")?;
@@ -862,11 +880,14 @@ pub(super) fn inspect_with_native(
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
         let authority = halt_mode
-            .and_then(|mode| mode.authority.map(|path| (path, mode.deadline)))
+            .and_then(|mode| {
+                mode.authority
+                    .map(|path| (path, mode.deadline, mode.raw_event))
+            })
             .zip(event.as_ref())
             .filter(|_| matches!(report.role, "code-lead" | "reviewer"))
-            .and_then(|((config, deadline), event)| {
-                review_authority::read(config, event, &work, &raw_event, deadline)
+            .and_then(|((config, deadline, raw_event), event)| {
+                review_authority::read(config, event, &work, raw_event, deadline)
             });
         let decided_at = crate::work_scope::now_ms();
         report.halt = Some(halt_facts(
@@ -1026,77 +1047,160 @@ fn response(report: &mut Report, enforce: bool) -> Value {
     json!({})
 }
 
-#[implements("FR-057-AC-18")]
-fn run_scoped_stop(
-    target: &Target,
-    authority: Option<&std::path::Path>,
-    assignment_file: Option<&std::path::Path>,
-    worker: bool,
-) -> ExitCode {
-    if worker {
-        let Some(deadline) = review_authority::worker_deadline() else {
-            return ExitCode::FAILURE;
-        };
-        if let Some(path) = assignment_file {
-            let event = read_stop_event(std::io::stdin(), true)
-                .ok()
-                .map(|(_, event)| event);
-            println!("{}", assignment::response(target, path, event.as_ref()));
-            return ExitCode::SUCCESS;
+struct ScopedStop<'a> {
+    target: &'a Target,
+    authority: Option<&'a std::path::Path>,
+    assignment_file: Option<&'a std::path::Path>,
+    assignment_harness: Option<AssignmentHarness>,
+    role: Option<crate::role_state::Role>,
+}
+
+impl ScopedStop<'_> {
+    fn halt_context<'a>(&'a self, event: Option<&'a Event>) -> crate::halt::Context<'a> {
+        crate::halt::Context {
+            program: &self.target.program,
+            lane: &self.target.lane,
+            session: event.map_or("", |event| &event.session_id),
+            child: event.and_then(|event| event.agent_id.as_deref()),
         }
-        let mut age = None;
-        let mut event = None;
-        let mode = HaltMode {
-            authority,
-            deadline,
+    }
+
+    #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21")]
+    fn worker(&self, deadline: std::time::Instant) -> Value {
+        let (raw_event, mut event) = read_stop_event(std::io::stdin(), true)
+            .map_or_else(|_| (Vec::new(), None), |(raw, event)| (raw, Some(event)));
+        let check = self.role.and_then(|role| {
+            role_stop::Check::read(role, event.as_ref(), self.assignment_file.is_some())
+        });
+        if self.role.is_some() && check.is_none() {
+            return json!({});
+        }
+        if let Some(check) = check.as_ref()
+            && let Some(refusal) = check.refusal()
+        {
+            if let Some(event) = &event {
+                let context = self.halt_context(Some(event));
+                let _ = event.halt.observe(&context);
+                let _ = event.halt.check(&context, None, Some(refusal));
+            }
+            return check.apply(json!({}));
+        }
+
+        let answer = if let Some(path) = self.assignment_file {
+            assignment::response(
+                self.target,
+                path,
+                event.as_ref(),
+                self.assignment_harness.unwrap_or_default(),
+                check.as_ref().and_then(|check| check.result),
+            )
+        } else {
+            self.registered_worker(deadline, &raw_event, &mut event)
         };
-        let result = inspect_with_native(target, true, None, &mut age, Some(mode), &mut event);
+        match check {
+            Some(check) => check.apply(answer),
+            None => answer,
+        }
+    }
+
+    #[implements("FR-057-AC-18", "FR-057-AC-20")]
+    fn registered_worker(
+        &self,
+        deadline: std::time::Instant,
+        raw_event: &[u8],
+        event: &mut Option<Event>,
+    ) -> Value {
+        let mode = HaltMode {
+            authority: self.authority,
+            deadline,
+            raw_event,
+        };
+        let result = inspect_with_native(self.target, true, None, &mut None, Some(mode), event);
         if matches!(result, Err("ineligible event")) {
-            println!("{{}}");
-            return ExitCode::SUCCESS;
+            return json!({});
         }
         let fallback = crate::halt::Input::default();
         let input = event.as_ref().map_or(&fallback, |event| &event.halt);
-        let context = crate::halt::Context {
-            program: &target.program,
-            lane: &target.lane,
-            session: event.as_ref().map_or("", |event| &event.session_id),
-            child: event.as_ref().and_then(|event| event.agent_id.as_deref()),
-        };
-        let facts = result.as_ref().ok().and_then(|report| report.halt.as_ref());
-        let answer = input.check(&context, facts, None).map_or_else(
+        let context = self.halt_context(event.as_ref());
+        let report = result.as_ref().ok();
+        let role_mismatch = self.role.zip(report).is_some_and(|(configured, report)| {
+            let actual = match report.role {
+                "code-lead" => "code_lead",
+                role => role,
+            };
+            configured.as_str() != actual
+        });
+        let facts = report
+            .filter(|_| !role_mismatch)
+            .and_then(|report| report.halt.as_ref());
+        let refusal = role_mismatch
+            .then_some("The configured role does not match the verified native assignment.");
+        input.check(&context, facts, refusal).map_or_else(
             || json!({}),
             |reason| json!({"decision":"block","reason":reason}),
-        );
-        println!("{answer}");
-        return ExitCode::SUCCESS;
+        )
     }
 
-    use review_authority::WorkerFailure;
-    let answer = std::env::current_exe().map_err(|_| WorkerFailure::Unavailable).and_then(|binary| {
+    #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21")]
+    fn run(&self, worker: bool) -> ExitCode {
+        if worker {
+            let Some(deadline) = review_authority::worker_deadline() else {
+                return ExitCode::FAILURE;
+            };
+            println!("{}", self.worker(deadline));
+            return ExitCode::SUCCESS;
+        }
+        let answer = self.supervise().unwrap_or_else(|failure| {
+            use review_authority::WorkerFailure;
+            let (reason, audit_reason) = match failure {
+                WorkerFailure::Deadline => ("guard deadline", "verification_deadline"),
+                WorkerFailure::Unavailable => ("guard worker unavailable", "worker_unavailable"),
+            };
+            crate::halt::supervisor_refusal(&self.halt_context(None), audit_reason);
+            eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
+            let refusal = "Halt verification did not finish. Retry the scoped declaration.";
+            self.role.map_or_else(
+                || json!({"decision":"block","reason":refusal}),
+                |role| role_stop::Check::unavailable(role, refusal).apply(json!({})),
+            )
+        });
+        println!("{answer}");
+        ExitCode::SUCCESS
+    }
+
+    fn supervise(&self) -> Result<Value, review_authority::WorkerFailure> {
+        use review_authority::WorkerFailure;
+        let binary = std::env::current_exe().map_err(|_| WorkerFailure::Unavailable)?;
         let mut command = std::process::Command::new(binary);
-        command.args(["lead", "stop", "--program", &target.program, "--lane", &target.lane,
-            "--enforce", "--require-halt", "--halt-worker"]);
-        if let Some(path) = authority {
+        command.args([
+            "lead",
+            "stop",
+            "--program",
+            &self.target.program,
+            "--lane",
+            &self.target.lane,
+            "--enforce",
+            "--require-halt",
+            "--halt-worker",
+        ]);
+        if let Some(path) = self.authority {
             command.arg("--halt-authority").arg(path);
         }
-        if let Some(path) = assignment_file {
+        if let Some(path) = self.assignment_file {
             command.arg("--assignment-file").arg(path);
         }
+        if let Some(harness) = self.assignment_harness {
+            let name = match harness {
+                AssignmentHarness::Codex => "codex",
+                AssignmentHarness::Claude => "claude",
+            };
+            command.args(["--assignment-harness", name]);
+        }
+        if let Some(role) = self.role {
+            command.args(["--role-state", role.as_str()]);
+        }
         review_authority::supervise_worker(&mut command, STOP_TIMEOUT)
-    }).unwrap_or_else(|failure| {
-        let (reason, audit_reason) = match failure {
-            WorkerFailure::Deadline => ("guard deadline", "verification_deadline"),
-            WorkerFailure::Unavailable => ("guard worker unavailable", "worker_unavailable"),
-        };
-        crate::halt::supervisor_refusal(&crate::halt::Context {
-            program: &target.program, lane: &target.lane, session: "", child: None,
-        }, audit_reason);
-        eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
-        json!({"decision":"block","reason":"Halt verification did not finish. Retry the scoped declaration."})
-    });
-    println!("{answer}");
-    ExitCode::SUCCESS
+    }
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
@@ -1119,14 +1223,18 @@ pub fn run(command: Command) -> ExitCode {
             require_halt: true,
             halt_authority,
             assignment_file,
+            assignment_harness,
+            role_state,
             halt_worker,
         } => {
-            return run_scoped_stop(
-                &target,
-                halt_authority.as_deref(),
-                assignment_file.as_deref(),
-                halt_worker,
-            );
+            return ScopedStop {
+                target: &target,
+                authority: halt_authority.as_deref(),
+                assignment_file: assignment_file.as_deref(),
+                assignment_harness,
+                role: role_state,
+            }
+            .run(halt_worker);
         }
         Command::Stop {
             target, enforce, ..

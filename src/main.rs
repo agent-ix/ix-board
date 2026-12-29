@@ -62,6 +62,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Format a role's reported state and next move for a native Stop turn.
+    RoleState(ix_board::role_state::Args),
     /// Check a single code lead or handle an opt-in Stop event.
     Lead {
         #[command(subcommand)]
@@ -940,6 +942,7 @@ fn main() -> std::process::ExitCode {
         );
     }
     match cli.command {
+        Command::RoleState(args) => return ix_board::role_state::run(args),
         Command::Lead { command } => return ix_board::lead::run(command),
         Command::Review { command } => return ix_board::review::run(command),
         Command::Problem { command } => return ix_board::problem_report::run(command, cli.json),
@@ -3974,6 +3977,7 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let mut service = ReadService::open_default(source)?;
     let result = match command {
         Command::Coordinator { .. }
+        | Command::RoleState(_)
         | Command::Lead { .. }
         | Command::Review { .. }
         | Command::Problem { .. }

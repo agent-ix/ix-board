@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use ix_trace_rs::implements;
+use serde_json::{Value, json};
+
+use super::Event;
+use crate::role_state::{Declaration, Role, TurnResult};
+
+pub(super) struct Check {
+    status: String,
+    refusal: Option<String>,
+    pub(super) result: Option<TurnResult>,
+}
+
+impl Check {
+    #[implements("FR-057-AC-20")]
+    pub(super) fn read(role: Role, event: Option<&Event>, sandbox: bool) -> Option<Self> {
+        let Some(event) = event else {
+            return Some(Self::unavailable(
+                role,
+                "The native Stop input is unavailable.",
+            ));
+        };
+        let main = event.hook_event_name == "Stop" && event.agent_id.is_none();
+        let named_child = event.named_child_role().filter(|_| !sandbox);
+        if !main && named_child.is_none() {
+            return None;
+        }
+        if (!event.main_stop() && event.child_role().is_none())
+            || (sandbox && !relay_core::scope::is_uuid(&event.session_id))
+        {
+            return Some(Self::unavailable(
+                role,
+                "The native Stop identity is unavailable.",
+            ));
+        }
+        if role == Role::Coordinator || named_child.is_some_and(|child| child != role.as_str()) {
+            return Some(Self::unavailable(
+                role,
+                "The configured role does not match this native Stop.",
+            ));
+        }
+
+        let declaration =
+            Declaration::parse_final_message(event.halt.last_assistant_message(), role)
+                .and_then(|declaration| declaration.line().map(|line| (declaration, line)));
+        let (declaration, status) = match declaration {
+            Ok(declared) => declared,
+            Err(error) => return Some(Self::unavailable(role, &error.to_string())),
+        };
+        let refusal = match declaration.result {
+            TurnResult::Waiting if sandbox || !event.halt.requests_wait() => {
+                Some("A role wait requires a HALT waiting declaration with a verifiable resume.")
+            }
+            TurnResult::Terminal if event.halt.requests_wait() => {
+                Some("A terminal role result cannot request a HALT wake.")
+            }
+            TurnResult::Blocked if event.halt.requests_wait() => {
+                Some("A blocked role result cannot request a HALT wake.")
+            }
+            TurnResult::Blocked if sandbox || event.halt.declares_blocker() => None,
+            TurnResult::Blocked => Some(
+                "A blocked role result requires a HALT blocked declaration with verifiable blocker evidence.",
+            ),
+            _ => declaration.refusal(),
+        };
+        let next = if declaration.next_move.is_none() {
+            " No next move."
+        } else {
+            ""
+        };
+        Some(Self {
+            status: format!("Declared {status}.{next}"),
+            refusal: refusal.map(str::to_owned),
+            result: Some(declaration.result),
+        })
+    }
+
+    pub(super) fn unavailable(role: Role, reason: &str) -> Self {
+        Self {
+            status: format!(
+                "Role {}, state unknown, next move unavailable.",
+                role.as_str()
+            ),
+            refusal: Some(reason.to_owned()),
+            result: None,
+        }
+    }
+
+    pub(super) fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
+    #[implements("FR-057-AC-20")]
+    pub(super) fn apply(&self, mut answer: Value) -> Value {
+        if let Some(refusal) = &self.refusal {
+            return json!({"decision":"block","reason":format!("{} {refusal}", self.status),
+                "systemMessage":self.status});
+        }
+        let status = answer["systemMessage"].as_str().map_or_else(
+            || self.status.clone(),
+            |prior| format!("{prior}\n{}", self.status),
+        );
+        if let Some(reason) = answer["reason"].as_str() {
+            answer["reason"] = json!(format!("{} {reason}", self.status));
+        }
+        answer["systemMessage"] = json!(status);
+        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::halt::{Context, Facts, TicketFacts};
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    fn scoped_role_stop_leaves_registered_blocker_verification_with_halt() {
+        let message = concat!(
+            r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
+            "\n",
+            r#"HALT {"ticket":"QSL-123","state":"blocked","blocker":"QSL-124","evidence":"current blocker"}"#,
+        );
+        let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"session-1", "last_assistant_message":message})
+        .to_string();
+        let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+        let gate = Check::read(Role::CodeLead, Some(&event), false).unwrap();
+        assert!(gate.refusal().is_none());
+
+        let context = Context {
+            program: "QSL",
+            lane: "titan:dev:code",
+            session: "session-1",
+            child: None,
+        };
+        for (evidence, allowed) in [("current blocker", true), ("superseded blocker", false)] {
+            let facts = Facts {
+                tickets: [(
+                    "QSL-123".into(),
+                    TicketFacts {
+                        blockers: [("QSL-124".into(), evidence.into())].into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            };
+            let refusal = event
+                .halt
+                .check_with_journal(&context, Some(&facts), None, |_| Ok(()));
+            assert_eq!(refusal.is_none(), allowed);
+        }
+    }
+}

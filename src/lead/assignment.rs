@@ -9,9 +9,10 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Event, Target};
+use super::{AssignmentHarness, Event, Target};
 use crate::fleet::github::parse_pull_request_url;
 use crate::halt::{Context, Facts, Input, TicketFacts};
+use crate::role_state::TurnResult;
 
 mod transcript;
 
@@ -69,8 +70,13 @@ impl Assignment {
         }
     }
 
-    #[implements("FR-057-AC-19")]
-    fn require_turn_declaration(&self, event: &Event) -> Result<(), &'static str> {
+    #[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
+    fn require_turn_declaration(
+        &self,
+        event: &Event,
+        harness: AssignmentHarness,
+        role_result: Option<TurnResult>,
+    ) -> Result<(), &'static str> {
         let message = event.halt.last_assistant_message().unwrap_or_default();
         let mut declarations = message
             .lines()
@@ -86,6 +92,17 @@ impl Assignment {
         let declaration = serde_json::from_str(payload).map_err(|_| {
             "Use HALT JSON with state done and a PR URL in evidence, or state blocked and a reason."
         })?;
+        if let Some(result) = role_result
+            && !matches!(
+                (result, &declaration),
+                (TurnResult::Terminal, TurnDeclaration::Done { .. })
+                    | (TurnResult::Blocked, TurnDeclaration::Blocked { .. })
+            )
+        {
+            return Err(
+                "Match a terminal role result with HALT done, or a blocked role result with HALT blocked.",
+            );
+        }
         let (ticket, validation) = match declaration {
             TurnDeclaration::Done { ticket, evidence } => {
                 let valid = parse_pull_request_url(&evidence).is_ok_and(|pr| {
@@ -118,10 +135,15 @@ impl Assignment {
         }
         validation?;
 
-        if !transcript::records_message(event, message) {
-            return Err(
-                "The current turn's final message must be present in the persisted Codex transcript. Retry in the persisted session.",
-            );
+        if !transcript::records_message(event, message, harness) {
+            return Err(match harness {
+                AssignmentHarness::Codex => {
+                    "The current turn's final message must be present in the persisted Codex transcript. Retry in the persisted session."
+                }
+                AssignmentHarness::Claude => {
+                    "The current turn's final message must be present in the persisted Claude transcript. Retry in the persisted session."
+                }
+            });
         }
         Ok(())
     }
@@ -187,8 +209,20 @@ fn read(_: &str, _: &Path) -> Option<Assignment> {
     None
 }
 
-#[implements("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-19")]
-pub(super) fn response(target: &Target, path: &Path, event: Option<&Event>) -> Value {
+#[implements(
+    "FR-057-AC-3",
+    "FR-057-AC-18",
+    "FR-057-AC-19",
+    "FR-057-AC-20",
+    "FR-057-AC-21"
+)]
+pub(super) fn response(
+    target: &Target,
+    path: &Path,
+    event: Option<&Event>,
+    harness: AssignmentHarness,
+    role_result: Option<TurnResult>,
+) -> Value {
     if event.is_some_and(|event| event.hook_event_name != "Stop" || event.agent_id.is_some()) {
         return json!({});
     }
@@ -197,6 +231,8 @@ pub(super) fn response(target: &Target, path: &Path, event: Option<&Event>) -> V
         target,
         assignment.as_ref(),
         event,
+        harness,
+        role_result,
         |input, context, refusal| {
             if !context.session.is_empty() {
                 let _ = input.observe(context);
@@ -208,11 +244,13 @@ pub(super) fn response(target: &Target, path: &Path, event: Option<&Event>) -> V
     )
 }
 
-#[implements("FR-057-AC-19")]
+#[implements("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
 fn scoped_response(
     target: &Target,
     assignment: Option<&Assignment>,
     event: Option<&Event>,
+    harness: AssignmentHarness,
+    role_result: Option<TurnResult>,
     observe: impl FnOnce(&Input, &Context<'_>, Option<(&str, Option<&Facts>)>),
 ) -> Value {
     let event =
@@ -229,7 +267,7 @@ fn scoped_response(
         (None, _) => Err("A valid native sandbox main Stop event is required."),
         (Some(_), None) => Err("Sandbox assignment file is unavailable or invalid."),
         (Some(event), Some(assignment)) => assignment
-            .require_turn_declaration(event)
+            .require_turn_declaration(event, harness, role_result)
             .map(|()| assignment),
     };
     match outcome {
@@ -311,6 +349,138 @@ mod tests {
             .1
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-057-AC-19", "FR-057-AC-20", "FR-057-AC-21")]
+    fn assignment_stop_requires_the_current_claude_main_turn() -> std::io::Result<()> {
+        const PARENT: &str = "61d691a8-35c6-4147-a64a-7af579ca75ec";
+        const ANSWER: &str = "65a69364-9771-4122-bbe9-dccc3e845bc5";
+        const LATER: &str = "ecbac028-d95c-4f45-8987-ce2a94154e0a";
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join(format!("{NATIVE_SESSION}.jsonl"));
+        let halt = concat!(
+            r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
+            "\n",
+            r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"Coordinator input required"}"#,
+        );
+        let main = native_event(json!({
+            "hook_event_name":"Stop", "session_id":NATIVE_SESSION, "stop_hook_active":true,
+            "transcript_path":path, "last_assistant_message":halt,
+        }));
+        let assignment = Assignment::parse(LANE, VALID).unwrap();
+        let opener = json!({
+            "type":"user", "isSidechain":false, "sessionId":NATIVE_SESSION,
+            "uuid":PARENT, "parentUuid":null, "message":{"role":"user", "content":"Continue"},
+        });
+        let final_answer = json!({
+            "type":"assistant", "isSidechain":false, "sessionId":NATIVE_SESSION,
+            "uuid":ANSWER, "parentUuid":PARENT, "version":"2.1.358",
+            "message":{"role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":halt}]},
+        });
+        let close = json!({
+            "type":"system", "subtype":"stop_hook_summary", "isSidechain":false,
+            "sessionId":NATIVE_SESSION, "uuid":LATER, "parentUuid":ANSWER,
+        });
+        let newer = json!({
+            "type":"user", "isSidechain":false, "sessionId":NATIVE_SESSION,
+            "uuid":LATER, "parentUuid":ANSWER, "message":{"role":"user", "content":"A new turn"},
+        });
+        let changed = |field: &str, value: Value| {
+            let mut row = final_answer.clone();
+            row[field] = value;
+            row
+        };
+        for (rows, allowed) in [
+            (vec![opener.clone(), final_answer.clone()], true),
+            (vec![final_answer.clone()], false),
+            (vec![opener.clone(), final_answer.clone(), close], false),
+            (vec![opener.clone(), final_answer.clone(), newer], false),
+            (
+                vec![opener.clone(), changed("isSidechain", json!(true))],
+                false,
+            ),
+            (
+                vec![opener.clone(), changed("sessionId", json!(ANSWER))],
+                false,
+            ),
+            (
+                vec![opener.clone(), changed("parentUuid", json!(LATER))],
+                false,
+            ),
+            (
+                vec![
+                    opener.clone(),
+                    changed(
+                        "message",
+                        json!({"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":halt}]}),
+                    ),
+                ],
+                false,
+            ),
+        ] {
+            let content: String = rows.into_iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(&path, content)?;
+            let response = scoped_response(
+                &target(),
+                Some(&assignment),
+                Some(&main),
+                AssignmentHarness::Claude,
+                Some(TurnResult::Blocked),
+                |_, _, _| {},
+            );
+            if allowed {
+                assert_eq!(
+                    response,
+                    json!({"systemMessage":"QSL-123: waiting-on-coordinator"})
+                );
+                assert!(
+                    assignment
+                        .require_turn_declaration(
+                            &main,
+                            AssignmentHarness::Codex,
+                            Some(TurnResult::Blocked)
+                        )
+                        .is_err(),
+                    "a missing Codex turn ID never falls back to Claude"
+                );
+                let mismatch = scoped_response(
+                    &target(),
+                    Some(&assignment),
+                    Some(&main),
+                    AssignmentHarness::Claude,
+                    Some(TurnResult::Terminal),
+                    |_, _, _| {},
+                );
+                assert_eq!(mismatch["decision"], "block");
+                assert!(
+                    mismatch["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("terminal role result with HALT done")
+                );
+            } else {
+                assert_eq!(response["decision"], "block");
+                assert!(
+                    response["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("persisted Claude transcript")
+                );
+            }
+        }
+        std::fs::write(&path, format!("{opener}\n{final_answer}\n{{\n"))?;
+        assert!(
+            assignment
+                .require_turn_declaration(
+                    &main,
+                    AssignmentHarness::Claude,
+                    Some(TurnResult::Blocked)
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+
     fn target() -> Target {
         Target {
             program: "example".into(),
@@ -329,7 +499,9 @@ mod tests {
                 response(
                     &target(),
                     Path::new("/assignment-file-is-not-needed"),
-                    Some(&event)
+                    Some(&event),
+                    AssignmentHarness::Codex,
+                    None,
                 ),
                 json!({}),
             );
@@ -372,6 +544,8 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 Some(&main),
+                AssignmentHarness::Codex,
+                None,
                 |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert!(context.child.is_none());
@@ -409,6 +583,8 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 event,
+                AssignmentHarness::Codex,
+                None,
                 |input, context, refusal| {
                     assert!(context.session.is_empty());
                     let (obligation, facts) = refusal.expect("invalid events retain refusal audit");
@@ -480,6 +656,8 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 Some(&main),
+                AssignmentHarness::Codex,
+                None,
                 |input, context, refusal| {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert_eq!(input.last_assistant_message(), Some(message));
@@ -512,6 +690,8 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 Some(&main),
+                AssignmentHarness::Codex,
+                None,
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
@@ -557,6 +737,8 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 Some(&main),
+                AssignmentHarness::Codex,
+                None,
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
@@ -599,6 +781,8 @@ mod tests {
                 &target(),
                 Some(&assignment),
                 Some(&main),
+                AssignmentHarness::Codex,
+                None,
                 |_, _, refusal| {
                     assert!(refusal.is_some());
                 },
