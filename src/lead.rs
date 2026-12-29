@@ -95,6 +95,8 @@ pub(crate) struct Event {
     agent_id: Option<String>,
     #[serde(default)]
     agent_type: Option<String>,
+    // Only sandbox assignment mode interprets the native transcript path.
+    transcript_path: Option<Value>,
     #[serde(flatten)]
     halt: crate::halt::Input,
     #[serde(skip)]
