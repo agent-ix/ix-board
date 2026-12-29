@@ -1193,7 +1193,7 @@ mod tests {
         ));
 
         let id = "a".repeat(64);
-        let wake = format!("codex-wake:{id}");
+        let wake = format!("codex-wake-v2:{id}");
         for (registration, available, expected) in [
             (
                 Ok(None),
@@ -1252,7 +1252,7 @@ mod tests {
             ticket: "SWM-1380".into(),
             disposition: Disposition::Waiting {
                 job: "a".repeat(16),
-                wake: format!("codex-wake:{}", "b".repeat(64)),
+                wake: format!("codex-wake-v2:{}", "b".repeat(64)),
             },
         };
         let input = Input::default();
