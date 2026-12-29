@@ -21,6 +21,7 @@ pub struct Stamp {
     session: String,
     pane: String,
     kind: HarnessKind,
+    process_id: Option<u32>,
     started_at: u64,
     finished_at: u64,
 }
@@ -61,9 +62,15 @@ impl Stamp {
             session: session.into(),
             pane: pane.into(),
             kind,
+            process_id: None,
             started_at: probe.started_at,
             finished_at: probe.finished_at,
         })
+    }
+
+    pub(crate) fn with_process_id(mut self, process_id: Option<u32>) -> Self {
+        self.process_id = process_id;
+        self
     }
 
     #[implements("FR-057-AC-9", "FR-057-AC-11", "FR-057-AC-12")]
@@ -73,6 +80,7 @@ impl Stamp {
             || self.pane != binding.pane
             || self.kind.as_str() != binding.kind
             || binding.process_id == 0
+            || self.process_id.is_some_and(|pid| pid != binding.process_id)
             || binding
                 .address
                 .split(':')
@@ -388,6 +396,19 @@ mod tests {
         let mut changed = work.clone();
         changed.binding.process_id += 1;
         assert!(!evidence.matches(&changed, evidence.finished_ms));
+        let stamp = Stamp::capture(&done, "session", "pane", "codex")
+            .unwrap()
+            .with_process_id(Some(work.binding.process_id));
+        assert!(
+            stamp
+                .bind(&work, &done.sessions["session"].workers)
+                .is_some()
+        );
+        assert!(
+            stamp
+                .bind(&changed, &done.sessions["session"].workers)
+                .is_none()
+        );
         changed.binding.pane = "elsewhere".into();
         assert!(bind(&done, &changed).is_none());
     }
