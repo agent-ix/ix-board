@@ -9,18 +9,22 @@ use ix_trace_rs::implements;
 use redis::streams::StreamId;
 use serde::Deserialize;
 
-use super::Context;
+use super::{Context, StopRecord, latest_stop};
 
+// Longer than the wake lease. Active watchers refresh it independently of audit history.
+const RETENTION_MS: u32 = 300_000;
 const APPEND: &str = r#"
-local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', 10000, '*', 'data', ARGV[2])
-redis.call('HSET', KEYS[2], ARGV[1], cjson.encode({id = id, data = ARGV[2]}))
+local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', 10000, '*', 'data', ARGV[1])
+redis.call('SET', KEYS[2], cjson.encode({id = id, data = ARGV[1]}), 'PX', ARGV[2])
 return id
 "#;
 
 fn key(prefix: &str, context: &Context<'_>) -> String {
     format!(
-        "{prefix}board:halt:latest-main:v1:{}",
-        context.program.to_ascii_lowercase()
+        "{prefix}board:halt:latest-main:v1:{}:{}:{}",
+        context.program.to_ascii_lowercase(),
+        context.lane.to_ascii_lowercase(),
+        context.session,
     )
 }
 
@@ -37,8 +41,8 @@ pub(super) fn append(
         .arg(2)
         .arg(stream)
         .arg(key(prefix, context))
-        .arg(context.lane.to_ascii_lowercase())
         .arg(payload)
+        .arg(RETENTION_MS)
         .ignore();
 }
 
@@ -53,13 +57,17 @@ pub(super) fn read(
     connection: &mut redis::Connection,
     prefix: &str,
     context: &Context<'_>,
-) -> Result<Option<StreamId>, &'static str> {
-    let value: Option<String> = redis::cmd("HGET")
+) -> Result<Option<StopRecord>, &'static str> {
+    let value: Option<String> = redis::cmd("GETEX")
         .arg(key(prefix, context))
-        .arg(context.lane.to_ascii_lowercase())
+        .arg("PX")
+        .arg(RETENTION_MS)
         .query(connection)
         .map_err(|_| "latest halt decision unavailable")?;
-    value.as_deref().map(decode).transpose()
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    latest_stop(vec![decode(&value)?], context)
 }
 
 fn decode(value: &str) -> Result<StreamId, &'static str> {
@@ -70,6 +78,8 @@ fn decode(value: &str) -> Result<StreamId, &'static str> {
             "data".into(),
             redis::Value::BulkString(latest.data.into_bytes()),
         )]),
+        delivered_count: None,
+        milliseconds_elapsed_from_delivery: None,
     })
 }
 
@@ -102,10 +112,7 @@ mod tests {
         let mut connection = client.get_connection().unwrap();
         let stream = format!("{prefix}board:halt:events:v1:aidlc");
         let observed = |connection: &mut redis::Connection| {
-            let stored = read(connection, &prefix, &context).unwrap().unwrap();
-            super::super::latest_stop(vec![stored], &context)
-                .unwrap()
-                .unwrap()
+            read(connection, &prefix, &context).unwrap().unwrap()
         };
         let mut pipe = redis::pipe();
         append(pipe.atomic(), &stream, &prefix, &context, accepted.trim());
@@ -114,6 +121,25 @@ mod tests {
         assert_eq!(original.observed_at_ms, 1798579803025);
         assert_eq!(original.decision["outcome"], "allowed");
         assert_eq!(1798579932325_i64 - original.observed_at_ms, 129_300);
+        let mut later: Value = serde_json::from_str(accepted).unwrap();
+        later["observed_ms"] = json!(1798579932325_i64);
+        later["event"]["action"] = json!("refuse");
+        later["event"]["outcome"] = json!("blocked");
+        let retired = Context {
+            session: "retired-native-codex",
+            ..context
+        };
+        let mut stale = later.clone();
+        stale["session"] = json!(retired.session);
+        let mut pipe = redis::pipe();
+        append(
+            pipe.atomic(),
+            &stream,
+            &prefix,
+            &retired,
+            &stale.to_string(),
+        );
+        pipe.query::<()>(&mut connection).unwrap();
         redis::cmd("DEL")
             .arg(&stream)
             .query::<usize>(&mut connection)
@@ -122,10 +148,6 @@ mod tests {
         assert_eq!(restored.stream_id, original.stream_id);
         assert_eq!(restored.decision, original.decision);
 
-        let mut later: Value = serde_json::from_str(accepted).unwrap();
-        later["observed_ms"] = json!(1798579932325_i64);
-        later["event"]["action"] = json!("refuse");
-        later["event"]["outcome"] = json!("blocked");
         let mut pipe = redis::pipe();
         append(
             pipe.atomic(),
@@ -139,6 +161,7 @@ mod tests {
         redis::cmd("DEL")
             .arg(&stream)
             .arg(key(&prefix, &context))
+            .arg(key(&prefix, &retired))
             .query::<usize>(&mut connection)
             .unwrap();
     }

@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::*;
-use crate::lead::{
-    decide_with_workers, native, reviews,
-    sources::{journal::event_payload, tests::status_for},
-    tests::{LANE, NOW, pr_fixture},
-};
-use crate::{WorkspaceSnapshot, program_review::ProgramScope};
+use std::collections::BTreeMap;
+
 use ix_trace_rs::trace;
 use serde_json::json;
-use std::collections::BTreeMap;
+
+use super::*;
+use crate::{
+    WorkspaceSnapshot,
+    lead::{
+        decide_with_workers, native, reviews,
+        sources::{journal::event_payload, tests::status_for},
+        tests::{LANE, NOW, pr_fixture},
+    },
+    program_review::ProgramScope,
+};
 
 const WATCHER: &str = "draco:QSL:planner";
 const TICKET: &str = "QSL-2";
@@ -184,6 +189,68 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
         },
         NOW
     ));
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
+    let stop: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/codex-wait/long-build-stop.json"
+    ))
+    .unwrap();
+    let terminal: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/codex-wait/long-build-terminal.json"
+    ))
+    .unwrap();
+    let request: CodexWakeRequest = serde_json::from_value(terminal["request"].clone()).unwrap();
+    let completion: CodexWakeCompletion =
+        serde_json::from_value(terminal["completion"].clone()).unwrap();
+    let mut report = Fixture::delivery(Some("coder")).classify("succeeded");
+    report.assigned = vec![request.ticket.clone()];
+    report.wake_tickets = [request.ticket.clone()].into_iter().collect();
+    report.lane.clone_from(&request.lane);
+    report.program.clone_from(&request.program);
+    report.program_revision = request.program_revision;
+    report.scope_set_at_ms = request.scope_set_at_ms;
+    report.binding = serde_json::from_value(terminal["recipient"].clone()).unwrap();
+    let lease = CodexWakeLease {
+        id: completion.lease_id.clone(),
+        watcher: serde_json::from_value(terminal["watcher"].clone()).unwrap(),
+        recipient: serde_json::from_value(terminal["recipient"].clone()).unwrap(),
+        scope_revision: terminal["scope_revision"].as_u64().unwrap(),
+        retained_tickets: report.assigned.clone(),
+        observed_at_ms: request.observed_at_ms,
+        expires_at_ms: terminal["expires_at_ms"].as_i64().unwrap(),
+        request,
+    };
+    let record = StopRecord {
+        stream_id: "1798579803025-1".into(),
+        observed_at_ms: stop["observed_ms"].as_i64().unwrap(),
+        decision: stop["event"].clone(),
+    };
+    let accepted = accepted_wait(&record, &report).unwrap();
+    assert_eq!(
+        completion.finished_at_ms - accepted.stop.observed_at_ms,
+        129_300
+    );
+    let outcome = recover(
+        true,
+        &report,
+        &lease,
+        &completion,
+        Some(&accepted),
+        |wake| {
+            assert_eq!(wake.ticket, "SWM-1458");
+            assert_eq!(
+                wake.session.as_str(),
+                "01a2c3b2-2b55-7583-813a-72189606510d"
+            );
+            Ok(RecoveryOutcome::Queued)
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.outcome, "QUEUED");
+    assert_eq!(outcome.action.as_deref(), Some("CHECK_WORK"));
 }
 
 #[test]

@@ -187,16 +187,13 @@ fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
     waits.next().is_none().then_some(wait)
 }
 
-fn saved_wait(report: &Report, now: i64) -> Result<Option<AcceptedWait>, &'static str> {
-    Ok(saved_stop(
-        &StopContext {
-            program: &report.program,
-            lane: &report.lane,
-            session: &report.binding.session,
-            child: None,
-        },
-        now,
-    )?
+fn saved_wait(report: &Report) -> Result<Option<AcceptedWait>, &'static str> {
+    Ok(saved_stop(&StopContext {
+        program: &report.program,
+        lane: &report.lane,
+        session: &report.binding.session,
+        child: None,
+    })?
     .as_ref()
     .and_then(|record| accepted_wait(record, report)))
 }
@@ -344,7 +341,7 @@ impl Watch {
             .builds
             .as_deref()
             .ok_or("attributed build inventory unavailable")?;
-        let accepted = saved_wait(&report, now)?;
+        let accepted = saved_wait(&report)?;
         let prior = self.lease.as_ref().filter(|lease| {
             lease.expires_at_ms > now && same_assignment(lease, &report, watcher, &recipient)
         });
@@ -469,7 +466,7 @@ pub(super) fn read_recipient(report: &Report, eligible: impl FnOnce(&str) -> boo
     if !report.codex_delivery_known {
         return None;
     }
-    let accepted = saved_wait(report, crate::work_scope::now_ms()).ok()??;
+    let accepted = saved_wait(report).ok()??;
     if !eligible(&accepted.ticket) {
         return None;
     }

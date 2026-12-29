@@ -452,29 +452,9 @@ pub(crate) struct StopRecord {
 
 /// Read the latest main Stop even when the build outlives the audit history window.
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
-pub(crate) fn saved_stop(
-    context: &Context<'_>,
-    now_ms: i64,
-) -> Result<Option<StopRecord>, &'static str> {
+pub(crate) fn saved_stop(context: &Context<'_>) -> Result<Option<StopRecord>, &'static str> {
     let (prefix, mut connection) = connect()?;
-    if let Some(record) = wait_journal::read(&mut connection, &prefix, context)? {
-        return latest_stop(vec![record], context);
-    }
-    // Existing Stop records written before the index was installed retain the bounded
-    // compatibility read. Newly written decisions are found independently of the audit stream.
-    let stream = format!(
-        "{prefix}board:halt:events:v1:{}",
-        context.program.to_ascii_lowercase()
-    );
-    let page: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
-        .arg(stream)
-        .arg("+")
-        .arg(format!("{}-0", now_ms.saturating_sub(120_000).max(0)))
-        .arg("COUNT")
-        .arg(256)
-        .query(&mut connection)
-        .map_err(|_| "halt journal unavailable")?;
-    latest_stop(page.ids, context)
+    wait_journal::read(&mut connection, &prefix, context)
 }
 
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
