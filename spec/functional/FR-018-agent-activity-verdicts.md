@@ -40,6 +40,12 @@ The command SHALL locate Claude Code records in
 `<id>/subagents/agent-*.jsonl`, and Codex records in
 `~/.codex/sessions/**/rollout-*-<id>.jsonl` with structured parent/thread records.
 Discovery SHALL include quiet children without a transcript-mtime cutoff.
+A local lead probe bound to a configured Codex lane SHALL also read the active
+role home and its owner-private sibling homes with the same lane and Herdr
+socket binding. The probe SHALL count a linked host rollout only once when the
+alias names the same already-discovered host file. Other symlinks and distinct
+rollouts with duplicate identities remain subject to the normal uncertainty
+rules.
 
 The command SHALL collect supported process evidence for build or gate commands
 (`cargo`, `rustc`, `make`, `gh`, `flock`, `pytest`, `npm`, `pnpm`) whose environment
