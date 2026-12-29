@@ -404,14 +404,6 @@ pub(super) fn test_source_fixture() -> Result<Option<TestSourceFixture>, GuardEr
         .map_err(|error| GuardError::Source(format!("coordinator test fixture: {error}")))
 }
 
-/// Remaining budget for a stage of one coordinator source check.
-fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, GuardError> {
-    timeout
-        .checked_sub(started.elapsed())
-        .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
-}
-
 /// The final part of the configured deadline belongs to normalization and state commit.
 fn source_deadline(started: Instant, timeout: Duration) -> Instant {
     started + timeout.saturating_sub(deadline_reserve(timeout))
@@ -867,12 +859,9 @@ mod tests {
     fn coordinator_deadline_reserves_time_after_annotation() {
         let started = Instant::now() - Duration::from_secs(2);
         assert!(matches!(
-            remaining_timeout(started, Duration::from_secs(1)),
-            Err(GuardError::Source(reason)) if reason == "check deadline exceeded; sources incomplete"
+            source_remaining_timeout(started, Duration::from_secs(1)),
+            Err(GuardError::Source(reason)) if reason == "coordinator source deadline reserve reached before stage completion"
         ));
-        let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
-            .expect("fresh source check has remaining time");
-        assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
         let annotation = source_remaining_timeout(Instant::now(), Duration::from_secs(1))
             .expect("fresh source check leaves source budget");
         assert!(annotation > Duration::ZERO);
