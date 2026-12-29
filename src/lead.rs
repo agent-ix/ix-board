@@ -1048,7 +1048,9 @@ fn response(report: &mut Report, enforce: bool) -> Value {
 }
 
 #[implements("FR-057-AC-18")]
-fn halt_assignment(result: &Result<Report, &'static str>) -> Result<&crate::halt::Facts, String> {
+fn halt_assignment<'a>(
+    result: &'a Result<Report, &'static str>,
+) -> Result<&'a crate::halt::Facts, String> {
     let report = result.as_ref().map_err(|reason| (*reason).to_owned())?;
     report.halt.as_ref().ok_or_else(|| {
         report
