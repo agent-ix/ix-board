@@ -611,6 +611,19 @@ impl Input {
         self.last_assistant_message.as_deref()
     }
 
+    #[implements("FR-057-AC-20")]
+    pub(crate) fn requests_wait(&self) -> bool {
+        self.last_assistant_message
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "))
+            .take(65)
+            .filter(|line| line.len() <= 2048)
+            .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
+            .any(|declaration| matches!(declaration.disposition, Disposition::Waiting { .. }))
+    }
+
     pub(crate) fn requests_codex_wake(&self) -> bool {
         self.last_assistant_message
             .as_deref()
