@@ -283,8 +283,9 @@ and the failed ones are under `unreadable`).
 ## ix-board review approval
 
 Read one issue's complete history from Linear and print the evidence that one
-person approved a change by moving the issue into one workflow state. It is made
-for another program that must check who approved. Nothing is written to Linear.
+user account approved a change by moving the issue into one workflow state. It is
+made for another program that must check that approval. Nothing is written to
+Linear.
 
 ```bash
 ix-board review approval --workspace-id <organization id> --issue-id <issue id> \
@@ -292,14 +293,27 @@ ix-board review approval --workspace-id <organization id> --issue-id <issue id> 
   --max-age-seconds <seconds>
 ```
 
-Every pin is an id. Names and issue keys are never matched. Give
-`--max-age-seconds`, `--expires-at <RFC 3339 time>` or both; with both, the
-earlier end counts. The command reads every page of the history, then reads the
-first page again and refuses when anything changed meanwhile.
+Every pin is an id. Names and issue keys are never matched. `--max-age-seconds`
+is required, because an expiry alone could lie any time after the move, and the
+command sets no longest age of its own. `--expires-at <RFC 3339 time>` is
+optional and can only end the approval earlier. The command reads every page of
+the history, then reads the first page again and refuses when anything changed
+meanwhile.
 
-The evidence says who moved the issue and when. Whether that person was entitled
-to approve is for the caller to decide, and so is comparing the ids with its own
-configuration.
+What the caller must take care of:
+
+- The evidence names the Linear account that moved the issue, not a human. An
+  agent that holds that account's credential leaves the same history. A gate that
+  needs a human's approval needs an approver account whose credentials no agent
+  holds.
+- Whether the account was entitled to approve is for the caller to decide, and so
+  is comparing the ids with its own configuration.
+- The digest is not signed, so anyone can make an output with a matching one. Run
+  the command yourself and accept no output that another party hands over.
+- Do not pin a completed or canceled state. Linear can close an issue
+  automatically, and such a move can carry a user's id.
+- An import is recognised by its import record. Linear answers `null` when that
+  record is no longer accessible, and the command cannot tell then.
 
 | Field | Meaning |
 |-------|---------|
@@ -317,7 +331,7 @@ nothing Linear answered.
 | Exit | `review approval` |
 |------|-------------------|
 | 0 | the approval holds |
-| 1 | refused: `expired`, `wrong_workspace`, `wrong_issue`, `event_repeated`, `event_out_of_order`, `event_missing`, `history_broken`, `wrong_state`, `not_a_person`, `wrong_actor`, `actor_inactive` or `moved_out` |
+| 1 | refused: `expired`, `wrong_workspace`, `wrong_issue`, `trashed`, `archived`, `event_repeated`, `event_out_of_order`, `event_missing`, `history_broken`, `wrong_state`, `team_moved`, `imported`, `not_a_person`, `wrong_actor`, `actor_mismatch`, `actor_inactive` or `moved_out` |
 | 3 | `invalid_request` |
 | 4 | the history was not read: `read_failed`, `history_truncated`, `changed_during_read`, or `tracker` when there is no credential |
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `review approval`: the evidence in Linear's own history that one person approved a change by
-//! moving its issue into one workflow state.
+//! `review approval`: the evidence in Linear's own history that one user account approved a
+//! change by moving its issue into one workflow state.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use clap::Args;
@@ -17,14 +17,22 @@ const FORMAT: &str = "linear-approval/1";
 
 pub(super) const HELP: &str = "\
 Read one issue's complete history from Linear and print the evidence that one
-person approved a change by moving the issue into one workflow state. Only ids
-are matched, never names. Nothing is written to Linear.
+user account approved a change by moving the issue into one workflow state. Only
+ids are matched, never names. Nothing is written to Linear.
 
-The evidence says who moved the issue and when. Whether that person was entitled
-to approve is for the caller to decide.
+The evidence names the account that moved the issue, not a human: an agent that
+holds that account's credential leaves the same history. A gate that needs a
+human's approval needs an approver account whose credentials no agent holds.
+Whether the account was entitled to approve is for the caller to decide.
 
-At least one of --expires-at and --max-age-seconds is required; with both, the
-earlier end counts.
+The digest is not signed. Run this command yourself; accept no output that
+another party hands over.
+
+Do not pin a completed or canceled state: an automatic close can carry a user's
+id.
+
+--max-age-seconds is required, because an expiry alone could lie any time after
+the move. --expires-at can only end the approval earlier.
 
 Output: one JSON object
   {\"format\":\"linear-approval/1\",\"workspace_id\",\"issue_id\",\"ticket\",
@@ -34,16 +42,16 @@ On a refusal: {\"error\":<reason>,\"message\"}.
 
 Exit status:
   0  the approval holds
-  1  refused: expired, wrong_workspace, wrong_issue, event_repeated,
-     event_out_of_order, event_missing, history_broken, wrong_state,
-     not_a_person, wrong_actor, actor_inactive, moved_out
+  1  refused: expired, wrong_workspace, wrong_issue, trashed, archived,
+     event_repeated, event_out_of_order, event_missing, history_broken,
+     wrong_state, team_moved, imported, not_a_person, wrong_actor,
+     actor_mismatch, actor_inactive, moved_out
   3  invalid_request
   4  the history was not read: read_failed, history_truncated,
      changed_during_read, or tracker (no credential)";
 
 /// `review approval` inputs.
 #[derive(Args, Debug)]
-#[command(group = clap::ArgGroup::new("end").required(true).multiple(true))]
 pub struct ApprovalArgs {
     /// Id of the Linear organization the issue belongs to.
     #[arg(long)]
@@ -57,15 +65,15 @@ pub struct ApprovalArgs {
     /// Id of the history event that moved the issue.
     #[arg(long)]
     pub event_id: String,
-    /// Id of the user who approved.
+    /// Id of the user account that approved.
     #[arg(long)]
     pub actor_id: String,
-    /// RFC 3339 time from which the approval no longer counts.
-    #[arg(long, group = "end")]
-    pub expires_at: Option<String>,
     /// Longest time since the event for which the approval counts.
-    #[arg(long, group = "end", value_parser = clap::value_parser!(u32).range(1..))]
-    pub max_age_seconds: Option<u32>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_age_seconds: u32,
+    /// RFC 3339 time from which the approval no longer counts, when that is earlier.
+    #[arg(long)]
+    pub expires_at: Option<String>,
 }
 
 /// Why there is no evidence. The text holds nothing the tracker returned.
@@ -86,6 +94,10 @@ pub(super) enum Refusal {
     WrongWorkspace,
     #[error("Linear returned another issue than the pinned one, or an event of another issue")]
     WrongIssue,
+    #[error("the issue is in the trash")]
+    Trashed,
+    #[error("the issue is archived")]
+    Archived,
     #[error("the issue history repeats an event")]
     EventRepeated,
     #[error("the issue history is not in time order")]
@@ -96,10 +108,16 @@ pub(super) enum Refusal {
     HistoryBroken,
     #[error("the pinned event did not move the issue into the pinned state")]
     WrongState,
+    #[error("the pinned event also moved the issue between teams")]
+    TeamMoved,
+    #[error("the pinned event came from an import")]
+    Imported,
     #[error("the pinned event was not made by a person")]
     NotAPerson,
     #[error("the pinned event was made by another user")]
     WrongActor,
+    #[error("the account Linear returned is not the actor of the pinned event")]
+    ActorMismatch,
     #[error("the user's account is deactivated or no longer available")]
     ActorInactive,
     #[error("the issue left the pinned state after the pinned event")]
@@ -186,6 +204,12 @@ impl ApprovalArgs {
         {
             return Err(Refusal::WrongIssue);
         }
+        if history.trashed {
+            return Err(Refusal::Trashed);
+        }
+        if history.archived {
+            return Err(Refusal::Archived);
+        }
         let mut seen = std::collections::BTreeSet::new();
         if !events.iter().all(|event| seen.insert(&event.id)) {
             return Err(Refusal::EventRepeated);
@@ -213,7 +237,7 @@ impl ApprovalArgs {
         Ok(event)
     }
 
-    /// Whether the pinned person made the pinned move and the issue stayed there.
+    /// Whether the pinned account made the pinned move and the issue stayed there.
     #[implements("FR-096-AC-4", "FR-096-AC-5")]
     fn check_move(&self, event: &HistoryEvent, history: &IssueHistory) -> Result<(), Refusal> {
         let state = Some(&self.state_id);
@@ -223,14 +247,24 @@ impl ApprovalArgs {
         {
             return Err(Refusal::WrongState);
         }
+        if event.team_moved {
+            return Err(Refusal::TeamMoved);
+        }
+        if event.imported {
+            return Err(Refusal::Imported);
+        }
         let actor_id = event.actor_id.as_ref().ok_or(Refusal::NotAPerson)?;
-        if event.automated || event.actor.is_some_and(|actor| actor.app) {
+        let actor = event.actor.as_ref();
+        if event.automated || actor.is_some_and(|actor| actor.app) {
             return Err(Refusal::NotAPerson);
         }
         if *actor_id != self.actor_id {
             return Err(Refusal::WrongActor);
         }
-        if !event.actor.is_some_and(|actor| actor.active) {
+        if actor.is_some_and(|actor| actor.id != *actor_id) {
+            return Err(Refusal::ActorMismatch);
+        }
+        if !actor.is_some_and(|actor| actor.active) {
             return Err(Refusal::ActorInactive);
         }
         if moves(history)
@@ -265,14 +299,8 @@ pub(super) fn read(
     let now = clock();
     let event = args.event(&history, now)?;
     args.check_move(event, &history)?;
-    let aged = args
-        .max_age_seconds
-        .map(|age| event.at + chrono::Duration::seconds(i64::from(age)));
-    let expires_at = expiry
-        .into_iter()
-        .chain(aged)
-        .min()
-        .ok_or(Refusal::InvalidRequest)?;
+    let aged = event.at + chrono::Duration::seconds(i64::from(args.max_age_seconds));
+    let expires_at = expiry.map_or(aged, |expiry| expiry.min(aged));
     if expires_at <= now {
         return Err(Refusal::Expired);
     }

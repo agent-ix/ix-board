@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use ix_trace_rs::implements;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::json;
 
 use super::{GraphQl, IdNode, LinearTracker, PAGE_LIMIT, PageInfo};
@@ -16,11 +16,12 @@ const HISTORY_QUERY: &str = r#"
 query ApprovalHistory($id: String!, $after: String) {
   organization { id }
   issue(id: $id) {
-    id identifier updatedAt state { id }
+    id identifier updatedAt archivedAt trashed state { id }
     history(first: 100, after: $after, includeArchived: true, orderBy: createdAt) {
       nodes {
         id createdAt fromStateId toStateId actorId autoClosed
-        issue { id } actor { active app } botActor { type }
+        fromTeamId toTeamId issueImport { id }
+        issue { id } actor { id active app } botActor { type }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -38,9 +39,11 @@ pub enum HistoryError {
     Changed,
 }
 
-/// The state of the account that made a change.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+/// The account that made a change.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct HistoryActor {
+    /// Native user id.
+    pub id: String,
     /// Whether the account is active now.
     pub active: bool,
     /// Whether the account is an application.
@@ -66,6 +69,10 @@ pub struct HistoryEvent {
     pub actor: Option<HistoryActor>,
     /// Whether a bot, an integration or an automatic close made the change.
     pub automated: bool,
+    /// Whether the event moved the issue between teams.
+    pub team_moved: bool,
+    /// Whether an import made the event.
+    pub imported: bool,
 }
 
 /// One issue with every event of its history.
@@ -79,8 +86,20 @@ pub struct IssueHistory {
     pub ticket: String,
     /// The issue's current state.
     pub state_id: String,
+    /// Whether the issue is archived.
+    pub archived: bool,
+    /// Whether the issue is in the trash.
+    pub trashed: bool,
     /// Every event in the order the tracker returns them, newest first.
     pub events: Vec<HistoryEvent>,
+}
+
+/// Reads a value that may be null but not absent, so that a field the tracker left out is never
+/// taken for one without a value.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(deserializer)
 }
 
 #[derive(Deserialize)]
@@ -94,12 +113,24 @@ struct Bot {
 struct RawEvent {
     id: String,
     created_at: DateTime<Utc>,
-    from_state_id: Option<String>,
-    to_state_id: Option<String>,
-    actor_id: Option<String>,
-    auto_closed: Option<bool>,
     issue: IdNode,
+    #[serde(deserialize_with = "present")]
+    from_state_id: Option<String>,
+    #[serde(deserialize_with = "present")]
+    to_state_id: Option<String>,
+    #[serde(deserialize_with = "present")]
+    actor_id: Option<String>,
+    #[serde(deserialize_with = "present")]
+    from_team_id: Option<String>,
+    #[serde(deserialize_with = "present")]
+    to_team_id: Option<String>,
+    #[serde(deserialize_with = "present")]
+    issue_import: Option<IdNode>,
+    #[serde(deserialize_with = "present")]
+    auto_closed: Option<bool>,
+    #[serde(deserialize_with = "present")]
     actor: Option<HistoryActor>,
+    #[serde(deserialize_with = "present")]
     bot_actor: Option<Bot>,
 }
 
@@ -113,6 +144,8 @@ impl From<RawEvent> for HistoryEvent {
             to_state_id: raw.to_state_id,
             actor_id: raw.actor_id,
             actor: raw.actor,
+            team_moved: raw.from_team_id.is_some() || raw.to_team_id.is_some(),
+            imported: raw.issue_import.is_some(),
             automated: raw.bot_actor.is_some() || raw.auto_closed == Some(true),
         }
     }
@@ -131,6 +164,10 @@ struct RawIssue {
     id: String,
     identifier: String,
     updated_at: String,
+    #[serde(deserialize_with = "present")]
+    archived_at: Option<String>,
+    #[serde(deserialize_with = "present")]
+    trashed: Option<bool>,
     state: IdNode,
     history: HistoryPage,
 }
@@ -148,6 +185,8 @@ struct Marker {
     issue_id: String,
     ticket: String,
     updated_at: String,
+    archived_at: Option<String>,
+    trashed: Option<bool>,
     state_id: String,
 }
 
@@ -166,6 +205,8 @@ impl<G: GraphQl> LinearTracker<G> {
             issue_id: issue.id,
             ticket: issue.identifier,
             updated_at: issue.updated_at,
+            archived_at: issue.archived_at,
+            trashed: issue.trashed,
             state_id: issue.state.id,
         };
         Ok((marker, issue.history))
@@ -209,6 +250,8 @@ impl<G: GraphQl> LinearTracker<G> {
             issue_id: marker.issue_id,
             ticket: marker.ticket,
             state_id: marker.state_id,
+            archived: marker.archived_at.is_some(),
+            trashed: marker.trashed == Some(true),
             events,
         })
     }

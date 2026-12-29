@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Review records on the tracker ticket: `review post` writes one,
-//! `review merge-ready` reads them for a merge decision and `review approval` reads who
-//! approved a change in the tracker.
+//! `review merge-ready` reads them for a merge decision and `review approval` reads which
+//! account approved a change in the tracker.
 
 mod approval;
 mod diff;
@@ -285,7 +285,7 @@ pub enum Command {
     /// Count review methods, rounds and findings per ticket from the review records.
     #[command(long_about = STATS_HELP)]
     Stats(StatsArgs),
-    /// Prove from Linear's history that a person approved a change by moving its issue.
+    /// Read from Linear's history which account approved a change by moving its issue.
     #[command(long_about = approval::HELP)]
     Approval(ApprovalArgs),
     /// Serve one host-pinned protected review operation from a private configuration.

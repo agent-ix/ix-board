@@ -116,7 +116,8 @@ fn event(id: &str, at: &str, from: Option<&str>, to: Option<&str>) -> Value {
     json!({
         "id": id, "createdAt": at, "fromStateId": from, "toStateId": to,
         "actorId": "person-1", "autoClosed": null, "issue": {"id": "issue-1"},
-        "actor": {"active": true, "app": false}, "botActor": null
+        "fromTeamId": null, "toTeamId": null, "issueImport": null,
+        "actor": {"id": "person-1", "active": true, "app": false}, "botActor": null
     })
 }
 
@@ -145,7 +146,7 @@ fn page(nodes: &[Value], state: &str, next: Option<&str>) -> Value {
         "organization": {"id": "workspace-1"},
         "issue": {
             "id": "issue-1", "identifier": "EX-7", "updatedAt": "2026-01-01T12:30:00.000Z",
-            "state": {"id": state},
+            "archivedAt": null, "trashed": null, "state": {"id": state},
             "history": {"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}
         }
     })
@@ -245,7 +246,15 @@ fn every_page_is_read_in_turn_and_the_first_again_with_queries_only() {
     );
     for (query, _) in asked.iter() {
         assert!(query.trim_start().starts_with("query "), "{query}");
-        assert!(query.contains("includeArchived: true"), "{query}");
+        for text in [
+            "includeArchived: true",
+            "archivedAt trashed",
+            "autoClosed",
+            "fromTeamId toTeamId issueImport { id }",
+            "actor { id active app } botActor",
+        ] {
+            assert!(query.contains(text), "{text}");
+        }
         let query = query.to_ascii_lowercase();
         for text in [
             "mutation",
@@ -283,6 +292,10 @@ fn an_incomplete_history_is_refused() {
     let mut unreadable = nodes.clone();
     unreadable[2]["createdAt"] = json!("yesterday");
     refused(&whole(&unreadable, "approved"), &day(), "read_failed", 4);
+    // An event whose account has no id cannot be compared with its actor.
+    let mut no_id = nodes.clone();
+    no_id[1]["actor"].as_object_mut().unwrap().remove("id");
+    refused(&whole(&no_id, "approved"), &day(), "read_failed", 4);
 
     let mut no_cursor = first.clone();
     no_cursor["issue"]["history"]["pageInfo"]["endCursor"] = Value::Null;
@@ -296,6 +309,35 @@ fn an_incomplete_history_is_refused() {
         let linear = Linear::new(answered);
         refused(&linear, &day(), "history_truncated", 4);
         assert!(linear.replies.borrow().is_empty());
+    }
+}
+
+#[test]
+#[trace("FR-096-AC-2")]
+fn an_answer_that_leaves_out_a_field_is_not_read_as_a_field_without_a_value() {
+    for field in [
+        "autoClosed",
+        "botActor",
+        "actor",
+        "actorId",
+        "fromStateId",
+        "toStateId",
+        "fromTeamId",
+        "toTeamId",
+        "issueImport",
+    ] {
+        // Also on an event that is not the pinned one.
+        for node in [1, 2] {
+            let mut nodes = history();
+            nodes[node].as_object_mut().unwrap().remove(field).unwrap();
+            refused(&whole(&nodes, "approved"), &day(), "read_failed", 4);
+        }
+    }
+    for field in ["archivedAt", "trashed"] {
+        let mut page = page(&history(), "approved", None);
+        let issue = page["issue"].as_object_mut().unwrap();
+        issue.remove(field).unwrap();
+        refused(&Linear::new([page.clone(), page]), &day(), "read_failed", 4);
     }
 }
 
@@ -335,11 +377,15 @@ fn a_change_between_requests_is_refused() {
             ("/issue/identifier", "EX-8"),
             ("/issue/updatedAt", "2026-01-01T12:31:00.000Z"),
             ("/issue/state/id", "review"),
+            ("/issue/archivedAt", "2026-01-01T12:31:00.000Z"),
         ] {
             let mut answers = paged();
             *answers[request].pointer_mut(field).unwrap() = json!(value);
             refused(&Linear::new(answers), &day(), "changed_during_read", 4);
         }
+        let mut answers = paged();
+        answers[request]["issue"]["trashed"] = json!(true);
+        refused(&Linear::new(answers), &day(), "changed_during_read", 4);
     }
     // The issue moved out and back, and only its newest events show it.
     let mut answers = paged();
@@ -391,6 +437,22 @@ fn another_workspace_issue_or_events_that_do_not_fit_are_refused() {
         "event_missing",
     );
     refused_after(|nodes| nodes.clear(), "approved", "event_missing");
+}
+
+#[test]
+#[trace("FR-096-AC-3")]
+fn an_archived_or_trashed_issue_is_refused() {
+    let read = |archived: Value, trashed: Value| {
+        let mut page = page(&history(), "approved", None);
+        page["issue"]["archivedAt"] = archived;
+        page["issue"]["trashed"] = trashed;
+        Linear::new([page.clone(), page])
+    };
+    let at = json!("2026-01-01T12:20:00.000Z");
+    refused(&read(at.clone(), Value::Null), &day(), "archived", 1);
+    refused(&read(at, json!(true)), &day(), "trashed", 1);
+    refused(&read(Value::Null, json!(true)), &day(), "trashed", 1);
+    assert_eq!(run(&read(Value::Null, json!(false)), &day()).0, 0);
 }
 
 #[test]
@@ -482,17 +544,45 @@ fn an_event_that_no_active_person_made_is_refused() {
     for (field, value) in [
         ("botActor", json!({"type": "integration"})),
         ("autoClosed", json!(true)),
-        ("actor", json!({"active": true, "app": true})),
+        (
+            "actor",
+            json!({"id": "person-1", "active": true, "app": true}),
+        ),
         ("actorId", Value::Null),
     ] {
         refused_after(|nodes| nodes[1][field] = value, "approved", "not_a_person");
     }
-    for actor in [json!({"active": false, "app": false}), Value::Null] {
+    for actor in [
+        json!({"id": "person-1", "active": false, "app": false}),
+        Value::Null,
+    ] {
         refused_after(
             |nodes| nodes[1]["actor"] = actor,
             "approved",
             "actor_inactive",
         );
+    }
+    // The account is active, but it is not the one the event names.
+    refused_after(
+        |nodes| nodes[1]["actor"]["id"] = json!("person-2"),
+        "approved",
+        "actor_mismatch",
+    );
+}
+
+#[test]
+#[trace("FR-096-AC-4")]
+fn a_move_that_came_with_a_team_transfer_or_an_import_is_refused() {
+    for (field, value, reason) in [
+        ("fromTeamId", json!("team-1"), "team_moved"),
+        ("toTeamId", json!("team-2"), "team_moved"),
+        ("issueImport", json!({"id": "import-1"}), "imported"),
+    ] {
+        refused_after(|nodes| nodes[1][field] = value.clone(), "approved", reason);
+        // On an earlier event it says nothing about the approval.
+        let mut nodes = history();
+        nodes[3][field] = value;
+        assert_eq!(run(&whole(&nodes, "approved"), &day()).0, 0);
     }
 }
 
@@ -546,6 +636,18 @@ fn an_approval_is_refused_from_its_expiry_on() {
         (code, &json["expires_at"]),
         (0, &json!("2026-01-02T00:00:00.001Z"))
     );
+    // A later expiry does not extend the maximum age.
+    let far = pinned(&[
+        "--expires-at",
+        "2036-01-01T00:00:00Z",
+        "--max-age-seconds",
+        "43200",
+    ]);
+    let (code, json, _) = run(&approval(), &far);
+    assert_eq!(
+        (code, &json["expires_at"]),
+        (0, &json!("2026-01-02T00:00:00.250Z"))
+    );
     // It expires while the history is read.
     let mut slow = approval();
     slow.clock = vec![NOW, "2026-01-02T00:00:00.001Z"];
@@ -557,13 +659,9 @@ fn an_approval_is_refused_from_its_expiry_on() {
 #[trace("FR-096-AC-6")]
 fn a_request_that_cannot_hold_is_refused_before_linear_is_asked() {
     let none = Linear::new([]);
-    refused(&none, &pinned(&["--expires-at", NOW]), "expired", 1);
-    refused(
-        &none,
-        &pinned(&["--expires-at", "tomorrow"]),
-        "invalid_request",
-        3,
-    );
+    let until = |at| pinned(&["--max-age-seconds", "86400", "--expires-at", at]);
+    refused(&none, &until(NOW), "expired", 1);
+    refused(&none, &until("tomorrow"), "invalid_request", 3);
     let long = "a".repeat(257);
     for id in ["", "a b", "a\"b", "é", long.as_str()] {
         for pin in [1, 3, 5, 7, 9] {
@@ -573,7 +671,11 @@ fn a_request_that_cannot_hold_is_refused_before_linear_is_asked() {
         }
     }
     assert!(none.asked.borrow().is_empty());
-    for args in [pinned(&[]), pinned(&["--max-age-seconds", "0"])] {
+    for args in [
+        pinned(&[]),
+        pinned(&["--max-age-seconds", "0"]),
+        pinned(&["--expires-at", "2026-01-03T00:00:00Z"]),
+    ] {
         assert!(Cli::try_parse_from(["review", "approval"].into_iter().chain(args)).is_err());
     }
 }
@@ -614,13 +716,18 @@ fn the_help_names_every_field_and_reason() {
         "invalid_request",
         "wrong_workspace",
         "wrong_issue",
+        "trashed",
+        "archived",
         "event_repeated",
         "event_out_of_order",
         "event_missing",
         "history_broken",
         "wrong_state",
+        "team_moved",
+        "imported",
         "not_a_person",
         "wrong_actor",
+        "actor_mismatch",
         "actor_inactive",
         "moved_out",
         "read_failed",
@@ -629,4 +736,27 @@ fn the_help_names_every_field_and_reason() {
     ] {
         assert!(help.contains(word), "{word}");
     }
+}
+
+#[test]
+#[trace("FR-096-AC-8")]
+fn the_help_says_what_the_evidence_does_not_show() {
+    let mut cli = Cli::command();
+    let command = cli.find_subcommand_mut("approval").unwrap();
+    let about = command.get_about().unwrap().to_string();
+    let help = command.render_long_help().to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for text in [
+        "names the account that moved the issue, not a human",
+        "an approver account whose credentials no agent holds",
+        "The digest is not signed. Run this command yourself",
+        "Do not pin a completed or canceled state",
+        "--max-age-seconds is required",
+    ] {
+        assert!(help.contains(text), "{text}");
+    }
+    assert_eq!(
+        about,
+        "Read from Linear's history which account approved a change by moving its issue"
+    );
 }
