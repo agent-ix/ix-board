@@ -46,6 +46,13 @@ const REPLAY_FIELDS: [&str; 10] = [
     "disagreements",
 ];
 
+fn lifecycle_trigger(event: &Event) -> String {
+    match event.kind() {
+        EventKind::FactoryOperationForecastIssued => EventKind::FactoryForecastIssued.trigger(),
+        kind => kind.trigger(),
+    }
+}
+
 /// The format of the output of `factory replay`.
 pub const REPLAY_FORMAT: &str = "factory-replay/1";
 
@@ -974,7 +981,8 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                     }
                 }
             }
-            Payload::FactoryForecastIssued(issued) => {
+            Payload::FactoryForecastIssued(issued)
+            | Payload::FactoryOperationForecastIssued(issued) => {
                 if let Subject::Forecast(id) = &event.subject {
                     let rules = self.input.rules.of(FoldKind::Forecast);
                     let start = rules.map(|rules| rules.lifecycle.start().to_owned());
@@ -1242,7 +1250,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             return false;
         };
         let state = item.state.clone();
-        let trigger = event.kind().trigger();
+        let trigger = lifecycle_trigger(event);
         let payload = event.payload.to_value();
         let own_plan_move = match &event.payload {
             Payload::PlanMoved(moved)
@@ -1352,7 +1360,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         state: &str,
         refusal: Option<(FactoryErrorCode, String)>,
     ) -> bool {
-        let trigger = event.kind().trigger();
+        let trigger = lifecycle_trigger(event);
         let payload = event.payload.to_value();
         let late = rules.pack.late_discovery.iter().find(|entry| {
             // A completed reconcile names the discovery in plan.moved. The pack's

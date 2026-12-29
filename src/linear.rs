@@ -32,7 +32,7 @@ const PAGE_LIMIT: usize = 1_000;
 const ATTACHMENT_PAGE_SIZE: i32 = 250;
 /// Follow-up attachment pages read per issue; an issue with more stays incomplete.
 const ATTACHMENT_PAGE_LIMIT: usize = 4;
-const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 // Full catalog partitions exclude snapshots produced by the old null lower-bound query.
 const CACHE_MODEL_VERSION: &str = "v17";
 const ENDPOINT: &str = "https://api.linear.app/graphql";

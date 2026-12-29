@@ -455,6 +455,7 @@ kinds! {
     ControllerMergeObserved => (Controller, "merge_observed"),
     ControllerCloseObserved => (Controller, "close_observed"),
     FactoryForecastIssued => (Factory, "forecast_issued"),
+    FactoryOperationForecastIssued => (Factory, "operation_forecast_issued"),
     FactoryForecastVoided => (Factory, "forecast_voided"),
     FactoryInterventionApplied => (Factory, "intervention_applied"),
     FactoryInterventionOutcome => (Factory, "intervention_outcome"),

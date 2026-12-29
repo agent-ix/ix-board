@@ -1502,7 +1502,7 @@ pub(super) fn controller_transaction(
     write: &Write<'_>,
     events: &[crate::factory::event::Event],
 ) -> Result<Changed, PlanError> {
-    use super::controller::CLOSE_AUTHORIZED;
+    use super::controller::{CLOSE_AUTHORIZED, close_deadline};
     if let Some(report) = idle_controller(program, rules, write, events)? {
         return Ok(report);
     }
@@ -1529,14 +1529,17 @@ pub(super) fn controller_transaction(
     let mut replies = Vec::new();
     for approval in approvals {
         let current = program_registry::fetch(store, write.program)?;
-        let attempted = current.revision() == report.revision;
+        let attempted =
+            current.revision() == report.revision && now_ms() < close_deadline(&approval);
         let reply = if attempted {
             rules
                 .observations()
                 .ok_or_else(|| "no tracker was given".to_owned())
-                .and_then(|source| source.close_ticket(&approval.item))
+                .and_then(|source| {
+                    source.close_ticket_before(&approval.item, close_deadline(&approval))
+                })
         } else {
-            Err("plan changed after close authorization".into())
+            Err("close authorization expired or the plan changed".into())
         };
         replies.push((approval, reply, attempted));
     }

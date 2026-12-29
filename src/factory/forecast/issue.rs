@@ -28,6 +28,19 @@ pub(in crate::factory) fn issue(
             "capacity scenarios are previews",
         ));
     }
+    let issued = ForecastIssued {
+        items: record.items.keys().cloned().collect(),
+    };
+    let payload = match record.format.as_str() {
+        super::FORMAT => Payload::FactoryForecastIssued(issued),
+        super::OPERATIONS_FORMAT => Payload::FactoryOperationForecastIssued(issued),
+        _ => {
+            return Err(FactoryError::new(
+                FactoryErrorCode::Format,
+                "unknown issued forecast format",
+            ));
+        }
+    };
     let fact = NewEvent {
         id: EventId::forecast_issued(&record.id)?,
         host: None,
@@ -35,9 +48,7 @@ pub(in crate::factory) fn issue(
         related: Vec::new(),
         event_time: Some(record.as_of),
         time_quality: crate::factory::model::TimeQuality::Exact,
-        payload: Payload::FactoryForecastIssued(ForecastIssued {
-            items: record.items.keys().cloned().collect(),
-        }),
+        payload,
     };
     candidate(&fact, now)?;
     save(path, record)?;

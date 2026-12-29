@@ -220,7 +220,11 @@ pub(super) fn open_forecasts(
         std::collections::BTreeMap::new();
     for event in events {
         match (&event.payload, &event.subject) {
-            (Payload::FactoryForecastIssued(issued), Subject::Forecast(forecast)) => {
+            (
+                Payload::FactoryForecastIssued(issued)
+                | Payload::FactoryOperationForecastIssued(issued),
+                Subject::Forecast(forecast),
+            ) => {
                 open.insert(forecast.clone(), issued.items.clone());
             }
             (Payload::FactoryForecastVoided(voided), Subject::Forecast(forecast)) => {

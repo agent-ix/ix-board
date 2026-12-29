@@ -196,6 +196,41 @@ pub struct OperationForecastLink {
 const FORMAT: &str = "forecast-issued/1";
 const OPERATIONS_FORMAT: &str = "forecast-issued/2";
 
+#[derive(Clone, Copy)]
+pub(crate) enum ArchiveVersion {
+    Legacy,
+    Operations,
+}
+
+impl ArchiveVersion {
+    pub(crate) fn requested(operation_model: bool) -> Self {
+        if operation_model {
+            Self::Operations
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub(crate) fn format(self) -> &'static str {
+        match self {
+            Self::Legacy => FORMAT,
+            Self::Operations => OPERATIONS_FORMAT,
+        }
+    }
+
+    pub(crate) fn issuance(
+        self,
+        payload: &super::event::Payload,
+    ) -> Option<&super::event::ForecastIssued> {
+        use super::event::Payload;
+        match (self, payload) {
+            (Self::Legacy, Payload::FactoryForecastIssued(issued))
+            | (Self::Operations, Payload::FactoryOperationForecastIssued(issued)) => Some(issued),
+            _ => None,
+        }
+    }
+}
+
 fn read_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;
     if value != FORMAT && value != OPERATIONS_FORMAT {

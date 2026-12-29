@@ -11,7 +11,7 @@ use serde_json::json;
 
 use ix_trace_rs::implements;
 
-use crate::{LinearGraphQlSource, MarkerComment};
+use crate::{LinearGraphQlSource, MarkerComment, read_bound::Deadline};
 
 /// One tracker ticket with its comments.
 #[derive(Clone, Debug, Default)]
@@ -308,6 +308,16 @@ impl GraphQl for LinearGraphQlSource {
     }
 }
 
+pub(crate) struct BoundedLinear<'a>(pub LinearGraphQlSource, pub &'a Deadline<'a>);
+
+impl GraphQl for BoundedLinear<'_> {
+    fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.0
+            .request_within(Some(self.1), query, variables)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// What completing a ticket did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Completion {
@@ -321,6 +331,27 @@ pub enum Completion {
 pub struct LinearTracker<G = LinearGraphQlSource>(pub G);
 
 impl<G: GraphQl> LinearTracker<G> {
+    fn completion_issue(&self, key: &str) -> Result<StatesIssue, String> {
+        let data: StatesData = self.call(COMPLETE_STATES, json!({"id": key}))?;
+        let issue = data
+            .issue
+            .ok_or_else(|| format!("ticket {key} not found"))?;
+        if matches!(issue.state.kind.as_str(), "canceled" | "duplicate") {
+            return Err(format!(
+                "{key} was cancelled or is a duplicate, and is left as it is"
+            ));
+        }
+        Ok(issue)
+    }
+
+    pub(crate) fn read_completion(&self, key: &str) -> Result<bool, String> {
+        match self.completion_issue(key)?.state.kind.as_str() {
+            "completed" => Ok(true),
+            "triage" | "backlog" | "unstarted" | "started" => Ok(false),
+            state => Err(format!("unknown tracker state {state:?} for {key}")),
+        }
+    }
+
     fn call<T: serde::de::DeserializeOwned>(
         &self,
         query: &str,
@@ -615,18 +646,9 @@ impl<G: GraphQl> LinearTracker<G> {
         &self,
         key: &str,
     ) -> Result<(Completion, Option<String>), String> {
-        let data: StatesData = self.call(COMPLETE_STATES, json!({"id": key}))?;
-        let issue = data
-            .issue
-            .ok_or_else(|| format!("ticket {key} not found"))?;
-        match issue.state.kind.as_str() {
-            "completed" => return Ok((Completion::Already, issue.completed_at)),
-            "canceled" | "duplicate" => {
-                return Err(format!(
-                    "{key} was cancelled or is a duplicate, and is left as it is"
-                ));
-            }
-            _ => {}
+        let issue = self.completion_issue(key)?;
+        if issue.state.kind == "completed" {
+            return Ok((Completion::Already, issue.completed_at));
         }
         let mut completed = issue
             .team

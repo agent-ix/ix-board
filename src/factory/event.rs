@@ -19,7 +19,7 @@ use crate::plan::document::{Kind as ItemKind, LandingGroup, Radius, Verification
 
 /// The format of an event.
 pub const EVENT_FORMAT: &str = "factory-event/1";
-const HANDOFF_EVENT_FORMAT: &str = "factory-event/2";
+const OPERATION_EVENT_FORMAT: &str = "factory-event/2";
 
 /// Longest line of the log, in bytes.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -616,6 +616,8 @@ pub enum Payload {
     ControllerCloseObserved(CloseObserved),
     /// `factory.forecast_issued`.
     FactoryForecastIssued(ForecastIssued),
+    /// `factory.operation_forecast_issued`.
+    FactoryOperationForecastIssued(ForecastIssued),
     /// `factory.forecast_voided`.
     FactoryForecastVoided(ForecastVoided),
     /// `factory.intervention_applied`.
@@ -709,6 +711,7 @@ impl Payload {
             Self::ControllerMergeObserved(_) => EventKind::ControllerMergeObserved,
             Self::ControllerCloseObserved(_) => EventKind::ControllerCloseObserved,
             Self::FactoryForecastIssued(_) => EventKind::FactoryForecastIssued,
+            Self::FactoryOperationForecastIssued(_) => EventKind::FactoryOperationForecastIssued,
             Self::FactoryForecastVoided(_) => EventKind::FactoryForecastVoided,
             Self::FactoryInterventionApplied(_) => EventKind::FactoryInterventionApplied,
             Self::FactoryInterventionOutcome(_) => EventKind::FactoryInterventionOutcome,
@@ -774,6 +777,9 @@ impl Payload {
             EventKind::ControllerMergeObserved => Self::ControllerMergeObserved(typed(value)?),
             EventKind::ControllerCloseObserved => Self::ControllerCloseObserved(typed(value)?),
             EventKind::FactoryForecastIssued => Self::FactoryForecastIssued(typed(value)?),
+            EventKind::FactoryOperationForecastIssued => {
+                Self::FactoryOperationForecastIssued(typed(value)?)
+            }
             EventKind::FactoryForecastVoided => Self::FactoryForecastVoided(typed(value)?),
             EventKind::FactoryInterventionApplied => {
                 Self::FactoryInterventionApplied(typed(value)?)
@@ -971,13 +977,18 @@ impl Event {
     }
 }
 
+fn event_format(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::PlanHandoffRecorded | EventKind::FactoryOperationForecastIssued => {
+            OPERATION_EVENT_FORMAT
+        }
+        _ => EVENT_FORMAT,
+    }
+}
+
 fn line_of(fact: &NewEvent, observed: Option<Timestamp>) -> Result<String, FactoryError> {
     let wire = Wire {
-        format: if fact.kind() == EventKind::PlanHandoffRecorded {
-            HANDOFF_EVENT_FORMAT
-        } else {
-            EVENT_FORMAT
-        },
+        format: event_format(fact.kind()),
         id: &fact.id,
         source: fact.source(),
         host: &fact.host,
@@ -1025,7 +1036,7 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         ));
     }
     let format: String = take(&mut object, "format")?;
-    if format != EVENT_FORMAT && format != HANDOFF_EVENT_FORMAT {
+    if format != EVENT_FORMAT && format != OPERATION_EVENT_FORMAT {
         return Err(wire_error(
             FactoryErrorCode::Format,
             format!("format {format:?} is not {EVENT_FORMAT}"),
@@ -1046,7 +1057,7 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         )
         .from_source(source)
     })?;
-    if (kind == EventKind::PlanHandoffRecorded) != (format == HANDOFF_EVENT_FORMAT) {
+    if format != event_format(kind) {
         return Err(wire_error(
             FactoryErrorCode::Format,
             format!("{source}.{kind_name} is unavailable in {format}"),

@@ -12,7 +12,7 @@ use super::{
     PlanError,
     document::{Event, Kind},
     edit::Editor,
-    handoff::{Bindings, Effect, OperationSubject},
+    handoff::{Bindings, Effect, Operation, OperationSubject, Scope},
     queue::{container, members},
 };
 use crate::{
@@ -42,7 +42,16 @@ const MOST_MOVES_PER_CHANGE: usize = 8;
 /// The fact a source gives of one change: its pull requests are merged.
 const MERGED: &str = "merged";
 pub(super) const CLOSE_AUTHORIZED: &str = "tracker-close-authorized";
+const CLOSE_UNCONFIRMED: &str = "tracker-close-unconfirmed";
 const CLOSE_RECONCILED: &str = "tracker-close-reconciled";
+
+pub(super) fn close_deadline(authorization: &Event) -> i64 {
+    // One provider read and at most one update share this window. A different
+    // controller can take over an unanswered attempt only after it expires.
+    authorization
+        .at_ms
+        .saturating_add(crate::linear::REQUEST_TIMEOUT.as_secs() as i64 * 2_000)
+}
 
 /// The fact of a batch or group: every pull request of its members is merged.
 pub(super) const ALL_MEMBERS_MERGED: &str = "all_members_merged";
@@ -559,19 +568,12 @@ impl Editor<'_> {
         Ok(())
     }
 
-    /// Closes the ticket in the tracker when the facts the pack names for it hold. A close is
-    /// recorded once: a ticket whose history already has its close line is not asked again.
-    #[implements("FR-076-AC-17", "FR-075-AC-33")]
-    fn close_when_due(
+    fn close_binding(
         &mut self,
         ticket: &str,
         pack: &crate::flow::pack::Pack,
-        observed: &mut BTreeMap<String, FactValue>,
-    ) {
-        let rules = self.rules();
-        if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
-            return;
-        }
+        pending_operation: Option<&str>,
+    ) -> Result<Option<Operation>, String> {
         let uses = self
             .plan
             .handoffs
@@ -584,72 +586,124 @@ impl Editor<'_> {
             .handoffs
             .path(ticket)
             .and_then(|path| path.change_binding_revision.as_ref());
-        let witness = uses.iter().any(|usage| {
-            self.plan
-                .handoffs
-                .output(&usage.input)
-                .is_some_and(|declaration| {
-                    matches!(
-                        declaration.output.scope,
-                        super::handoff::Scope::WitnessedProof { .. }
-                    )
+        // Older plans identify their proof-bearing close by the exact operation
+        // stored on the use. The pack's close observation identifies that operation
+        // even when the companion export supplies no replacement binding.
+        let close_trigger = crate::factory::model::EventKind::TrackerTicketClosed.trigger();
+        let proof_close = uses.iter().find(|usage| {
+            pack.operations
+                .get(&usage.operation.operation)
+                .is_some_and(|operation| {
+                    operation
+                        .on
+                        .iter()
+                        .any(|trigger| trigger.event() == close_trigger)
                 })
+                && self
+                    .plan
+                    .handoffs
+                    .output(&usage.input)
+                    .is_some_and(|declaration| {
+                        matches!(declaration.output.scope, Scope::WitnessedProof { .. })
+                    })
         });
-        let governed = if uses.is_empty() || (binding_revision.is_none() && !witness) {
-            None
-        } else {
-            let binding = rules
+        if pending_operation.is_none()
+            && (uses.is_empty() || (binding_revision.is_none() && proof_close.is_none()))
+        {
+            return Ok(None);
+        }
+        let model = Bindings::load(
+            self.rules()
                 .of(Kind::Change)
-                .map_err(|error| error.to_string())
-                .and_then(Bindings::load);
-            if let Err(reason) = &binding {
-                self.skip(ticket, "close ticket", reason.clone());
-                return;
+                .map_err(|error| error.to_string())?,
+        )?;
+        if binding_revision.is_some_and(|revision| revision != &model.revision) {
+            return Err("the governing close export changed".into());
+        }
+        let unavailable = "the required close input lacks an exact allowed binding";
+        for entry in model.for_effect(Effect::Close, OperationSubject::Change) {
+            let operation = entry.operation(ticket);
+            if pending_operation.is_some_and(|pending| pending != operation.operation)
+                || proof_close.is_some_and(|usage| usage.operation != operation)
+            {
+                continue;
             }
-            let model = binding.expect("binding checked");
-            if binding_revision.is_some_and(|revision| revision != &model.revision) {
-                self.skip(ticket, "close ticket", "the governing close export changed");
-                return;
+            let mut named = uses
+                .iter()
+                .filter(|usage| usage.operation == operation)
+                .peekable();
+            if named.peek().is_none() {
+                continue;
             }
-            let closure =
-                {
-                    model
-                        .for_effect(Effect::Close, OperationSubject::Change)
-                        .find_map(|entry| {
-                            let op = entry.operation(ticket);
-                            let named = uses
-                                .iter()
-                                .filter(|usage| usage.operation == op)
-                                .collect::<Vec<_>>();
-                            (!named.is_empty()).then_some((
-                                op,
-                                named.iter().all(|usage| {
-                                    self.plan.handoffs.output(&usage.input).is_some_and(
-                                        |declaration| entry.accepts(&declaration.output.scope),
-                                    )
-                                }),
-                            ))
-                        })
-                };
-            match closure {
-                Some((operation, true)) => {
-                    if let Err(reason) = self.check_close_effect(ticket, &operation, observed) {
-                        self.skip(ticket, "close ticket", reason.to_string());
-                        return;
-                    }
-                    Some(operation)
-                }
-                Some((_, false)) => {
-                    self.skip(
-                        ticket,
-                        "close ticket",
-                        "the required close input lacks an exact allowed binding",
-                    );
-                    return;
-                }
-                None => None,
+            return if named.all(|usage| {
+                self.plan
+                    .handoffs
+                    .output(&usage.input)
+                    .is_some_and(|declaration| entry.accepts(&declaration.output.scope))
+            }) {
+                Ok(Some(operation))
+            } else {
+                Err(unavailable.into())
+            };
+        }
+        if pending_operation.is_some() || proof_close.is_some() {
+            return Err(unavailable.into());
+        }
+        Ok(None)
+    }
+
+    fn latest_close_activity(&self, ticket: &str) -> Option<Event> {
+        crate::plan::events::activities(&self.factory_events)
+            .iter()
+            .chain(&self.plan.history)
+            .rev()
+            .find(|event| {
+                event.item == ticket
+                    && matches!(
+                        event.source.as_deref(),
+                        Some(CLOSE_AUTHORIZED | CLOSE_UNCONFIRMED | CLOSE_RECONCILED)
+                    )
+            })
+            .cloned()
+    }
+
+    /// Closes a ticket on the pack's facts after any pending authorization has been resolved.
+    #[implements("FR-076-AC-17", "FR-075-AC-33")]
+    fn close_when_due(
+        &mut self,
+        ticket: &str,
+        pack: &crate::flow::pack::Pack,
+        observed: &mut BTreeMap<String, FactValue>,
+    ) {
+        let rules = self.rules();
+        let pending = self
+            .latest_close_activity(ticket)
+            .filter(|event| event.source.as_deref() != Some(CLOSE_RECONCILED));
+        if let Some(pending) = &pending
+            && !self.close_retry_due(pending, observed)
+        {
+            return;
+        }
+        if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
+            return;
+        }
+        let governed = match self.close_binding(
+            ticket,
+            pack,
+            pending.as_ref().and_then(|event| event.other.as_deref()),
+        ) {
+            Ok(binding) => binding,
+            Err(reason) => {
+                self.skip(ticket, "close ticket", reason);
+                return;
             }
         };
+        if let Some(operation) = &governed
+            && let Err(reason) = self.check_close_effect(ticket, operation, observed)
+        {
+            self.skip(ticket, "close ticket", reason.to_string());
+            return;
+        }
         match rules
             .observations()
             .map(|sources| sources.closes_ticket(ticket))
@@ -721,27 +775,6 @@ impl Editor<'_> {
             return;
         }
         if self.defer_closes || self.preview || governed.is_some() {
-            let previous = crate::plan::events::activities(&self.factory_events);
-            let outstanding = previous
-                .iter()
-                .chain(&self.plan.history)
-                .rev()
-                .find(|event| {
-                    event.item == ticket
-                        && matches!(
-                            event.source.as_deref(),
-                            Some(CLOSE_AUTHORIZED | CLOSE_RECONCILED)
-                        )
-                })
-                .is_some_and(|event| event.source.as_deref() == Some(CLOSE_AUTHORIZED));
-            if outstanding {
-                self.skip(
-                    ticket,
-                    "close ticket",
-                    "awaiting tracker readback for the authorized close",
-                );
-                return;
-            }
             self.plan.history.push(Event {
                 source: Some(CLOSE_AUTHORIZED.into()),
                 other: governed
@@ -775,6 +808,53 @@ impl Editor<'_> {
         }
     }
 
+    fn close_retry_due(
+        &mut self,
+        pending: &Event,
+        observed: &mut BTreeMap<String, FactValue>,
+    ) -> bool {
+        let ticket = &pending.item;
+        let readback = self
+            .rules()
+            .observations()
+            .ok_or_else(|| "no tracker was given".to_owned())
+            .and_then(|source| source.read_close(ticket));
+        match readback {
+            Ok(true) => {
+                observed.insert("closed".into(), FactValue::Boolean(true));
+                self.record_close(ticket, Completion::Already);
+            }
+            Ok(false) => {
+                if pending.source.as_deref() == Some(CLOSE_UNCONFIRMED)
+                    || self.event(ticket).at_ms >= close_deadline(pending)
+                {
+                    observed.insert("closed".into(), FactValue::Boolean(false));
+                    return true;
+                }
+                self.skip(
+                    ticket,
+                    "close ticket",
+                    "the authorized close can still be sent",
+                );
+            }
+            Err(reason) => self.skip(ticket, "read back tracker close", reason),
+        }
+        false
+    }
+
+    fn record_close(&mut self, ticket: &str, done: Completion) {
+        self.plan.history.push(Event {
+            source: Some(CLOSE_RECONCILED.into()),
+            reason: Some(match done {
+                Completion::Now => format!("closed {ticket} in the tracker after its merge"),
+                Completion::Already => {
+                    format!("{ticket} was already closed in the tracker when its merge was seen")
+                }
+            }),
+            ..self.event(ticket)
+        });
+    }
+
     pub(super) fn reconcile_close_reply(
         &mut self,
         authorization: &Event,
@@ -782,30 +862,26 @@ impl Editor<'_> {
         attempted: bool,
     ) -> Result<(), PlanError> {
         let ticket = &authorization.item;
+        if self.latest_close_activity(ticket).as_ref() != Some(authorization) {
+            return Ok(());
+        }
         match reply {
             Ok(done) => {
-                self.plan.history.push(Event {
-                    source: Some(CLOSE_RECONCILED.into()),
-                    reason: Some(match done {
-                        Completion::Now => {
-                            format!("closed {ticket} in the tracker after its merge")
-                        }
-                        Completion::Already => format!(
-                            "{ticket} was already closed in the tracker when its merge was seen"
-                        ),
-                    }),
-                    ..self.event(ticket)
-                });
+                self.record_close(ticket, *done);
                 self.settle_change(ticket)
             }
             Err(reason) => {
-                if !attempted || authorization.other.is_none() {
-                    self.plan.history.push(Event {
-                        source: Some(CLOSE_RECONCILED.into()),
-                        reason: Some(format!("tracker close did not complete: {reason}")),
-                        ..self.event(ticket)
-                    });
-                }
+                let source = if attempted || authorization.other.is_some() {
+                    CLOSE_UNCONFIRMED
+                } else {
+                    CLOSE_RECONCILED
+                };
+                self.plan.history.push(Event {
+                    source: Some(source.into()),
+                    other: authorization.other.clone(),
+                    reason: Some(format!("tracker close did not complete: {reason}")),
+                    ..self.event(ticket)
+                });
                 self.skip(ticket, "close ticket", reason.clone());
                 Ok(())
             }

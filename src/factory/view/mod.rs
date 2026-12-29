@@ -14,7 +14,7 @@ pub mod timeline;
 pub mod waves;
 pub mod why_not_moving;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use builds::Builds;
 use coverage::{CoverageReport, Freshness};
@@ -283,6 +283,7 @@ struct Context<'a> {
     holds: &'a Holds,
     rules: &'a super::fold::FoldRules,
     issued: &'a [super::forecast::Issued],
+    forecast_issuances: BTreeSet<&'a super::model::ForecastId>,
     forecast_gap: Option<&'a str>,
     fold: &'a ReplayReport,
     late: &'a [LateRecord],
@@ -412,7 +413,16 @@ pub fn derive_with_history(
     sections: &[Section],
     history: Result<&[super::forecast::Issued], &str>,
 ) -> FactoryView {
-    derive_with_history_at(input, log, cut, sections, history, None, None).select_contract(false)
+    derive_with_history_at(
+        input,
+        log,
+        cut,
+        sections,
+        (super::forecast::ArchiveVersion::Legacy, history),
+        None,
+        None,
+    )
+    .select_contract(false)
 }
 
 pub(crate) fn derive_with_history_at(
@@ -420,34 +430,40 @@ pub(crate) fn derive_with_history_at(
     log: &[Event],
     cut: Cut,
     sections: &[Section],
-    history: Result<&[super::forecast::Issued], &str>,
+    history: (
+        super::forecast::ArchiveVersion,
+        Result<&[super::forecast::Issued], &str>,
+    ),
     live_clock: Option<i64>,
     gantt_snapshot: Option<Result<&crate::WorkspaceSnapshot, &str>>,
 ) -> FactoryView {
     let selected = |s| sections.is_empty() || sections.contains(&s);
     let (events, late) = ordered(log, cut, input.plan_revision);
-    let issued = events
+    let (version, history) = history;
+    let issuances: Vec<_> = events
         .iter()
-        .filter_map(|e| match (&e.subject, &e.payload) {
-            (Subject::Forecast(id), Payload::FactoryForecastIssued(f)) => history
-                .ok()?
-                .iter()
-                .find(|r| {
-                    r.program.as_str() == input.program
-                        && r.id == *id
-                        && r.as_of == time(e)
-                        && r.cutoff <= r.as_of
-                        && f.items.iter().eq(r.items.keys())
-                })
-                .cloned(),
-            _ => None,
+        .filter_map(|&event| {
+            let Subject::Forecast(id) = &event.subject else {
+                return None;
+            };
+            Some((id, event, version.issuance(&event.payload)?))
         })
-        .collect::<Vec<_>>();
-    let issuance_count = events
+        .collect();
+    let issued: Vec<_> = issuances
         .iter()
-        .filter(|event| matches!(event.payload, Payload::FactoryForecastIssued(_)))
-        .count();
-    let history_complete = issued.len() == issuance_count;
+        .filter_map(|&(id, event, fact)| {
+            history.ok()?.iter().find(|record| {
+                record.format == version.format()
+                    && record.program.as_str() == input.program
+                    && record.id == *id
+                    && record.as_of == time(event)
+                    && record.cutoff <= record.as_of
+                    && fact.items.iter().eq(record.items.keys())
+            })
+        })
+        .cloned()
+        .collect();
+    let history_complete = issued.len() == issuances.len();
     // Event revisions identify individual writes. The current document's
     // revision cannot identify a snapshot that excludes one of those writes.
     let revision = if cut.at.is_some() || cut.known_at.is_some() {
@@ -586,6 +602,7 @@ pub(crate) fn derive_with_history_at(
         holds: &holds,
         rules: input.rules,
         issued: &issued,
+        forecast_issuances: issuances.iter().map(|&(id, _, _)| id).collect(),
         forecast_gap: history.err(),
         late: &late,
     };

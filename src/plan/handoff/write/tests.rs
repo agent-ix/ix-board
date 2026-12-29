@@ -22,6 +22,8 @@ const OWNER: &str = "host:demo:owner";
 const VERIFIER: &str = "host:demo:verifier";
 const LANE: &str = "host:demo:worker";
 
+mod close_recovery;
+
 fn with_member_pack(temp: &tempfile::TempDir) -> Rules {
     use sha2::{Digest, Sha256};
     let root = temp.path();
@@ -1021,7 +1023,10 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
                 known_at: None,
             },
             sections,
-            Ok(&[]),
+            (
+                crate::factory::forecast::ArchiveVersion::Operations,
+                Ok(&[]),
+            ),
             Some(100),
             Some(Err("no tracker snapshot at the historical cut")),
         )
@@ -1051,7 +1056,10 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
             known_at: None,
         },
         both,
-        Ok(&[]),
+        (
+            crate::factory::forecast::ArchiveVersion::Operations,
+            Ok(&[]),
+        ),
         Some(100),
         Some(Err("historical fixture")),
     );
@@ -1084,7 +1092,10 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
             known_at: None,
         },
         why,
-        Ok(&[]),
+        (
+            crate::factory::forecast::ArchiveVersion::Operations,
+            Ok(&[]),
+        ),
         Some(100),
         Some(Err("historical fixture")),
     );
