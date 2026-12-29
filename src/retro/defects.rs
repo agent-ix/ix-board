@@ -15,7 +15,7 @@ use crate::LinearGraphQlSource;
 use crate::drift::{format_timestamp, timestamp_epoch};
 
 pub(super) const FOLLOW_UP_DAYS: u64 = 14;
-pub(super) const FOLLOW_UP_SECONDS: f64 = (FOLLOW_UP_DAYS * 86_400) as f64;
+pub(crate) const FOLLOW_UP_SECONDS: f64 = (FOLLOW_UP_DAYS * 86_400) as f64;
 const INTRODUCING_ATTACHMENT: &str = "Introduced by";
 pub(super) const RATE: &str = "post_merge_defect_rate";
 pub(super) const AFFECTED: &str = "post_merge_defect_prs";
@@ -146,10 +146,21 @@ impl PullKey {
 }
 
 /// A Linear defect candidate and its explicit introducing PR, if unambiguous.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DefectCandidate {
     created_at: f64,
     introducing_pr: Option<PullKey>,
+}
+
+#[cfg(test)]
+impl DefectCandidate {
+    /// A defect filed at `created_at`, Unix seconds, that names the pull request at `url`.
+    pub(crate) fn filed(created_at: i64, url: Option<&str>) -> Self {
+        Self {
+            created_at: created_at as f64,
+            introducing_pr: url.and_then(PullKey::from_url),
+        }
+    }
 }
 
 impl RawDefect {
@@ -177,7 +188,7 @@ impl RawDefect {
 }
 
 #[implements("FR-024-AC-28")]
-pub(super) fn read_candidates(
+pub(crate) fn read_candidates(
     source: &LinearGraphQlSource,
     teams: &[String],
     since: f64,
@@ -232,19 +243,61 @@ pub(super) fn measure(
             return IDS.map(|id| (id, Err(format!("GitHub unavailable: {reason}"))));
         }
     };
-    let cohort: BTreeMap<_, _> = pulls
+    let merged = pulls
         .iter()
-        .filter_map(|pr| {
-            let merged_at = pr.merged_at?;
-            frame.contains(merged_at + FOLLOW_UP_SECONDS).then(|| {
-                (
-                    PullKey {
-                        repo: pr.repo.to_ascii_lowercase(),
-                        number: pr.number,
-                    },
-                    merged_at,
-                )
-            })
+        .filter_map(|pr| Some((pr.repo.as_str(), pr.number, pr.merged_at?)));
+    measure_merged(frame, merged, read_candidates)
+}
+
+/// The share of the pull requests `merged` (repository, number, Unix seconds of the merge) whose
+/// follow-up ended in the `window` seconds up to `at` that a defect names, and how many those pull
+/// requests are.
+///
+/// # Errors
+///
+/// The outcome has no share: none of them is over, a defect does not name one pull request, or no
+/// defect was filed in the time, which does not show that defects are filed at all.
+#[implements("FR-095-AC-12")]
+pub(crate) fn escaped<'a>(
+    at: i64,
+    window: i64,
+    merged: impl Iterator<Item = (&'a str, u64, i64)>,
+    candidates: Vec<DefectCandidate>,
+) -> Result<(f64, usize), String> {
+    let frame = Frame {
+        now: at as f64,
+        window_secs: window.max(0).cast_unsigned(),
+        end_exclusive: false,
+    };
+    let merged = merged.map(|(repo, number, merged_at)| (repo, number, merged_at as f64));
+    let [(_, rate), _, (_, eligible), (_, coverage)] =
+        measure_merged(frame, merged, |_, _| Ok(candidates));
+    let eligible = eligible? as usize;
+    if eligible == 0 {
+        return Err("no pull request of a planned ticket ended its follow-up".to_owned());
+    }
+    let rate = rate?;
+    coverage.map_err(|_| {
+        "no defect was filed in the time, so nothing shows that defects are filed".to_owned()
+    })?;
+    Ok((rate / 100.0, eligible))
+}
+
+fn measure_merged<'a>(
+    frame: Frame,
+    merged: impl Iterator<Item = (&'a str, u64, f64)>,
+    read_candidates: impl FnOnce(f64, f64) -> Result<Vec<DefectCandidate>, String>,
+) -> Outcomes {
+    let cohort: BTreeMap<_, _> = merged
+        .filter(|(_, _, merged_at)| frame.contains(merged_at + FOLLOW_UP_SECONDS))
+        .map(|(repo, number, merged_at)| {
+            (
+                PullKey {
+                    repo: repo.to_ascii_lowercase(),
+                    number,
+                },
+                merged_at,
+            )
         })
         .collect();
 

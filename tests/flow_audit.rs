@@ -426,6 +426,7 @@ fn landed_plan(now_ms: i64) -> Value {
 #[trace("FR-095-AC-3")]
 #[trace("FR-095-AC-6")]
 #[trace("FR-095-AC-7")]
+#[trace("FR-095-AC-12")]
 fn flow_metrics_records_a_reading_only_when_told_and_reports_by_exit_status() {
     let now_ms = i64::try_from(
         std::time::SystemTime::now()
@@ -492,7 +493,8 @@ fn flow_metrics_records_a_reading_only_when_told_and_reports_by_exit_status() {
             "metrics": [
                 {"id": "M-1", "title": "landed", "reading": "landed_tickets", "tolerance": 0.25},
                 {"id": "M-2", "title": "builds", "reading": "builds", "tolerance": 0.25},
-                {"id": "M-3", "title": "rounds", "reading": "review_rounds", "tolerance": 0.25}
+                {"id": "M-3", "title": "rounds", "reading": "review_rounds", "tolerance": 0.25},
+                {"id": "M-4", "title": "defects", "reading": "escaped_defects", "tolerance": 0.25}
             ]
         })
         .to_string(),
@@ -508,6 +510,8 @@ fn flow_metrics_records_a_reading_only_when_told_and_reports_by_exit_status() {
     assert_eq!(figure(&reading, 0)["value"]["value"], 1.0, "{reading}");
     assert_eq!(figure(&reading, 1)["value"]["value"], 2.0, "{reading}");
     assert_eq!(figure(&reading, 2)["status"], "not_recorded");
+    let defects = figure(&reading, 3)["reason"].to_string();
+    assert!(defects.contains("defect issues not read"), "{reading}");
 
     let recorded = run(&["--builds", whole, "--record"]);
     assert_eq!(recorded.status.code(), Some(1));

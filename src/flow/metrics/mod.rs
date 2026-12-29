@@ -7,8 +7,10 @@
 
 mod declaration;
 mod facts;
+mod queue;
 mod store;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -23,6 +25,8 @@ use super::batch_report::{self, BatchReportArgs};
 use super::pack::{time_seconds, time_text};
 use super::ticket_report::{Figure, SourceArgs, duration};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program, round};
+use crate::retro::defects;
+use crate::retro::sources::DefectCandidate;
 
 const FORMAT: &str = "flow-metrics-reading/1";
 
@@ -128,6 +132,9 @@ pub struct Reading {
     pub at: String,
     /// The final state of a ticket that landed.
     pub landed_state: String,
+    /// The state of a batch that landed, when the pack declares it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_batch_state: Option<String>,
     /// The seconds of the window.
     pub window_seconds: i64,
     /// The metrics, in declared order.
@@ -278,6 +285,10 @@ fn compute(
         .map(|metric| {
             let past: Vec<Past<'_>> = earlier
                 .iter()
+                .filter(|(_, reading)| {
+                    !metric.reading.of_queue()
+                        || reading.landed_batch_state == declared.landed_batch_state
+                })
                 .filter_map(|(at, reading)| {
                     reading
                         .metrics
@@ -295,6 +306,7 @@ fn compute(
         program: program.to_owned(),
         at: time_text(at),
         landed_state: declared.landed_state.clone(),
+        landed_batch_state: declared.landed_batch_state.clone(),
         window_seconds: declared.window_seconds,
         metrics,
         unavailable: facts.unavailable.clone(),
@@ -303,16 +315,24 @@ fn compute(
 
 fn shown(kind: ReadingKind, value: f64) -> String {
     match kind {
-        ReadingKind::MergeTime | ReadingKind::WaitingTime | ReadingKind::BatchTime => {
+        ReadingKind::MergeTime
+        | ReadingKind::WaitingTime
+        | ReadingKind::BatchTime
+        | ReadingKind::QueueTime => {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let seconds = value.max(0.0).round() as u64;
             duration(seconds)
         }
-        ReadingKind::FilesOffPlan | ReadingKind::TimeOffPlan | ReadingKind::UnreviewedMerges => {
+        ReadingKind::FilesOffPlan
+        | ReadingKind::TimeOffPlan
+        | ReadingKind::UnreviewedMerges
+        | ReadingKind::RepeatedLandingTests
+        | ReadingKind::EscapedDefects => {
             format!("{:.0}%", value * 100.0)
         }
         ReadingKind::LandedTickets | ReadingKind::Tokens => format!("{value:.0}"),
         ReadingKind::Builds | ReadingKind::ReviewRounds => format!("{value:.1}"),
+        ReadingKind::EjectedLandings => format!("{value:.2}"),
     }
 }
 
@@ -401,6 +421,35 @@ fn reading_time(at: Option<&str>, history: &[Reading], now: i64) -> Result<i64, 
     }
 }
 
+/// The defects filed from the first merge the window can hold up to `at`, in the program's Linear
+/// team and the teams of its planned tickets.
+fn filed_defects(
+    scope: &crate::program_review::ProgramScope,
+    declared: &Declaration,
+    at: i64,
+) -> Result<Vec<DefectCandidate>, String> {
+    let teams: BTreeSet<String> = scope
+        .linear_team
+        .iter()
+        .map(String::as_str)
+        .chain(
+            scope
+                .plan
+                .changes
+                .iter()
+                .filter_map(|change| Some(change.ticket.rsplit_once('-')?.0)),
+        )
+        .map(str::to_uppercase)
+        .collect();
+    let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+    defects::read_candidates(
+        &source,
+        &teams.into_iter().collect::<Vec<_>>(),
+        (at - declared.window_seconds) as f64 - defects::FOLLOW_UP_SECONDS,
+        at as f64,
+    )
+}
+
 /// Makes the reading, prints it and, with `--record`, appends it to the store; false when a metric
 /// is worse than its limit or a source named was not read.
 ///
@@ -468,7 +517,10 @@ pub(super) fn run(args: &MetricsArgs, json: bool) -> Result<bool, FlowError> {
         .unavailable
         .retain(|gap| gap.source != super::TICKET_PULLS);
     report.unavailable.extend(gaps);
-    let facts = Facts::new(&report, &extent, plan, &events);
+    let mut facts = Facts::new(&report, &extent, plan, &events, &declared);
+    if declared.reads(ReadingKind::EscapedDefects) {
+        facts.defects(filed_defects(program.scope(), &declared, at));
+    }
     let reading = compute(&args.program, &declared, &facts, &history, at);
     if args.record {
         store::append(&args.store, &reading)?;

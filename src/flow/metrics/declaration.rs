@@ -71,6 +71,14 @@ pub enum ReadingKind {
     TimeOffPlan,
     /// The share of merged pull requests of planned tickets with no review record.
     UnreviewedMerges,
+    /// Median seconds a landed batch waited in the landing queue.
+    QueueTime,
+    /// Ejects from the landing queue for each batch that landed from it.
+    EjectedLandings,
+    /// The share of landing group tests that tested what an earlier one had.
+    RepeatedLandingTests,
+    /// The share of merged pull requests of planned tickets that a later defect names.
+    EscapedDefects,
 }
 
 impl ReadingKind {
@@ -81,6 +89,15 @@ impl ReadingKind {
             Self::LandedTickets => Better::Higher,
             _ => Better::Lower,
         }
+    }
+
+    /// Whether it reads the landing queue, and so which state a landed batch is in.
+    #[must_use]
+    pub fn of_queue(self) -> bool {
+        matches!(
+            self,
+            Self::QueueTime | Self::EjectedLandings | Self::RepeatedLandingTests
+        )
     }
 }
 
@@ -124,6 +141,9 @@ pub struct Declaration {
     format: String,
     /// The final state of a ticket whose change landed.
     pub landed_state: String,
+    /// The state of a batch that landed; the readings of the landing queue need it.
+    #[serde(default)]
+    pub landed_batch_state: Option<String>,
     /// The seconds a reading covers.
     pub window_seconds: i64,
     /// The seconds a better level is held before the limit moves to it.
@@ -159,6 +179,12 @@ impl Declaration {
         }
     }
 
+    /// Whether a metric reads `kind`.
+    #[must_use]
+    pub fn reads(&self, kind: ReadingKind) -> bool {
+        self.metrics.iter().any(|metric| metric.reading == kind)
+    }
+
     fn problem(&self, lifecycle: &Lifecycle) -> Option<String> {
         if self.format != FORMAT {
             return Some(format!("format {} is not {FORMAT}", self.format));
@@ -179,6 +205,12 @@ impl Declaration {
         if self.minimum == 0 {
             return Some("minimum is not above zero".to_owned());
         }
+        let no_batch_state = match &self.landed_batch_state {
+            Some(state) if state.trim().is_empty() => {
+                return Some("landed_batch_state is blank".to_owned());
+            }
+            state => state.is_none(),
+        };
         if self.metrics.is_empty() {
             return Some("it declares no metric".to_owned());
         }
@@ -188,6 +220,8 @@ impl Declaration {
                 Some("a metric needs an id and a title".to_owned())
             } else if !readings.insert(metric.reading) {
                 Some(format!("metric {} repeats a reading", metric.id))
+            } else if no_batch_state && metric.reading.of_queue() {
+                Some(format!("metric {} needs a landed_batch_state", metric.id))
             } else if [metric.tolerance, metric.slack]
                 .iter()
                 .any(|value| !value.is_finite() || *value < 0.0)

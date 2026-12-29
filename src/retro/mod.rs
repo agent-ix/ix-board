@@ -11,7 +11,7 @@ pub mod backfill;
 pub mod catalog;
 pub mod config;
 pub mod cost;
-mod defects;
+pub(crate) mod defects;
 pub mod delta;
 pub mod department;
 pub mod eval;
