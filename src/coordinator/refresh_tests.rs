@@ -518,7 +518,7 @@ fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
 
 #[test]
 #[trace("FR-054-AC-2", "FR-054-AC-13", "FR-054-AC-16", "FR-054-AC-26")]
-fn incomplete_inventory_keeps_read_lane_and_clears_stale_membership_fault() {
+fn coordinator_deadline_keeps_read_lane_and_clears_stale_membership_fault() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
     let at = crate::coordinator::now_ms();

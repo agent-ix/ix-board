@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     #[trace("FR-054-AC-8")]
-    fn source_check_budget_expires_before_another_stage_can_start() {
+    fn coordinator_deadline_reserves_time_after_annotation() {
         let started = Instant::now() - Duration::from_secs(2);
         assert!(matches!(
             remaining_timeout(started, Duration::from_secs(1)),
