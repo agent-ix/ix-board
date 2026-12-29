@@ -22,6 +22,8 @@ use crate::plan::document::{
     Actuals, Batch, Change, Estimate, Event as PlanEvent, Plan, Radius, Status as PlanStatus,
 };
 
+mod queue;
+
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 const WEEK: i64 = 7 * DAY;
@@ -96,6 +98,14 @@ fn the_change_pack_declares_every_value_and_a_bad_one_is_refused() {
     refused("/metrics/1/tolerance", json!(-0.1), "tolerance");
     refused("/metrics/1/slack", json!(-1.0), "slack");
     refused("/metrics/1/title", json!(" "), "title");
+    refused("/landed_batch_state", json!(" "), "landed_batch_state");
+    for reading in ["queue_time", "ejected_landings", "repeated_landing_tests"] {
+        refused(
+            "/metrics/1/reading",
+            json!(reading),
+            "needs a landed_batch_state",
+        );
+    }
 
     let dir = tempfile::tempdir().unwrap();
     pack(dir.path(), &declared());
@@ -362,8 +372,9 @@ fn a_reading_covers_the_work_of_its_window_only() {
     let plan = plan(&all);
     let (report, extent) = report(&plan, &all);
     let events = week_events();
-    let facts = Facts::new(&report, &extent, &plan, &events);
-    let reading = compute("p", &declaration(&declared()).unwrap(), &facts, &[], START);
+    let declared = declaration(&declared()).unwrap();
+    let facts = Facts::new(&report, &extent, &plan, &events, &declared);
+    let reading = compute("p", &declared, &facts, &[], START);
 
     use ReadingKind as K;
     assert_eq!(figure(&reading, K::LandedTickets), Ok((2.0, 2)));
@@ -404,7 +415,7 @@ fn a_ticket_lands_once_when_all_its_work_is_seen_to_end() {
     let events = week_events();
     let declared = declaration(&declared()).unwrap();
     let read = |extent: &Extent| {
-        let facts = Facts::new(&report, extent, &plan, &events);
+        let facts = Facts::new(&report, extent, &plan, &events, &declared);
         compute("p", &declared, &facts, &[], START)
     };
     let reading = read(&extent);
@@ -490,8 +501,9 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     let plan = plan(&all);
     let (mut report, extent) = report(&plan, &all);
     let read = |report: &batch_report::Report, events: &[Event], metrics: &Json| {
-        let facts = Facts::new(report, &extent, &plan, events);
-        compute("p", &declaration(metrics).unwrap(), &facts, &[], START)
+        let declared = declaration(metrics).unwrap();
+        let facts = Facts::new(report, &extent, &plan, events, &declared);
+        compute("p", &declared, &facts, &[], START)
     };
     let mut strict = declared();
     strict["minimum"] = json!(3);
@@ -522,10 +534,11 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     short(&unreviewed, "are empty");
     let quiet = pull_events(1, START - 9 * DAY, START - 8 * DAY, true);
     short(&quiet, "no pull request");
+    let standard = declaration(&declared()).unwrap();
     let early = compute(
         "p",
-        &declaration(&declared()).unwrap(),
-        &Facts::new(&report, &extent, &plan, &week_events()),
+        &standard,
+        &Facts::new(&report, &extent, &plan, &week_events(), &standard),
         &[],
         START - 7 * DAY,
     );
@@ -542,8 +555,8 @@ fn a_figure_that_rests_on_too_little_is_not_recorded_and_sets_nothing() {
     let mut partial = report_extent(&extent);
     partial.builds_from = Some(("host-b".to_owned(), START - DAY - 12 * HOUR));
     partial.tokens_from = None;
-    let facts = Facts::new(&report, &partial, &plan, &[]);
-    let reading = compute("p", &declaration(&declared()).unwrap(), &facts, &[], START);
+    let facts = Facts::new(&report, &partial, &plan, &[], &standard);
+    let reading = compute("p", &standard, &facts, &[], START);
     let reason = figure(&reading, K::Builds).unwrap_err();
     assert!(
         reason.contains("1 landed tickets") && reason.contains("host-b"),
@@ -647,6 +660,7 @@ fn readings(
             program: "p".to_owned(),
             at: time_text(at),
             landed_state: declared.landed_state.clone(),
+            landed_batch_state: declared.landed_batch_state.clone(),
             window_seconds: declared.window_seconds,
             metrics: vec![line],
             unavailable: Vec::new(),
@@ -891,11 +905,12 @@ fn another_definition_starts_over() {
     let plan = plan(&all);
     let (report, extent) = report(&plan, &all);
     let events = week_events();
-    let facts = Facts::new(&report, &extent, &plan, &events);
     let mut before = readings(ReadingKind::Builds, true, 0.25, &[(-3, Some(2.0))]);
     before[0].metrics[0].id = "KPI-builds".to_owned();
     let baseline = |metrics: &Json| {
-        let reading = compute("p", &declaration(metrics).unwrap(), &facts, &before, START);
+        let declared = declaration(metrics).unwrap();
+        let facts = Facts::new(&report, &extent, &plan, &events, &declared);
+        let reading = compute("p", &declared, &facts, &before, START);
         let line = reading
             .metrics
             .into_iter()

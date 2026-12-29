@@ -609,6 +609,13 @@ for week in 2026-12-07 2026-12-14 2026-12-21; do
 done
 ```
 
+Three readings are of the landing queue: `queue_time`, `ejected_landings` and
+`repeated_landing_tests`. They need `landed_batch_state` in `metrics.json`, the state of a landed
+batch. `escaped_defects` reads the defect issues from Linear and covers the pull requests merged 14
+days earlier than the window, so that a defect has had time to be found. It is `not recorded` until
+each defect filed in that time names the pull request that introduced it with an `Introduced by`
+attachment.
+
 The sources the command line leaves out are found as for `flow round`. A ticket's course is read from
 the plan's own moves, not from the observation log. `--json` is the
 `flow-metrics-reading/1` record. See [FR-095](../spec/functional/FR-095-general-metrics.md).

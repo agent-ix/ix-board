@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
+use super::queue::Queue;
 use super::{Declaration, ReadingKind};
 use crate::factory::event::{Event, Payload};
 use crate::factory::ingest::gap_open;
@@ -19,6 +20,10 @@ use crate::flow::pack::time_text;
 use crate::flow::ticket_report::Figure;
 use crate::flow::{BUILD_RECORDS, TOKEN_RECORDS, Unavailable};
 use crate::plan::document::Plan;
+use crate::retro::defects::{FOLLOW_UP_SECONDS, escaped};
+use crate::retro::sources::DefectCandidate;
+
+const DEFECT_RECORDS: &str = "defect issues";
 
 /// A metric's figure and the items it is over.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,13 +55,16 @@ pub struct Facts<'a> {
     batches: &'a [BatchLine],
     extent: &'a Extent,
     pulls: Pulls,
+    queue: Queue,
+    /// The defects filed since the first merge they can name.
+    defects: Vec<DefectCandidate>,
     /// The first move the plan records, Unix seconds.
     plan_from: Option<i64>,
     /// Sources named and not read.
     pub unavailable: Vec<Unavailable>,
 }
 
-fn seconds(event: &Event) -> i64 {
+pub(super) fn seconds(event: &Event) -> i64 {
     event
         .event_time
         .unwrap_or(event.observed_time)
@@ -138,6 +146,7 @@ impl<'a> Facts<'a> {
         extent: &'a Extent,
         plan: &Plan,
         events: &[Event],
+        declared: &Declaration,
     ) -> Self {
         let lines = || {
             report
@@ -149,7 +158,10 @@ impl<'a> Facts<'a> {
             .map(|(_, line)| (line.ticket.as_str(), line))
             .collect();
         let mut unavailable = report.unavailable.clone();
-        for source in [Source::Repo, Source::Review] {
+        let builds = declared
+            .reads(ReadingKind::RepeatedLandingTests)
+            .then_some(Source::Build);
+        for source in [Source::Repo, Source::Review].into_iter().chain(builds) {
             if gap_open(events, source) {
                 unavailable.push(Unavailable {
                     source: log_source(source),
@@ -170,9 +182,22 @@ impl<'a> Facts<'a> {
                 .map(|(batch, line)| (line.ticket.as_str(), batch.name.as_str()))
                 .collect(),
             batches: &report.batches,
+            queue: Queue::read(moves, plan, events, declared.landed_batch_state.as_deref()),
+            defects: Vec::new(),
             extent,
             plan_from: moves.iter().map(|event| event.at_ms.div_euclid(1000)).min(),
             unavailable,
+        }
+    }
+
+    /// Takes the defects that were filed, or why they could not be read.
+    pub(super) fn defects(&mut self, read: Result<Vec<DefectCandidate>, String>) {
+        match read {
+            Ok(found) => self.defects = found,
+            Err(reason) => self.unavailable.push(Unavailable {
+                source: DEFECT_RECORDS.to_owned(),
+                reason,
+            }),
         }
     }
 
@@ -185,6 +210,10 @@ impl<'a> Facts<'a> {
             ReadingKind::MergeTime => vec![log_source(Source::Repo)],
             ReadingKind::UnreviewedMerges => {
                 vec![log_source(Source::Repo), log_source(Source::Review)]
+            }
+            ReadingKind::RepeatedLandingTests => vec![log_source(Source::Build)],
+            ReadingKind::EscapedDefects => {
+                vec![log_source(Source::Repo), DEFECT_RECORDS.to_owned()]
             }
             _ => Vec::new(),
         };
@@ -224,7 +253,14 @@ impl<'a> Facts<'a> {
 
     /// The figure of `kind` over the declared window that ends at `at`.
     #[must_use]
-    #[implements("FR-095-AC-2", "FR-095-AC-3")]
+    #[implements(
+        "FR-095-AC-2",
+        "FR-095-AC-3",
+        "FR-095-AC-9",
+        "FR-095-AC-10",
+        "FR-095-AC-11",
+        "FR-095-AC-12"
+    )]
     pub fn figure(&self, kind: ReadingKind, declared: &Declaration, at: i64) -> Figure<Value> {
         if let Some(reason) = self.unread(kind) {
             return Figure::missing(reason);
@@ -273,6 +309,16 @@ impl<'a> Facts<'a> {
                 })
                 .map(|(pull, time)| (pull, *time))
                 .collect()
+        };
+        if kind.of_queue()
+            && let Some(reason) = self.queue.partial(inside)
+        {
+            return Figure::missing(reason);
+        }
+        // The batches that landed from the queue in the window.
+        let from_queue = || {
+            let landed = self.queue.landed.iter();
+            landed.filter(|landing| inside(landing.at))
         };
         match kind {
             ReadingKind::LandedTickets => {
@@ -367,6 +413,82 @@ impl<'a> Facts<'a> {
                     number(unreviewed as u64) / number(merged.len() as u64),
                     merged.len(),
                 )
+            }
+            ReadingKind::QueueTime => middle(
+                from_queue()
+                    .map(|landing| number(landing.waited.cast_unsigned()))
+                    .collect(),
+                declared.minimum,
+                "batches landed from the queue",
+            ),
+            ReadingKind::EjectedLandings => {
+                if self.plan_from.is_none_or(|first| first > from) {
+                    return short(self.plan_from, "the plan's records");
+                }
+                let landed = from_queue().count();
+                if landed == 0 {
+                    return Figure::missing("no batch landed from the queue");
+                }
+                let ejected = self.queue.ejected.iter().filter(|time| inside(**time));
+                recorded(
+                    number(ejected.count() as u64) / number(landed as u64),
+                    landed,
+                )
+            }
+            ReadingKind::RepeatedLandingTests => {
+                let first = self.queue.tests.first().map(|test| test.at);
+                if first.is_none_or(|first| first > from) {
+                    return short(first, "the log's landing group tests");
+                }
+                let groups: BTreeSet<&str> =
+                    from_queue().map(|landing| landing.group.as_str()).collect();
+                let untested = groups
+                    .iter()
+                    .filter(|group| !self.queue.tests.iter().any(|test| test.group == **group))
+                    .count();
+                if untested * 10 > groups.len() {
+                    return Figure::missing(format!(
+                        "{untested} of {} landing groups that landed have no recorded test",
+                        groups.len()
+                    ));
+                }
+                match self.queue.repeats(inside) {
+                    (0, ..) => Figure::missing("no test of a landing group ended"),
+                    (tests, _, untold) if untold > 0 => Figure::missing(format!(
+                        "{untold} of {tests} landing group tests cannot be compared with an \
+                         earlier one: the main head or a pull request head is not recorded"
+                    )),
+                    (tests, repeats, _) => {
+                        recorded(number(repeats as u64) / number(tests as u64), tests)
+                    }
+                }
+            }
+            ReadingKind::EscapedDefects => {
+                #[allow(clippy::cast_possible_truncation)]
+                let reaches = from - FOLLOW_UP_SECONDS as i64;
+                let first = self.pulls.merged.values().min().copied();
+                if first.is_none_or(|first| first > reaches) {
+                    return first.map_or_else(
+                        || Figure::missing("the log's merge records are empty"),
+                        |first| {
+                            Figure::missing(format!(
+                                "the log's merge records start at {}, after the first merge the \
+                                 window can hold",
+                                time_text(first)
+                            ))
+                        },
+                    );
+                }
+                let merged = self
+                    .pulls
+                    .merged
+                    .iter()
+                    .filter(|(pull, _)| self.pulls.planned.contains(*pull))
+                    .map(|(pull, time)| (pull.repository.as_str(), pull.number, *time));
+                match escaped(at, declared.window_seconds, merged, self.defects.clone()) {
+                    Ok((share, pulls)) => recorded(share, pulls),
+                    Err(reason) => Figure::missing(reason),
+                }
             }
         }
     }

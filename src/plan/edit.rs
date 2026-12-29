@@ -50,13 +50,13 @@ const ADD: &str = "add";
 const REMOVE: &str = "remove";
 const SPLIT: &str = "split";
 const MERGE: &str = "merge";
-const EJECT: &str = "eject";
+pub(crate) const EJECT: &str = "eject";
 pub(crate) const JOIN: &str = "join_landing";
 
 /// The command that records a blast radius, as the history names it. Its events hold a radius in
 /// `from` and `to`, not a state.
 pub(crate) const RADIUS_SET: &str = "radius set";
-const LEAVE: &str = "leave_landing";
+pub(crate) const LEAVE: &str = "leave_landing";
 
 /// The command that makes `operation` on an item of `kind`, when `plan move` must not.
 fn command_of(kind: Kind, operation: &str) -> Option<&'static str> {
