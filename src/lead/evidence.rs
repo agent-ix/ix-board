@@ -312,38 +312,32 @@ pub(crate) struct Prefetch {
     pub(crate) missed: usize,
 }
 
-/// Fetches every PR whose record is absent or older than 60 s, in chunks of at most
-/// [`MAX_PULLS`], one after another until `deadline`, and stores each with lifetime `bound`,
-/// replacing an older record. A failed chunk leaves only its own PRs without fresh records.
-#[implements("FR-059-AC-6", "FR-062-AC-3")]
+/// Fetch PRs with missing or stale records within the shared deadline. Fetch active links before
+/// historical links in separate requests so an unreadable historical repository cannot hide a live head.
+#[implements("FR-057-AC-15", "FR-059-AC-6", "FR-062-AC-3")]
 pub(crate) fn prefetch(
     pulls: &[(&str, &PullRequestFact)],
     now: i64,
     bound: Duration,
     deadline: std::time::Instant,
 ) -> Prefetch {
-    let mut outcome = Prefetch::default();
     if pulls.is_empty() {
-        return outcome;
+        return Prefetch::default();
     }
     let Some((prefix, mut conn)) = cache() else {
-        outcome.missed = pulls.len();
-        return outcome;
+        return Prefetch {
+            fetched: 0,
+            missed: pulls.len(),
+        };
     };
     let held = batch_with(&prefix, &mut conn, pulls.to_vec(), now, Freshness::Decision);
-    let stale: Vec<_> = pulls
+    let stale = pulls
         .iter()
         .filter(|(_, pr)| !held.contains_key(&pr.url))
-        .copied()
-        .collect();
+        .copied();
     let bound_ms = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX).max(1);
-    for chunk in stale.chunks(MAX_PULLS) {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            outcome.missed += chunk.len();
-            continue;
-        }
-        let updates = fetch_missing(chunk, now, left.min(Duration::from_secs(3)));
+    prefetch_stale(stale, deadline, |chunk, timeout| {
+        let updates = fetch_missing(chunk, now, timeout);
         let mut writes = redis::pipe();
         for (url, pull) in &updates {
             writes
@@ -355,11 +349,35 @@ pub(crate) fn prefetch(
                 .ignore();
         }
         if !updates.is_empty() && writes.query::<()>(&mut conn).is_ok() {
-            outcome.fetched += updates.len();
-            outcome.missed += chunk.len() - updates.len();
+            updates.len()
         } else {
-            outcome.missed += chunk.len();
+            0
         }
+    })
+}
+
+#[implements("FR-057-AC-15", "FR-059-AC-6", "FR-062-AC-3")]
+fn prefetch_stale<'a>(
+    stale: impl IntoIterator<Item = (&'a str, &'a PullRequestFact)>,
+    deadline: std::time::Instant,
+    mut fetch_and_store: impl FnMut(&[(&str, &PullRequestFact)], Duration) -> usize,
+) -> Prefetch {
+    let (active, history): (Vec<_>, Vec<_>) = stale.into_iter().partition(|(_, pr)| {
+        !matches!(
+            pr.status,
+            crate::PullRequestStatus::Closed | crate::PullRequestStatus::Merged
+        )
+    });
+    let mut outcome = Prefetch::default();
+    for chunk in active.chunks(MAX_PULLS).chain(history.chunks(MAX_PULLS)) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            outcome.missed += chunk.len();
+            continue;
+        }
+        let fetched = fetch_and_store(chunk, left.min(Duration::from_secs(3)));
+        outcome.fetched += fetched;
+        outcome.missed += chunk.len() - fetched;
     }
     outcome
 }
@@ -421,4 +439,41 @@ fn batch_with(
         }
     }
     facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-15", "FR-059-AC-6")]
+    fn historical_prefetch_failure_does_not_hide_the_live_head() {
+        let (_, _, mut snapshot, _) = crate::lead::tests::pr_fixture(5707);
+        let active = snapshot.issues[1].pull_requests.pop().unwrap();
+        let historical = PullRequestFact {
+            url: "https://github.com/agent-ix/history/pull/5706".into(),
+            repo: "history".into(),
+            number: 5706,
+            status: crate::PullRequestStatus::Merged,
+            ..active.clone()
+        };
+        let mut batches = Vec::new();
+        let result = prefetch_stale(
+            [
+                ("agent-ix/history", &historical),
+                ("agent-ix/example", &active),
+            ],
+            std::time::Instant::now() + Duration::from_secs(60),
+            |chunk, _| {
+                batches.push(chunk.iter().map(|(_, pr)| pr.number).collect::<Vec<_>>());
+                if chunk.iter().any(|(repo, _)| *repo == "agent-ix/history") {
+                    return 0;
+                }
+                chunk.len()
+            },
+        );
+        assert_eq!(batches, [vec![5707], vec![5706]]);
+        assert_eq!((result.fetched, result.missed), (1, 1));
+    }
 }
