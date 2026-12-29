@@ -342,6 +342,13 @@ impl HookOutput {
         }
     }
 
+    fn declared_state(declaration: &Declaration) -> Self {
+        Self {
+            system_message: declaration.line().ok(),
+            ..Self::default()
+        }
+    }
+
     fn block_with_state(reason: String, result: super::ResultKind, hold: Option<&str>) -> Self {
         Self {
             decision: Some(HookDecision::Block),
@@ -680,7 +687,10 @@ fn require_completion_with_halt_evidence(
                 evidence.as_ref().map(|(facts, _)| facts),
                 obligation.as_deref(),
             );
-            let completion_hold = report.completion_hold(now);
+            let halt_verified = reason.is_none() && obligation.is_none();
+            let completion_hold = (!halt_verified)
+                .then(|| report.completion_hold(now))
+                .flatten();
             let hold = reason.clone().or(obligation).or(completion_hold);
             let result = if hold.is_some() && report.result != super::ResultKind::Unknown {
                 super::ResultKind::ActionRequired
@@ -689,7 +699,20 @@ fn require_completion_with_halt_evidence(
             };
             return Ok(match reason {
                 Some(reason) => HookOutput::block_with_state(reason, result, hold.as_deref()),
-                None => HookOutput::state(result, hold.as_deref()),
+                None => caller
+                    .halt
+                    .and_then(|input| {
+                        Declaration::parse_final_message(
+                            input.last_assistant_message(),
+                            Role::Coordinator,
+                        )
+                        .ok()
+                    })
+                    .as_ref()
+                    .map_or_else(
+                        || HookOutput::state(result, hold.as_deref()),
+                        HookOutput::declared_state,
+                    ),
             });
         }
         let hold = report.completion_hold(now);

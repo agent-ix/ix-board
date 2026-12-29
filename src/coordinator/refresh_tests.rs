@@ -300,16 +300,25 @@ fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
     };
     let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
-    let halt = crate::halt::Input::default();
+    let pause_evidence = format!("pause:{at}");
+    let halt = serde_json::from_value(serde_json::json!({
+        "last_assistant_message": format!(
+            "ROLE_STATE {{\"role\":\"coordinator\",\"state\":\"blocked\",\"result\":\"blocked\",\"next_move\":null}}\nHALT {{\"ticket\":\"SWM-1\",\"state\":\"blocked\",\"blocker\":\"OPERATOR-PAUSE\",\"evidence\":\"{pause_evidence}\"}}"
+        )
+    }))
+    .unwrap();
     let caller = HookCaller {
         halt: Some(&halt),
         ..caller()
     };
     let halt_evidence = |_: &Report, _: i64| {
-        Some((
-            crate::halt::Facts::default(),
-            BTreeSet::from(["SWM-1".into()]),
-        ))
+        let mut facts = crate::halt::Facts::default();
+        let mut ticket = crate::halt::TicketFacts::default();
+        ticket
+            .blockers
+            .insert("OPERATOR-PAUSE".into(), pause_evidence.clone());
+        facts.tickets.insert("SWM-1".into(), ticket);
+        Some((facts, BTreeSet::from(["SWM-1".into()])))
     };
     let output = require_completion_with_halt_evidence(
         PROGRAM,
@@ -334,6 +343,8 @@ fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
     )
     .unwrap();
     assert_eq!(declaration.role, Role::Coordinator);
+    assert_eq!(declaration.state, State::Blocked);
+    assert_eq!(declaration.result, TurnResult::Blocked);
 }
 
 #[test]
