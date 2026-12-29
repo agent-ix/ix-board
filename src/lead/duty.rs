@@ -445,6 +445,7 @@ pub(super) fn collect(
                     })
                 {
                     report.blockers.extend(ids);
+                    report.dependency_held_request = Some(id.clone());
                 } else {
                     report
                         .gaps

@@ -216,6 +216,14 @@ fn bound_coder_stop_accepts_an_exact_dependency_without_an_operator_pause() {
     report.halt = Some(halt_facts(&program, &work, &data, &report, None, NOW));
     let result = Ok(report);
     let assignment = halt_assignment(&result);
+    assert_eq!(
+        assignment
+            .as_ref()
+            .unwrap()
+            .dependency_held_request
+            .as_deref(),
+        Some("QSL-3")
+    );
     let context = crate::halt::Context {
         program: "QSL",
         lane: LANE,

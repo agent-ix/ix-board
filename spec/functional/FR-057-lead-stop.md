@@ -76,9 +76,11 @@ cron evidence.
 
 A blocked claim does not require an operator pause. It requires the exact
 recorded dependency or another authorized blocker. A current bound request
-with a verified unresolved dependency remains eligible for blocker
-verification. If no verified blocker matches the declared evidence, state
-that fact in the refusal and audit.
+with a verified unresolved dependency remains eligible only for a matching
+blocked declaration on its exact ticket. This hold also refuses waiting
+against a previously registered build wake and is checked before any wake
+lookup. If no verified blocker matches the declared evidence, state that
+fact in the refusal and audit.
 
 A provider-verified current-head reviewer disposition may close an older review when the controller explicitly links its prior assignment and verifies the full disposition history before committing the current receipt. A protected `record_with_findings` outcome can complete the assigned reviewer turn while delivery remains held. The managed launcher mediates Ready and Readback under one bounded deadline.
 

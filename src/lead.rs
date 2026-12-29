@@ -188,6 +188,8 @@ pub(crate) struct Report {
     pub(crate) remaining: usize,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) blockers: BTreeSet<String>,
+    #[serde(skip)]
+    dependency_held_request: Option<String>,
     pub(crate) occupied: usize,
     pub(crate) slots: u32,
     pub(crate) next: Option<String>,
@@ -424,6 +426,7 @@ fn decide_with_workers(
         lane: entry.address.clone(),
         remaining: assigned.len() - completed - canceled,
         blockers: BTreeSet::new(),
+        dependency_held_request: None,
         scope_set_at_ms: scope.set_at_ms,
         epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
         executing: BTreeSet::new(),
@@ -922,6 +925,7 @@ fn halt_facts(
         .collect();
     let mut facts = crate::halt::Facts {
         since_ms: report.scope_set_at_ms,
+        dependency_held_request: report.dependency_held_request.clone(),
         codex: (work.binding.kind == "codex").then(|| crate::halt::CodexStop {
             recipient: work.binding.clone(),
             program_revision: report.program_revision,

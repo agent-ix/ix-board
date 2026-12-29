@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::lead::codex_wake::{self, LeaseEvidence, StopExpected};
+
+type WakeLookup = Result<Option<LeaseEvidence>, &'static str>;
+
 #[derive(Default, Deserialize)]
 pub(crate) struct Input {
     #[serde(default)]
@@ -127,6 +131,8 @@ pub(crate) struct ReviewerTurnProof {
 pub(crate) struct Facts {
     pub(crate) since_ms: i64,
     pub(crate) tickets: BTreeMap<String, TicketFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) dependency_held_request: Option<String>,
     #[serde(skip)]
     pub(crate) codex: Option<CodexStop>,
 }
@@ -275,6 +281,9 @@ enum SourceEvidence {
         reference: String,
         current: bool,
     },
+    DependencyHold {
+        requested_ticket: String,
+    },
     Wake {
         job: JobEvidence,
         registry: WakeRegistryEvidence,
@@ -299,7 +308,7 @@ struct WakeRegistryEvidence {
     requested_id: String,
     matching_entries: Vec<WakeEntryEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    codex: Option<crate::lead::codex_wake::LeaseEvidence>,
+    codex: Option<LeaseEvidence>,
 }
 
 #[derive(Clone, Serialize)]
@@ -319,12 +328,8 @@ fn verify_codex_wait(
     item: &TicketFacts,
     (job, wake): (&str, &str),
     source_evidence: &mut Option<SourceEvidence>,
-    read_lease: impl FnOnce(
-        &str,
-        &crate::lead::codex_wake::StopExpected<'_>,
-    ) -> Result<Option<crate::lead::codex_wake::LeaseEvidence>, &'static str>,
+    read_lease: impl FnOnce(&str, &StopExpected<'_>) -> WakeLookup,
 ) -> Result<(), EvidenceFailure<'static>> {
-    use crate::lead::codex_wake::{self, StopExpected};
     let mut attempts = item
         .running_attempts
         .iter()
@@ -678,6 +683,24 @@ impl Input {
         facts: &Facts,
         source_evidence: &mut Option<SourceEvidence>,
     ) -> Result<(), EvidenceFailure<'static>> {
+        self.verify_with_wake_lookup(
+            context,
+            declaration,
+            facts,
+            source_evidence,
+            codex_wake::read_stop_lease,
+        )
+    }
+
+    #[implements("FR-054-AC-26", "FR-057-AC-18")]
+    fn verify_with_wake_lookup(
+        &self,
+        context: &Context<'_>,
+        declaration: &Declaration,
+        facts: &Facts,
+        source_evidence: &mut Option<SourceEvidence>,
+        read_lease: impl FnOnce(&str, &StopExpected<'_>) -> WakeLookup,
+    ) -> Result<(), EvidenceFailure<'static>> {
         let ticket = declaration.ticket.to_ascii_uppercase();
         let Some(facts_for_ticket) = facts.tickets.get(&ticket) else {
             *source_evidence = Some(SourceEvidence::Assignment {
@@ -695,6 +718,17 @@ impl Input {
             });
             return Err(EvidenceFailure::Unknown(
                 "disposition evidence is unavailable for the sandbox assignment",
+            ));
+        }
+        if let Some(requested_ticket) = &facts.dependency_held_request
+            && (requested_ticket != &ticket
+                || !matches!(declaration.disposition, Disposition::Blocked { .. }))
+        {
+            *source_evidence = Some(SourceEvidence::DependencyHold {
+                requested_ticket: requested_ticket.clone(),
+            });
+            return Err(EvidenceFailure::Refused(
+                "the current bound request has a verified dependency and requires its matching HALT blocked",
             ));
         }
         let accepted = match &declaration.disposition {
@@ -730,7 +764,7 @@ impl Input {
                         facts_for_ticket,
                         (job, wake),
                         source_evidence,
-                        crate::lead::codex_wake::read_stop_lease,
+                        read_lease,
                     );
                 }
                 let live = facts_for_ticket
@@ -1091,6 +1125,39 @@ mod tests {
         assert_eq!(decision.decision["outcome"], "blocked");
     }
 
+    fn codex_wait_facts(context: &Context<'_>) -> Facts {
+        Facts {
+            since_ms: 100,
+            tickets: BTreeMap::from([(
+                "SWM-1380".into(),
+                TicketFacts {
+                    builds: BTreeSet::from(["a".repeat(16)]),
+                    builds_available: true,
+                    running_attempts: vec![crate::lead::sources::RunningAttempt {
+                        attempt_sha256: "a".repeat(64),
+                        queued_at_ms: 200,
+                        running_at_ms: 300,
+                    }],
+                    codex_epoch_ms: Some(100),
+                    ..Default::default()
+                },
+            )]),
+            codex: Some(CodexStop {
+                recipient: relay_work_wire::Binding {
+                    machine: "titan".into(),
+                    pane: "w1:p1".into(),
+                    session: context.session.into(),
+                    process_id: 10,
+                    kind: "codex".into(),
+                    address: context.lane.into(),
+                },
+                program_revision: 1,
+                coordinator: Some("titan:dev:coordinator".into()),
+            }),
+            ..Default::default()
+        }
+    }
+
     #[test]
     #[trace("FR-057-AC-18", "FR-058-AC-2")]
     fn codex_wait_refuses_a_legacy_cron_even_when_the_attempt_is_running() {
@@ -1110,35 +1177,7 @@ mod tests {
             "ticket":"SWM-1380","state":"waiting","job":job,"wake":"wake-1"
         }))
         .unwrap();
-        let facts = Facts {
-            since_ms: 100,
-            tickets: BTreeMap::from([(
-                "SWM-1380".into(),
-                TicketFacts {
-                    builds: BTreeSet::from([job]),
-                    builds_available: true,
-                    running_attempts: vec![crate::lead::sources::RunningAttempt {
-                        attempt_sha256: "a".repeat(64),
-                        queued_at_ms: 200,
-                        running_at_ms: 300,
-                    }],
-                    codex_epoch_ms: Some(100),
-                    ..Default::default()
-                },
-            )]),
-            codex: Some(CodexStop {
-                recipient: relay_work_wire::Binding {
-                    machine: "titan".into(),
-                    pane: "pane".into(),
-                    session: context.session.into(),
-                    process_id: 10,
-                    kind: "codex".into(),
-                    address: context.lane.into(),
-                },
-                program_revision: 1,
-                coordinator: Some("titan:dev:coordinator".into()),
-            }),
-        };
+        let facts = codex_wait_facts(&context);
         let mut evidence = None;
         assert!(matches!(
             input.verify(&context, &declaration, &facts, &mut evidence),
@@ -1190,6 +1229,84 @@ mod tests {
             assert_eq!(audit["registry"]["available"], available);
             assert_eq!(audit["verified"], json!(available.then_some(false)));
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-2")]
+    fn a_new_bound_dependency_overrides_a_still_live_codex_wake() {
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "11111111-1111-4111-8111-111111111111",
+            child: None,
+        };
+        let mut facts = codex_wait_facts(&context);
+        let binding = facts.codex.as_ref().unwrap();
+        let lease: LeaseEvidence = serde_json::from_value(json!({
+            "watcher":binding.coordinator,"recipient":binding.recipient,
+            "program_revision":1,"scope_revision":2,"scope_set_at_ms":100,
+            "ticket_epoch_ms":100,"attempt_sha256":"a".repeat(64),"queued_at_ms":200,
+            "running_at_ms":300,"expires_at_ms":65_300,"matches":true
+        }))
+        .unwrap();
+        let waiting = Declaration {
+            ticket: "SWM-1380".into(),
+            disposition: Disposition::Waiting {
+                job: "a".repeat(16),
+                wake: format!("codex-wake:{}", "b".repeat(64)),
+            },
+        };
+        let input = Input::default();
+        let mut source = None;
+        assert!(
+            input
+                .verify_with_wake_lookup(&context, &waiting, &facts, &mut source, |_, _| {
+                    Ok(Some(lease))
+                })
+                .is_ok()
+        );
+
+        facts.dependency_held_request = Some(waiting.ticket.clone());
+        facts
+            .tickets
+            .get_mut(&waiting.ticket)
+            .unwrap()
+            .blockers
+            .insert("SWM-1389".into(), "linear:SWM-1389".into());
+        let refusal = input
+            .verify_with_wake_lookup(&context, &waiting, &facts, &mut source, |_, _| {
+                panic!("a known dependency must refuse the wait before consulting the registry")
+            })
+            .unwrap_err();
+        assert_eq!(
+            refusal.reason(),
+            "the current bound request has a verified dependency and requires its matching HALT blocked"
+        );
+        assert!(
+            matches!(source, Some(SourceEvidence::DependencyHold { requested_ticket })
+            if requested_ticket == waiting.ticket)
+        );
+
+        let mut blocked = Declaration {
+            ticket: waiting.ticket,
+            disposition: Disposition::Blocked {
+                blocker: "SWM-1389".into(),
+                evidence: "linear:SWM-1389".into(),
+            },
+        };
+        assert!(input.verify(&context, &blocked, &facts, &mut None).is_ok());
+        facts.tickets.insert(
+            "SWM-1458".into(),
+            TicketFacts {
+                blockers: facts.tickets[&blocked.ticket].blockers.clone(),
+                ..Default::default()
+            },
+        );
+        blocked.ticket = "SWM-1458".into();
+        assert!(matches!(
+            input.verify(&context, &blocked, &facts, &mut None),
+            Err(EvidenceFailure::Refused(_))
+        ));
     }
 
     #[test]
