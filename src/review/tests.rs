@@ -1565,6 +1565,7 @@ fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
             }
         },
         gate: &|_, _| panic!("not a gate test"),
+        clock: &|| panic!("not an approval test"),
     };
     let cli = Cli::try_parse_from(std::iter::once("review").chain(args.iter().copied())).unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());

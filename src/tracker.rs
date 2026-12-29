@@ -4,8 +4,11 @@
 //! Tracker access (tickets, comments and labels) behind a seam tests replace. Review records
 //! and Block assignments use it.
 
+mod history;
+
 use std::collections::BTreeSet;
 
+pub use history::{HistoryActor, HistoryError, HistoryEvent, IssueHistory};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -85,6 +88,14 @@ pub trait Tracker {
         Err(format!(
             "this tracker does not list the attachments of {key}"
         ))
+    }
+    /// The complete history of the issue with this id, unchanged while it was read.
+    ///
+    /// # Errors
+    ///
+    /// The history cannot be read to its end, or changed during the read.
+    fn issue_history(&self, _issue_id: &str) -> Result<IssueHistory, HistoryError> {
+        Err(HistoryError::Failed)
     }
 }
 
@@ -532,6 +543,10 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
         Err(format!(
             "ticket {key} has more than {PAGE_LIMIT} attachment pages"
         ))
+    }
+
+    fn issue_history(&self, issue_id: &str) -> Result<IssueHistory, HistoryError> {
+        self.read_issue_history(issue_id)
     }
 
     fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String> {
