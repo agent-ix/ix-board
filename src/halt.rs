@@ -76,6 +76,9 @@ enum Disposition {
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TicketFacts {
+    /// Operator-selected repository for an assignment with scope evidence only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox_repository: Option<String>,
     pub(crate) done: BTreeSet<String>,
     pub(crate) completion_unavailable: bool,
     pub(crate) review: Option<ReviewProof>,
@@ -655,6 +658,15 @@ impl Input {
                 "ticket is outside the verified assignment",
             ));
         };
+        if facts_for_ticket.sandbox_repository.is_some() {
+            *source_evidence = Some(SourceEvidence::Assignment {
+                ticket_in_scope: true,
+                duplicate: false,
+            });
+            return Err(EvidenceFailure::Unknown(
+                "disposition evidence is unavailable for the sandbox assignment",
+            ));
+        }
         let accepted = match &declaration.disposition {
             Disposition::Done { evidence } => {
                 let current = (!facts_for_ticket.completion_unavailable)
