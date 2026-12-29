@@ -28,13 +28,21 @@ evaluate current scoped evidence. Historical events only trigger a recheck.
 An enforced watch may explicitly register a wait for a Codex lead after verifying
 the program authority, current native session, ticket assignment epoch and
 attributed running build attempt. The watcher registration expires without
-renewal. Resume an accepted native Stop only after a terminal observation of
+renewal. The recovery watch and its Stop hook use a separate latest-main-Stop
+record for the exact lane and native session, with the original audit reference.
+A later main Stop of that same session supersedes it. The watch refreshes this
+record while checking the current lease. Audit rotation and elapsed build time
+do not expire an accepted wait while its exact build lease continues to renew.
+The watcher returns a version-2 wake reference. A hook that cannot retain its
+Stop refuses that reference, and the current hook refuses a version-1 wake.
+Resume an accepted native Stop only after a terminal observation of
 that same attempt and a fresh check of the live lease, idle session, and active
 tracker assignment. The accepted Stop and attempt identify the continuation for
 both PR-linked and role-bound deliveries. A restarted watcher may recover it
 from the durable Stop record and the original unexpired lease. Use the existing
 one-shot recovery fence. The wake audit records the Stop and exact attempt
-identity, lifecycle timestamps, and queue outcome. A terminal event only
+identity, lifecycle timestamps, and queue outcome. The running watch also reports
+the matching accepted Stop while it renews the lease. A terminal event only
 schedules a fresh evidence read.
 
 The opt-in watch confines transcript and per-lane collection to the selected

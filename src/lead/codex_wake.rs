@@ -3,14 +3,11 @@
 
 //! The opted-in enforced watch for one exact Codex lane's attributed build.
 
-use super::{
-    Report, Target, duty::Task, fresh_ms, inspect_with_native, recovery, sources::RunningAttempt,
+use std::{
+    process::Command,
+    time::{Duration, Instant},
 };
-use crate::{
-    fleet::{FleetReport, LaneRow, live::caller_lane},
-    halt::{Context as StopContext, StopRecord, recent_stop},
-    program_registry::ProgramDefinition,
-};
+
 use ix_trace_rs::implements;
 use relay_core::{
     CodexWakeCompletion, CodexWakeLease, CodexWakeRequest, RecoveryOutcome, config::load_core,
@@ -18,15 +15,20 @@ use relay_core::{
 };
 use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
-use std::{
-    process::Command,
-    time::{Duration, Instant},
+
+use super::{
+    Report, Target, duty::Task, fresh_ms, inspect_with_native, recovery, sources::RunningAttempt,
+};
+use crate::{
+    fleet::{FleetReport, LaneRow, live::caller_lane},
+    halt::{Context as StopContext, StopRecord, saved_stop},
+    program_registry::ProgramDefinition,
 };
 
-const ID_PREFIX: &str = "codex-wake:";
+// A hook predating the retained Stop journal must never accept a new wait.
+const ID_PREFIX: &str = "codex-wake-v2:";
 pub(super) const RECHECK_INTERVAL: Duration = Duration::from_secs(20);
 const SOURCE_AGE_MS: i64 = 10_000;
-const STOP_HISTORY_MS: i64 = 120_000;
 
 pub(crate) fn lease_id(declared: &str) -> Option<&str> {
     let id = declared.strip_prefix(ID_PREFIX)?;
@@ -186,16 +188,13 @@ fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
     waits.next().is_none().then_some(wait)
 }
 
-fn saved_wait(report: &Report, now: i64) -> Result<Option<AcceptedWait>, &'static str> {
-    Ok(recent_stop(
-        &StopContext {
-            program: &report.program,
-            lane: &report.lane,
-            session: &report.binding.session,
-            child: None,
-        },
-        now.saturating_sub(STOP_HISTORY_MS),
-    )?
+fn saved_wait(report: &Report) -> Result<Option<AcceptedWait>, &'static str> {
+    Ok(saved_stop(&StopContext {
+        program: &report.program,
+        lane: &report.lane,
+        session: &report.binding.session,
+        child: None,
+    })?
     .as_ref()
     .and_then(|record| accepted_wait(record, report)))
 }
@@ -343,7 +342,7 @@ impl Watch {
             .builds
             .as_deref()
             .ok_or("attributed build inventory unavailable")?;
-        let accepted = saved_wait(&report, now)?;
+        let accepted = saved_wait(&report)?;
         let prior = self.lease.as_ref().filter(|lease| {
             lease.expires_at_ms > now && same_assignment(lease, &report, watcher, &recipient)
         });
@@ -396,7 +395,10 @@ impl Watch {
             .ok_or("Codex wake registration refused")?;
         let mut result = recovery::RecoveryRow::state(&row.lane, "WAIT_REGISTERED", None);
         result.ticket = Some(request.ticket);
-        result.codex_wake = Some(RegisteredWake::new(lease, None, None));
+        let stop = accepted
+            .filter(|accepted| accepted.matches(lease))
+            .map(|accepted| accepted.stop);
+        result.codex_wake = Some(RegisteredWake::new(lease, stop, None));
         Ok(result)
     }
 }
@@ -465,7 +467,7 @@ pub(super) fn read_recipient(report: &Report, eligible: impl FnOnce(&str) -> boo
     if !report.codex_delivery_known {
         return None;
     }
-    let accepted = saved_wait(report, crate::work_scope::now_ms()).ok()??;
+    let accepted = saved_wait(report).ok()??;
     if !eligible(&accepted.ticket) {
         return None;
     }

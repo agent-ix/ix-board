@@ -3,13 +3,17 @@
 
 //! Evidence input to the existing coordinator and delivery Stop decisions.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+mod wait_journal;
 
 #[derive(Default, Deserialize)]
 pub(crate) struct Input {
@@ -446,26 +450,11 @@ pub(crate) struct StopRecord {
     pub(crate) decision: Value,
 }
 
-/// Read the latest complete decision for this genuine main session in the live lease window.
+/// Read the latest main Stop even when the build outlives the audit history window.
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
-pub(crate) fn recent_stop(
-    context: &Context<'_>,
-    earliest_ms: i64,
-) -> Result<Option<StopRecord>, &'static str> {
+pub(crate) fn saved_stop(context: &Context<'_>) -> Result<Option<StopRecord>, &'static str> {
     let (prefix, mut connection) = connect()?;
-    let stream = format!(
-        "{prefix}board:halt:events:v1:{}",
-        context.program.to_ascii_lowercase()
-    );
-    let page: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
-        .arg(stream)
-        .arg("+")
-        .arg(format!("{}-0", earliest_ms.max(0)))
-        .arg("COUNT")
-        .arg(256)
-        .query(&mut connection)
-        .map_err(|_| "halt journal unavailable")?;
-    latest_stop(page.ids, context)
+    wait_journal::read(&mut connection, &prefix, context)
 }
 
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
@@ -1013,9 +1002,18 @@ fn append_to(
     let mut pipe = redis::pipe();
     pipe.atomic();
     for event in events {
+        let index = stream_family == "board:halt:events:v1"
+            && context.child.is_none()
+            && !context.session.is_empty()
+            && event["decision_point"] == "stop_legitimacy";
         let payload = json!({"v":1,"attempt":attempt,"program":context.program,"lane":context.lane,
             "session":context.session,"child":context.child,
-            "observed_ms":crate::coordinator::now_ms(),"event":event});
+            "observed_ms":crate::coordinator::now_ms(),"event":event})
+        .to_string();
+        if index {
+            wait_journal::append(&mut pipe, &stream, &prefix, context, &payload);
+            continue;
+        }
         pipe.cmd("XADD")
             .arg(&stream)
             .arg("MAXLEN")
@@ -1023,7 +1021,7 @@ fn append_to(
             .arg(10_000)
             .arg("*")
             .arg("data")
-            .arg(payload.to_string())
+            .arg(payload)
             .ignore();
     }
     pipe.query(&mut connection)
@@ -1032,8 +1030,9 @@ fn append_to(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ix_trace_rs::trace;
+
+    use super::*;
 
     #[test]
     #[trace("FR-057-AC-18", "FR-058-AC-2")]
