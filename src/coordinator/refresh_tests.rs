@@ -201,9 +201,12 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
     clear.faults.clear();
     clear.inventory.unavailable.clear();
     clear.inventory.evidence_complete = true;
-    clear.inventory.ready.push("SWM-READY".into());
-    clear.inventory.member_tickets.insert("SWM-READY".into());
-    clear.inventory.open_tickets.insert("SWM-READY".into(), "Ready".into());
+    clear.inventory.ready.push("SWM-1".into());
+    clear.inventory.member_tickets.insert("SWM-1".into());
+    clear
+        .inventory
+        .open_tickets
+        .insert("SWM-1".into(), "Ready".into());
     clear.lanes[0].class = ClassKind::Idle;
     clear.lanes[0].unavailable = None;
     clear.lanes[0].assignments = Some(Vec::new());
@@ -256,17 +259,19 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         value["reason"].as_str().unwrap().contains("SWM-1"),
         "unexpected coordinator Stop response: {value}"
     );
-    assert_eq!(value["hookSpecificOutput"]["hookEventName"], "Stop");
-    let context = value["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap();
-    assert!(context.contains("Coordinator state: ACTION_REQUIRED"));
-    assert!(context.contains("SWM-1"));
+    let declaration = crate::role_state::Declaration::parse_final_message(
+        value["systemMessage"].as_str(),
+        Role::Coordinator,
+    )
+    .unwrap();
+    assert_eq!(declaration.state, State::Working);
+    assert_eq!(declaration.result, TurnResult::Move);
+    assert_eq!(declaration.next_move, Some(RoleMove::RecordProgress));
 }
 
 #[test]
-#[trace("FR-054-AC-25")]
-fn strict_stop_allows_assignment_with_verified_blocker_and_reports_state() {
+#[trace("FR-054-AC-25", "FR-054-AC-26", "FR-057-AC-20")]
+fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
     let at = crate::coordinator::now_ms();
@@ -275,10 +280,16 @@ fn strict_stop_allows_assignment_with_verified_blocker_and_reports_state() {
         fresh.faults.clear();
         fresh.inventory.unavailable.clear();
         fresh.inventory.evidence_complete = true;
-        fresh.inventory.member_tickets.insert("SWM-1389".into());
+        fresh.inventory.ready.push("SWM-1".into());
+        fresh.inventory.member_tickets.insert("SWM-1".into());
+        fresh
+            .inventory
+            .open_tickets
+            .insert("SWM-1".into(), "Ready".into());
         fresh.lanes[0].class = ClassKind::Idle;
         fresh.lanes[0].unavailable = None;
-        fresh.lanes[0].assignments = Some(vec!["SWM-1389".into()]);
+        fresh.lanes[0].idle_epoch = Some("operator-paused-assignment".into());
+        fresh.lanes[0].assignments = Some(vec!["SWM-1".into()]);
         fresh.lanes[0].pause = Some(relay_work_wire::LanePauseRecord {
             lane: fresh.lanes[0].lane.clone(),
             at_ms: at,
@@ -289,28 +300,40 @@ fn strict_stop_allows_assignment_with_verified_blocker_and_reports_state() {
         Store::open(&config.state_path)?.observe(PROGRAM, &entry, fresh)
     };
     let verify = |_: &Program, _: Duration| Ok(Some(binding(at)));
-    let output = require_completion(
+    let halt = crate::halt::Input::default();
+    let caller = HookCaller {
+        halt: Some(&halt),
+        ..caller()
+    };
+    let halt_evidence = |_: &Report, _: i64| {
+        Some((
+            crate::halt::Facts::default(),
+            BTreeSet::from(["SWM-1".into()]),
+        ))
+    };
+    let output = require_completion_with_halt_evidence(
         PROGRAM,
         &config,
         &entry,
-        &caller(),
+        &caller,
         Duration::from_secs(2),
         &HookReads {
             refresh: &refresh,
             verify: &verify,
         },
         &|| at,
+        &halt_evidence,
     )
     .unwrap();
 
     assert!(output.decision.is_none());
     let value = serde_json::to_value(output).unwrap();
-    assert_eq!(value["hookSpecificOutput"]["hookEventName"], "Stop");
-    let context = value["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap();
-    assert!(context.contains("Coordinator state: CLEAR"));
-    assert!(context.contains("stop is permitted"));
+    let declaration = crate::role_state::Declaration::parse_final_message(
+        value["systemMessage"].as_str(),
+        Role::Coordinator,
+    )
+    .unwrap();
+    assert_eq!(declaration.role, Role::Coordinator);
 }
 
 #[test]

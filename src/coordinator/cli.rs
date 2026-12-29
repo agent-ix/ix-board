@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::store::Store;
 use super::{GuardError, Inventory, Observation, Program, Report, ResultKind, SCHEMA_VERSION};
+use crate::role_state::{Declaration, Move as RoleMove, Role, State, TurnResult};
 
 const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024;
 const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
@@ -321,15 +322,8 @@ struct HookOutput {
     decision: Option<HookDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    #[serde(rename = "hookSpecificOutput", skip_serializing_if = "Option::is_none")]
-    hook_specific_output: Option<StopHookOutput>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StopHookOutput {
-    hook_event_name: &'static str,
-    additional_context: String,
+    #[serde(rename = "systemMessage", skip_serializing_if = "Option::is_none")]
+    system_message: Option<String>,
 }
 
 impl HookOutput {
@@ -337,99 +331,66 @@ impl HookOutput {
         Self {
             decision: Some(HookDecision::Block),
             reason: Some(reason),
-            hook_specific_output: None,
+            system_message: coordinator_state(State::Blocked, TurnResult::Unknown, None),
         }
     }
 
-    fn state(result: super::ResultKind, next_move: impl Into<String>) -> Self {
+    fn state(result: super::ResultKind, hold: Option<&str>) -> Self {
         Self {
-            hook_specific_output: Some(StopHookOutput {
-                hook_event_name: "Stop",
-                additional_context: format!(
-                    "Coordinator state: {}\nNext move: {}",
-                    result_name(result),
-                    next_move.into()
-                ),
-            }),
+            system_message: coordinator_state_for_result(result, hold),
             ..Self::default()
         }
     }
 
-    fn block_with_state(
-        reason: String,
-        result: super::ResultKind,
-        next_move: impl Into<String>,
-    ) -> Self {
+    fn block_with_state(reason: String, result: super::ResultKind, hold: Option<&str>) -> Self {
         Self {
             decision: Some(HookDecision::Block),
             reason: Some(reason),
-            hook_specific_output: Some(StopHookOutput {
-                hook_event_name: "Stop",
-                additional_context: format!(
-                    "Coordinator state: {}\nNext move: {}",
-                    result_name(result),
-                    next_move.into()
-                ),
-            }),
+            system_message: coordinator_state_for_result(result, hold),
         }
     }
 
     fn completion_unverified(error: GuardError) -> Self {
-        let next_move =
-            format!("Resolve the source or wait for its recorded reevaluation. {error}.");
         Self::block(format!(
             "Coordinator completion is unverified. {error}. Resolve the source or wait for its recorded reevaluation. Do not push work using unknown evidence."
         ))
-        .with_state(super::ResultKind::Unknown, next_move)
-    }
-
-    fn with_state(mut self, result: super::ResultKind, next_move: impl Into<String>) -> Self {
-        self.hook_specific_output = Some(StopHookOutput {
-            hook_event_name: "Stop",
-            additional_context: format!(
-                "Coordinator state: {}\nNext move: {}",
-                result_name(result),
-                next_move.into()
-            ),
-        });
-        self
     }
 }
 
 #[implements("FR-054-AC-25")]
-fn result_name(result: super::ResultKind) -> &'static str {
-    match result {
-        super::ResultKind::Clear => "CLEAR",
-        super::ResultKind::ActionRequired => "ACTION_REQUIRED",
-        super::ResultKind::Waiting => "WAITING",
-        super::ResultKind::NoReadyWork => "NO_READY_WORK",
-        super::ResultKind::Unknown => "UNKNOWN",
-    }
+fn coordinator_state_for_result(result: ResultKind, hold: Option<&str>) -> Option<String> {
+    let (state, result, next_move) = match result {
+        ResultKind::Clear if hold.is_none() => (State::Settled, TurnResult::Terminal, None),
+        ResultKind::Waiting | ResultKind::NoReadyWork if hold.is_none() => {
+            (State::Waiting, TurnResult::Waiting, None)
+        }
+        ResultKind::Unknown => (State::Blocked, TurnResult::Unknown, None),
+        ResultKind::ActionRequired
+        | ResultKind::Clear
+        | ResultKind::Waiting
+        | ResultKind::NoReadyWork => (
+            State::Working,
+            TurnResult::Move,
+            Some(RoleMove::RecordProgress),
+        ),
+    };
+    coordinator_state(state, result, next_move)
 }
 
-#[implements("FR-054-AC-25")]
-fn next_move(report: &Report, hold: Option<&str>) -> String {
-    if let Some(hold) = hold {
-        return hold.to_owned();
+#[implements("FR-054-AC-25", "FR-057-AC-20")]
+fn coordinator_state(
+    state: State,
+    result: TurnResult,
+    next_move: Option<RoleMove>,
+) -> Option<String> {
+    Declaration {
+        role: Role::Coordinator,
+        state,
+        result,
+        next_move,
     }
-    match report.result {
-        super::ResultKind::Clear => {
-            "All scoped coordinator work is complete; stop is permitted.".into()
-        }
-        super::ResultKind::ActionRequired => report
-            .findings
-            .iter()
-            .find(|finding| finding.eligible || finding.escalated)
-            .map(|finding| finding.action.clone())
-            .unwrap_or_else(|| "Resolve the first current coordinator finding.".into()),
-        super::ResultKind::Waiting => {
-            "Wait for the active scoped work to advance, then check it again.".into()
-        }
-        super::ResultKind::NoReadyWork => "Wait for new scoped work to become ready.".into(),
-        super::ResultKind::Unknown => {
-            "Resolve the missing source before acting on coordinator state.".into()
-        }
-    }
+    .line()
+    .ok()
 }
 
 #[derive(Serialize)]
@@ -502,7 +463,7 @@ fn hook(
         return Ok(HookOutput::block_with_state(
             "Halt event journal unavailable. Keep the assignment open.".into(),
             super::ResultKind::Unknown,
-            "Restore the halt journal and rerun the fresh coordinator check.",
+            None,
         ));
     }
     let result = main_stop(
@@ -622,6 +583,36 @@ fn require_completion(
     >,
     clock: &impl Fn() -> i64,
 ) -> Result<HookOutput, GuardError> {
+    require_completion_with_halt_evidence(
+        name,
+        config,
+        entry,
+        caller,
+        timeout,
+        reads,
+        clock,
+        &coordinator_halt_evidence,
+    )
+}
+
+#[implements("FR-054-AC-25", "FR-054-AC-26")]
+fn require_completion_with_halt_evidence(
+    name: &str,
+    config: &super::Config,
+    entry: &Program,
+    caller: &HookCaller<'_>,
+    timeout: Duration,
+    reads: &HookReads<
+        '_,
+        impl Fn(&str, Duration) -> Result<Report, GuardError>,
+        impl Fn(&Program, Duration) -> Result<Option<super::Binding>, GuardError>,
+    >,
+    clock: &impl Fn() -> i64,
+    halt_evidence: &impl Fn(
+        &Report,
+        i64,
+    ) -> Option<(crate::halt::Facts, std::collections::BTreeSet<String>)>,
+) -> Result<HookOutput, GuardError> {
     let started = Instant::now();
     let matches = |binding: &super::Binding, now: i64| {
         binding.session_id == caller.session_id
@@ -678,7 +669,7 @@ fn require_completion(
                 session: caller.session_id,
                 child: None,
             };
-            let evidence = coordinator_halt_evidence(&report, now);
+            let evidence = halt_evidence(&report, now);
             let obligation = coordinator_open_obligation(
                 &report,
                 now,
@@ -699,10 +690,9 @@ fn require_completion(
             } else {
                 report.result
             };
-            let next = reason.clone().unwrap_or_else(|| next_move(&report, hold));
             return Ok(match reason {
-                Some(reason) => HookOutput::block_with_state(reason, result, next),
-                None => HookOutput::state(result, next),
+                Some(reason) => HookOutput::block_with_state(reason, result, hold),
+                None => HookOutput::state(result, hold),
             });
         }
         let hold = report.completion_hold(now);
@@ -712,7 +702,7 @@ fn require_completion(
             report.result
         };
         let Some(mut reason) = hold else {
-            return Ok(HookOutput::state(result, next_move(&report, None)));
+            return Ok(HookOutput::state(result, None));
         };
         // Notification claims remain bounded. A suppressed or escalated reminder
         // cannot clear the completion obligation.
@@ -723,7 +713,7 @@ fn require_completion(
         Ok(HookOutput::block_with_state(
             reason.clone(),
             result,
-            next_move(&report, Some(&reason)),
+            Some(&reason),
         ))
     };
     Ok(check().unwrap_or_else(|error| {
@@ -759,15 +749,21 @@ fn coordinator_open_obligation(
     }) else {
         return Some("Coordinator staffing evidence is unavailable. Run the current coordinator check and resolve its source findings.".into());
     };
-    if let Some(ticket) = report.inventory.ready.first().or_else(|| {
-        eligible.iter().find(|ticket| {
-            !report.lanes.iter().any(|lane| {
-                lane.assignments.as_ref().is_some_and(|assigned| {
-                    assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
-                }) && working_session(lane, ticket).is_some()
-            })
+    let serviced = |ticket: &str| {
+        report.lanes.iter().any(|lane| {
+            lane.assignments
+                .as_ref()
+                .is_some_and(|assigned| assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket)))
+                && (working_session(lane, ticket).is_some() || active_operator_pause(lane, now))
         })
-    }) {
+    };
+    if let Some(ticket) = report
+        .inventory
+        .ready
+        .iter()
+        .chain(eligible.iter())
+        .find(|ticket| eligible.contains(&ticket.to_ascii_uppercase()) && !serviced(ticket))
+    {
         return Some(format!(
             "{ticket} has eligible work without a verified working lane. Run the current coordinator check to route that duty."
         ));
@@ -778,10 +774,14 @@ fn coordinator_open_obligation(
         .find(|finding| {
             (finding.eligible || finding.escalated)
                 && (finding.kind != super::ConditionKind::AssignedIdle
-                    || finding
-                        .ticket
-                        .as_ref()
-                        .is_none_or(|ticket| eligible.contains(&ticket.to_ascii_uppercase())))
+                    || finding.ticket.as_ref().is_none_or(|ticket| {
+                        eligible.contains(&ticket.to_ascii_uppercase())
+                            && !report.lanes.iter().any(|lane| {
+                                lane.assignments.as_ref().is_some_and(|assigned| {
+                                    assigned.iter().any(|id| id.eq_ignore_ascii_case(ticket))
+                                }) && active_operator_pause(lane, now)
+                            })
+                    }))
         })
         .map(|finding| {
             format!(
@@ -789,6 +789,19 @@ fn coordinator_open_obligation(
                 finding.lane, finding.action
             )
         })
+}
+
+#[implements("FR-054-AC-26")]
+fn active_operator_pause(lane: &super::LaneObservation, now: i64) -> bool {
+    lane.pause.as_ref().is_some_and(|pause| {
+        pause.at_ms <= now
+            && pause.until_ms.is_none_or(|end| end > now)
+            && !pause.by.eq_ignore_ascii_case(&lane.lane)
+            && pause
+                .reason
+                .as_deref()
+                .is_some_and(|reason| !reason.trim().is_empty())
+    })
 }
 
 #[implements("FR-054-AC-26")]
@@ -988,7 +1001,7 @@ fn claim_for_caller(
     Ok(HookOutput {
         decision: Some(HookDecision::Block),
         reason: Some(reason),
-        hook_specific_output: None,
+        system_message: coordinator_state(State::Blocked, TurnResult::Unknown, None),
     })
 }
 

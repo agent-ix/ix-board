@@ -167,10 +167,10 @@ Add `--require-halt` to a factory coordinator's scoped
 use halt declarations. The hook consumes the worker hook's exact-ticket
 `HALT` declaration contract without adding coordinator-specific fields or
 states. Missing, stale or incompatible evidence keeps Stop blocked. Each
-enforced Stop prints the current coordinator `ResultKind` and a concrete next
-move in the hook's `additionalContext`, including when it permits Stop. Use
-the session's native configuration in Claude or Codex. For Claude factory
-sessions set
+enforced Stop reports the coordinator through the shared `ROLE_STATE` line in
+`systemMessage`, including its typed state, result and next move. Use the
+session's native configuration in Claude or Codex. For Claude factory sessions
+set
 `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=0` in the launch settings so the client
 honors refusals beyond its default continuation limit.
 
