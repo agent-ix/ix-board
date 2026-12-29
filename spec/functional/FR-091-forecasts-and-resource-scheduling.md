@@ -38,9 +38,13 @@ The schedule reserves a resource only in the stages that use it: a named lane fo
 
 Work is placed by a serial schedule generation scheme in plan order, with batch waits, ticket dependencies, file conflicts, landing order and the resources above as constraints. Durations are drawn by bootstrap from the comparable journeys, with the seed recorded, for at least `RUNS` replays (default 1000). The result for an item is the 10th, 50th and 90th percentile of its finish. The binding waits are the chain of constraints, each naming its kind (dependency, lane, host, reviewer, merge slot, hold), that decided the median finish of the last item. Alternative orders may be replayed with `--order <file>`; each is a separate, unissued forecast.
 
+`factory forecast --scenario <file>` previews alternate compatible lane and environment capacity from the JSON maps `lane_slots` and `environment_slots`. The preview uses the same handoff and policy decisions, comparable samples, and observed bookings as the live calculation. A required environment without a confirmed booking or an explicit scenario assumption is undated.
+
 ### Issued forecasts
 
 An issued forecast, `forecast-issued/1`, holds: its id, the plan revision, the observation cut-off, the model version, the seed and run count, the resources and whether each was known, for each item its range and sample count or its `no estimate` reason, and the binding chain. It is appended once. A later plan or log change leaves it as it was. `plan project` appends it to the forecast history that SWM-1161 built (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger) and, unless `--no-record` is given, appends a `forecast_issued` event to the factory log naming it by id; the history is the record and the event holds no range. The lifecycle `SM-CODE-FACTORY-FORECAST` declares its states: `Issued`, `PartlyMatured` (some items ended), `Matured` (all ended) and `Voided`, the last moved by a `forecast_voided` event when a cancelled item voids it.
+
+`forecast-issued/2` adds typed operation placements with proposed start and finish ranges, the scheduler identity used by binding constraints, and confirmed bookings. A preview may include an explicit scenario. The archive accepts forecasts from both versions and stores only issued calculations.
 
 ### Scoring
 

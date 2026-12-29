@@ -48,7 +48,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 
 | Source | Kinds |
 |--------|-------|
-| `plan` | `item_added`, `moved` (operation, `from`, `to`, guard not checked), `assigned`, `order_set`, `waits_set`, `radius_set`, `verify_set`, `dispatch_recorded` (the dispatch `fleet assign` links to a batch; its `stage` is `code`), `record_taken_back` (`fleet assign` took back the record of an assignment that was refused), `reconciled`, `hold_set`, `hold_released` |
+| `plan` | `item_added`, `moved` (operation, `from`, `to`, guard not checked), `assigned`, `order_set`, `waits_set`, `radius_set`, `verify_set`, `dispatch_recorded` (batch, lane and `stage` of `spec` or `code`, with `code` the legacy default), `handoff_recorded` (program-scoped editor, revision and typed before and after records), `record_taken_back` (`fleet assign` took back the record of an assignment that was refused), `reconciled`, `hold_set`, `hold_released` |
 | `repo` | `pull_opened`, `draft_changed`, `pushed` (head), `pull_merged`, `pull_closed`, `conflict_changed`, `checks_changed` |
 | `tracker` | `ticket_state_changed`, `blocker_added`, `blocker_removed`, `ticket_closed` |
 | `review` | `review_requested`, `review_recorded` (pull request, head, method, verdict, findings), `disposition_recorded` |

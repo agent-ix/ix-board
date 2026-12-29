@@ -183,6 +183,10 @@ The declaration file has `paths`, `outputs`, `uses` and optional `replace_legacy
 
 An attestation gives `output`, the declaration `revision` printed by `plan handoff show`, the exact `scope`, a durable `reference`, and optional `expires_at_ms`. The landed-code scope names the complete repository commit ID and the target on which it landed. The command's `--revision` still names the current program revision. The editor obtains the issuer from the verified relay session, and the issuing authority vouches for the referenced decision, landing or witness receipt. The stored program and its atomic event stream are the trust boundary for reads.
 
+For member admission, the path's `admissions` list identifies exact batch transitions using `subject: batch_member`. The `change` stays the member ticket through batch edits. The editor records the governing binding content identity and applies a declared code input to both eligible starting states. A member attestation includes its typed `source` and `occurred_at`. The editor records the publication time separately.
+
+The declaration file can supply `waves`, `environments`, and `resource_needs`. A wave records `id`, `order`, `name`, `purpose`, `milestone`, and ordered `members`. An environment records its `id`, approved `owner`, and booking `source`. An operation's resource need identifies the environment. `plan handoff book <file> --revision N` confirms a window with `program`, `need`, `booking`, `source`, `from`, `until`, and `observed_at`. The verified environment owner can withdraw it using `plan handoff withdraw-booking <booking> --revision N`.
+
 ## Acceptance Criteria
 
 For a named batch admission, resolve the exact member and transition in the governing lifecycle and handoff binding export. Before assignment or dispatch, check every admitted member at the committing revision. Validate an owner's confirmed resource booking under the same revisioned editing boundary.
