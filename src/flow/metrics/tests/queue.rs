@@ -11,6 +11,7 @@ use crate::factory::model::{BuildRef, ItemId, RequestId, StoreId};
 use crate::flow::fsl::{Evaluation, Job, Verdict};
 use crate::flow::pack::{FactValue, Pack};
 use crate::plan::PlanError;
+use crate::plan::document::Event as PlanEvent;
 use crate::plan::edit::Editor;
 use crate::plan::observe::Observations;
 use crate::plan::rules::{PackDirs, RuleRunner, Rules};
@@ -212,6 +213,143 @@ fn ejects_are_counted_over_the_batches_that_landed() {
     missing(&read(&young.plan, &[]), K, "the plan's records start");
 }
 
+/// The plan without the record that `batch` joined at `at`.
+fn without_join(plan: &Plan, batch: &str, at: i64) -> Plan {
+    let mut plan = plan.clone();
+    let before = plan.history.len();
+    plan.history.retain(|event| {
+        event.item != batch
+            || event.operation.as_deref() != Some("join_landing")
+            || event.at_ms != at * 1000
+    });
+    assert_eq!(plan.history.len(), before - 1);
+    plan
+}
+
+/// A test of L1 before the window and one of L3 in it.
+fn two_tests() -> [Event; 2] {
+    let one = [("T-1", Some('1'))];
+    [("0", START - 8 * DAY, "L1"), ("1", START - 6 * HOUR, "L3")]
+        .map(|(id, at, group)| tested(id, at, group, Some('a'), &one, BuildOutcome::Succeeded))
+}
+
+const OF_QUEUE: [ReadingKind; 3] = [
+    ReadingKind::QueueTime,
+    ReadingKind::EjectedLandings,
+    ReadingKind::RepeatedLandingTests,
+];
+
+#[test]
+#[trace("FR-095-AC-9", "FR-095-AC-10", "FR-095-AC-11")]
+fn an_exit_from_the_queue_without_a_recorded_join_leaves_its_figures_unrecorded() {
+    let desk = busy_queue();
+    let whole = read(&desk.plan, &two_tests());
+    assert!(OF_QUEUE.iter().all(|kind| figure(&whole, *kind).is_ok()));
+    // The five exits are the ejects of B1 and B3, the leaving of B2, and the landings of B1 and B2.
+    // A batch that misses one joining misses it at each exit after it.
+    let lost = [
+        ("B3", 40, "1 of 5 exits"),
+        ("B2", 30, "2 of 5 exits"),
+        ("B1", 10, "1 of 5 exits"),
+        ("B1", 40, "2 of 5 exits"),
+    ];
+    for (batch, hours, wanted) in lost {
+        let plan = without_join(&desk.plan, batch, START - hours * HOUR);
+        let reading = read(&plan, &two_tests());
+        for kind in OF_QUEUE {
+            missing(&reading, kind, wanted);
+        }
+    }
+
+    // A batch still in the queue took no exit, and an exit before the window is not in it.
+    let inside = without_join(&desk.plan, "B4", START - 4 * HOUR);
+    let mut old = Desk::new(3, START - 30 * DAY);
+    old.join(START - 9 * DAY, "L1", &["B1"]);
+    old.run(START - 8 * DAY, |e| e.eject("B1", "its test failed"));
+    old.join(START - 2 * HOUR, "L3", &["B2", "B3"]);
+    old.land(START - HOUR, "L3");
+    let old = without_join(&old.plan, "B1", START - 9 * DAY);
+    for plan in [inside, old] {
+        let reading = read(&plan, &two_tests());
+        assert!(OF_QUEUE.iter().all(|kind| figure(&reading, *kind).is_ok()));
+    }
+}
+
+#[test]
+#[trace("FR-095-AC-9", "FR-095-AC-10", "FR-095-AC-11")]
+fn what_lands_outside_the_queue_changes_none_of_its_figures() {
+    let mut desk = busy_queue();
+    // B5 never joins; B6 leaves with its group and lands later without joining again.
+    for n in [5, 6] {
+        let (ticket, batch) = (format!("T-{n}"), format!("B{n}"));
+        let begun = START - 20 * HOUR;
+        desk.run(begun, |e| e.add(std::slice::from_ref(&ticket), "o/r"));
+        desk.run(begun, |e| {
+            e.batch_create(&batch, std::slice::from_ref(&ticket), None)
+        });
+        desk.moves(begun, &batch, &["pack", "weigh", "seal"]);
+    }
+    desk.join(START - 12 * HOUR, "L6", &["B6"]);
+    desk.moves(START - 11 * HOUR, "L6", &["close", "clear", "leave"]);
+    let before = read(&desk.plan, &two_tests());
+    assert_eq!(figure(&before, ReadingKind::EjectedLandings), Ok((1.0, 2)));
+    // A landing group and a ticket make moves of the same names.
+    let landed = [
+        ("B5", "observe_land"),
+        ("B6", "observe_land"),
+        ("L6", "land"),
+        ("L6", "eject"),
+        ("T-5", "land"),
+        ("T-5", "eject"),
+    ];
+    for (item, operation) in landed {
+        desk.plan.history.push(PlanEvent {
+            at_ms: (START - 3 * HOUR) * 1000,
+            item: item.to_owned(),
+            operation: Some(operation.to_owned()),
+            from: Some("Sealed".to_owned()),
+            to: Some("Shipped".to_owned()),
+            ..PlanEvent::default()
+        });
+    }
+    let after = read(&desk.plan, &two_tests());
+    for kind in OF_QUEUE {
+        assert_eq!(figure(&after, kind), figure(&before, kind));
+    }
+}
+
+#[test]
+#[trace("FR-095-AC-9", "FR-095-AC-10", "FR-095-AC-11")]
+fn a_batch_found_landed_as_it_joined_is_no_landing_from_the_queue() {
+    let mut desk = busy_queue();
+    let mut metrics = Vec::new();
+    for found in [false, true] {
+        if found {
+            desk.run(START - HOUR, |e| e.eject("B4", "out"));
+            desk.moves(START - HOUR, "B4", &["weigh", "seal"]);
+            desk.join(START - HOUR, "L5", &["B4"]);
+            desk.land(START - HOUR, "L5");
+        }
+        let reading = read(&desk.plan, &two_tests());
+        metrics.push(OF_QUEUE.map(|kind| figure(&reading, kind)));
+    }
+    // The eject of B4 counts. L5 landed without a test, and is not a landed group that lacks one.
+    assert_eq!(metrics[1][0], metrics[0][0]);
+    assert_eq!(metrics[0][1], Ok((1.0, 2)));
+    assert_eq!(metrics[1][1], Ok((1.5, 2)));
+    assert_eq!(metrics[1][2], Ok((0.0, 1)));
+
+    let mut only = Desk::new(1, START - 30 * DAY);
+    only.join(START - HOUR, "L1", &["B1"]);
+    only.land(START - HOUR, "L1");
+    let reading = read(&only.plan, &[]);
+    missing(
+        &reading,
+        ReadingKind::EjectedLandings,
+        "no batch landed from the queue",
+    );
+}
+
 fn commit(letter: char) -> CommitId {
     CommitId::new(letter.to_string().repeat(40)).unwrap()
 }
@@ -293,6 +431,46 @@ fn a_test_is_repeated_when_nothing_changed_since_an_earlier_one_with_a_result() 
     let reading = read(&desk.plan, &events);
     assert_eq!(figure(&reading, K), Ok((0.2857, 7)));
     assert!(reading.render_text().contains("29%"));
+}
+
+#[test]
+#[trace("FR-095-AC-11")]
+fn a_test_that_was_killed_gave_no_result() {
+    use ReadingKind::RepeatedLandingTests as K;
+    let desk = busy_queue();
+    let failed = |id: &str, hours: i64, code: Option<&str>| {
+        let one = [("T-1", Some('1'))];
+        let at = START - hours * HOUR;
+        let mut event = tested(id, at, "L3", Some('a'), &one, BuildOutcome::Failed);
+        let Payload::BuildEnded(ended) = &mut event.fact.payload else {
+            panic!("a build ended");
+        };
+        ended.failure_code = code.map(str::to_owned);
+        event
+    };
+    let [old, _] = two_tests();
+    let killed = [
+        "IB_OOM_KILLED",
+        "IB_RSS_CAP",
+        "IB_EXTERNAL_SIGNAL",
+        "IB_SUPERVISION_LOST",
+    ];
+    for code in killed {
+        let mut events = vec![
+            old.clone(),
+            failed("1", 9, Some(code)),
+            failed("2", 8, Some("IB_COMMAND_EXIT")),
+        ];
+        assert_eq!(
+            figure(&read(&desk.plan, &events), K),
+            Ok((0.0, 1)),
+            "{code}"
+        );
+        // The command's own failure is a result, with the code or without one.
+        events.push(failed("3", 7, None));
+        events.push(failed("4", 6, Some("IB_COMMAND_EXIT")));
+        assert_eq!(figure(&read(&desk.plan, &events), K), Ok((0.6667, 3)));
+    }
 }
 
 #[test]

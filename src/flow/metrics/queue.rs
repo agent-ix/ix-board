@@ -13,15 +13,18 @@ use crate::factory::event::{BuildOutcome, BuildSubject, BuildSubjectKind, Event,
 use crate::plan::document::{Event as PlanEvent, Plan};
 use crate::plan::edit::{EJECT, JOIN, LEAVE};
 
-/// A batch that landed while it was in the queue.
+/// The code of a build whose own command failed. Any other names something outside the command.
+const COMMAND_EXIT: &str = "IB_COMMAND_EXIT";
+
+/// A batch that landed after a wait in the queue.
 #[derive(Debug, PartialEq)]
 pub(super) struct Landing {
     /// Unix seconds.
     pub at: i64,
     /// The landing group it was in.
     pub group: String,
-    /// Seconds in the queue, every stay added; none when it was found landed as it joined.
-    pub waited: Option<i64>,
+    /// Seconds in the queue, every stay added.
+    pub waited: i64,
 }
 
 /// A test of a landing group that ended with a result.
@@ -38,10 +41,14 @@ pub(super) struct Test {
 /// The landing queue.
 #[derive(Debug, Default)]
 pub(super) struct Queue {
-    /// The batches that landed from it, in the order recorded.
+    /// The batches that landed from it, in the order recorded, without those found landed as they
+    /// joined.
     pub landed: Vec<Landing>,
     /// Unix seconds of each eject from it.
     pub ejected: Vec<i64>,
+    /// Unix seconds of each time a batch left it in any way, and whether the plan recorded the
+    /// joining of every stay the batch had had.
+    left: Vec<(i64, bool)>,
     /// The tests of its groups that the log holds, oldest first.
     pub tests: Vec<Test>,
 }
@@ -60,14 +67,26 @@ impl Queue {
         let Some(landed_state) = landed_state else {
             return queue;
         };
+        // Changes and landing groups make moves of these names too.
+        let others: BTreeSet<&str> = plan
+            .changes
+            .iter()
+            .map(|change| change.ticket.as_str())
+            .chain(plan.landing_groups.iter().map(|group| group.name.as_str()))
+            .collect();
         // Since when, and in which group, each batch is in the queue.
         let mut inside: BTreeMap<&str, (i64, &str)> = BTreeMap::new();
         let mut waited: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut left: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut partial: BTreeSet<&str> = BTreeSet::new();
         for event in moves {
             let Some(operation) = event.operation.as_deref() else {
                 continue;
             };
             let batch = event.item.as_str();
+            if others.contains(batch) {
+                continue;
+            }
             if operation == JOIN {
                 let group = event.other.as_deref().unwrap_or_default();
                 inside.insert(batch, (event.at_ms, group));
@@ -77,20 +96,31 @@ impl Queue {
             if !landed && operation != EJECT && operation != LEAVE {
                 continue;
             }
-            let Some((joined, group)) = inside.remove(batch) else {
+            let stay = inside.remove(batch);
+            let before = left.insert(batch, event.at_ms);
+            if stay.is_none() {
+                // A batch that landed outside the queue is in no group it has not left since.
+                if landed && !holds(plan, batch, before) {
+                    continue;
+                }
+                partial.insert(batch);
+            }
+            let at = event.at_ms.div_euclid(1000);
+            queue.left.push((at, !partial.contains(batch)));
+            if operation == EJECT {
+                queue.ejected.push(at);
+            }
+            let Some((joined, group)) = stay else {
                 continue;
             };
-            let at = event.at_ms.div_euclid(1000);
             let total = waited.entry(batch).or_default();
             *total += (event.at_ms - joined).max(0);
-            if landed {
+            if landed && event.at_ms > joined {
                 queue.landed.push(Landing {
                     at,
                     group: group.to_owned(),
-                    waited: (event.at_ms > joined).then_some(total.div_euclid(1000)),
+                    waited: total.div_euclid(1000),
                 });
-            } else if operation == EJECT {
-                queue.ejected.push(at);
             }
         }
         let groups: BTreeSet<&str> = plan
@@ -102,13 +132,16 @@ impl Queue {
             let Payload::BuildEnded(ended) = &event.payload else {
                 continue;
             };
-            // A test that was cancelled, ran out of time or never ran gave no result.
-            if !ended.ran
-                || !matches!(
-                    ended.outcome,
-                    BuildOutcome::Succeeded | BuildOutcome::Failed
-                )
-            {
+            // A test that was cancelled, ran out of time, was killed or never ran gave no result.
+            let result = match ended.outcome {
+                BuildOutcome::Succeeded => true,
+                BuildOutcome::Failed => ended
+                    .failure_code
+                    .as_deref()
+                    .is_none_or(|code| code == COMMAND_EXIT),
+                _ => false,
+            };
+            if !ended.ran || !result {
                 continue;
             }
             queue.tests.extend(
@@ -128,6 +161,24 @@ impl Queue {
         }
         queue.tests.sort_by_key(|test| test.at);
         queue
+    }
+
+    /// Why the plan does not tell all that the queue did `inside` the window, when it does not.
+    pub(super) fn partial(&self, inside: impl Fn(i64) -> bool) -> Option<String> {
+        let left: Vec<bool> = self
+            .left
+            .iter()
+            .filter(|(at, _)| inside(*at))
+            .map(|(_, whole)| *whole)
+            .collect();
+        let unknown = left.iter().filter(|whole| !**whole).count();
+        (unknown > 0).then(|| {
+            format!(
+                "{unknown} of {} exits from the landing queue are of a batch with an unrecorded \
+                 joining",
+                left.len()
+            )
+        })
     }
 
     /// Of the tests that ended `inside` the window: how many they are, how many tested what an
@@ -155,6 +206,15 @@ impl Queue {
         }
         (tests, repeats, untold)
     }
+}
+
+/// Whether a landing group of the plan holds `batch`, which last left one at `left`. A group keeps
+/// a batch that landed with it, and one that left when the group ended.
+fn holds(plan: &Plan, batch: &str, left: Option<i64>) -> bool {
+    plan.landing_groups
+        .iter()
+        .flat_map(|group| &group.members)
+        .any(|member| member.batch == batch && left.is_none_or(|left| left < member.joined_ms))
 }
 
 /// What the test of `group` ran on: its main head and the head of each ticket merged onto it.

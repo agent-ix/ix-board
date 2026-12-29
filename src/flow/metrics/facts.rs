@@ -310,6 +310,11 @@ impl<'a> Facts<'a> {
                 .map(|(pull, time)| (pull, *time))
                 .collect()
         };
+        if kind.of_queue()
+            && let Some(reason) = self.queue.partial(inside)
+        {
+            return Figure::missing(reason);
+        }
         // The batches that landed from the queue in the window.
         let from_queue = || {
             let landed = self.queue.landed.iter();
@@ -411,8 +416,7 @@ impl<'a> Facts<'a> {
             }
             ReadingKind::QueueTime => middle(
                 from_queue()
-                    .filter_map(|landing| landing.waited)
-                    .map(|seconds| number(seconds.cast_unsigned()))
+                    .map(|landing| number(landing.waited.cast_unsigned()))
                     .collect(),
                 declared.minimum,
                 "batches landed from the queue",
