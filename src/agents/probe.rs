@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 pub const PROBE_VERSION: u32 = 2;
 /// Maximum encoded protocol input or output (16 MiB).
 pub const MAX_PROTOCOL_BYTES: usize = 16 * 1024 * 1024;
+const LOCAL_CODEX_ROLE_LANE: &str = "IX_BOARD_LOCAL_CODEX_ROLE_LANE";
 
 /// A machine the detector can read: herdr state plus one batched file probe.
 pub trait Host: Send + Sync {
@@ -260,7 +261,9 @@ pub fn serve_probe_with_budget(
         ));
     }
     envelope.request.validate()?;
-    let probe = super::collect::collect_probe_for(home, &envelope.request, timeout)?;
+    let role_home = super::collect::RoleHomeScope::from_env(LOCAL_CODEX_ROLE_LANE);
+    let probe =
+        super::collect::collect_probe_for(home, &envelope.request, timeout, role_home.as_ref())?;
     let mut writer = BoundedOutput(Vec::new());
     serde_json::to_writer(
         &mut writer,
@@ -295,6 +298,7 @@ pub struct SystemHost {
     label: String,
     machine: Option<Machine>,
     deadline: Instant,
+    codex_role_lane: Option<String>,
 }
 
 struct Machine {
@@ -308,12 +312,22 @@ impl SystemHost {
         self.deadline = Instant::now() + timeout;
         self
     }
+
+    /// Scope local Codex home discovery to the verified native lane.
+    #[implements("FR-057-AC-9")]
+    pub(crate) fn with_codex_role_lane(mut self, lane: &str) -> Self {
+        if self.machine.is_none() {
+            self.codex_role_lane = Some(lane.to_owned());
+        }
+        self
+    }
     /// The machine the command runs on.
     pub fn local() -> Self {
         Self {
             label: "local".to_owned(),
             machine: None,
             deadline: Instant::now() + CALL_TIMEOUT,
+            codex_role_lane: None,
         }
     }
 
@@ -327,6 +341,7 @@ impl SystemHost {
             }),
             label,
             deadline: Instant::now() + CALL_TIMEOUT,
+            codex_role_lane: None,
         }
     }
 }
@@ -523,6 +538,11 @@ impl Host for SystemHost {
                 })?;
                 command = Command::new(executable);
                 command.arg("__agent-probe");
+                // Only the binding verified by the caller may select local role history.
+                command.env_remove(LOCAL_CODEX_ROLE_LANE);
+                if let Some(lane) = &self.codex_role_lane {
+                    command.env(LOCAL_CODEX_ROLE_LANE, lane);
+                }
                 // Only the current local executable is known to support this
                 // soft budget; the remote command and wire remain unchanged.
                 command.arg("--budget-ms").arg(
