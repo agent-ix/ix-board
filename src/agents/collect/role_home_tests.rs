@@ -263,3 +263,30 @@ fn configured_role_outside_host_home_ignores_siblings_when_others_can_write_the_
                 .any(|reason| reason == "referenced_child_missing")
     }));
 }
+
+#[test]
+#[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
+fn foreign_role_home_leaves_host_coverage_intact_but_same_lane_socket_conflicts_do_not() {
+    let mut fixture = ResumedRole::new();
+    fixture.scope.lane = "host:dev:other".into();
+    let scoped = fixture.probe(Some(&fixture.scope));
+    assert_eq!(scoped.lifecycle_availability, Availability::available());
+    assert_eq!(scoped.transcript_availability, Availability::available());
+    assert!(
+        scoped
+            .workers
+            .iter()
+            .all(|worker| worker.state == WorkerState::Unknown)
+    );
+
+    fixture.scope.lane = LANE.into();
+    fixture.scope.socket = "/tmp/wrong-herdr.sock".into();
+    let scoped = fixture.probe(Some(&fixture.scope));
+    assert!(
+        scoped
+            .lifecycle_availability
+            .reasons
+            .iter()
+            .any(|reason| reason == "role_home_binding_unavailable")
+    );
+}

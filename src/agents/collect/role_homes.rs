@@ -97,11 +97,16 @@ pub(super) fn session_roots(
     let Ok(active) = scope.role_home.canonicalize() else {
         return Vec::new();
     };
-    if !role_binding(&scope.role_home, &owner, budget).is_some_and(|b| b.matches(scope)) {
-        if fs::symlink_metadata(scope.role_home.join(MANIFEST)).is_ok() {
-            availability.missing("role_home_binding_unavailable");
+    match role_binding(&scope.role_home, &owner, budget) {
+        Some(binding) if binding.matches(scope) => {}
+        // A trusted home for another lane is not an evidence source for this probe.
+        Some(binding) if !binding.lane.eq_ignore_ascii_case(&scope.lane) => return Vec::new(),
+        _ => {
+            if fs::symlink_metadata(scope.role_home.join(MANIFEST)).is_ok() {
+                availability.missing("role_home_binding_unavailable");
+            }
+            return Vec::new();
         }
-        return Vec::new();
     }
     let mut roots: Vec<_> = session_root(&active, &owner, availability)
         .into_iter()
