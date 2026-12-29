@@ -595,31 +595,9 @@ impl<'a> Editor<'a> {
                 status.lane = Some(lane.to_owned());
             }
         }
-        let stage = super::handoff::assignment_stage(&proposed, self.rules, &affected)?;
-        let bindings = self
-            .rules
-            .of(Kind::Batch)
-            .ok()
-            .and_then(|rules| super::handoff::Bindings::load(rules).ok());
+        let pending = super::handoff::pending_admissions(&proposed, self.rules, &affected)?;
         super::handoff::check_members(&proposed, self.rules, &affected, self.base.at_ms, |op| {
-            let selects_stage = bindings.as_ref().is_none_or(|model| {
-                model.matching(op).and_then(|entry| entry.dispatch_stage()) == Some(stage)
-            });
-            if !selects_stage {
-                return false;
-            }
-            if let Some(batch) = proposed
-                .batches
-                .iter()
-                .find(|batch| !batch.status.ended && batch.members.contains(&op.change))
-            {
-                op.from == batch.status.state
-            } else {
-                self.rules
-                    .of(Kind::Batch)
-                    .is_ok_and(|rules| op.from == rules.lifecycle.start())
-                    || self.rules.of(Kind::Batch).is_err()
-            }
+            pending.contains(op)
         })?;
         let lifecycle = self
             .rules

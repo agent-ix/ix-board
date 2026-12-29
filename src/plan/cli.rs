@@ -1579,6 +1579,13 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         println!("{line}");
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    if let Action::Handoff {
+        action: super::handoff::Command::ProtectedProvider { config },
+    } = &command.action
+    {
+        return super::handoff::serve(config, &command.packs);
+    }
     let mut store = program_registry::connect()?;
     let program = match &command.target.program {
         Some(name) => program_registry::fetch(&mut store, name)?,

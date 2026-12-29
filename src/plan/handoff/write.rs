@@ -59,6 +59,14 @@ pub(crate) enum Command {
         #[arg(long)]
         consumer: Option<String>,
     },
+    /// Answer one host-pinned protected runtime whether an operation's named inputs are met.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    ProtectedProvider {
+        /// Owner-only JSON file defining the socket, runtime peer and scope.
+        #[arg(long)]
+        config: PathBuf,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -1267,6 +1275,10 @@ impl Command {
                 },
             )?,
             Self::Show { .. } => return Err(PlanError::refused("show is read-only")),
+            #[cfg(target_os = "linux")]
+            Self::ProtectedProvider { .. } => {
+                return Err(PlanError::refused("the protected provider is read-only"));
+            }
         };
         let events = journal(edits, &actor, program.name(), at)?;
         let revision = if events.is_empty() {

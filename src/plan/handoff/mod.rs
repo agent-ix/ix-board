@@ -5,11 +5,15 @@
 
 mod bindings;
 mod graph;
+#[cfg(target_os = "linux")]
+mod protected;
 mod write;
 
 pub(crate) use bindings::{Bindings, Effect};
 pub(crate) use graph::Graph;
 use ix_trace_rs::implements;
+#[cfg(target_os = "linux")]
+pub(crate) use protected::serve;
 use serde::{Deserialize, Serialize};
 pub(crate) use write::{
     Command, Value as HandoffRecord, apply_activity, is_activity, topology_events, typed_activity,
@@ -290,6 +294,40 @@ pub(crate) fn record_admission(plan: &mut Plan, batch: &str, applies: impl Fn(&O
     plan.handoffs.admitted.extend(admitted);
     plan.handoffs.admitted.sort();
     plan.handoffs.admitted.dedup();
+}
+
+/// The member admissions still ahead of `members` that giving them a lane now would rely on.
+#[implements("FR-055-AC-27", "FR-094-AC-6")]
+pub(crate) fn pending_admissions(
+    plan: &Plan,
+    rules: &Rules,
+    members: &[String],
+) -> Result<Vec<Operation>, PlanError> {
+    let stage = assignment_stage(plan, rules, members)?;
+    let batch = rules.of(Kind::Batch).ok();
+    let bindings = batch.and_then(|kind| Bindings::load(kind).ok());
+    let pending = |op: &&Operation| {
+        if let Some(model) = &bindings
+            && model.matching(op).and_then(|entry| entry.dispatch_stage()) != Some(stage)
+        {
+            return false;
+        }
+        match plan
+            .batches
+            .iter()
+            .find(|batch| !batch.status.ended && batch.members.contains(&op.change))
+        {
+            Some(batch) => op.from == batch.status.state,
+            None => batch.is_none_or(|kind| op.from == kind.lifecycle.start()),
+        }
+    };
+    Ok(members
+        .iter()
+        .filter_map(|member| plan.handoffs.path(member))
+        .flat_map(|path| &path.admissions)
+        .filter(pending)
+        .cloned()
+        .collect())
 }
 
 pub(crate) fn assignment_stage(
