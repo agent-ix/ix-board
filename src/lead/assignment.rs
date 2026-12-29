@@ -59,6 +59,19 @@ impl Assignment {
 }
 
 #[cfg(unix)]
+fn directory_open_flags() -> rustix::fs::OFlags {
+    use rustix::fs::OFlags;
+
+    // A Linux descriptor used only for metadata and traversal must not
+    // request directory listing rights from the sandbox policy.
+    #[cfg(target_os = "linux")]
+    let access = OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let access = OFlags::RDONLY | OFlags::NONBLOCK;
+    access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+#[cfg(unix)]
 #[implements("FR-057-AC-18")]
 fn read(lane: &str, path: &Path) -> Option<Assignment> {
     use std::fs::{File, Metadata};
@@ -76,7 +89,7 @@ fn read(lane: &str, path: &Path) -> Option<Assignment> {
         return None;
     }
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let dirs = flags | OFlags::DIRECTORY;
+    let dirs = directory_open_flags();
     let mut dir = File::from(open("/", dirs, Mode::empty()).ok()?);
     for component in path.parent()?.components().skip(1) {
         let Component::Normal(name) = component else {
@@ -169,6 +182,36 @@ mod tests {
     const LANE: &str = "titan:dev:disposable-lead";
     const VALID: &[u8] = br#"{"ticket":"QSL-123","repository":"agent-ix/ix-board","lane":"titan:dev:disposable-lead"}"#;
     const NATIVE_SESSION: &str = "01a2bc3e-ea3e-7a42-a5e1-8a5204ea72f7";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn assignment_directory_descriptors_allow_traversal_without_listing() -> std::io::Result<()> {
+        use std::fs::{self, File};
+        use std::io::Read as _;
+        use std::os::unix::fs::symlink;
+
+        use rustix::fs::{Mode, OFlags, fcntl_getfl, open, openat};
+
+        let fixture = tempfile::tempdir()?;
+        fs::create_dir(fixture.path().join("codex"))?;
+        fs::write(fixture.path().join("codex/assignment.json"), VALID)?;
+        symlink("codex", fixture.path().join("alias"))?;
+        let dirs = directory_open_flags();
+        let root = File::from(open(fixture.path(), dirs, Mode::empty())?);
+        let directory = File::from(openat(&root, "codex", dirs, Mode::empty())?);
+        assert!(fcntl_getfl(&root)?.contains(OFlags::PATH));
+        assert!(fcntl_getfl(&directory)?.contains(OFlags::PATH));
+        assert!(directory.metadata()?.is_dir());
+        assert!(openat(&root, "alias", dirs, Mode::empty()).is_err());
+
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut file = File::from(openat(&directory, "assignment.json", flags, Mode::empty())?);
+        let mut assignment = Vec::new();
+        file.read_to_end(&mut assignment)?;
+        assert_eq!(assignment, VALID);
+        Ok(())
+    }
 
     fn event(hook: &str, session: &str, child: Option<&str>) -> Event {
         native_event(json!({
