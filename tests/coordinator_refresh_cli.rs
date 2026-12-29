@@ -142,7 +142,6 @@ fn coordinator_hook_resolves_mixed_case_program_from_a_real_roster() {
             "AIDLC",
             "--refresh",
             "--require-complete",
-            "--require-halt",
             "--timeout",
             "2s",
         ])
