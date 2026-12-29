@@ -306,7 +306,7 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
     .unwrap();
     assert!(
         allowed.decision.is_none(),
-        "terminal ticket should allow Stop"
+        "terminal ticket should allow Stop: {allowed:?}"
     );
 }
 
