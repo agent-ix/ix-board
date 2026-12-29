@@ -550,7 +550,7 @@ fn coordinator_deadline_keeps_read_lane_and_clears_stale_membership_fault() {
         "check_deadline_or_source".into(),
         "coordinator source check deadline exceeded before annotations completed".into(),
     );
-    let current = Store::open(&config.state_path)
+    let mut current = Store::open(&config.state_path)
         .unwrap()
         .observe(PROGRAM, &entry, prior)
         .unwrap();
@@ -566,10 +566,53 @@ fn coordinator_deadline_keeps_read_lane_and_clears_stale_membership_fault() {
             .iter()
             .all(|finding| finding.lane != lane_name)
     );
-    let obligation = coordinator_open_obligation(&current, at + 1, None)
-        .expect("incomplete sources still name the healthy idle assignment");
-    assert!(obligation.contains("SWM-1"), "{obligation}");
-    assert!(obligation.contains(lane_name), "{obligation}");
+    let unverified = coordinator_open_obligation(&current, at + 1, None)
+        .expect("incomplete sources still name the healthy idle lane");
+    assert!(unverified.contains(lane_name), "{unverified}");
+    assert!(!unverified.contains("SWM-1"), "{unverified}");
+
+    current
+        .inventory
+        .open_tickets
+        .insert("SWM-1".into(), "Started".into());
+    let open = coordinator_open_obligation(&current, at + 1, None)
+        .expect("fresh open-ticket evidence names the assignment");
+    assert!(open.contains("SWM-1"), "{open}");
+    assert!(open.contains(lane_name), "{open}");
+
+    let mut second_lane = current.lanes[0].clone();
+    second_lane.lane = "terra:refresh-test:review".into();
+    second_lane.assignments = Some(vec!["SWM-2".into()]);
+    second_lane.idle_epoch = Some("idle-epoch-2".into());
+    current.lanes.push(second_lane);
+    current.inventory.open_tickets.clear();
+    current
+        .inventory
+        .terminal_tickets
+        .insert("SWM-1".into(), crate::WorkflowStateType::Completed);
+    current
+        .inventory
+        .open_tickets
+        .insert("SWM-2".into(), "Started".into());
+    let later_open = coordinator_open_obligation(&current, at + 1, None)
+        .expect("search later idle lanes for verified open work");
+    assert!(later_open.contains("SWM-2"), "{later_open}");
+    assert!(
+        later_open.contains("terra:refresh-test:review"),
+        "{later_open}"
+    );
+    assert!(!later_open.contains("SWM-1"), "{later_open}");
+
+    current.inventory.open_tickets.clear();
+    current
+        .inventory
+        .terminal_tickets
+        .insert("SWM-2".into(), crate::WorkflowStateType::Completed);
+    let terminal = coordinator_open_obligation(&current, at + 1, None)
+        .expect("unknown source evidence still blocks Stop");
+    assert!(terminal.contains(lane_name), "{terminal}");
+    assert!(!terminal.contains("SWM-1"), "{terminal}");
+    assert!(!terminal.contains("SWM-2"), "{terminal}");
 }
 
 #[test]

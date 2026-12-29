@@ -292,21 +292,21 @@ pub(super) fn collect(
     let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
     // Source timeouts remain reportable UNKNOWN evidence while the worker uses its reserved time
     // to finish the report and commit it to the coordinator store.
-    if let (Some(snapshot), Ok(_)) = (snapshot, remaining_timeout(started, timeout)) {
+    if let (Some(snapshot), Ok(_)) = (snapshot, source_remaining_timeout(started, timeout)) {
         crate::lead::prefetch_program(
             scope,
             snapshot,
             crate::coordinator::now_ms(),
-            started + timeout,
+            source_deadline(started, timeout),
         );
     }
-    let annotation_budget = annotation_budget(started, timeout);
-    if !annotation_budget.is_zero() {
+    let annotation_timeout = source_remaining_timeout(started, timeout).unwrap_or_default();
+    if !annotation_timeout.is_zero() {
         crate::fleet::signals::annotate(
             &mut report,
             scope,
             snapshot,
-            annotation_budget,
+            annotation_timeout,
             crate::lead::Freshness::Decision,
         );
     }
@@ -412,23 +412,37 @@ fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, Gu
         .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
 }
 
-/// Reserve time for coordinator state normalization and the atomic report commit.
-#[implements("FR-054-AC-2", "FR-054-AC-8")]
-fn annotation_budget(started: Instant, timeout: Duration) -> Duration {
-    let reserve = (timeout / 10)
-        .max(Duration::from_millis(100))
-        .min(Duration::from_secs(2));
-    remaining_timeout(started, timeout)
-        .map(|remaining| remaining.saturating_sub(reserve))
-        .unwrap_or_default()
+/// The final part of the configured deadline belongs to normalization and state commit.
+fn source_deadline(started: Instant, timeout: Duration) -> Instant {
+    started + timeout.saturating_sub(deadline_reserve(timeout))
 }
 
+/// Reserve time for coordinator state normalization and the atomic report commit.
+fn deadline_reserve(timeout: Duration) -> Duration {
+    (timeout / 10)
+        .max(Duration::from_millis(100))
+        .min(Duration::from_secs(2))
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn source_remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, GuardError> {
+    let remaining = source_deadline(started, timeout).saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(GuardError::Source(
+            "coordinator source deadline reserve reached before stage completion".into(),
+        ))
+    } else {
+        Ok(remaining)
+    }
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
 fn source_timeout(
     started: Instant,
     timeout: Duration,
     host_timeout: Duration,
 ) -> Result<Duration, GuardError> {
-    Ok(host_timeout.min(remaining_timeout(started, timeout)?))
+    Ok(host_timeout.min(source_remaining_timeout(started, timeout)?))
 }
 
 /// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
@@ -859,15 +873,16 @@ mod tests {
         let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
             .expect("fresh source check has remaining time");
         assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
-        let annotation = annotation_budget(Instant::now(), Duration::from_secs(1));
+        let annotation = source_remaining_timeout(Instant::now(), Duration::from_secs(1))
+            .expect("fresh source check leaves source budget");
         assert!(annotation > Duration::ZERO);
         assert!(annotation <= Duration::from_millis(900));
         assert!(
-            annotation_budget(
+            source_remaining_timeout(
                 Instant::now() - Duration::from_millis(950),
                 Duration::from_secs(1),
             )
-            .is_zero()
+            .is_err()
         );
         let host_cap = source_timeout(
             Instant::now(),
@@ -876,6 +891,14 @@ mod tests {
         )
         .expect("configured host cap applies");
         assert!(host_cap > Duration::ZERO && host_cap <= Duration::from_secs(2));
+        assert!(
+            source_timeout(
+                Instant::now() - Duration::from_millis(1900),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            )
+            .is_err()
+        );
     }
 
     struct EventBus(Vec<crate::fleet::observed::ObservedEvent>);
