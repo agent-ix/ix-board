@@ -276,6 +276,7 @@ fn handoff_loads_the_configured_factory_export_set() {
         PlanCode::StaleRevision
     );
     assert_eq!(calls.get(), 0);
+    let program = crate::program_registry::fetch(&mut store, "DEMO").unwrap();
     controller_transaction(&mut store, &program, &rules, &write, &log).unwrap();
     assert_eq!(calls.get(), 1);
 }
