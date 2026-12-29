@@ -62,7 +62,11 @@ fn role_binding(path: &Path, owner: &Metadata, budget: &mut Budget) -> Option<Ro
         return None;
     }
     let bytes = read_bytes(&path, MAX_MANIFEST_BYTES, budget).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let binding: RoleBinding = serde_json::from_slice(&bytes).ok()?;
+    (crate::relay_address::is_valid(&binding.lane)
+        && !binding.lane.chars().any(char::is_control)
+        && binding.socket.is_absolute())
+    .then_some(binding)
 }
 
 fn session_root(path: &Path, owner: &Metadata, availability: &mut Availability) -> Option<PathBuf> {

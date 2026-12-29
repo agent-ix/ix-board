@@ -289,4 +289,24 @@ fn foreign_role_home_leaves_host_coverage_intact_but_same_lane_socket_conflicts_
             .iter()
             .any(|reason| reason == "role_home_binding_unavailable")
     );
+
+    fixture.scope.socket = SOCKET.into();
+    for invalid in [
+        r#"{"lane":"not-a-lane","socket":"/tmp/test-herdr.sock"}"#,
+        r#"{"lane":"host:dev:other","socket":"relative.sock"}"#,
+    ] {
+        fs::write(
+            fixture.scope.role_home.join(".codex-role-lane.json"),
+            invalid,
+        )
+        .unwrap();
+        let scoped = fixture.probe(Some(&fixture.scope));
+        assert!(
+            scoped
+                .lifecycle_availability
+                .reasons
+                .iter()
+                .any(|reason| reason == "role_home_binding_unavailable")
+        );
+    }
 }
