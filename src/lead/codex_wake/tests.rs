@@ -195,7 +195,7 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
 
 #[test]
 #[trace("FR-058-AC-2", "FR-062-AC-2")]
-fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
+fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
     let stop: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/codex-wait/long-build-stop.json"
     ))
@@ -257,6 +257,22 @@ fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
     .unwrap();
     assert_eq!(outcome.outcome, "QUEUED");
     assert_eq!(outcome.action.as_deref(), Some("CHECK_WORK"));
+    crate::role_state::replay_case(
+        "long-build-completion-after-120-second-readback-window",
+        "check_work_queued_from_accepted_stop",
+        if outcome.outcome == "QUEUED" && outcome.action.as_deref() == Some("CHECK_WORK") {
+            "check_work_queued_from_accepted_stop"
+        } else {
+            "wake_not_queued"
+        },
+        &[],
+    );
+    crate::role_state::replay_case(
+        "check_work-acknowledged-without-a-new-native-turn",
+        "native_turn_started",
+        "transport_queued;native_turn_unobserved",
+        &["native turn start receipt"],
+    );
 }
 
 #[test]

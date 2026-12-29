@@ -142,6 +142,22 @@ pub enum DeclarationError {
     StateResult,
 }
 
+/// Emit a redacted replay row; unexplained differences fail the offline run.
+#[cfg(test)]
+pub(crate) fn replay_case(case: &str, expected: &str, observed: &str, missing_evidence: &[&str]) {
+    let row = serde_json::json!({
+        "case": case,
+        "expected_transition": expected,
+        "observed_transition": observed,
+        "missing_evidence": missing_evidence,
+    });
+    println!("ROLE_REPLAY {row}");
+    assert!(
+        expected == observed || !missing_evidence.is_empty(),
+        "ROLE_REPLAY unexplained mismatch: {row}"
+    );
+}
+
 impl Declaration {
     #[implements("FR-057-AC-20")]
     fn validate(self) -> Result<Self, DeclarationError> {

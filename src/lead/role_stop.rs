@@ -118,8 +118,37 @@ mod tests {
     use crate::halt::{Context, Facts, TicketFacts};
 
     #[test]
+    #[trace("FR-057-AC-20")]
+    fn swm1474_role_replay_early_stop_refuses_pending_move_and_missing_declaration() {
+        for (name, message, expected) in [
+            (
+                "pending-start-build",
+                r#"ROLE_STATE {"role":"coder","state":"assigned","result":"move","next_move":"start_build"}"#,
+                "refused_pending_move",
+            ),
+            ("missing-role-state", "", "refused_missing_declaration"),
+        ] {
+            let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+                "session_id":"fixture-session", "last_assistant_message":message})
+            .to_string();
+            let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+            let gate = Check::read(Role::Coder, Some(&event), false).unwrap();
+            crate::role_state::replay_case(
+                name,
+                expected,
+                if gate.refusal().is_some() {
+                    expected
+                } else {
+                    "allowed"
+                },
+                &["pending move completion or role declaration"],
+            );
+        }
+    }
+
+    #[test]
     #[trace("FR-057-AC-18", "FR-057-AC-20")]
-    fn scoped_role_stop_leaves_registered_blocker_verification_with_halt() {
+    fn swm1474_role_replay_truthful_blocked_turn_needs_current_blocker_not_pause() {
         let message = concat!(
             r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
             "\n",
@@ -155,5 +184,33 @@ mod tests {
                 .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
             assert_eq!(refusal.is_none(), allowed);
         }
+        crate::role_state::replay_case(
+            "truthful-blocked-without-operator-pause",
+            "blocked_accepted",
+            if event
+                .halt
+                .check_with_journal(&context, Ok(&facts), None, |_| Ok(()))
+                .is_none()
+            {
+                "blocked_accepted"
+            } else {
+                "blocked_refused"
+            },
+            &[],
+        );
+        crate::role_state::replay_case(
+            "blocked-without-current-blocker-evidence",
+            "blocked_refused",
+            if event
+                .halt
+                .check_with_journal(&context, Ok(&Facts::default()), None, |_| Ok(()))
+                .is_some()
+            {
+                "blocked_refused"
+            } else {
+                "blocked_accepted"
+            },
+            &["current blocker evidence"],
+        );
     }
 }

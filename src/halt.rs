@@ -1178,7 +1178,7 @@ mod tests {
 
     #[test]
     #[trace("FR-054-AC-26", "FR-057-AC-18")]
-    fn halt_claims_require_exact_evidence_and_a_live_wake() {
+    fn swm1474_role_replay_wait_requires_an_exact_registered_wake() {
         let input: Input = serde_json::from_value(json!({
             "session_crons":[{"id":"wake-1","schedule":"*/15 * * * *","recurring":true,
                 "prompt":"RESUME SWM-9 job-1 check the result"}]
@@ -1248,10 +1248,24 @@ mod tests {
         )
         .unwrap();
         let mut source_evidence = None;
+        let missing_registry =
+            Input::default().verify(&context, &waiting, &facts, &mut source_evidence);
         assert!(matches!(
-            Input::default().verify(&context, &waiting, &facts, &mut source_evidence),
+            &missing_registry,
             Err(EvidenceFailure::Unknown(_))
         ));
+        crate::role_state::replay_case(
+            "waiting-without-a-registered-wake",
+            "refused",
+            if matches!(&missing_registry, Err(EvidenceFailure::Refused(_))) {
+                "refused"
+            } else if matches!(&missing_registry, Err(EvidenceFailure::Unknown(_))) {
+                "cannot_decide"
+            } else {
+                "accepted"
+            },
+            &["authoritative wake registry read"],
+        );
         let source_evidence = serde_json::to_value(source_evidence).unwrap();
         assert_eq!(source_evidence["kind"], "wake");
         assert_eq!(source_evidence["job"]["live"], true);
@@ -1262,6 +1276,16 @@ mod tests {
                 .verify(&context, &waiting, &facts, &mut available_evidence)
                 .is_ok(),
             "registered live wake"
+        );
+        crate::role_state::replay_case(
+            "waiting-with-exact-registered-wake",
+            "waiting_accepted",
+            if input.verify(&context, &waiting, &facts, &mut None).is_ok() {
+                "waiting_accepted"
+            } else {
+                "waiting_refused"
+            },
+            &[],
         );
         let available_evidence = serde_json::to_value(available_evidence).unwrap();
         assert_eq!(available_evidence["kind"], "wake");
