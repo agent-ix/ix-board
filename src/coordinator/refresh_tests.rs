@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::trace;
 
 use super::*;
-use crate::coordinator::{Binding, Config, LaneObservation};
+use crate::coordinator::{Binding, ConditionKind, Config, LaneObservation};
 use crate::fleet::ClassKind;
 
 const PROGRAM: &str = "refresh-test";
@@ -517,7 +517,7 @@ fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
 }
 
 #[test]
-#[trace("FR-054-AC-2", "FR-054-AC-13", "FR-054-AC-16")]
+#[trace("FR-054-AC-2", "FR-054-AC-13", "FR-054-AC-16", "FR-054-AC-26")]
 fn incomplete_inventory_keeps_read_lane_and_clears_stale_membership_fault() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
@@ -566,6 +566,10 @@ fn incomplete_inventory_keeps_read_lane_and_clears_stale_membership_fault() {
             .iter()
             .all(|finding| finding.lane != lane_name)
     );
+    let obligation = coordinator_open_obligation(&current, at + 1, None)
+        .expect("incomplete sources still name the healthy idle assignment");
+    assert!(obligation.contains("SWM-1"), "{obligation}");
+    assert!(obligation.contains(lane_name), "{obligation}");
 }
 
 #[test]

@@ -759,14 +759,32 @@ fn coordinator_open_obligation(
     now: i64,
     eligible: Option<&std::collections::BTreeSet<String>>,
 ) -> Option<String> {
-    let Some(eligible) = eligible.filter(|_| {
+    let eligible = eligible.filter(|_| {
         report.result != super::ResultKind::Unknown
             && report.evidence_complete
             && report.inventory.evidence_complete
             && (0..=super::CACHE_MAX_AGE_MS)
                 .contains(&now.saturating_sub(report.inventory.observed_ms))
             && report.lanes.iter().all(|lane| lane.assignments.is_some())
-    }) else {
+    });
+    let Some(eligible) = eligible else {
+        if let Some((lane, ticket)) = report.lanes.iter().find_map(|lane| {
+            (lane.class == crate::fleet::ClassKind::Idle
+                && lane.unavailable.is_none()
+                && lane.pause.is_none())
+            .then(|| {
+                lane.assignments
+                    .as_ref()
+                    .and_then(|assignments| assignments.first())
+                    .map(|ticket| (lane, ticket))
+            })
+            .flatten()
+        }) {
+            return Some(format!(
+                "Coordinator source evidence is incomplete; recorded assignment {ticket} is on idle lane {}. Resolve the source findings before stopping.",
+                lane.lane
+            ));
+        }
         return Some("Coordinator staffing evidence is unavailable. Run the current coordinator check and resolve its source findings.".into());
     };
     let serviced = |ticket: &str| {

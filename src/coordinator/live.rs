@@ -348,7 +348,7 @@ pub(super) fn collect(
         (&pauses, &scopes),
         &mut faults,
     );
-    let mut inventory = match inventory_result {
+    let inventory = match inventory_result {
         Ok((inventory, snapshot)) => {
             mark_out_of_scope(&mut lanes, &snapshot, local_now);
             inventory
