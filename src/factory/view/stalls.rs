@@ -564,6 +564,7 @@ mod tests {
             unapplied: Vec::new(),
             findings: Vec::new(),
             disagreements: Vec::new(),
+            admitted: Vec::new(),
         }
     }
 

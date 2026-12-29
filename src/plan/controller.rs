@@ -41,6 +41,8 @@ const MOST_MOVES_PER_CHANGE: usize = 8;
 
 /// The fact a source gives of one change: its pull requests are merged.
 const MERGED: &str = "merged";
+pub(super) const CLOSE_AUTHORIZED: &str = "tracker-close-authorized";
+const CLOSE_RECONCILED: &str = "tracker-close-reconciled";
 
 /// The fact of a batch or group: every pull request of its members is merged.
 pub(super) const ALL_MEMBERS_MERGED: &str = "all_members_merged";
@@ -269,6 +271,11 @@ impl Editor<'_> {
         }
         for (mut request, operation, asks, reads, stored, kept, already) in asked {
             if !asks.is_empty() && !already {
+                if self.preview {
+                    self.pending_test_request = true;
+                    self.requests.push(request);
+                    continue;
+                }
                 match self.submit_test(&request, &asks) {
                     Ok(id) => {
                         request.submitted = Some(id.clone());
@@ -565,61 +572,74 @@ impl Editor<'_> {
         if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
             return;
         }
-        let named = self
+        let uses = self
             .plan
             .handoffs
             .uses
             .iter()
-            .filter(|usage| {
-                usage.operation.change == ticket
-                    && usage.operation.subject.is_change()
-                    && pack
-                        .operations
-                        .get(&usage.operation.operation)
-                        .is_some_and(|declared| {
-                            declared
-                                .on
-                                .iter()
-                                .any(|trigger| trigger.event() == "tracker.ticket_closed")
-                        })
-            })
+            .filter(|usage| usage.operation.change == ticket && usage.operation.subject.is_change())
             .collect::<Vec<_>>();
-        let governed = if named.is_empty() {
+        let binding_revision = self
+            .plan
+            .handoffs
+            .path(ticket)
+            .and_then(|path| path.change_binding_revision.as_ref());
+        let witness = uses.iter().any(|usage| {
+            self.plan
+                .handoffs
+                .output(&usage.input)
+                .is_some_and(|declaration| {
+                    matches!(
+                        declaration.output.scope,
+                        super::handoff::Scope::WitnessedProof { .. }
+                    )
+                })
+        });
+        let governed = if uses.is_empty() || (binding_revision.is_none() && !witness) {
             None
         } else {
             let binding = rules
                 .of(Kind::Change)
                 .map_err(|error| error.to_string())
                 .and_then(Bindings::load);
-            let closure = binding.as_ref().ok().and_then(|model| {
-                model
-                    .for_effect(Effect::Close, OperationSubject::Change)
-                    .find_map(|entry| {
-                        let op = entry.operation(ticket);
-                        named
-                            .iter()
-                            .all(|usage| {
-                                usage.operation == op
-                                    && self.plan.handoffs.output(&usage.input).is_some_and(
+            if let Err(reason) = &binding {
+                self.skip(ticket, "close ticket", reason.clone());
+                return;
+            }
+            let model = binding.expect("binding checked");
+            if binding_revision.is_some_and(|revision| revision != &model.revision) {
+                self.skip(ticket, "close ticket", "the governing close export changed");
+                return;
+            }
+            let closure =
+                {
+                    model
+                        .for_effect(Effect::Close, OperationSubject::Change)
+                        .find_map(|entry| {
+                            let op = entry.operation(ticket);
+                            let named = uses
+                                .iter()
+                                .filter(|usage| usage.operation == op)
+                                .collect::<Vec<_>>();
+                            (!named.is_empty()).then_some((
+                                op,
+                                named.iter().all(|usage| {
+                                    self.plan.handoffs.output(&usage.input).is_some_and(
                                         |declaration| entry.accepts(&declaration.output.scope),
                                     )
-                            })
-                            .then_some(op)
-                    })
-            });
-            match (binding, closure) {
-                (Err(reason), _) => {
-                    self.skip(ticket, "close ticket", reason);
-                    return;
-                }
-                (Ok(_), Some(operation)) => {
+                                }),
+                            ))
+                        })
+                };
+            match closure {
+                Some((operation, true)) => {
                     if let Err(reason) = self.check_close_effect(ticket, &operation, observed) {
                         self.skip(ticket, "close ticket", reason.to_string());
                         return;
                     }
                     Some(operation)
                 }
-                (Ok(_), None) => {
+                Some((_, false)) => {
                     self.skip(
                         ticket,
                         "close ticket",
@@ -627,6 +647,7 @@ impl Editor<'_> {
                     );
                     return;
                 }
+                None => None,
             }
         };
         match rules
@@ -699,6 +720,38 @@ impl Editor<'_> {
             record_closed();
             return;
         }
+        if self.defer_closes || self.preview || governed.is_some() {
+            let previous = crate::plan::events::activities(&self.factory_events);
+            let outstanding = previous
+                .iter()
+                .chain(&self.plan.history)
+                .rev()
+                .find(|event| {
+                    event.item == ticket
+                        && matches!(
+                            event.source.as_deref(),
+                            Some(CLOSE_AUTHORIZED | CLOSE_RECONCILED)
+                        )
+                })
+                .is_some_and(|event| event.source.as_deref() == Some(CLOSE_AUTHORIZED));
+            if outstanding {
+                self.skip(
+                    ticket,
+                    "close ticket",
+                    "awaiting tracker readback for the authorized close",
+                );
+                return;
+            }
+            self.plan.history.push(Event {
+                source: Some(CLOSE_AUTHORIZED.into()),
+                other: governed
+                    .as_ref()
+                    .map(|operation| operation.operation.clone()),
+                reason: Some("authorized tracker close".into()),
+                ..self.event(ticket)
+            });
+            return;
+        }
         let closed = rules
             .observations()
             .ok_or_else(|| "no tracker was given".to_owned())
@@ -719,6 +772,43 @@ impl Editor<'_> {
                 });
             }
             Err(reason) => self.skip(ticket, "close ticket", reason),
+        }
+    }
+
+    pub(super) fn reconcile_close_reply(
+        &mut self,
+        authorization: &Event,
+        reply: &Result<Completion, String>,
+        attempted: bool,
+    ) -> Result<(), PlanError> {
+        let ticket = &authorization.item;
+        match reply {
+            Ok(done) => {
+                self.plan.history.push(Event {
+                    source: Some(CLOSE_RECONCILED.into()),
+                    reason: Some(match done {
+                        Completion::Now => {
+                            format!("closed {ticket} in the tracker after its merge")
+                        }
+                        Completion::Already => format!(
+                            "{ticket} was already closed in the tracker when its merge was seen"
+                        ),
+                    }),
+                    ..self.event(ticket)
+                });
+                self.settle_change(ticket)
+            }
+            Err(reason) => {
+                if !attempted || authorization.other.is_none() {
+                    self.plan.history.push(Event {
+                        source: Some(CLOSE_RECONCILED.into()),
+                        reason: Some(format!("tracker close did not complete: {reason}")),
+                        ..self.event(ticket)
+                    });
+                }
+                self.skip(ticket, "close ticket", reason.clone());
+                Ok(())
+            }
         }
     }
 

@@ -116,6 +116,10 @@ pub fn default_path() -> Result<PathBuf, ForecastError> {
         .map_err(|_| ForecastError::NoStateDir)
 }
 
+pub(in crate::factory) fn operation_path() -> Result<PathBuf, ForecastError> {
+    default_path().map(|path| path.with_extension("operations.jsonl"))
+}
+
 /// Every entry of the file; a missing file is an empty history.
 ///
 /// # Errors

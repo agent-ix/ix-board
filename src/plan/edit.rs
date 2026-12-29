@@ -191,6 +191,9 @@ pub struct Editor<'a> {
     /// The program whose plan this is; fills `{program}` of a pack's `asks`.
     pub(super) program: String,
     pub(super) factory_events: Vec<crate::factory::event::Event>,
+    pub(super) defer_closes: bool,
+    pub(super) preview: bool,
+    pub(super) pending_test_request: bool,
 }
 
 /// What a move settles besides the state.
@@ -310,6 +313,9 @@ impl<'a> Editor<'a> {
             },
             program: String::new(),
             factory_events: Vec::new(),
+            defer_closes: false,
+            preview: false,
+            pending_test_request: false,
         }
     }
 
@@ -711,6 +717,11 @@ impl<'a> Editor<'a> {
         let id = event.item.as_str();
         let ended = lifecycle.is_final(&to);
         let at_ms = self.base.at_ms;
+        if kind == Kind::Batch {
+            super::handoff::record_admission(&mut self.plan, id, |op| {
+                event.from.as_ref() == Some(&op.from) && op.operation == operation && op.to == to
+            });
+        }
         if let Some(status) = self.plan.status_mut(id) {
             if status.state != to {
                 status.since_ms = at_ms;
@@ -1687,6 +1698,17 @@ impl<'a> Editor<'a> {
                 && matches!(&record.payload, crate::factory::event::Payload::PlanDispatchRecorded(dispatch)
                     if dispatch.item.as_str() == name && dispatch.stage == stage && dispatch.lane.as_str() == lane)
         });
+        if typed {
+            let state = batch.status.state.clone();
+            super::handoff::record_admission(&mut self.plan, name, |op| {
+                op.from == state
+                    && entries
+                        .as_ref()
+                        .and_then(|model| model.matching(op))
+                        .and_then(|binding| binding.dispatch_stage())
+                        == Some(stage)
+            });
+        }
         let batch = self.batch_mut(name)?;
         // The baseline is kept from the first dispatch: a retry of the same assignment adds
         // nothing, and another lane is not a retry.

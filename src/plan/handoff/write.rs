@@ -36,7 +36,12 @@ const JOURNAL: &str = "handoff edit";
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// Replace named handoff declarations from a JSON document.
-    Set { file: PathBuf },
+    Set {
+        file: PathBuf,
+        /// Upgrade this program after its log readers support the operation model.
+        #[arg(long)]
+        operation_model: bool,
+    },
     /// Attest the exact output in a JSON observation using the caller's verified identity.
     Attest { file: PathBuf },
     /// Withdraw current observations of an output.
@@ -83,6 +88,13 @@ struct ReplaceLegacy {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "record", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Value {
+    OperationModel {
+        enabled: bool,
+    },
+    Admission {
+        operation: super::Operation,
+        admitted: bool,
+    },
     Path {
         key: String,
         value: Option<ForwardPath>,
@@ -152,6 +164,15 @@ impl Value {
     pub(crate) fn apply(self, plan: &mut Plan) {
         let handoffs = &mut plan.handoffs;
         match self {
+            Self::OperationModel { enabled } => handoffs.operation_model = enabled,
+            Self::Admission {
+                operation,
+                admitted,
+            } => {
+                handoffs.admitted.retain(|entry| *entry != operation);
+                handoffs.admitted.extend(admitted.then_some(operation));
+                handoffs.admitted.sort();
+            }
             Self::Path { key, value } => {
                 handoffs.paths.retain(|path| path.change != key);
                 handoffs.paths.extend(value);
@@ -280,6 +301,23 @@ pub(crate) fn topology_events(
     at_ms: i64,
 ) -> Result<Vec<Event>, PlanError> {
     let mut edits = Vec::new();
+    for operation in after
+        .handoffs
+        .admitted
+        .iter()
+        .filter(|operation| !before.handoffs.admitted.contains(operation))
+    {
+        edits.push((
+            Value::Admission {
+                operation: operation.clone(),
+                admitted: false,
+            },
+            Value::Admission {
+                operation: operation.clone(),
+                admitted: true,
+            },
+        ));
+    }
     let tickets: BTreeSet<_> = before
         .changes
         .iter()
@@ -369,10 +407,16 @@ pub(super) fn scope_is_valid(scope: &Scope) -> bool {
 }
 
 fn validate_paths(plan: &Plan, rules: &Rules, paths: &mut [ForwardPath]) -> Result<(), PlanError> {
-    let change_bindings = rules
-        .of(Kind::Change)
-        .ok()
-        .and_then(|kind| Bindings::load(kind).ok());
+    let change_bindings = plan
+        .handoffs
+        .operation_model
+        .then(|| {
+            rules
+                .of(Kind::Change)
+                .ok()
+                .and_then(|kind| Bindings::load(kind).ok())
+        })
+        .flatten();
     let bindings = paths
         .iter()
         .any(|path| !path.admissions.is_empty())
@@ -490,10 +534,17 @@ fn validate_inputs(plan: &Plan, rules: &Rules, input: &Input) -> Result<(), Plan
                 .map_err(|reason| PlanError::new(PlanCode::Handoff, reason))
         })
         .transpose()?;
-    let changes = rules
-        .of(Kind::Change)
-        .ok()
-        .and_then(|kind| Bindings::load(kind).ok());
+    let changes = (plan.handoffs.operation_model
+        && input
+            .uses
+            .iter()
+            .any(|usage| usage.operation.subject.is_change()))
+    .then(|| {
+        rules.of(Kind::Change).and_then(|kind| {
+            Bindings::load(kind).map_err(|reason| PlanError::new(PlanCode::Handoff, reason))
+        })
+    })
+    .transpose()?;
     let mut outputs = BTreeSet::new();
     for output in &input.outputs {
         if !outputs.insert(&output.id)
@@ -567,6 +618,20 @@ fn declarations(
     mut input: Input,
     revision: u64,
 ) -> Result<Vec<Edit>, PlanError> {
+    if !plan.handoffs.operation_model
+        && (input.waves.is_some()
+            || input.environments.is_some()
+            || input.resource_needs.is_some()
+            || input.paths.iter().any(|path| {
+                !path.admissions.is_empty()
+                    || path.change_binding_revision.is_some()
+                    || path.admission_revision.is_some()
+            }))
+    {
+        return Err(PlanError::refused(
+            "enable the operation model on plan handoff set first",
+        ));
+    }
     add_code_admission_alternatives(rules, &mut input)?;
     validate_paths(plan, rules, &mut input.paths)?;
     validate_inputs(plan, rules, &input)?;
@@ -944,11 +1009,8 @@ fn attest(plan: &Plan, issuer: &str, claim: Claim, at: i64) -> Result<Vec<Edit>,
         || claim.occurred_at.is_some_and(|when| when.millis() > at)
         || !source_matches(&claim)
         || (claim.source.is_none() || claim.occurred_at.is_none())
-            && plan
-                .handoffs
-                .uses
-                .iter()
-                .any(|usage| usage.input == key && !usage.operation.subject.is_change())
+            && plan.handoffs.requires_provenance(&key)
+        || !plan.handoffs.operation_model && (claim.source.is_some() || claim.occurred_at.is_some())
     {
         return Err(PlanError::refused(format!(
             "unverified issuer or mismatched observation for {key}"
@@ -1158,11 +1220,28 @@ impl Command {
         let plan = &program.scope().plan;
         let at = edit_time(store, program.name())?;
         let edits = match self {
-            Self::Set { file } if planner => {
+            Self::Set {
+                file,
+                operation_model,
+            } if planner => {
                 let next = revision
                     .checked_add(1)
                     .ok_or_else(|| PlanError::refused("program revision exhausted"))?;
-                declarations(plan, rules, read(file)?, next)?
+                if *operation_model && !plan.handoffs.operation_model {
+                    let mut upgraded = plan.clone();
+                    upgraded.handoffs.operation_model = true;
+                    let mut edits = declarations(&upgraded, rules, read(file)?, next)?;
+                    edits.insert(
+                        0,
+                        (
+                            Value::OperationModel { enabled: false },
+                            Value::OperationModel { enabled: true },
+                        ),
+                    );
+                    edits
+                } else {
+                    declarations(plan, rules, read(file)?, next)?
+                }
             }
             Self::Set { .. } => {
                 return Err(PlanError::refused(

@@ -102,6 +102,9 @@ pub enum Format {
     /// First version.
     #[serde(rename = "factory-view/1")]
     One,
+    /// Operation model projection.
+    #[serde(rename = "factory-view/2")]
+    Two,
 }
 
 /// The process viewer's read contract. Unselected sections are omitted.
@@ -168,6 +171,44 @@ pub struct FactoryView {
 }
 
 impl FactoryView {
+    pub(crate) fn select_contract(mut self, operation_model: bool) -> Self {
+        if operation_model {
+            self.format = Format::Two;
+            return self;
+        }
+        self.format = Format::One;
+        if let Some(details) = &mut self.gantt {
+            details.handoffs.retain_version_one();
+        }
+        if let Some(SectionResult::Available { data, .. }) = &mut self.waves {
+            data.plan.handoffs.retain_version_one();
+        }
+        fn legacy_holds(holds: &mut [Hold]) {
+            for hold in holds {
+                if let Hold::NamedHandoff { handoff } = hold {
+                    handoff.operation.subject = crate::plan::handoff::OperationSubject::Change;
+                }
+            }
+        }
+        fn legacy_rows(rows: &mut [timeline::Row]) {
+            for row in rows {
+                legacy_holds(&mut row.holds);
+                legacy_rows(&mut row.tickets);
+            }
+        }
+        if let Some(SectionResult::Available { data, .. }) = &mut self.why_not_moving {
+            for holds in data.values_mut() {
+                legacy_holds(holds);
+            }
+        }
+        if let Some(SectionResult::Available { data, .. }) = &mut self.timeline {
+            legacy_rows(&mut data.batches);
+            legacy_rows(&mut data.loose);
+            legacy_rows(&mut data.groups);
+        }
+        self
+    }
+
     /// Read the strict, shared contract.
     ///
     /// # Errors
@@ -361,7 +402,7 @@ pub fn derive_with_history(
     sections: &[Section],
     history: Result<&[super::forecast::Issued], &str>,
 ) -> FactoryView {
-    derive_with_history_at(input, log, cut, sections, history, None, None)
+    derive_with_history_at(input, log, cut, sections, history, None, None).select_contract(false)
 }
 
 pub(crate) fn derive_with_history_at(
@@ -407,9 +448,16 @@ pub(crate) fn derive_with_history_at(
         Some(input.plan_revision)
     };
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
-    let plan = intent.as_ref();
-    let projection = Replay { plan, ..*input };
+    let projection = Replay {
+        plan: intent.as_ref(),
+        ..*input
+    };
     let fold = fold::project_at(&projection, input.plan, log, cut);
+    let mut intent = intent;
+    if !fold.admitted.is_empty() {
+        intent.to_mut().handoffs.admitted.clone_from(&fold.admitted);
+    }
+    let plan = intent.as_ref();
     let at = cut
         .at
         .or(cut.known_at)
@@ -474,6 +522,21 @@ pub(crate) fn derive_with_history_at(
                 })
             })
             .collect();
+        use crate::plan::handoff::ForecastStatus;
+        row.forecast_status = Some(if !row.forecasts.is_empty() {
+            ForecastStatus::Joined
+        } else if history.is_err() || !history_complete {
+            ForecastStatus::ArchiveUnavailable
+        } else if issued.is_empty() {
+            ForecastStatus::NotIssued
+        } else if issued
+            .iter()
+            .all(|forecast| Some(forecast.plan_revision) != revision)
+        {
+            ForecastStatus::RevisionMismatch
+        } else {
+            ForecastStatus::OperationMissing
+        });
     }
     let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
     evidence.include_handoffs(&handoffs);

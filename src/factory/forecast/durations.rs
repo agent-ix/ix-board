@@ -110,6 +110,16 @@ impl<'a> History<'a> {
             };
             let mut seen = BTreeSet::new();
             let mut path = Vec::new();
+            if input.plan.handoffs.operation_model
+                && let (Some(first), [stay, next, ..]) = (moves.first(), item.stays.as_slice())
+                && exact.contains(&first.event)
+                && !first.observed_after
+                && let Some(mut stage) = exact_stay(stay, next)
+            {
+                seen.insert(&first.event);
+                stage.movement = Some((first.operation.clone(), first.to.clone()));
+                path.push(stage);
+            }
             for (pair, endpoints) in item.stays.windows(2).skip(1).zip(moves.windows(2)) {
                 let [entry, movement] = endpoints else {
                     continue;

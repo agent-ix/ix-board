@@ -433,7 +433,7 @@ fn plan_events(
             related: vec![Subject::Program(program.clone())],
             event_time: Some(Timestamp::from_millis(entry.at_ms)?),
             time_quality: crate::factory::model::TimeQuality::Exact,
-            payload: if super::handoff::is_activity(entry) {
+            payload: if plan.handoffs.operation_model && super::handoff::is_activity(entry) {
                 Payload::PlanHandoffRecorded(Box::new(super::handoff::typed_activity(
                     entry, revision,
                 )?))

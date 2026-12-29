@@ -56,10 +56,29 @@ fn open_members(plan: &Plan, batch: &Batch) -> Vec<String> {
 /// Replay the same plan gates as dispatch. Live capacity and file reservations
 /// belong to the simulated calendar. A named clearer has no inferred finish.
 pub(super) fn predecessors(plan: &Plan, id: &str) -> Result<Vec<(String, Constraint)>, Finish> {
+    predecessors_with(plan, id, &Evidence::default())
+}
+
+pub(super) fn predecessors_with(
+    plan: &Plan,
+    id: &str,
+    evidence: &Evidence,
+) -> Result<Vec<(String, Constraint)>, Finish> {
     let mut after = Vec::new();
-    for hold in eligibility(plan, id, &[], &Evidence::default()) {
+    for hold in eligibility(plan, id, &[], evidence) {
         match hold {
             Hold::WaitsOnBatch { batch } => after.push((batch, Constraint::Dependency)),
+            Hold::DependencyOpen {
+                ticket,
+                source: crate::factory::model::Source::Tracker,
+                ..
+            } if plan.change(&ticket).is_none() => {
+                return Err(missing(
+                    format!("{id} waits on open tracker blocker {ticket}"),
+                    0,
+                    1,
+                ));
+            }
             Hold::DependencyOpen { ticket, .. } if plan.change(id).is_some() => {
                 after.push((ticket, Constraint::Dependency));
             }

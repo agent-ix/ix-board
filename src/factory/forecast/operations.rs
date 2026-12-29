@@ -12,7 +12,7 @@ use super::{
     Constraint, Finish, OperationForecast, Scenario,
     durations::{History, missing},
     resources::Resources,
-    schedule::{Job, Reserved, Step, placement_order, predecessors},
+    schedule::{Job, Reserved, Step, placement_order, predecessors_with},
 };
 use crate::{
     factory::{error::FactoryError, model::ItemId},
@@ -41,6 +41,7 @@ pub(super) fn jobs(
     history: &History<'_>,
     resources: &mut Resources,
     scenario: &Scenario,
+    evidence: &crate::factory::view::Evidence,
     mut legacy: Vec<Job>,
 ) -> Result<OperationJobs, FactoryError> {
     let operations: BTreeMap<_, _> = projection
@@ -80,12 +81,13 @@ pub(super) fn jobs(
                     .map(|key| (key.to_string(), Constraint::Dependency))
             })
             .collect();
-        let policy = predecessors(plan, &row.operation.change).and_then(|mut required| {
-            if let Some(batch) = &row.batch {
-                required.extend(predecessors(plan, batch)?);
-            }
-            Ok(required)
-        });
+        let policy =
+            predecessors_with(plan, &row.operation.change, evidence).and_then(|mut required| {
+                if let Some(batch) = &row.batch {
+                    required.extend(predecessors_with(plan, batch, evidence)?);
+                }
+                Ok(required)
+            });
         let (paths, window) = match policy {
             Ok(required) => {
                 after.extend(required);
@@ -158,7 +160,21 @@ fn paths(
         .and_then(|change| change.status.lane.as_deref())
         .or_else(|| batch.and_then(|batch| batch.status.lane.as_deref()));
     let repo = change.map_or("", |change| change.repository.as_str());
-    let mut choices = resources.stage(&row.operation.from, batch, lane, repo);
+    let mut choices = if row.dispatch_stage.is_some() {
+        resources.admission_lane(lane)
+    } else {
+        resources.stage(&row.operation.from, batch, lane, repo)
+    };
+    if choices.is_empty() {
+        return (
+            Err(missing(
+                "compatible work lane availability is unknown",
+                0,
+                1,
+            )),
+            None,
+        );
+    }
     let mut window: Option<(i64, i64)> = None;
     for need in &row.resources {
         let booking = projection.reservations.iter().find(|record| {

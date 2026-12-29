@@ -181,6 +181,28 @@ impl Resources {
         )
     }
 
+    pub(super) fn admission_lane(&mut self, lane: Option<&str>) -> Choices {
+        let compatible: Vec<_> = self
+            .lanes
+            .iter()
+            .filter(|(name, _)| lane.is_none_or(|assigned| *name == assigned))
+            .map(|(name, slots)| (name.clone(), *slots))
+            .collect();
+        if compatible.is_empty() {
+            self.demand(
+                Resource::Lane,
+                lane.unwrap_or("unassigned"),
+                None,
+                "compatible lane roster",
+                1,
+            );
+        }
+        compatible
+            .into_iter()
+            .map(|(name, slots)| self.demand(Resource::Lane, &name, Some(slots), "lane roster", 1))
+            .collect()
+    }
+
     pub(super) fn apply_scenario(&mut self, scenario: &super::Scenario) {
         for (lane, slots) in &scenario.lane_slots {
             if let Some(current) = self.lanes.get_mut(lane) {

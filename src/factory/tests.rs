@@ -2705,7 +2705,7 @@ mod view_tests {
             serde_json::to_string(&view(&world, &events, Cut::default(), &[])).unwrap(),
             bytes
         );
-        assert!(FactoryView::parse(&bytes.replace("factory-view/1", "factory-view/2")).is_err());
+        assert!(FactoryView::parse(&bytes.replace("factory-view/1", "factory-view/3")).is_err());
         assert!(FactoryView::parse(&bytes.replacen('{', "{\"unexpected\":true,", 1)).is_err());
         let batch = &data(&report.timeline).batches[0];
         assert_eq!(batch.item, "B-1");

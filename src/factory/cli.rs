@@ -73,8 +73,11 @@ struct ForecastArgs {
     #[arg(long, value_name = "FILE")]
     order: Vec<PathBuf>,
     /// Replay alternative capacity from a JSON scenario without issuing a forecast.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", requires = "operation_model")]
     scenario: Option<PathBuf>,
+    /// Use the versioned operation forecast and its separate issue archive.
+    #[arg(long)]
+    operation_model: bool,
     /// Seed of the bootstrap.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -153,6 +156,9 @@ struct ViewArgs {
     /// Include batch grouping and activities. Live views use cached tracker metadata.
     #[arg(long)]
     gantt_details: bool,
+    /// Request the version 2 operation projection.
+    #[arg(long)]
+    operation_model: bool,
     /// Include live batch analyses, lane evidence and open work outside batches.
     #[arg(long, conflicts_with_all = ["at", "known_at"])]
     planning_details: bool,
@@ -775,13 +781,18 @@ pub(crate) fn round_stalls(
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     use super::{
-        forecast::{forecast, issue},
+        forecast::{ForecastModel, forecast, forecast_for_model, issue},
         model::ItemId,
     };
     let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
+    if args.issue && args.operation_model && !program.scope().plan.handoffs.operation_model {
+        return Err(Failure::unknown(
+            "enable the program operation model before issuing version 2 forecasts",
+        ));
+    }
     let runner = Fsl(args.packs.fsl.clone());
     let input = Replay {
         rules: &rules,
@@ -822,18 +833,38 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     }
     let mut records = Vec::new();
     for order in orders {
-        let record = forecast(
-            &input,
-            &program.scope().lanes,
-            &events,
-            as_of,
-            args.seed,
-            args.runs,
-            (&order, scenario.as_ref()),
-        )?;
+        let record = if args.operation_model {
+            forecast_for_model(
+                &input,
+                &program.scope().lanes,
+                &events,
+                as_of,
+                args.seed,
+                args.runs,
+                ForecastModel {
+                    order: &order,
+                    scenario: scenario.as_ref(),
+                    operations: true,
+                },
+            )?
+        } else {
+            forecast(
+                &input,
+                &program.scope().lanes,
+                &events,
+                as_of,
+                args.seed,
+                args.runs,
+                (&order, None),
+            )?
+        };
         if args.issue {
-            let path = crate::factory::forecast::archive_store::default_path()
-                .map_err(|err| FactoryError::store(err.to_string()))?;
+            let path = if args.operation_model {
+                crate::factory::forecast::archive_store::operation_path()
+            } else {
+                crate::factory::forecast::archive_store::default_path()
+            }
+            .map_err(|err| FactoryError::store(err.to_string()))?;
             issue(&mut log, &path, &record, now)?;
         }
         records.push(record);
@@ -877,7 +908,223 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     Ok(0)
 }
 
-#[implements("FR-090-AC-14")]
+#[implements("FR-090-AC-16")]
+fn view_history(
+    args: &ViewArgs,
+    events: &[super::event::Event],
+    legacy: impl FnOnce() -> Result<PathBuf, super::forecast::archive_store::ForecastError>,
+    operations: impl FnOnce() -> Result<PathBuf, super::forecast::archive_store::ForecastError>,
+) -> Result<Vec<super::forecast::Issued>, String> {
+    use super::forecast::archive_store::{Entry, read};
+    use super::view::Section;
+    if !events.iter().any(|event| {
+        matches!(
+            event.payload,
+            super::event::Payload::FactoryForecastIssued(_)
+        )
+    }) || !(args.gantt_details
+        || args.operation_model
+        || args.sections.is_empty()
+        || args.sections.iter().any(|section| {
+            matches!(
+                section,
+                Section::Timeline | Section::Scoreboard | Section::ForecastScores
+            )
+        }))
+    {
+        return Ok(Vec::new());
+    }
+    let mut records = legacy()
+        .and_then(|path| read(&path))
+        .map_err(|error| error.to_string())?;
+    if args.operation_model {
+        records.extend(
+            operations()
+                .and_then(|path| read(&path))
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(records
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Issued { forecast } => Some(*forecast),
+            Entry::Forecast { .. } | Entry::Score { .. } => None,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod operation_view_tests {
+    use super::*;
+    use crate::factory::{
+        event::{Event, ForecastIssued, NewEvent, Payload},
+        forecast::{
+            Finish, Issued, OperationForecast,
+            archive_store::{Entry, append},
+        },
+        model::{ForecastId, ItemId},
+        view::{Section, derive_with_history_at},
+    };
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-090-AC-16", "FR-089-AC-1")]
+    fn handoff_gantt_loads_issued_placement_for_narrow_sections_and_preserves_v1() {
+        use crate::plan::handoff::ForecastStatus;
+        use serde_json::json;
+        let mut args = ViewArgs {
+            replay: ReplayArgs {
+                program: "P".into(),
+                at: None,
+                known_at: None,
+                packs: PackDirs {
+                    change_pack: None,
+                    batch_pack: None,
+                    landing_pack: None,
+                    fsl: "fsl".into(),
+                },
+                more: FactoryPacks::default(),
+            },
+            sections: vec![],
+            gantt_details: true,
+            operation_model: true,
+            planning_details: false,
+        };
+        let at = Timestamp::from_millis(10).unwrap();
+        let plan: crate::plan::document::Plan = serde_json::from_value(json!({
+            "changes":[{"ticket":"EX-1","repository":"example/repo","status":{
+                "lifecycle":"EX","state":"Ready","since_ms":0}}],
+            "handoffs":{"operation_model":true,"paths":[{"change":"EX-1","lifecycle":"unset",
+                "operations":[{"change":"EX-1","from":"Ready","operation":"start","to":"Doing"}]}],
+                "outputs":[],"uses":[],"observations":[]}
+        }))
+        .unwrap();
+        let op = plan.handoffs.paths[0].operations[0].clone();
+        let record = Issued {
+            format: "forecast-issued/2".into(),
+            id: ForecastId::new("forecast-a").unwrap(),
+            program: ProgramId::new("P").unwrap(),
+            plan_revision: 1,
+            cutoff: at,
+            as_of: at,
+            model_version: 2,
+            seed: 1,
+            runs: 1000,
+            resources: vec![],
+            order: vec![],
+            items: Default::default(),
+            chain: vec![],
+            operations: vec![OperationForecast {
+                operation: op,
+                key: ItemId::new("operation-a").unwrap(),
+                start: Some(crate::factory::forecast::archive::Span {
+                    low_ms: 12,
+                    median_ms: 13,
+                    high_ms: 14,
+                }),
+                finish: Finish::Range {
+                    range: crate::factory::forecast::archive::Span {
+                        low_ms: 20,
+                        median_ms: 21,
+                        high_ms: 22,
+                    },
+                    samples: 3,
+                    chain: vec![],
+                },
+                reservations: vec![],
+            }],
+            scenario: None,
+        };
+        let mut events = vec![Event {
+            fact: NewEvent::exact(
+                "forecast-a",
+                at,
+                Subject::Forecast(record.id.clone()),
+                Payload::FactoryForecastIssued(ForecastIssued { items: vec![] }),
+            )
+            .unwrap(),
+            observed_time: at,
+        }];
+        events.push(Event {
+            fact: NewEvent::exact(
+                "assignment",
+                at,
+                Subject::Change(Ticket::new("EX-1").unwrap()),
+                Payload::PlanAssigned(super::super::event::Assigned {
+                    revision: 1,
+                    item: ItemId::new("EX-1").unwrap(),
+                    lane: None,
+                }),
+            )
+            .unwrap(),
+            observed_time: at,
+        });
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("forecast.operations.jsonl");
+        append(
+            &archive,
+            &[Entry::Issued {
+                forecast: Box::new(record.clone()),
+            }],
+        )
+        .unwrap();
+        let rules = FoldRules::new();
+        let runner = Fsl("fsl".into());
+        let input = Replay {
+            rules: &rules,
+            plan: &plan,
+            program: "P",
+            plan_revision: 1,
+            runner: &runner,
+        };
+        let read_view = |args: &ViewArgs| {
+            let history = view_history(
+                args,
+                &events,
+                || Ok(root.path().join("legacy")),
+                || Ok(archive.clone()),
+            );
+            derive_with_history_at(
+                &input,
+                &events,
+                Cut {
+                    at: Some(at),
+                    known_at: Some(at),
+                },
+                &args.sections,
+                history.as_deref().map_err(String::as_str),
+                None,
+                Some(Err("historical fixture")),
+            )
+            .select_contract(args.operation_model)
+        };
+        let full = read_view(&args);
+        args.sections = vec![Section::WhyNotMoving];
+        let narrow = read_view(&args);
+        assert_eq!(full.gantt, narrow.gantt);
+        let row = &narrow.gantt.as_ref().unwrap().handoffs.operations[0];
+        assert_eq!(row.forecast_status, Some(ForecastStatus::Joined));
+        assert_eq!(row.forecasts[0].placement, record.operations[0]);
+        args.operation_model = false;
+        let v1 = serde_json::to_value(read_view(&args)).unwrap();
+        assert_eq!(v1["format"], "factory-view/1");
+        assert!(v1["gantt"]["handoffs"].get("identity").is_none());
+        assert!(
+            v1["gantt"]["handoffs"]["operations"][0]
+                .get("forecasts")
+                .is_none()
+        );
+        args.operation_model = true;
+        std::fs::remove_file(&archive).unwrap();
+        let missing = read_view(&args);
+        assert_eq!(
+            missing.gantt.unwrap().handoffs.operations[0].forecast_status,
+            Some(ForecastStatus::ArchiveUnavailable)
+        );
+    }
+}
+
+#[implements("FR-090-AC-14", "FR-090-AC-16")]
 fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
     use super::view::{FactoryView, derive_with_history_at};
     let opts = &args.replay;
@@ -899,36 +1146,8 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             plan_revision: program.revision(),
             runner: &runner,
         };
-        let history = if events
-            .iter()
-            .any(|e| matches!(e.payload, super::event::Payload::FactoryForecastIssued(_)))
-            && (args.sections.is_empty()
-                || args.sections.iter().any(|s| {
-                    matches!(
-                        s,
-                        super::view::Section::Timeline
-                            | super::view::Section::Scoreboard
-                            | super::view::Section::ForecastScores
-                    )
-                })) {
-            crate::factory::forecast::archive_store::default_path()
-                .and_then(|path| crate::factory::forecast::archive_store::read(&path))
-                .map(|entries| {
-                    entries
-                        .into_iter()
-                        .filter_map(|entry| match entry {
-                            crate::factory::forecast::archive_store::Entry::Issued { forecast } => {
-                                Some(*forecast)
-                            }
-                            crate::factory::forecast::archive_store::Entry::Forecast { .. }
-                            | crate::factory::forecast::archive_store::Entry::Score { .. } => None,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .map_err(|error| error.to_string())
-        } else {
-            Ok(Vec::new())
-        };
+        use super::forecast::archive_store::{default_path, operation_path};
+        let history = view_history(args, &events, default_path, operation_path);
         let snapshot = (args.planning_details || args.gantt_details).then(|| {
             if cut.at.is_some() || cut.known_at.is_some() {
                 return Err(
@@ -970,6 +1189,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             failure.exit,
         ),
     };
+    let view = view.select_contract(args.operation_model);
     let output = if json {
         serde_json::to_string(&view)
     } else {

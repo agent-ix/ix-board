@@ -19,6 +19,7 @@ use crate::plan::document::{Kind as ItemKind, LandingGroup, Radius, Verification
 
 /// The format of an event.
 pub const EVENT_FORMAT: &str = "factory-event/1";
+const HANDOFF_EVENT_FORMAT: &str = "factory-event/2";
 
 /// Longest line of the log, in bytes.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -972,7 +973,11 @@ impl Event {
 
 fn line_of(fact: &NewEvent, observed: Option<Timestamp>) -> Result<String, FactoryError> {
     let wire = Wire {
-        format: EVENT_FORMAT,
+        format: if fact.kind() == EventKind::PlanHandoffRecorded {
+            HANDOFF_EVENT_FORMAT
+        } else {
+            EVENT_FORMAT
+        },
         id: &fact.id,
         source: fact.source(),
         host: &fact.host,
@@ -1020,7 +1025,7 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         ));
     }
     let format: String = take(&mut object, "format")?;
-    if format != EVENT_FORMAT {
+    if format != EVENT_FORMAT && format != HANDOFF_EVENT_FORMAT {
         return Err(wire_error(
             FactoryErrorCode::Format,
             format!("format {format:?} is not {EVENT_FORMAT}"),
@@ -1041,6 +1046,12 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         )
         .from_source(source)
     })?;
+    if (kind == EventKind::PlanHandoffRecorded) != (format == HANDOFF_EVENT_FORMAT) {
+        return Err(wire_error(
+            FactoryErrorCode::Format,
+            format!("{source}.{kind_name} is unavailable in {format}"),
+        ));
+    }
     let id: String = take(&mut object, "id")?;
     let id = EventId::checked(source, id)?;
     let host: Option<HostName> = match object.remove("host") {

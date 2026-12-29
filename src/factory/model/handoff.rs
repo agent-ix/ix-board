@@ -326,6 +326,9 @@ pub struct Observation {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handoffs {
+    /// Whether the program opted into the versioned operation model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub operation_model: bool,
     /// Forward operation bindings.
     pub paths: Vec<ForwardPath>,
     /// One definition per named output.
@@ -346,13 +349,29 @@ pub struct Handoffs {
     /// Authorized resource observations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reservations: Vec<Reservation>,
+    /// Member admissions recorded before later batch changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admitted: Vec<Operation>,
 }
 
 impl Handoffs {
+    pub(crate) fn requires_provenance(&self, id: &OutputId) -> bool {
+        self.uses
+            .iter()
+            .filter(|usage| &usage.input == id)
+            .any(|usage| {
+                usage.operation.subject == OperationSubject::BatchMember
+                    || self
+                        .path(&usage.operation.change)
+                        .is_some_and(|path| path.change_binding_revision.is_some())
+            })
+    }
+
     /// Whether the plan has any named handoff records.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        !self.operation_model
+            && self.paths.is_empty()
             && self.outputs.is_empty()
             && self.uses.is_empty()
             && self.observations.is_empty()
@@ -360,6 +379,7 @@ impl Handoffs {
             && self.environments.is_empty()
             && self.resource_needs.is_empty()
             && self.reservations.is_empty()
+            && self.admitted.is_empty()
     }
 
     /// Whether an assignment intersects changes taking part in this graph.

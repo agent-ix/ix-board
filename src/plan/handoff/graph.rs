@@ -128,16 +128,29 @@ impl<'a> Graph<'a> {
                     .for_effect(Effect::StartBuild, OperationSubject::Change)
                     .map(|binding| binding.operation(&path.change))
                     .find_map(|op| path.operations.iter().find(|step| **step == op));
-                let code = self
-                    .member_route(path)
-                    .into_iter()
-                    .find(|op| {
+                if let Some(start) = start {
+                    let code = |op: &&Operation| {
                         batch.matching(op).is_some_and(|binding| {
                             binding.triggered("plan.dispatch_recorded", &stage)
                         })
-                    })
-                    .or_else(|| path.admissions.iter().find(|op| self.completed(op)));
-                edges.extend(code.zip(start));
+                    };
+                    let actual: Vec<_> = path
+                        .admissions
+                        .iter()
+                        .filter(code)
+                        .filter(|op| self.handoffs.admitted.contains(op))
+                        .collect();
+                    if actual.is_empty() {
+                        if let Some(next) = self.member_route(path).into_iter().find(code) {
+                            edges.push((next, start));
+                        } else {
+                            // An older plan may not identify the route already taken.
+                            edges.extend(path.admissions.iter().filter(code).map(|op| (op, start)));
+                        }
+                    } else {
+                        edges.extend(actual.into_iter().map(|op| (op, start)));
+                    }
+                }
             }
             for (first, after) in edges {
                 self.edge(Node::Operation(first), Node::Operation(after));
@@ -287,6 +300,9 @@ impl<'a> Graph<'a> {
             if observation.claim.revision != declared.revision
                 || observation.claim.scope != declared.output.scope
                 || !super::write::source_matches(&observation.claim)
+                || self.handoffs.requires_provenance(id)
+                    && (observation.claim.source.is_none()
+                        || observation.claim.occurred_at.is_none())
                 || observation
                     .claim
                     .occurred_at
@@ -450,9 +466,10 @@ impl<'a> Graph<'a> {
 
     fn completed(&self, op: &Operation) -> bool {
         if op.subject == OperationSubject::BatchMember {
-            return self
-                .member_state(&op.change)
-                .is_some_and(|state| state == op.to);
+            return self.handoffs.admitted.contains(op)
+                || self
+                    .member_state(&op.change)
+                    .is_some_and(|state| state == op.to);
         }
         self.plan.status(&op.change).is_some_and(|status| {
             let state = status
@@ -683,6 +700,12 @@ impl<'a> Graph<'a> {
                         .cloned()
                         .collect(),
                     forecasts: Vec::new(),
+                    forecast_status: None,
+                    dispatch_stage: self
+                        .admissions
+                        .as_ref()
+                        .and_then(|rules| rules.matching(op))
+                        .and_then(|entry| entry.dispatch_stage()),
                 }
             })
             .collect();

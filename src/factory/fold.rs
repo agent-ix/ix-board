@@ -265,6 +265,9 @@ pub struct ReplayReport {
     pub findings: Vec<Finding>,
     /// The merges no declared move covers.
     pub disagreements: Vec<Disagreement>,
+    /// Member admissions proven by the selected events.
+    #[serde(skip)]
+    pub(crate) admitted: Vec<handoff::Operation>,
 }
 
 #[derive(Clone, Debug)]
@@ -539,6 +542,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                 unapplied: Vec::new(),
                 findings: Vec::new(),
                 disagreements: Vec::new(),
+                admitted: Vec::new(),
             },
         }
     }
@@ -575,6 +579,9 @@ impl<'a, 'cache> Fold<'a, 'cache> {
     }
 
     fn finish(mut self) -> ReplayReport {
+        if let Some(plan) = &mut self.handoff_plan {
+            self.report.admitted = std::mem::take(&mut plan.handoffs.admitted);
+        }
         let items = std::mem::take(&mut self.items);
         let mut out = Vec::new();
         for (key, item) in &items {
@@ -883,6 +890,25 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             _ => None,
         };
         match &event.payload {
+            Payload::PlanItemAdded(added) if self.input.plan.handoffs.operation_model => {
+                let kind = match added.item_kind {
+                    Kind::Change => FoldKind::Change,
+                    Kind::Batch => FoldKind::Batch,
+                    Kind::LandingGroup => FoldKind::LandingGroup,
+                };
+                if event.time_quality == TimeQuality::Exact
+                    && let Some(rules) = self.input.rules.of(kind)
+                {
+                    let start = rules.lifecycle.start();
+                    let item = self
+                        .items
+                        .entry(key(kind, added.item.as_str()))
+                        .or_insert_with(|| Item::new(start));
+                    if item.state == start && item.stays.is_empty() && item.entered.is_none() {
+                        item.entered = event.event_time;
+                    }
+                }
+            }
             Payload::RepoPullOpened(opened) => {
                 if let Some(pr) = pr_of(&event.subject) {
                     let ticket = opened.ticket.clone().or_else(|| self.ticket_of(event, &pr));
@@ -1587,6 +1613,13 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             .rules
             .of(target.kind)
             .is_some_and(|rules| rules.lifecycle.return_operation(to).is_some());
+        if target.kind == FoldKind::Batch
+            && let (Some(plan), Some(item)) = (&mut self.handoff_plan, self.items.get(target))
+        {
+            handoff::record_admission(plan, &target.id, |op| {
+                op.from == item.state && op.operation == operation && op.to == to
+            });
+        }
         if matches!(target.kind, FoldKind::Change | FoldKind::Batch)
             && let Some(status) = self
                 .handoff_plan

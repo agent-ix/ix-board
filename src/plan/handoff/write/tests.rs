@@ -166,6 +166,7 @@ fn handoff_loads_the_configured_factory_export_set() {
         }}]
     }))
     .unwrap();
+    plan.handoffs.operation_model = true;
     plan.handoffs.paths.push(ForwardPath {
         change: "EX-1".into(),
         lifecycle: lifecycle.fingerprint().into(),
@@ -200,12 +201,33 @@ fn handoff_loads_the_configured_factory_export_set() {
         revision: 1,
     });
     let calls = Rc::new(Cell::new(0));
+    let mut drifted = rules.of(Kind::Change).unwrap().clone();
+    drifted.pack.operations.get_mut("close").unwrap().on.clear();
+    let drifted = Rules::from_kinds([(Kind::Change, drifted)].into(), Box::new(GuardRunner))
+        .with_observations(Box::new(ReferencePull(calls.clone())));
     let rules = rules.with_observations(Box::new(ReferencePull(calls.clone())));
-    Editor::new(plan.clone(), &rules, "controller", OWNER, 10)
-        .controller()
-        .unwrap();
+    use crate::plan::cli::{controller_transaction, idle_controller};
+    use crate::program_store::MemoryStore;
+    let set_up = |plan: Plan| {
+        let mut scope = crate::program_review::ProgramScope::new("DEMO");
+        scope.plan = plan;
+        let mut store = MemoryStore::default();
+        crate::program_registry::create(&mut store, &scope, OWNER).unwrap();
+        let program = crate::program_registry::fetch(&mut store, "DEMO").unwrap();
+        (store, program)
+    };
+    let write = Write {
+        program: "DEMO",
+        command: "controller",
+        by: OWNER,
+        revision: None,
+        events: true,
+    };
+    let (mut store, program) = set_up(plan.clone());
+    controller_transaction(&mut store, &program, &rules, &write, &[]).unwrap();
     assert_eq!(calls.get(), 0);
     let mut evidence = claim(&plan, "receipt");
+    assert!(attest(&plan, VERIFIER, evidence.clone(), 11).is_err());
     evidence.occurred_at = Some(Timestamp::EPOCH);
     evidence.source = Some(EvidenceSource::Case {
         case: crate::factory::model::CaseId::new("case-1").unwrap(),
@@ -215,9 +237,46 @@ fn handoff_loads_the_configured_factory_export_set() {
     });
     let edits = attest(&plan, VERIFIER, evidence, 11).unwrap();
     apply(&mut plan, edits);
-    Editor::new(plan, &rules, "controller", OWNER, 12)
-        .controller()
-        .unwrap();
+    let (mut store, program) = set_up(plan);
+    assert!(
+        idle_controller(&program, &rules, &write, &[])
+            .unwrap()
+            .is_none()
+    );
+    let stale = Write {
+        revision: Some(0),
+        ..write.clone()
+    };
+    assert_eq!(
+        controller_transaction(&mut store, &program, &rules, &stale, &[])
+            .unwrap_err()
+            .code,
+        PlanCode::StaleRevision
+    );
+    let drift = controller_transaction(&mut store, &program, &drifted, &write, &[]).unwrap();
+    assert!(
+        drift
+            .skipped
+            .iter()
+            .any(|skip| skip.operation == "close ticket")
+    );
+    assert_eq!(calls.get(), 0);
+    let program = crate::program_registry::fetch(&mut store, "DEMO").unwrap();
+    let log = crate::factory::log::FactoryLog::new(
+        &mut store,
+        &crate::factory::model::ProgramId::new("DEMO").unwrap(),
+    )
+    .read()
+    .unwrap();
+    store.conflicts = 1;
+    assert_eq!(
+        controller_transaction(&mut store, &program, &rules, &write, &log)
+            .unwrap_err()
+            .code,
+        PlanCode::StaleRevision
+    );
+    assert_eq!(calls.get(), 0);
+    controller_transaction(&mut store, &program, &rules, &write, &log).unwrap();
     assert_eq!(calls.get(), 1);
 }
 
@@ -227,6 +286,7 @@ fn handoff_member_admission_survives_split_and_rejects_export_drift() {
     let temp = tempfile::tempdir().unwrap();
     let rules = with_member_pack(&temp);
     let mut plan = plan();
+    plan.handoffs.operation_model = true;
     let batch = |name, members: &[&str]| {
         json!({
             "name":name,"repository":"example/repo","members":members,
@@ -719,7 +779,7 @@ fn handoff_replaces_legacy_wait_atomically_and_external_input_has_no_forecast() 
 }
 
 #[test]
-#[trace("FR-075-AC-31", "FR-088-AC-25", "FR-090-AC-15")]
+#[trace("FR-075-AC-31", "FR-088-AC-25", "FR-088-AC-26", "FR-090-AC-15")]
 fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_revocation() {
     use crate::factory::{
         event::{ActivityRecorded, EventId, Moved, NewEvent, Origin, Payload, PullMerged},
@@ -823,6 +883,38 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
             .any(|row| row.item.id == "EX-1" && row.observed.contains("Withdrawn"))
     );
     assert!(!current.moves.iter().any(|step| step.item.id == "EX-1"));
+    let typed = |events: &[crate::factory::event::Event]| {
+        events
+            .iter()
+            .map(|source| {
+                let mut event = source.clone();
+                if let Payload::PlanActivityRecorded(record) = &source.payload {
+                    event.fact.payload = Payload::PlanHandoffRecorded(Box::new(
+                        typed_activity(&record.activity, record.revision).unwrap(),
+                    ));
+                    let line = event.line().unwrap();
+                    assert!(line.contains("\"format\":\"factory-event/2\""));
+                    return crate::factory::event::Event::parse(&line).unwrap();
+                }
+                event
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        old,
+        replay(
+            &replay_input,
+            &typed(&earlier),
+            Cut {
+                at: Some(timestamp(4)),
+                known_at: None
+            }
+        )
+    );
+    assert_eq!(
+        current,
+        replay(&replay_input, &typed(&facts), Cut::default())
+    );
     let view_at = |at, sections: &[Section]| {
         derive_with_history_at(
             &replay_input,
@@ -853,6 +945,23 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         .unwrap();
     assert!(old_closure.holds.is_empty());
     assert_eq!(old_operations.at_ms, 4);
+    let typed_events = typed(&facts);
+    let typed_before = derive_with_history_at(
+        &replay_input,
+        &typed_events,
+        Cut {
+            at: Some(timestamp(4)),
+            known_at: None,
+        },
+        both,
+        Ok(&[]),
+        Some(100),
+        Some(Err("historical fixture")),
+    );
+    assert_eq!(
+        typed_before.gantt.unwrap().handoffs.outputs,
+        old_operations.outputs
+    );
     let view = view_at(6, both);
     let current_only_gantt = view_at(6, why);
     assert_eq!(view.revision, Some(4));
@@ -870,6 +979,22 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         .unwrap();
     assert_eq!(closure.holds[0].reason, Missing::Withdrawn);
     assert_eq!(view.gantt.unwrap().handoffs, data.plan.handoffs);
+    let typed_after = derive_with_history_at(
+        &replay_input,
+        &typed_events,
+        Cut {
+            at: Some(timestamp(6)),
+            known_at: None,
+        },
+        why,
+        Ok(&[]),
+        Some(100),
+        Some(Err("historical fixture")),
+    );
+    assert_eq!(
+        typed_after.gantt.unwrap().handoffs.outputs,
+        data.plan.handoffs.outputs
+    );
     let Some(SectionResult::Available { data, .. }) = view.why_not_moving else {
         panic!("missing why")
     };

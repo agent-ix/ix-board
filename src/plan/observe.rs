@@ -6,7 +6,7 @@
 //! fact is missing and the move that needs it is not made.
 
 use crate::tracker::Completion;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
@@ -19,6 +19,10 @@ use crate::flow::pack::{FactValue, Pack};
 
 /// A source of facts outside the plan.
 pub trait Observations {
+    /// Suspend or resume the observation journal, returning its previous state.
+    fn set_recording(&self, _enabled: bool) -> bool {
+        false
+    }
     /// The commit the main branch of `repository` points at now.
     ///
     /// # Errors
@@ -113,6 +117,7 @@ pub trait Observations {
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
 pub struct Live {
     journal: Option<crate::factory::ingest::controller::Journal>,
+    recording: Cell<bool>,
     program: String,
     repositories: Vec<String>,
     pack: Option<Pack>,
@@ -142,6 +147,7 @@ impl Live {
     ) -> Self {
         Self {
             journal: None,
+            recording: Cell::new(true),
             program,
             repositories,
             pack,
@@ -198,6 +204,9 @@ impl Live {
 }
 
 impl Observations for Live {
+    fn set_recording(&self, enabled: bool) -> bool {
+        self.recording.replace(enabled)
+    }
     fn main_head(&self, repository: &str) -> Result<String, String> {
         self.heads
             .borrow_mut()
@@ -249,7 +258,9 @@ impl Observations for Live {
                 }
             }
         }
-        if let Some(journal) = &self.journal {
+        if self.recording.get()
+            && let Some(journal) = &self.journal
+        {
             journal.observe(&self.program, ticket, observed);
         }
         Ok(facts)

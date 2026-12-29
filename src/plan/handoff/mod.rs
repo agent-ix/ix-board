@@ -157,6 +157,32 @@ impl Projection {
     pub fn is_empty(&self) -> bool {
         self.operations.is_empty() && self.delivery_waves.is_empty() && self.reservations.is_empty()
     }
+
+    pub(crate) fn retain_version_one(&mut self) {
+        self.identity = None;
+        self.delivery_waves.clear();
+        self.reservations.clear();
+        self.edges.clear();
+        self.outputs.clear();
+        self.operations
+            .retain(|row| row.operation.subject.is_change());
+        for row in &mut self.operations {
+            row.ancestors
+                .retain(|operation| operation.subject.is_change());
+            row.predecessors.clear();
+            row.inputs.clear();
+            row.successors.clear();
+            row.planned_state = None;
+            row.observed_state = None;
+            row.resources.clear();
+            row.forecasts.clear();
+            row.forecast_status = None;
+            row.dispatch_stage = None;
+            for hold in &mut row.holds {
+                hold.operation.subject = OperationSubject::Change;
+            }
+        }
+    }
 }
 
 /// An operation in a possible wave, or its unresolved prerequisites.
@@ -201,6 +227,28 @@ pub struct OperationRow {
     /// Forecasts available at this cut with an immutable result for this operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forecasts: Vec<crate::factory::forecast::OperationForecastLink>,
+    /// Availability of the immutable operation forecast join at this cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast_status: Option<ForecastStatus>,
+    /// Governing dispatch stage for a member admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_stage: Option<crate::factory::event::Stage>,
+}
+
+/// Result of matching an operation to the issued forecast archive.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastStatus {
+    /// An exact issued placement was available.
+    Joined,
+    /// The issued archive could not be read or was incomplete.
+    ArchiveUnavailable,
+    /// The archive holds only forecasts of other plan revisions.
+    RevisionMismatch,
+    /// An issued record for this revision omitted the operation.
+    OperationMissing,
+    /// No issuance at this cut.
+    NotIssued,
 }
 
 #[implements("FR-081-AC-9")]
@@ -248,6 +296,24 @@ pub(crate) fn check_members(
         return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
     }
     Ok(())
+}
+
+#[implements("FR-081-AC-9", "FR-088-AC-26")]
+pub(crate) fn record_admission(plan: &mut Plan, batch: &str, applies: impl Fn(&Operation) -> bool) {
+    let Some(container) = plan.batch(batch) else {
+        return;
+    };
+    let admitted = container
+        .members
+        .iter()
+        .filter_map(|member| plan.handoffs.path(member))
+        .flat_map(|path| &path.admissions)
+        .filter(|op| applies(op))
+        .cloned()
+        .collect::<Vec<_>>();
+    plan.handoffs.admitted.extend(admitted);
+    plan.handoffs.admitted.sort();
+    plan.handoffs.admitted.dedup();
 }
 
 pub(crate) fn assignment_stage(

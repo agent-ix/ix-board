@@ -220,6 +220,41 @@ pub(super) fn forecast(
     runs: u32,
     (order, scenario): (&[ItemId], Option<&Scenario>),
 ) -> Result<Issued, FactoryError> {
+    forecast_for_model(
+        input,
+        lanes,
+        events,
+        as_of,
+        seed,
+        runs,
+        ForecastModel {
+            order,
+            scenario,
+            operations: false,
+        },
+    )
+}
+
+pub(super) struct ForecastModel<'a> {
+    pub order: &'a [ItemId],
+    pub scenario: Option<&'a Scenario>,
+    pub operations: bool,
+}
+
+pub(super) fn forecast_for_model(
+    input: &Replay<'_>,
+    lanes: &[LaneRef],
+    events: &[Event],
+    as_of: Timestamp,
+    seed: u64,
+    runs: u32,
+    model: ForecastModel<'_>,
+) -> Result<Issued, FactoryError> {
+    let ForecastModel {
+        order,
+        scenario,
+        operations: operation_model,
+    } = model;
     if runs < RUNS {
         return Err(invalid(format!("at least {RUNS} runs are required")));
     }
@@ -246,6 +281,7 @@ pub(super) fn forecast(
     let mut remaining =
         super::view::intent::intent(input.plan, events, &selected, cut, input.plan_revision)
             .into_owned();
+    remaining.handoffs.admitted.clone_from(&report.admitted);
     let events = observations.as_slice();
     let default_scenario = Scenario::default();
     let capacity = scenario.unwrap_or(&default_scenario);
@@ -295,18 +331,21 @@ pub(super) fn forecast(
     )
     .with_admissions(input.rules.of(FoldKind::Batch), change)
     .projection();
-    let (items, chain, operations, order) = if projection.operations.is_empty() {
+    let (items, chain, operations, order) = if !operation_model || projection.operations.is_empty()
+    {
         let jobs = schedule::placement_order(&remaining, jobs, &BTreeMap::new());
         let order = jobs.iter().map(|job| job.id.clone()).collect();
         let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
         (items, chain, Vec::new(), order)
     } else {
+        let evidence = super::view::dispatch_evidence(&remaining, events, input.plan_revision);
         let planned = operations::jobs(
             &remaining,
             &projection,
             &history,
             &mut resources,
             capacity,
+            &evidence,
             jobs,
         )?;
         let (mut items, starts, chain) = schedule::simulate_reserved(
@@ -327,7 +366,7 @@ pub(super) fn forecast(
         (items, chain, operations, order)
     };
     let mut record = Issued {
-        format: if operations.is_empty() && scenario.is_none() {
+        format: if !operation_model {
             FORMAT
         } else {
             OPERATIONS_FORMAT
@@ -342,7 +381,7 @@ pub(super) fn forecast(
             .max()
             .unwrap_or(Timestamp::EPOCH),
         as_of,
-        model_version: if operations.is_empty() { 1 } else { 2 },
+        model_version: if operation_model { 2 } else { 1 },
         seed,
         runs,
         resources: resources.report,
