@@ -912,6 +912,7 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
 fn view_history(
     args: &ViewArgs,
     events: &[super::event::Event],
+    cut: Cut,
     legacy: impl FnOnce() -> Result<PathBuf, super::forecast::archive_store::ForecastError>,
     operations: impl FnOnce() -> Result<PathBuf, super::forecast::archive_store::ForecastError>,
 ) -> Result<Vec<super::forecast::Issued>, String> {
@@ -921,7 +922,12 @@ fn view_history(
         matches!(
             event.payload,
             super::event::Payload::FactoryForecastIssued(_)
-        )
+        ) && cut
+            .at
+            .is_none_or(|at| event.event_time.unwrap_or(event.observed_time) <= at)
+            && cut
+                .known_at
+                .is_none_or(|known| event.observed_time <= known)
     }) || !(args.gantt_details
         || args.operation_model
         || args.sections.is_empty()
@@ -1104,6 +1110,10 @@ mod operation_view_tests {
             let history = view_history(
                 args,
                 &events,
+                Cut {
+                    at: Some(at),
+                    known_at: Some(at),
+                },
                 || Ok(root.path().join("legacy")),
                 || Ok(archive.clone()),
             );
@@ -1200,7 +1210,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             runner: &runner,
         };
         use super::forecast::archive_store::{default_path, operation_path};
-        let history = view_history(args, &events, default_path, operation_path);
+        let history = view_history(args, &events, cut, default_path, operation_path);
         let snapshot = (args.planning_details || args.gantt_details).then(|| {
             if cut.at.is_some() || cut.known_at.is_some() {
                 return Err(

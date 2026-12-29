@@ -75,7 +75,7 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 | `lifecycle` | 1 | kb | ix-board | unknown field, format |
 | `flow-rule-pack` | 2 | kb | ix-board | unknown field, format |
 
-Before opting a program into version 2 handoff journal writes, its operator upgrades the readers of that program's log. Views and forecast archives have independent read boundaries. An installed version 1 consumer continues to receive version 1 unless it explicitly requests the operation model. A version 2 reader can replay historical version 1 activities alongside typed records.
+Before opting a program into version 2 handoff journal writes with `plan handoff set --operation-model`, its operator upgrades the readers of that program's log. Views and forecast archives have independent read boundaries. An installed version 1 consumer continues to receive version 1 unless it explicitly requests the operation model. A version 2 reader can replay historical version 1 activities alongside typed records.
 
 ### Error codes
 

@@ -426,6 +426,7 @@ pub(crate) fn derive_with_history_at(
                     r.program.as_str() == input.program
                         && r.id == *id
                         && r.as_of == time(e)
+                        && r.cutoff <= r.as_of
                         && f.items.iter().eq(r.items.keys())
                 })
                 .cloned(),
