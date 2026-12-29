@@ -152,7 +152,7 @@ mod tests {
             };
             let refusal = event
                 .halt
-                .check_with_journal(&context, Some(&facts), None, |_| Ok(()));
+                .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
             assert_eq!(refusal.is_none(), allowed);
         }
     }

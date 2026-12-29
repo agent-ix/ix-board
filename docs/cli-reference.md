@@ -1100,10 +1100,12 @@ An unresolved worker outside scope prevents all reminders.
 
 Checks and reconciliation read GitHub through `gh` for linked PRs in program
 repositories. Stop reads the same facts from a 60-second relay cache. On a
-started delivery ticket, the guard can select one actionable open PR among
-closed or merged links when every link has fresh, matching evidence. Duplicate
-links, drafts and multiple open PRs require clarification. A bound request
-on a ticket with any linked PR must name the repository and PR number.
+started delivery ticket, the guard can select one actionable open PR with a
+fresh matching head. It takes validated closed or merged links from the tracker
+snapshot and checks any available fresh GitHub records for conflicts. Duplicate
+links, drafts and multiple open PRs require clarification. A bound request on
+a ticket with any linked PR must name the repository and PR number. A scoped
+Stop refusal names the fact that prevented it from deciding.
 
 ### Request a service or slice
 

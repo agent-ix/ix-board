@@ -550,14 +550,19 @@ mod tests {
                     assert_eq!(context.session, NATIVE_SESSION);
                     assert!(context.child.is_none());
                     let (obligation, facts) = refusal.expect("refusal uses the existing audit");
-                    input.check_with_journal(context, facts, Some(obligation), |events| {
-                        assert_eq!(events[0]["outcome"], outcome);
-                        if message.is_empty() {
-                            assert_eq!(events[0]["tickets"], json!(["QSL-123"]));
-                        }
-                        assert_eq!(events.last().unwrap()["outcome"], "blocked");
-                        Ok(())
-                    });
+                    input.check_with_journal(
+                        context,
+                        facts.ok_or(obligation),
+                        Some(obligation),
+                        |events| {
+                            assert_eq!(events[0]["outcome"], outcome);
+                            if message.is_empty() {
+                                assert_eq!(events[0]["tickets"], json!(["QSL-123"]));
+                            }
+                            assert_eq!(events.last().unwrap()["outcome"], "blocked");
+                            Ok(())
+                        },
+                    );
                 },
             );
             assert_eq!(answer["decision"], "block");
@@ -588,7 +593,12 @@ mod tests {
                 |input, context, refusal| {
                     assert!(context.session.is_empty());
                     let (obligation, facts) = refusal.expect("invalid events retain refusal audit");
-                    input.check_with_journal(context, facts, Some(obligation), |_| Ok(()));
+                    input.check_with_journal(
+                        context,
+                        facts.ok_or(obligation),
+                        Some(obligation),
+                        |_| Ok(()),
+                    );
                 },
             );
             assert_eq!(answer["decision"], "block");

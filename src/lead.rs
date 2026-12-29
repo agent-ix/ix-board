@@ -1047,6 +1047,22 @@ fn response(report: &mut Report, enforce: bool) -> Value {
     json!({})
 }
 
+#[implements("FR-057-AC-18")]
+fn halt_assignment<'a>(
+    result: &'a Result<Report, &'static str>,
+) -> Result<&'a crate::halt::Facts, String> {
+    let report = result.as_ref().map_err(|reason| (*reason).to_owned())?;
+    report.halt.as_ref().ok_or_else(|| {
+        report
+            .gaps
+            .first()
+            .map_or("assignment evidence is unavailable", String::as_str)
+            .chars()
+            .take(256)
+            .collect()
+    })
+}
+
 struct ScopedStop<'a> {
     target: &'a Target,
     authority: Option<&'a std::path::Path>,
@@ -1130,15 +1146,19 @@ impl ScopedStop<'_> {
             };
             configured.as_str() != actual
         });
-        let facts = report
-            .filter(|_| !role_mismatch)
-            .and_then(|report| report.halt.as_ref());
         let refusal = role_mismatch
             .then_some("The configured role does not match the verified native assignment.");
-        input.check(&context, facts, refusal).map_or_else(
-            || json!({}),
-            |reason| json!({"decision":"block","reason":reason}),
-        )
+        let assignment = halt_assignment(&result);
+        let assignment = match refusal {
+            Some(reason) => Err(reason),
+            None => assignment.as_deref().map_err(String::as_str),
+        };
+        input
+            .check_assignment(&context, assignment, refusal)
+            .map_or_else(
+                || json!({}),
+                |reason| json!({"decision":"block","reason":reason}),
+            )
     }
 
     #[implements("FR-057-AC-18", "FR-057-AC-20", "FR-057-AC-21")]
