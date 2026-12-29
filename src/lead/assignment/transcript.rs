@@ -14,6 +14,7 @@ mod local {
     use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
     use std::path::Path;
 
+    use ix_trace_rs::implements;
     use rustix::fs::{Mode, OFlags, open};
     use serde_json::Value;
 
@@ -96,6 +97,16 @@ mod local {
         claude_turn_matches(&tail, session, message)
     }
 
+    #[derive(Default)]
+    enum StopWitness {
+        #[default]
+        None,
+        FinalAnswer,
+        Feedback,
+        BlockingAttachment(String),
+    }
+
+    #[implements("FR-057-AC-21")]
     fn claude_turn_matches(tail: &[u8], session: &str, message: &str) -> Option<bool> {
         use std::collections::BTreeSet;
 
@@ -107,12 +118,22 @@ mod local {
         let mut leaf = None;
         let mut final_text = None;
         let mut seen = BTreeSet::new();
+        let mut witness = StopWitness::None;
         for line in tail.split(|byte| *byte == b'\n') {
             let record: Value = serde_json::from_slice(line).ok()?;
             let kind = record["type"].as_str()?;
             if !matches!(kind, "user" | "assistant" | "system" | "attachment")
                 || record["isSidechain"] == true
             {
+                if matches!(
+                    witness,
+                    StopWitness::Feedback | StopWitness::BlockingAttachment(_)
+                ) {
+                    active = false;
+                    witness = StopWitness::None;
+                } else if record["isSidechain"] == true {
+                    witness = StopWitness::None;
+                }
                 continue;
             }
             if record["sessionId"].as_str() != Some(session)
@@ -129,6 +150,28 @@ mod local {
                 return None;
             }
             leaf = Some(uuid.to_owned());
+            // These rows must be adjacent in the active main chain. The ordinary
+            // closing summary can only keep it open when it acknowledges this refusal.
+            let previous_final = match std::mem::take(&mut witness) {
+                StopWitness::Feedback => {
+                    if let Some(tool_use_id) = stop_blocking_tool(&record) {
+                        witness = StopWitness::BlockingAttachment(tool_use_id.to_owned());
+                    } else {
+                        active = false;
+                    }
+                    continue;
+                }
+                StopWitness::BlockingAttachment(tool_use_id) => {
+                    active &= kind == "system"
+                        && record["subtype"] == "stop_hook_summary"
+                        && record["toolUseID"].as_str() == Some(tool_use_id.as_str())
+                        && record["preventedContinuation"] == false
+                        && record["hasOutput"] == true;
+                    continue;
+                }
+                StopWitness::FinalAnswer => true,
+                StopWitness::None => false,
+            };
             match kind {
                 "user" => {
                     final_text = None;
@@ -140,6 +183,14 @@ mod local {
                     }
                     if is_interrupt(&record) || record["isCompactSummary"] == true {
                         active = false;
+                    } else if record["hookFeedback"]["event"] == "Stop" {
+                        active &= previous_final
+                            && record["isMeta"] == true
+                            && record["rowSource"] == "hook"
+                            && content.is_string();
+                        if active {
+                            witness = StopWitness::Feedback;
+                        }
                     } else if is_typed_prompt(&record) || is_pending_opener(&record) {
                         active = true;
                     }
@@ -149,6 +200,7 @@ mod local {
                         return None;
                     }
                     final_text = if active && record["message"]["stop_reason"] == "end_turn" {
+                        witness = StopWitness::FinalAnswer;
                         Some(claude_final_text(&record["message"]["content"])?)
                     } else {
                         None
@@ -163,10 +215,147 @@ mod local {
                     active = false;
                     final_text = None;
                 }
+                "attachment" if record["attachment"]["type"] == "prompt_snapshot" => {
+                    if previous_final {
+                        witness = StopWitness::FinalAnswer;
+                    }
+                    final_text = None;
+                }
+                "attachment"
+                    if record["attachment"]["type"] == "hook_blocking_error"
+                        && (record["attachment"]["hookEvent"] == "Stop"
+                            || record["attachment"]["hookName"] == "Stop") =>
+                {
+                    active = false;
+                    final_text = None;
+                }
                 _ => final_text = None,
             }
         }
         Some(active && final_text.as_deref() == Some(message))
+    }
+
+    fn stop_blocking_tool(record: &Value) -> Option<&str> {
+        let attachment = &record["attachment"];
+        let error = &attachment["blockingError"];
+        if record["type"] == "attachment"
+            && attachment["type"] == "hook_blocking_error"
+            && attachment["hookEvent"] == "Stop"
+            && attachment["hookName"] == "Stop"
+            && ["blockingError", "command"].into_iter().all(|field| {
+                error[field]
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+        {
+            attachment["toolUseID"]
+                .as_str()
+                .filter(|id| relay_core::scope::is_uuid(id))
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use ix_trace_rs::trace;
+        use serde_json::json;
+
+        use super::*;
+
+        #[test]
+        #[trace("FR-057-AC-21")]
+        fn claude_stop_continuation_requires_a_matching_native_refusal() {
+            let uuid = |n| format!("00000000-0000-4000-8000-{n:012}");
+            let session = uuid(90);
+            let tool_use = uuid(91);
+            let first = "Initial incomplete reply";
+            let correction = r#"HALT {"ticket":"QSL-123","state":"blocked","reason":"Coordinator input required"}"#;
+            let assistant = |text| {
+                json!({"type":"assistant", "message":{
+                    "role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":text}]
+                }})
+            };
+            let chain = [
+                json!({"type":"user", "message":{"role":"user", "content":"Continue"}}),
+                assistant(first),
+                json!({"type":"attachment", "attachment":{"type":"prompt_snapshot"}}),
+                json!({"type":"user", "isMeta":true, "rowSource":"hook", "hookFeedback":{"event":"Stop"},
+                    "message":{"role":"user", "content":"Stop hook feedback"}}),
+                json!({"type":"attachment", "attachment":{"type":"hook_blocking_error", "hookEvent":"Stop",
+                    "hookName":"Stop", "blockingError":{"blockingError":"missing HALT", "command":"ix-board"},
+                    "toolUseID":tool_use}}),
+                json!({"type":"system", "subtype":"stop_hook_summary", "toolUseID":tool_use,
+                    "preventedContinuation":false, "hasOutput":true}),
+                assistant(correction),
+            ];
+            let match_turn = |rows: &[Value], message| {
+                let tail: String = rows
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(index, mut row)| {
+                        row["uuid"] = json!(uuid(index + 1));
+                        if row["parentUuid"].is_null() && index > 0 {
+                            row["parentUuid"] = json!(uuid(index));
+                        }
+                        if row["sessionId"].is_null() {
+                            row["sessionId"] = json!(session);
+                        }
+                        if row["isSidechain"].is_null() {
+                            row["isSidechain"] = json!(false);
+                        }
+                        format!("{row}\n")
+                    })
+                    .collect();
+                claude_turn_matches(tail.trim_end().as_bytes(), &session, message) == Some(true)
+            };
+
+            assert!(match_turn(&chain, correction));
+            assert!(!match_turn(&chain, first));
+            assert!(!match_turn(&chain[..6], first), "refused text stays stale");
+            for removed in [1, 3, 4, 5] {
+                let mut rows = chain.to_vec();
+                rows.remove(removed);
+                assert!(!match_turn(&rows, correction), "missing row {removed}");
+            }
+            for (index, field, value) in [
+                (3, "/isMeta", json!(false)),
+                (4, "/attachment/hookName", json!("SubagentStop")),
+                (4, "/attachment/blockingError", json!("missing HALT")),
+                (4, "/attachment/blockingError", json!({})),
+                (
+                    4,
+                    "/attachment/blockingError",
+                    json!({"unrelated":"missing HALT"}),
+                ),
+                (4, "/attachment/blockingError/command", json!("")),
+                (4, "/attachment/blockingError/blockingError", json!("  ")),
+                (5, "/toolUseID", json!(uuid(92))),
+                (5, "/preventedContinuation", json!(true)),
+                (5, "/hasOutput", json!(false)),
+            ] {
+                let mut rows = chain.to_vec();
+                *rows[index].pointer_mut(field).unwrap() = value;
+                assert!(!match_turn(&rows, correction), "mismatched {field}");
+            }
+            for (field, value) in [
+                ("parentUuid", json!(uuid(3))),
+                ("sessionId", json!(uuid(93))),
+                ("isSidechain", json!(true)),
+            ] {
+                let mut rows = chain.clone();
+                rows[5][field] = value;
+                assert!(!match_turn(&rows, correction), "foreign summary {field}");
+            }
+            let mut terminal = chain.to_vec();
+            terminal
+                .push(json!({"type":"system", "subtype":"stop_hook_summary", "hasOutput":true}));
+            assert!(
+                !match_turn(&terminal, correction),
+                "ordinary summary closes the turn"
+            );
+        }
     }
 
     fn claude_final_text(content: &Value) -> Option<String> {
