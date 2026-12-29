@@ -222,7 +222,12 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
         fresh.faults.clear();
         fresh.inventory.unavailable.clear();
         fresh.inventory.evidence_complete = true;
+        fresh.inventory.ready.push("SWM-1389".into());
         fresh.inventory.member_tickets.insert("SWM-1389".into());
+        fresh
+            .inventory
+            .open_tickets
+            .insert("SWM-1389".into(), "Ready".into());
         fresh.lanes[0].class = ClassKind::Idle;
         fresh.lanes[0].unavailable = None;
         fresh.lanes[0].assignments = Some(vec!["SWM-1389".into()]);
