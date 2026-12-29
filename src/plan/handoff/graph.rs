@@ -6,11 +6,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use ix_trace_rs::implements;
 
 use super::{
-    Handoffs, Hold, Missing, Operation, OperationEdge, OperationRow, OperationSubject, Output,
-    OutputId, OutputProjection, Projection, Scope,
+    Handoffs, Hold, Missing, Observation, Operation, OperationEdge, OperationRow, OperationSubject,
+    Output, OutputId, OutputProjection, Projection, Scope,
     bindings::{Bindings, Effect},
 };
-use crate::plan::{document::Plan, lifecycle::Lifecycle, rules::KindRules};
+use crate::plan::{
+    document::{Batch, Plan, Status},
+    lifecycle::Lifecycle,
+    rules::KindRules,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Node<'a> {
@@ -283,14 +287,19 @@ impl<'a> Graph<'a> {
     }
 
     fn missing(&self, id: &OutputId) -> Option<Missing> {
+        self.accepted(id).err()
+    }
+
+    /// The observation that meets the declared output now, or why none does.
+    fn accepted(&self, id: &OutputId) -> Result<&'a Observation, Missing> {
         let Some(declared) = self.handoffs.output(id) else {
-            return Some(Missing::Unverified);
+            return Err(Missing::Unverified);
         };
         if !super::write::scope_is_valid(&declared.output.scope) {
-            return Some(Missing::Unverified);
+            return Err(Missing::Unverified);
         }
         let mut reason = Missing::Unobserved;
-        let mut current = None;
+        let mut current: Option<&Observation> = None;
         for observation in self
             .handoffs
             .observations
@@ -318,13 +327,58 @@ impl<'a> Graph<'a> {
                 .is_some_and(|time| time <= self.at)
             {
                 reason = Missing::Expired;
-            } else if current.is_some_and(|claim| claim != &observation.claim) {
-                return Some(Missing::Conflicting);
+            } else if current.is_some_and(|earlier| earlier.claim != observation.claim) {
+                return Err(Missing::Conflicting);
             } else {
-                current = Some(&observation.claim);
+                current = Some(observation);
             }
         }
-        current.is_none().then_some(reason)
+        current.ok_or(reason)
+    }
+
+    /// Every named output an operation of a declared path needs, directly or through its earlier
+    /// operations, with the observation that meets it or why none does.
+    pub(super) fn required<'b>(
+        &self,
+        op: &'b Operation,
+    ) -> Vec<(&'b OutputId, Result<&'a Observation, Missing>)>
+    where
+        'a: 'b,
+    {
+        self.ancestors(Node::Operation(op), |node| !self.finished_boundary(node))
+            .into_iter()
+            .filter_map(|need| match need {
+                Node::Output(id) => Some((id, self.accepted(id))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the item that moves is in the source state of `op`, or in its target state, however
+    /// it got there. A member is in the target state only when the plan recorded its admission.
+    /// An ended or waiting change, and a member of an ended or waiting batch, is in neither.
+    pub(super) fn current(&self, op: &Operation) -> bool {
+        let open = |status: &&Status| !status.ended && status.wait.is_none();
+        let Some(change) = self.plan.status(&op.change).filter(open) else {
+            return false;
+        };
+        if op.subject.is_change() {
+            return change.state == op.from || change.state == op.to;
+        }
+        self.live_batch(&op.change)
+            .map(|batch| &batch.status)
+            .filter(open)
+            .is_some_and(|batch| {
+                batch.state == op.from
+                    || batch.state == op.to && self.handoffs.admitted.contains(op)
+            })
+    }
+
+    /// The open batch that holds `ticket`.
+    pub(super) fn live_batch(&self, ticket: &str) -> Option<&'a Batch> {
+        self.plan.batches.iter().find(|batch| {
+            !batch.status.ended && batch.members.iter().any(|member| member == ticket)
+        })
     }
 
     fn bound(&self, op: &Operation) -> bool {
@@ -345,6 +399,24 @@ impl<'a> Graph<'a> {
                             .as_ref()
                             .is_some_and(|bindings| &bindings.revision == revision)
                     })
+        })
+    }
+
+    /// Whether the member admissions that `op` follows are in the graph. Without their export the
+    /// build start has no edge to them, and their inputs would drop out of its prerequisites.
+    fn admission_bound(&self, op: &Operation) -> bool {
+        self.handoffs.path(&op.change).is_none_or(|path| {
+            path.admissions.is_empty()
+                || !(self.build_operations.contains(&op.operation)
+                    || self.change_bindings.as_ref().is_some_and(|bindings| {
+                        bindings
+                            .matching(op)
+                            .is_some_and(|binding| binding.is_before(Effect::StartBuild))
+                    }))
+                || self
+                    .admissions
+                    .as_ref()
+                    .is_some_and(|model| Some(&model.revision) == path.admission_revision.as_ref())
         })
     }
 
@@ -397,21 +469,16 @@ impl<'a> Graph<'a> {
             return vec![hold];
         };
         let mut holds = Vec::new();
-        if !self.bound(selected)
-            || (!path.admissions.is_empty()
-                && self.build_operations.contains(&selected.operation)
-                && self
-                    .admissions
-                    .as_ref()
-                    .is_none_or(|model| Some(&model.revision) != path.admission_revision.as_ref()))
-        {
+        if !self.bound(selected) || !self.admission_bound(selected) {
             holds.push(Self::binding_hold(op));
         }
         for need in self.ancestors(Node::Operation(selected), |node| {
             !self.finished_boundary(node)
         }) {
             match need {
-                Node::Operation(upstream) if !self.bound(upstream) => {
+                Node::Operation(upstream)
+                    if !self.bound(upstream) || !self.admission_bound(upstream) =>
+                {
                     let hold = Self::binding_hold(upstream);
                     if !holds.contains(&hold) {
                         holds.push(hold);
@@ -486,19 +553,13 @@ impl<'a> Graph<'a> {
     }
 
     fn member_state(&self, ticket: &str) -> Option<&str> {
-        self.plan
-            .batches
-            .iter()
-            .find(|batch| {
-                !batch.status.ended && batch.members.iter().any(|member| member == ticket)
-            })
-            .map(|batch| {
-                batch
-                    .status
-                    .wait
-                    .as_ref()
-                    .map_or(batch.status.state.as_str(), |wait| &wait.resumes_to)
-            })
+        self.live_batch(ticket).map(|batch| {
+            batch
+                .status
+                .wait
+                .as_ref()
+                .map_or(batch.status.state.as_str(), |wait| &wait.resumes_to)
+        })
     }
 
     fn member_route(&self, path: &'a super::ForwardPath) -> Vec<&'a Operation> {

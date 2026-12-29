@@ -23,6 +23,8 @@ mod halt;
 mod hook_input;
 pub mod host_check;
 pub mod host_hygiene;
+#[cfg(target_os = "linux")]
+mod host_socket;
 pub mod http_text;
 mod hygiene;
 pub mod lead;

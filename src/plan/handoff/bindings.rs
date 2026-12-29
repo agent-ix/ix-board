@@ -8,13 +8,13 @@ use std::{
     path::{Component, Path},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Operation, OperationSubject, Scope};
 use crate::{flow::pack::Trigger, plan::rules::KindRules};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Effect {
     Assign,
@@ -83,6 +83,24 @@ impl Binding {
             Scope::LandedCode { .. } => EvidenceKind::LandedCode,
             Scope::WitnessedProof { .. } => EvidenceKind::WitnessedProof,
         })
+    }
+
+    pub(super) fn is_before(&self, effect: Effect) -> bool {
+        self.before == effect
+    }
+
+    /// Whether the export has the protected runtime check this operation before `effect`.
+    pub(super) fn checked_by_runtime(&self, effect: Effect) -> bool {
+        self.is_before(effect)
+            && self.checks.iter().any(|check| {
+                matches!(
+                    check,
+                    Check::ProtectedRuntime {
+                        entrypoint: CheckEntry::CaseReservation,
+                        ..
+                    }
+                )
+            })
     }
 
     pub(crate) fn operation(&self, ticket: &str) -> Operation {

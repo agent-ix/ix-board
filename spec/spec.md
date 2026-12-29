@@ -25,6 +25,8 @@ operations set, and `plan controller` makes the moves a pack declares due.
 [FR-081](./functional/FR-081-blast-radius-and-risk.md) records each change's blast radius and
 risk level, withholds work whose dependency is open or whose files are in progress, and sizes
 the review that `merge-ready` and the gate require to the level the pack declares.
+[FR-094](./functional/FR-094-protected-handoff-decision.md) answers a protected runtime
+whether the named inputs of one exact operation are met.
 
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded
