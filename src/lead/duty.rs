@@ -210,9 +210,9 @@ fn sole_open_pr<'a>(
     let mut seen = BTreeSet::new();
     let mut open = None;
     for pr in &issue.pull_requests {
-        let url = format!("https://github.com/{}/pull/{}", pr.repo, pr.number);
+        let suffix = format!("/{}/pull/{}", pr.repo, pr.number);
         if pr.number == 0
-            || pr.url != url
+            || !pr.url.ends_with(&suffix)
             || crate::fleet::github::parse_pull_request_url(&pr.url).is_err()
             || !seen.insert(pr.url.to_ascii_lowercase())
         {
