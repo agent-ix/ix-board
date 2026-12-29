@@ -272,12 +272,14 @@ fn foreign_role_home_leaves_host_coverage_intact_but_same_lane_socket_conflicts_
     let scoped = fixture.probe(Some(&fixture.scope));
     assert_eq!(scoped.lifecycle_availability, Availability::available());
     assert_eq!(scoped.transcript_availability, Availability::available());
-    assert!(
-        scoped
-            .workers
-            .iter()
-            .all(|worker| worker.state == WorkerState::Unknown)
-    );
+    assert_eq!(scoped.workers.len(), 2);
+    assert!(scoped.workers.iter().all(|worker| {
+        worker.state == WorkerState::Unknown
+            && worker
+                .issues
+                .iter()
+                .any(|reason| reason == "referenced_child_missing")
+    }));
 
     fixture.scope.lane = LANE.into();
     fixture.scope.socket = "/tmp/wrong-herdr.sock".into();
