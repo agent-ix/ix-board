@@ -271,6 +271,11 @@ pub(crate) fn observe(work: &Snapshot, stop: bool) -> Option<Evidence> {
     };
     let host =
         host_for(&binding.machine, stop)?.with_timeout(timeout.saturating_sub(start.elapsed()));
+    let host = if kind == HarnessKind::Codex {
+        host.with_codex_role_lane(&binding.address)
+    } else {
+        host
+    };
     let Ok(probe) = host.probe(&ProbeRequest {
         sessions: vec![SessionQuery {
             kind,

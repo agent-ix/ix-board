@@ -1,0 +1,5 @@
+{"timestamp":"2026-10-18T10:00:00Z","type":"session_meta","payload":{"id":"role-parent","source":"cli"}}
+{"timestamp":"2026-10-18T10:16:02.258Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"fixture-started-coder","kind":"started","agent_path":"/root/fixture_coder","agent_thread_id":"role-coder"}}}
+{"timestamp":"2026-10-18T10:21:28.139Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"fixture-started-reviewer","kind":"started","agent_path":"/root/fixture_reviewer","agent_thread_id":"role-reviewer"}}}
+{"timestamp":"2026-10-18T10:26:42.163Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"fixture-completed-reviewer","kind":"completed","agent_path":"/root/fixture_reviewer","agent_thread_id":"role-reviewer"}}}
+{"timestamp":"2026-10-18T10:33:10.943Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"fixture-completed-coder","kind":"completed","agent_path":"/root/fixture_coder","agent_thread_id":"role-coder"}}}
