@@ -237,11 +237,16 @@ mod local {
 
     fn stop_blocking_tool(record: &Value) -> Option<&str> {
         let attachment = &record["attachment"];
+        let error = &attachment["blockingError"];
         if record["type"] == "attachment"
             && attachment["type"] == "hook_blocking_error"
             && attachment["hookEvent"] == "Stop"
             && attachment["hookName"] == "Stop"
-            && attachment["blockingError"].is_object()
+            && ["blockingError", "command"].into_iter().all(|field| {
+                error[field]
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
         {
             attachment["toolUseID"]
                 .as_str()
@@ -318,6 +323,14 @@ mod local {
                 (3, "/isMeta", json!(false)),
                 (4, "/attachment/hookName", json!("SubagentStop")),
                 (4, "/attachment/blockingError", json!("missing HALT")),
+                (4, "/attachment/blockingError", json!({})),
+                (
+                    4,
+                    "/attachment/blockingError",
+                    json!({"unrelated":"missing HALT"}),
+                ),
+                (4, "/attachment/blockingError/command", json!("")),
+                (4, "/attachment/blockingError/blockingError", json!("  ")),
                 (5, "/toolUseID", json!(uuid(92))),
                 (5, "/preventedContinuation", json!(true)),
                 (5, "/hasOutput", json!(false)),
