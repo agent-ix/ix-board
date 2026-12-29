@@ -46,6 +46,8 @@ An issued forecast, `forecast-issued/1`, holds: its id, the plan revision, the o
 
 `forecast-issued/2` adds typed operation placements with proposed start and finish ranges, the scheduler identity used by binding constraints, and confirmed bookings. A preview may include an explicit scenario. The archive accepts forecasts from both versions and stores only issued calculations.
 
+`factory forecast --operation-model` selects operation placement and the version 2 archive. A governed member admission uses a compatible work lane according to the exported dispatch binding. A tracker hold at the same cut prevents a date until its prerequisite can be scheduled or its release is observed.
+
 ### Scoring
 
 When an item of an issued forecast reaches its final state, its forecast matures. `forecast-score/1` is computed, never stored, from the issued range and the real finish: the signed and absolute error of the median, whether the real finish fell in the range, and the lead time. The scoreboard groups scores by lead-time band and reports the sample count, the median absolute error and the interval coverage against the range's nominal 80 percent. A forecast whose item was cancelled is voided and not scored. A score with fewer than `MIN_SCORED` (the pack's value) matured items in its band says `not enough scored` and a figure is not given as an accuracy.

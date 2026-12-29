@@ -191,6 +191,8 @@ The declaration file can supply `waves`, `environments`, and `resource_needs`. A
 
 For a named batch admission, resolve the exact member and transition in the governing lifecycle and handoff binding export. Before assignment or dispatch, check every admitted member at the committing revision. Validate an owner's confirmed resource booking under the same revisioned editing boundary.
 
+The controller checks governed closure against the stored intent and commits authorization at the evaluated plan revision before requesting the provider effect. A read-only pass produces no provider effect. A later attempt reconciles an unresolved authorization from provider evidence. A changed or unavailable governing export withholds an affected close. New governed uses require a typed evidence source and occurrence time. A historical observation without either has legacy coverage and cannot satisfy a newly governed use.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-075-AC-1 | The plan is stored in the program document and read back unchanged; an empty plan leaves the document without the field; other program edits keep the plan. | Test |

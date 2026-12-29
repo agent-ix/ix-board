@@ -62,17 +62,20 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
-| `factory-event` | 1 | ix-board ingest (source events), the plan commands and `fleet assign` (plan events, written in the same atomic step as the program document), `plan project` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
+| `factory-event` | 1, 2 | ix-board ingest, plan and factory commands. The revised plan editor writes typed handoff records in version 2 only for a program that explicitly enabled the operation model. | ix-board folds | unknown field, kind, format |
 | `plan-show` | 1 | ix-board | agents | unknown field, format |
 | `factory-replay` | 1 | ix-board `factory replay` (`factory::fold::ReplayReport`) | ix-board folds, `factory-view` ([FR-090](./FR-090-factory-read-models.md)) | unknown field, format |
-| `factory-view` | 1 | ix-board | ix-display | unknown field, format |
-| `forecast-issued`, `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
+| `factory-view` | 1, 2 | ix-board. The default publishes version 1. The operation model view explicitly requests version 2. | ix-display and version-aware ix-board consumers | unknown field, format |
+| `forecast-issued` | 1, 2 | ix-board. Version 1 is the default. An explicit operation model forecast uses version 2 and a dedicated archive. | ix-board and version-aware display consumers | unknown field, format |
+| `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
 | `flow-round` | 2 | ix-board | ix-board, ix-display | unknown field, format |
 | `build-event`, `build-record`, `host-capacity` | 1 | ix-build | ix-board ingest | unknown field, format |
 | `token-record` | 2 | the collector | ix-board ingest | unknown field, format |
 | `review-record` | 1 | `review post` | ix-board ingest | unknown field, format |
 | `lifecycle` | 1 | kb | ix-board | unknown field, format |
 | `flow-rule-pack` | 2 | kb | ix-board | unknown field, format |
+
+Before opting a program into version 2 handoff journal writes, its operator upgrades the readers of that program's log. Views and forecast archives have independent read boundaries. An installed version 1 consumer continues to receive version 1 unless it explicitly requests the operation model. A version 2 reader can replay historical version 1 activities alongside typed records.
 
 ### Error codes
 
