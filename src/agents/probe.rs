@@ -301,6 +301,8 @@ pub struct SystemHost {
     codex_role_lane: Option<String>,
     #[cfg(target_os = "linux")]
     codex_recipient: Option<super::codex_recipient::RoleEnvironment>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) local_probe_executable: Option<std::path::PathBuf>,
 }
 
 struct Machine {
@@ -332,6 +334,8 @@ impl SystemHost {
             codex_role_lane: None,
             #[cfg(target_os = "linux")]
             codex_recipient: None,
+            #[cfg(all(test, target_os = "linux"))]
+            local_probe_executable: None,
         }
     }
 
@@ -348,6 +352,8 @@ impl SystemHost {
             codex_role_lane: None,
             #[cfg(target_os = "linux")]
             codex_recipient: None,
+            #[cfg(all(test, target_os = "linux"))]
+            local_probe_executable: None,
         }
     }
 }
@@ -569,6 +575,8 @@ impl Host for SystemHost {
                     command: "locate current ix-board".into(),
                     source,
                 })?;
+                #[cfg(all(test, target_os = "linux"))]
+                let executable = self.local_probe_executable.as_ref().unwrap_or(&executable);
                 command = Command::new(executable);
                 command.arg("__agent-probe");
                 // Only the binding verified by the caller may select local role history.
