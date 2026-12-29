@@ -115,6 +115,16 @@ install-flow-round:
 	systemctl --user daemon-reload
 	systemctl --user enable --now ix-board-flow-round@$(PROGRAM).timer
 
+# Install the daily general metrics timer for one program: make install-flow-metrics PROGRAM=FPC
+# The change pack and the sources come from [flow] of ~/.config/ix-board/config.toml.
+.PHONY: install-flow-metrics
+install-flow-metrics:
+	@test -n "$(PROGRAM)" || { echo "name the program: make install-flow-metrics PROGRAM=<name>"; exit 2; }
+	mkdir -p $(HOME)/.config/systemd/user
+	cp deploy/systemd-user/ix-board-flow-metrics@.service deploy/systemd-user/ix-board-flow-metrics@.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+	systemctl --user enable --now ix-board-flow-metrics@$(PROGRAM).timer
+
 # Install the nightly trace extract timer for one program: make install-trace-extract PROGRAM=FPC
 # Put IX_BOARD_OBLIGATIONS, IX_BOARD_FLOW_PACK, IX_BOARD_FSL and IX_BOARD_TRACE_ROLE in
 # ~/.config/ix-board/trace-extract.env first (see docs/cli-reference.md).

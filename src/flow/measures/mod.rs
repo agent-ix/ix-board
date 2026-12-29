@@ -185,6 +185,31 @@ pub struct Span {
     pub ended_at: Option<i64>,
 }
 
+/// A ticket's last entry into a final state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ended {
+    /// The final state.
+    pub state: String,
+    /// Unix seconds it was entered.
+    pub at: i64,
+}
+
+/// The last entry of `journeys` into a final state of the lifecycle.
+#[must_use]
+#[implements("FR-095-AC-2")]
+pub fn ended_in(journeys: &[Journey], lifecycle: Option<&Lifecycle>) -> Option<Ended> {
+    let lifecycle = lifecycle?;
+    journeys
+        .iter()
+        .flat_map(|journey| &journey.visits)
+        .filter(|visit| lifecycle.is_final(&visit.stage))
+        .max_by_key(|visit| visit.start)
+        .map(|visit| Ended {
+            state: visit.stage.clone(),
+            at: visit.start,
+        })
+}
+
 /// The span of `journeys`: the first working stage and the last entry into a final state.
 #[must_use]
 pub fn span(journeys: &[Journey], lifecycle: Option<&Lifecycle>) -> Span {

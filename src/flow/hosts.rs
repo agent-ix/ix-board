@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ix_trace_rs::implements;
 
-use super::{FlowCode, FlowError};
+use super::{BUILD_RECORDS, FlowCode, FlowError, TOKEN_RECORDS, Unavailable};
 
 /// Where a host keeps its `builds.jsonl`, newest layout first.
 const BUILDS_AT: [&str; 2] = [
@@ -29,6 +29,8 @@ const FETCH_LIMIT: usize = 256 * 1024 * 1024;
 pub(super) struct Gathered {
     pub builds: Vec<PathBuf>,
     pub tokens: Vec<PathBuf>,
+    /// Records a host has, or may have, that could not be fetched.
+    pub gaps: Vec<Unavailable>,
 }
 
 /// Reads one file of a host's home directory.
@@ -99,10 +101,17 @@ pub(super) fn gather(
         }
         match builds {
             Some(text) => gathered.builds.push(keep("builds.jsonl", text)?),
-            None => note(&format!(
-                "{host}: no builds.jsonl could be fetched ({})",
-                reasons.join("; ")
-            )),
+            None => {
+                let reason = format!(
+                    "{host}: no builds.jsonl could be fetched ({})",
+                    reasons.join("; ")
+                );
+                note(&reason);
+                gathered.gaps.push(Unavailable {
+                    source: BUILD_RECORDS.to_owned(),
+                    reason,
+                });
+            }
         }
         // The state file holds the live series; the records file holds the series that expired.
         // Either may be absent (nothing expired yet, or the collector has not saved), which is
@@ -134,7 +143,14 @@ pub(super) fn gather(
                     present = true;
                 }
                 Err(reason) if is_absent(reason) => {}
-                Err(reason) => note(&format!("{host}: no {label} could be fetched: {reason}")),
+                Err(reason) => {
+                    let reason = format!("{host}: no {label} could be fetched: {reason}");
+                    note(&reason);
+                    gathered.gaps.push(Unavailable {
+                        source: TOKEN_RECORDS.to_owned(),
+                        reason,
+                    });
+                }
             }
         }
         if present {

@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::log::Observation;
 use super::measures::{self, Segment, WorkWait};
 use super::pack::time_text;
-use super::{FlowCode, FlowError, Unavailable, log, print};
+use super::{
+    BUILD_RECORDS, FlowCode, FlowError, OBSERVATION_LOG, REVIEW_RECORDS, TICKET_PULLS,
+    TOKEN_RECORDS, Unavailable, log, print,
+};
 use crate::flow::samples;
 use crate::plan::lifecycle::Lifecycle;
 use crate::review::stats::{self, TicketStats};
@@ -519,7 +522,7 @@ fn read_build_files(
                 text,
             }),
             Err(reason) => {
-                note("builds.jsonl", &reason);
+                note(BUILD_RECORDS, &reason);
                 failures.push(reason);
             }
         }
@@ -580,7 +583,7 @@ fn read_token_files(
             // the path is a mistake.
             Ok(found) if found.is_empty() && !path.exists() => {
                 let reason = format!("{} does not exist", path.display());
-                note("durable token records", &reason);
+                note(TOKEN_RECORDS, &reason);
                 failures.push(reason);
             }
             Ok(found) => {
@@ -604,7 +607,7 @@ fn read_token_files(
             }
             Err(error) => {
                 let reason = format!("{}: {error}", path.display());
-                note("durable token records", &reason);
+                note(TOKEN_RECORDS, &reason);
                 failures.push(reason);
             }
         }
@@ -868,7 +871,7 @@ pub(super) fn derive_changes(
                 changes.insert(key, found.into_iter().collect());
             }
             Ok(_) => {}
-            Err(reason) => note("ticket attachments", &format!("{ticket}: {reason}")),
+            Err(reason) => note(TICKET_PULLS, &format!("{ticket}: {reason}")),
         }
     }
 }
@@ -895,12 +898,12 @@ pub(super) fn gather(
     let lifecycle_name = args.lifecycle.clone().or(pack_lifecycle);
     let log: Result<Vec<(i64, Observation)>, String> = match (&args.log, &lifecycle_name) {
         (Some(path), Some(name)) => log::readings(path, name).map_err(|error| {
-            note("observation log", &error.message);
+            note(OBSERVATION_LOG, &error.message);
             error.message
         }),
         (Some(_), None) => {
             let reason = "--log needs --lifecycle or a --change-pack".to_owned();
-            note("observation log", &reason);
+            note(OBSERVATION_LOG, &reason);
             Err(reason)
         }
         (None, _) => Err("no --log named".to_owned()),
@@ -949,7 +952,7 @@ pub(super) fn gather(
         crate::LinearGraphQlSource::from_env()
             .map(|source| Box::new(LinearTracker(source)) as Box<dyn Tracker>)
             .map_err(|error| error.to_string())
-            .inspect_err(|reason| note("review records", reason))
+            .inspect_err(|reason| note(REVIEW_RECORDS, reason))
     } else {
         Err("no --reviews named".to_owned())
     };
@@ -1014,7 +1017,7 @@ pub(super) fn ticket_of(
             let (figure, unread) = reviews_of(tracker.as_ref(), key);
             if let Some(error) = unread {
                 gathered.unavailable.push(Unavailable {
-                    source: "review records".to_owned(),
+                    source: REVIEW_RECORDS.to_owned(),
                     reason: format!("{key}: {error}"),
                 });
             }
