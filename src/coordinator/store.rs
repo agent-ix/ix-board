@@ -303,14 +303,16 @@ impl Store {
                     .faults
                     .insert(format!("lane:{}", lane.lane), reason);
             }
-            if lane.assignments.as_ref().is_some_and(|tickets| {
-                tickets.iter().any(|ticket| {
-                    !observation
-                        .inventory
-                        .member_tickets
-                        .contains(&ticket.to_uppercase())
+            if observation.inventory.evidence_complete
+                && lane.assignments.as_ref().is_some_and(|tickets| {
+                    tickets.iter().any(|ticket| {
+                        !observation
+                            .inventory
+                            .member_tickets
+                            .contains(&ticket.to_uppercase())
+                    })
                 })
-            }) {
+            {
                 let reason = "assignment scope membership is unverified; preserve the queue and investigate the scope conflict".to_owned();
                 lane.unavailable.get_or_insert_with(|| reason.clone());
                 observation
@@ -545,9 +547,17 @@ impl Store {
             let row = observation.lanes.iter().find(|lane| lane.lane == old.lane);
             let recovered = match old.kind {
                 ConditionKind::SourceFault => {
-                    !fault_groups.contains_key(&old.lane)
-                        && observation.inventory.evidence_complete
-                        && observation.binding.is_some()
+                    if observation
+                        .lanes
+                        .iter()
+                        .any(|lane| lane.lane.eq_ignore_ascii_case(&old.lane))
+                    {
+                        !fault_groups.contains_key(&old.lane)
+                    } else {
+                        !fault_groups.contains_key(&old.lane)
+                            && observation.inventory.evidence_complete
+                            && observation.binding.is_some()
+                    }
                 }
                 ConditionKind::NeedsAssignment if !ready_queue => row.is_some_and(|lane| {
                     lane.unavailable.is_none()

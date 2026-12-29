@@ -517,6 +517,58 @@ fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
 }
 
 #[test]
+#[trace("FR-054-AC-2", "FR-054-AC-13", "FR-054-AC-16")]
+fn incomplete_inventory_keeps_read_lane_and_clears_stale_membership_fault() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let lane_name = "draco:refresh-test:code";
+
+    let mut prior = fault_observation(at, Some(binding(at)));
+    prior.faults.clear();
+    prior.inventory.unavailable.clear();
+    prior.inventory.evidence_complete = true;
+    prior.lanes[0].lane = lane_name.into();
+    prior.lanes[0].class = ClassKind::Idle;
+    prior.lanes[0].assignments = Some(vec!["SWM-1".into()]);
+    prior.lanes[0].unavailable = None;
+    prior.lanes[0].idle_epoch = Some("idle-epoch-1".into());
+    let first = Store::open(&config.state_path)
+        .unwrap()
+        .observe(PROGRAM, &entry, prior.clone())
+        .unwrap();
+    assert!(first.findings.iter().any(|finding| {
+        finding.kind == ConditionKind::SourceFault && finding.lane == lane_name
+    }));
+
+    prior.observed_ms += 1;
+    prior.inventory.observed_ms = prior.observed_ms;
+    prior.inventory.evidence_complete = false;
+    prior.inventory.unavailable =
+        vec!["coordinator source check deadline exceeded before annotations completed".into()];
+    prior.faults.insert(
+        "check_deadline_or_source".into(),
+        "coordinator source check deadline exceeded before annotations completed".into(),
+    );
+    let current = Store::open(&config.state_path)
+        .unwrap()
+        .observe(PROGRAM, &entry, prior)
+        .unwrap();
+
+    assert_eq!(current.lanes[0].class, ClassKind::Idle);
+    assert!(current.lanes[0].unavailable.is_none());
+    assert!(current.findings.iter().any(|finding| {
+        finding.kind == ConditionKind::SourceFault && finding.lane == "check_deadline_or_source"
+    }));
+    assert!(
+        current
+            .findings
+            .iter()
+            .all(|finding| finding.lane != lane_name)
+    );
+}
+
+#[test]
 #[trace("FR-054-AC-5", "FR-054-AC-7", "FR-054-AC-8")]
 fn a_fresh_matching_report_claims_without_running_refresh() {
     let directory = tempfile::tempdir().expect("scratch directory");

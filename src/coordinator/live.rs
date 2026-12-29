@@ -300,20 +300,36 @@ pub(super) fn collect(
             started + timeout,
         );
     }
-    let annotation_skipped = match remaining_timeout(started, timeout) {
-        Ok(remaining) => {
-            crate::fleet::signals::annotate(
-                &mut report,
-                scope,
-                snapshot,
-                remaining,
-                crate::lead::Freshness::Decision,
-            );
-            false
-        }
-        Err(_) => true,
-    };
+    let annotation_budget = annotation_budget(started, timeout);
+    if !annotation_budget.is_zero() {
+        crate::fleet::signals::annotate(
+            &mut report,
+            scope,
+            snapshot,
+            annotation_budget,
+            crate::lead::Freshness::Decision,
+        );
+    }
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
+    for row in &report.rows {
+        let lane = row.lane.to_lowercase();
+        if !lane_names.contains(&lane) || pauses.contains_key(&lane) {
+            continue;
+        }
+        let continuation_unknown = row.activity.as_ref().is_some_and(|activity| {
+            activity
+                .signals
+                .continuation
+                .as_ref()
+                .is_none_or(|continuation| continuation.status == "UNKNOWN")
+        });
+        if continuation_unknown {
+            faults.insert(
+                format!("annotation:{lane}"),
+                "coordinator continuation evidence is unavailable for this lane".into(),
+            );
+        }
+    }
     let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
             crate::fleet::observed::derive_states(&config, &report, assignments, events)
@@ -353,12 +369,6 @@ pub(super) fn collect(
             "inventory".into(),
             bounded(&inventory.unavailable.join("; "), 1000),
         );
-    }
-    if annotation_skipped {
-        let reason = "coordinator source check deadline exceeded before annotations completed";
-        inventory.evidence_complete = false;
-        inventory.unavailable.push(reason.into());
-        faults.insert("check_deadline_or_source".into(), reason.into());
     }
     timing("total", started.elapsed());
     Ok(Observation {
@@ -400,6 +410,17 @@ fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, Gu
         .checked_sub(started.elapsed())
         .filter(|remaining| !remaining.is_zero())
         .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
+}
+
+/// Reserve time for coordinator state normalization and the atomic report commit.
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn annotation_budget(started: Instant, timeout: Duration) -> Duration {
+    let reserve = (timeout / 10)
+        .max(Duration::from_millis(100))
+        .min(Duration::from_secs(2));
+    remaining_timeout(started, timeout)
+        .map(|remaining| remaining.saturating_sub(reserve))
+        .unwrap_or_default()
 }
 
 fn source_timeout(
@@ -838,6 +859,16 @@ mod tests {
         let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
             .expect("fresh source check has remaining time");
         assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
+        let annotation = annotation_budget(Instant::now(), Duration::from_secs(1));
+        assert!(annotation > Duration::ZERO);
+        assert!(annotation <= Duration::from_millis(900));
+        assert!(
+            annotation_budget(
+                Instant::now() - Duration::from_millis(950),
+                Duration::from_secs(1),
+            )
+            .is_zero()
+        );
         let host_cap = source_timeout(
             Instant::now(),
             Duration::from_secs(30),
