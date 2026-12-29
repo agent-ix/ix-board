@@ -3,33 +3,38 @@
 
 //! The `plan` command line and its revision-checked writes.
 
-use std::collections::BTreeMap;
-use std::process::ExitCode;
+use std::{collections::BTreeMap, process::ExitCode};
 
 use clap::{Args, Subcommand};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use super::controller::{Request, Skipped};
-use super::document::{
-    Event, Kind, Plan, Radius, ReleaseActivity, ReleaseActivityKind, Risk, Verification,
+use super::{
+    PlanCode, PlanError,
+    controller::{Request, Skipped},
+    document::{
+        Event, Kind, Plan, Radius, ReleaseActivity, ReleaseActivityKind, Risk, Verification,
+    },
+    edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit},
+    events::{open_forecasts, plan_candidates},
+    landing_test,
+    observe::Live,
+    queue::{Queue, next_with_factory_events},
+    render,
+    rules::{Fsl, PackDirs, Rules, Untold},
+    waves::{Waves, queue, waves},
 };
-use super::edit::{Editor, Hold, Mark, Place, RADIUS_SET, RadiusEdit};
-use super::events::{open_forecasts, plan_candidates};
-use super::landing_test;
-use super::observe::Live;
-use super::queue::{Queue, next_with_factory_events};
-use super::rules::{Fsl, PackDirs, Rules, Untold};
-use super::waves::{Waves, queue, waves};
-use super::{PlanCode, PlanError, render};
-use crate::factory::log::FactoryLog;
-use crate::factory::model::ProgramId;
-use crate::factory::model::Timestamp;
-use crate::factory::stream::EventBatch;
-use crate::program_registry::{self, ProgramDefinition, RegistryError};
-use crate::program_review::ProgramScope;
-use crate::program_store::{ProgramStore, StoreError};
-use crate::work_scope::now_ms;
+use crate::{
+    factory::{
+        log::FactoryLog,
+        model::{ProgramId, Timestamp},
+        stream::EventBatch,
+    },
+    program_registry::{self, ProgramDefinition, RegistryError},
+    program_review::ProgramScope,
+    program_store::{ProgramStore, StoreError},
+    work_scope::now_ms,
+};
 
 /// Bytes of the relay's document bound a plan write leaves for the rest of the program.
 const RESERVE_BYTES: usize = 32 * 1024;
@@ -1107,10 +1112,12 @@ fn applied(
     let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, at)
         .for_program(write.program)
         .with_factory_events(factory_events);
+    editor.defer_closes = true;
     change(&mut editor)?;
     if !editor.plan.handoffs.is_empty()
-        && let Some(path) =
-            super::handoff::Graph::new(&editor.plan, &editor.plan.handoffs, None, 0).cycle()
+        && let Some(path) = super::handoff::Graph::new(&editor.plan, &editor.plan.handoffs, None, 0)
+            .with_admissions(rules.of(Kind::Batch).ok(), rules.of(Kind::Change).ok())
+            .cycle()
     {
         return Err(PlanError::refused(format!(
             "operation dependency cycle: {path}"
@@ -1124,7 +1131,8 @@ fn applied(
     let archived = if write.events {
         let mut activity = super::analysis::archive_superseded(&mut edited.plan)?;
         if !scope.plan.handoffs.is_empty() || !edited.plan.handoffs.is_empty() || factory_events.iter().any(|event| {
-            matches!(&event.payload, crate::factory::event::Payload::PlanActivityRecorded(p) if super::handoff::is_activity(&p.activity))
+            matches!(&event.payload, crate::factory::event::Payload::PlanHandoffRecorded(_))
+                || matches!(&event.payload, crate::factory::event::Payload::PlanActivityRecorded(p) if super::handoff::is_activity(&p.activity))
         }) {
             activity.extend(super::handoff::topology_events(&scope.plan, &edited.plan, write.by, write.program, at)?);
         }
@@ -1442,6 +1450,18 @@ pub(super) fn idle_controller(
     write: &Write<'_>,
     factory_events: &[crate::factory::event::Event],
 ) -> Result<Option<Changed>, PlanError> {
+    if let Some(revision) = write.revision
+        && revision != program.revision()
+    {
+        return Err(PlanError::new(
+            PlanCode::StaleRevision,
+            format!(
+                "{} is at revision {}, not {revision}",
+                program.name(),
+                program.revision()
+            ),
+        ));
+    }
     let mut dry = Editor::new(
         program.scope().plan.clone(),
         rules,
@@ -1451,8 +1471,16 @@ pub(super) fn idle_controller(
     )
     .for_program(write.program)
     .with_factory_events(factory_events);
-    dry.controller()?;
-    if !dry.events().is_empty() {
+    dry.preview = true;
+    let recording = rules
+        .observations()
+        .map(|source| (source, source.set_recording(false)));
+    let checked = dry.controller();
+    if let Some((source, previous)) = recording {
+        source.set_recording(previous);
+    }
+    checked?;
+    if !dry.events().is_empty() || dry.pending_test_request {
         return Ok(None);
     }
     Ok(Some(Changed {
@@ -1464,6 +1492,72 @@ pub(super) fn idle_controller(
         skipped: dry.skipped,
         requests: dry.requests,
     }))
+}
+
+#[implements("FR-075-AC-33", "FR-076-AC-17")]
+pub(super) fn controller_transaction(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    rules: &Rules,
+    write: &Write<'_>,
+    events: &[crate::factory::event::Event],
+) -> Result<Changed, PlanError> {
+    use super::controller::{CLOSE_AUTHORIZED, close_deadline};
+    if let Some(report) = idle_controller(program, rules, write, events)? {
+        return Ok(report);
+    }
+    let exact = Write {
+        revision: Some(program.revision()),
+        ..write.clone()
+    };
+    let mut report = write_plan_checked(
+        store,
+        rules,
+        &exact,
+        write.events.then_some(events.len()),
+        |editor| editor.controller(),
+    )?;
+    let approvals: Vec<_> = report
+        .events
+        .iter()
+        .filter(|event| event.source.as_deref() == Some(CLOSE_AUTHORIZED))
+        .cloned()
+        .collect();
+    if approvals.is_empty() {
+        return Ok(report);
+    }
+    let mut replies = Vec::new();
+    for approval in approvals {
+        let current = program_registry::fetch(store, write.program)?;
+        let attempted =
+            current.revision() == report.revision && now_ms() < close_deadline(&approval);
+        let reply = if attempted {
+            rules
+                .observations()
+                .ok_or_else(|| "no tracker was given".to_owned())
+                .and_then(|source| {
+                    source.close_ticket_before(&approval.item, close_deadline(&approval))
+                })
+        } else {
+            Err("close authorization expired or the plan changed".into())
+        };
+        replies.push((approval, reply, attempted));
+    }
+    let reconcile = Write {
+        revision: None,
+        ..write.clone()
+    };
+    let completed = write_plan(store, rules, &reconcile, |editor| {
+        for (approval, reply, attempted) in &replies {
+            editor.reconcile_close_reply(approval, reply, *attempted)?;
+        }
+        Ok(())
+    })?;
+    report.revision = completed.revision;
+    report.events.extend(completed.events);
+    report.skipped.extend(completed.skipped);
+    report.cannot_tell.extend(completed.cannot_tell);
+    Ok(report)
 }
 
 #[implements("FR-075-AC-25", "FR-090-AC-5")]
@@ -1536,7 +1630,9 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             let lifecycle = rules.of(Kind::Change).ok().map(|kind| &kind.lifecycle);
             let plan = &program.scope().plan;
             report.waves.handoffs =
-                super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, now_ms()).projection();
+                super::handoff::Graph::new(plan, &plan.handoffs, lifecycle, now_ms())
+                    .with_admissions(rules.of(Kind::Batch).ok(), rules.of(Kind::Change).ok())
+                    .projection();
         }
         report.planning = super::analysis::live(
             &program,
@@ -1674,9 +1770,8 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         print(&report, &render::changed(&report), json);
         return landing_test::exit(outcome.passed, group, operation);
     }
-    if matches!(command.action, Action::Controller { .. })
-        && let Some(report) = idle_controller(&program, &rules, &write, &events)?
-    {
+    if matches!(command.action, Action::Controller { .. }) {
+        let report = controller_transaction(&mut store, &program, &rules, &write, &events)?;
         print(&report, &render::changed(&report), json);
         return Ok(());
     }
@@ -1722,8 +1817,9 @@ pub(super) fn finish(
 
 #[cfg(test)]
 mod reconcile_many_tests {
-    use super::ReconcileEntry;
     use ix_trace_rs::trace;
+
+    use super::ReconcileEntry;
 
     #[test]
     #[trace("FR-076-AC-28")]

@@ -3,14 +3,16 @@
 
 //! The score of one item in an issued forecast (FR-091).
 
-use ix_trace_rs::implements;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use super::archive::Span;
-use super::{Finish, Issued};
-use crate::factory::error::{FactoryError, FactoryErrorCode};
-use crate::factory::model::{ItemId, Timestamp};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+use super::{Finish, Issued, archive::Span};
+use crate::factory::{
+    error::{FactoryError, FactoryErrorCode},
+    model::{ItemId, Timestamp},
+};
 
 const FORMAT: &str = "forecast-score/1";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -234,11 +236,15 @@ fn median_u64(sorted: &[u64]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::factory::forecast::Availability;
-    use crate::factory::model::{Coverage, ForecastId, ProgramId, Resource};
-    use ix_trace_rs::trace;
     use std::collections::BTreeMap;
+
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::factory::{
+        forecast::Availability,
+        model::{Coverage, ForecastId, ProgramId, Resource},
+    };
 
     fn issued() -> Issued {
         let item = ItemId::new("ticket-a").unwrap();
@@ -272,6 +278,8 @@ mod tests {
                 },
             )]),
             chain: vec![],
+            operations: vec![],
+            scenario: None,
         }
     }
 

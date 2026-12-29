@@ -69,6 +69,10 @@ A successful read of a plan with no batch and no change is `no plan recorded`. A
 
 ## Acceptance Criteria
 
+The versioned operation projection identifies the program, plan revision, observation cut and governing model. It carries explicit delivery waves, operation edges, direct and downstream consumers, evidence decisions, planned and observed stages, and operation joins to forecast and resource coverage. Compute the complete projection before section selection.
+
+`factory view --operation-model` requests the version 2 result. Gantt loads the required issue archive even when it is the only consumer of forecasts. Each view joins the issuance events for its own archive contract at the requested cut. An unavailable archive, an absent operation range, and an issued range from another revision remain distinguishable.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-090-AC-1 | `factory view --json` is `factory-view/1`, reads back as the same value, and the same log gives the same bytes. | Test |
@@ -86,6 +90,7 @@ A successful read of a plan with no batch and no change is `no plan recorded`. A
 | FR-090-AC-13 | `coverage` gives each source's latest event time, open gaps and freshness; a stale or unavailable source is named in every section it affects. | Test |
 | FR-090-AC-14 | The command writes nothing: no log, plan, store or tracker. | Inspection |
 | FR-090-AC-15 | At the same plan revision and observation cut, next, why and the wave data supplied to the Gantt use the same operation-level decisions. Stable operation IDs, paths and wave levels preserve parallel roots, separate stages in one batch, and mandatory external holds without guessing a release. | Test |
+| FR-090-AC-16 | Selecting a section or hiding a row changes neither placement nor holds. Declared wave membership, forecast references, sources and missing joins are available at the same projection revision and cutoff. | Test |
 
 ## Dependencies
 

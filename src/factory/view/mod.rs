@@ -5,7 +5,7 @@
 pub mod builds;
 pub mod coverage;
 pub mod gantt;
-mod intent;
+pub(crate) mod intent;
 pub mod merge_queue;
 mod readings;
 pub mod reports;
@@ -14,19 +14,22 @@ pub mod timeline;
 pub mod waves;
 pub mod why_not_moving;
 
-use super::error::{FactoryError, FactoryErrorCode};
-use super::event::{Event, EventId, Payload};
-use super::fold::{self, Cut, LateRecord, Replay, ReplayReport};
-use super::model::{BuildRef, PullRequestRef, Source, Subject, Timestamp};
-use crate::flow::log::Observation;
-use crate::plan::document::Plan;
+use std::collections::{BTreeMap, BTreeSet};
+
 use builds::Builds;
 use coverage::{CoverageReport, Freshness};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 pub(crate) use why_not_moving::{Evidence, eligibility};
 pub use why_not_moving::{Hold, Holds};
+
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    event::{Event, EventId, Payload},
+    fold::{self, Cut, LateRecord, Replay, ReplayReport},
+    model::{BuildRef, PullRequestRef, Source, Subject, Timestamp},
+};
+use crate::{flow::log::Observation, plan::document::Plan};
 
 /// The name on the wire.
 pub const FORMAT: &str = "factory-view/1";
@@ -99,6 +102,9 @@ pub enum Format {
     /// First version.
     #[serde(rename = "factory-view/1")]
     One,
+    /// Operation model projection.
+    #[serde(rename = "factory-view/2")]
+    Two,
 }
 
 /// The process viewer's read contract. Unselected sections are omitted.
@@ -165,6 +171,54 @@ pub struct FactoryView {
 }
 
 impl FactoryView {
+    pub(crate) fn select_contract(mut self, operation_model: bool) -> Self {
+        if operation_model {
+            self.format = Format::Two;
+            return self;
+        }
+        self.format = Format::One;
+        if let Some(details) = &mut self.gantt {
+            details.handoffs = Default::default();
+        }
+        if let Some(SectionResult::Available { data, .. }) = &mut self.waves {
+            data.plan.handoffs = Default::default();
+        }
+        fn legacy_holds(holds: &mut [Hold], at_ms: i64) {
+            for hold in holds {
+                if let Hold::NamedHandoff { handoff } = hold {
+                    *hold = Hold::ManualHold {
+                        wait: crate::plan::document::Wait {
+                            kind: None,
+                            reason: handoff.to_string(),
+                            on: handoff.owner.clone(),
+                            since_ms: at_ms,
+                            by: "plan".into(),
+                            resumes_to: handoff.operation.from.clone(),
+                        },
+                    };
+                }
+            }
+        }
+        fn legacy_rows(rows: &mut [timeline::Row], at_ms: i64) {
+            for row in rows {
+                legacy_holds(&mut row.holds, at_ms);
+                legacy_rows(&mut row.tickets, at_ms);
+            }
+        }
+        let at_ms = self.at.unwrap_or(Timestamp::EPOCH).millis();
+        if let Some(SectionResult::Available { data, .. }) = &mut self.why_not_moving {
+            for holds in data.values_mut() {
+                legacy_holds(holds, at_ms);
+            }
+        }
+        if let Some(SectionResult::Available { data, .. }) = &mut self.timeline {
+            legacy_rows(&mut data.batches, at_ms);
+            legacy_rows(&mut data.loose, at_ms);
+            legacy_rows(&mut data.groups, at_ms);
+        }
+        self
+    }
+
     /// Read the strict, shared contract.
     ///
     /// # Errors
@@ -229,6 +283,7 @@ struct Context<'a> {
     holds: &'a Holds,
     rules: &'a super::fold::FoldRules,
     issued: &'a [super::forecast::Issued],
+    forecast_issuances: BTreeSet<&'a super::model::ForecastId>,
     forecast_gap: Option<&'a str>,
     fold: &'a ReplayReport,
     late: &'a [LateRecord],
@@ -358,7 +413,16 @@ pub fn derive_with_history(
     sections: &[Section],
     history: Result<&[super::forecast::Issued], &str>,
 ) -> FactoryView {
-    derive_with_history_at(input, log, cut, sections, history, None, None)
+    derive_with_history_at(
+        input,
+        log,
+        cut,
+        sections,
+        (super::forecast::ArchiveVersion::Legacy, history),
+        None,
+        None,
+    )
+    .select_contract(false)
 }
 
 pub(crate) fn derive_with_history_at(
@@ -366,33 +430,40 @@ pub(crate) fn derive_with_history_at(
     log: &[Event],
     cut: Cut,
     sections: &[Section],
-    history: Result<&[super::forecast::Issued], &str>,
+    history: (
+        super::forecast::ArchiveVersion,
+        Result<&[super::forecast::Issued], &str>,
+    ),
     live_clock: Option<i64>,
     gantt_snapshot: Option<Result<&crate::WorkspaceSnapshot, &str>>,
 ) -> FactoryView {
     let selected = |s| sections.is_empty() || sections.contains(&s);
     let (events, late) = ordered(log, cut, input.plan_revision);
-    let issued = events
+    let (version, history) = history;
+    let issuances: Vec<_> = events
         .iter()
-        .filter_map(|e| match (&e.subject, &e.payload) {
-            (Subject::Forecast(id), Payload::FactoryForecastIssued(f)) => history
-                .ok()?
-                .iter()
-                .find(|r| {
-                    r.program.as_str() == input.program
-                        && r.id == *id
-                        && r.as_of == time(e)
-                        && f.items.iter().eq(r.items.keys())
-                })
-                .cloned(),
-            _ => None,
+        .filter_map(|&event| {
+            let Subject::Forecast(id) = &event.subject else {
+                return None;
+            };
+            Some((id, event, version.issuance(&event.payload)?))
         })
-        .collect::<Vec<_>>();
-    let issuance_count = events
+        .collect();
+    let issued: Vec<_> = issuances
         .iter()
-        .filter(|event| matches!(event.payload, Payload::FactoryForecastIssued(_)))
-        .count();
-    let history_complete = issued.len() == issuance_count;
+        .filter_map(|&(id, event, fact)| {
+            history.ok()?.iter().find(|record| {
+                record.format == version.format()
+                    && record.program.as_str() == input.program
+                    && record.id == *id
+                    && record.as_of == time(event)
+                    && record.cutoff <= record.as_of
+                    && fact.items.iter().eq(record.items.keys())
+            })
+        })
+        .cloned()
+        .collect();
+    let history_complete = issued.len() == issuances.len();
     // Event revisions identify individual writes. The current document's
     // revision cannot identify a snapshot that excludes one of those writes.
     let revision = if cut.at.is_some() || cut.known_at.is_some() {
@@ -404,9 +475,21 @@ pub(crate) fn derive_with_history_at(
         Some(input.plan_revision)
     };
     let intent = intent::intent(input.plan, log, &events, cut, input.plan_revision);
+    let fold = fold::project_at(
+        &Replay {
+            plan: intent.as_ref(),
+            ..*input
+        },
+        input.plan,
+        log,
+        cut,
+    );
+    let mut intent = intent;
+    if !fold.admitted.is_empty() {
+        intent.to_mut().handoffs.admitted.clone_from(&fold.admitted);
+    }
     let plan = intent.as_ref();
     let projection = Replay { plan, ..*input };
-    let fold = fold::project_at(&projection, input.plan, log, cut);
     let at = cut
         .at
         .or(cut.known_at)
@@ -427,8 +510,66 @@ pub(crate) fn derive_with_history_at(
         .map(Timestamp::millis)
         .or(live_clock)
         .unwrap_or(at.millis());
-    let handoffs =
-        crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, clock).projection();
+    let graph = crate::plan::handoff::Graph::new(plan, &plan.handoffs, lifecycle, clock)
+        .with_admissions(
+            input.rules.of(fold::FoldKind::Batch),
+            input.rules.of(fold::FoldKind::Change),
+        );
+    let mut handoffs = graph.projection();
+    if !handoffs.is_empty()
+        && let Ok(program) = super::model::ProgramId::new(input.program)
+    {
+        let cut_at = Timestamp::from_millis(clock).unwrap_or(at);
+        handoffs.identity = Some(graph.identity(program, revision, cut_at, cut.known_at));
+    }
+    for row in &mut handoffs.operations {
+        let (kind, id) = if row.operation.subject.is_change() {
+            (fold::FoldKind::Change, Some(row.operation.change.as_str()))
+        } else {
+            (fold::FoldKind::Batch, row.batch.as_deref())
+        };
+        row.observed_state = fold
+            .items
+            .iter()
+            .find(|item| {
+                item.kind == kind
+                    && Some(item.id.as_str()) == id
+                    && item.stays.iter().any(|stay| stay.entered.is_some())
+            })
+            .map(|item| item.state.clone());
+        row.forecasts = issued
+            .iter()
+            .filter(|forecast| Some(forecast.plan_revision) == revision)
+            .filter_map(|forecast| {
+                let placement = forecast
+                    .operations
+                    .iter()
+                    .find(|entry| entry.operation == row.operation)?
+                    .clone();
+                Some(super::forecast::OperationForecastLink {
+                    id: forecast.id.clone(),
+                    revision: forecast.plan_revision,
+                    as_of: forecast.as_of,
+                    placement,
+                })
+            })
+            .collect();
+        use crate::plan::handoff::ForecastStatus;
+        row.forecast_status = Some(if !row.forecasts.is_empty() {
+            ForecastStatus::Joined
+        } else if history.is_err() || !history_complete {
+            ForecastStatus::ArchiveUnavailable
+        } else if issued.is_empty() {
+            ForecastStatus::NotIssued
+        } else if issued
+            .iter()
+            .all(|forecast| Some(forecast.plan_revision) != revision)
+        {
+            ForecastStatus::RevisionMismatch
+        } else {
+            ForecastStatus::OperationMissing
+        });
+    }
     let mut evidence = why_not_moving::evidence(plan, &events, &builds, &coverage);
     evidence.include_handoffs(&handoffs);
     let holds = why_not_moving::explain(plan, &evidence, input.rules);
@@ -461,6 +602,7 @@ pub(crate) fn derive_with_history_at(
         holds: &holds,
         rules: input.rules,
         issued: &issued,
+        forecast_issuances: issuances.iter().map(|&(id, _, _)| id).collect(),
         forecast_gap: history.err(),
         late: &late,
     };
@@ -559,8 +701,10 @@ fn forecast_scoreboard(
     rules: &super::fold::FoldRules,
     events: &[&Event],
 ) -> Result<super::forecast::Scoreboard, FactoryError> {
-    use super::fold::FoldKind;
-    use super::forecast::{score, scoreboard};
+    use super::{
+        fold::FoldKind,
+        forecast::{score, scoreboard},
+    };
 
     let mut scores = Vec::new();
     for forecast in issued {

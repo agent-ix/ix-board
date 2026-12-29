@@ -4,9 +4,10 @@
 //! The shared types of the factory contracts (FR-089): one newtype for each identity, closed
 //! enums for the sources, kinds and subjects, and the time type of an event.
 
+pub mod handoff;
+
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use super::error::{FactoryError, FactoryErrorCode};
 
@@ -109,6 +110,21 @@ identity!(
     /// A forecast.
     ForecastId,
     "forecast"
+);
+identity!(
+    /// A declared delivery wave within a program.
+    WaveId,
+    "delivery wave"
+);
+identity!(
+    /// An environment resource that can carry exclusive reservations.
+    EnvironmentId,
+    "environment resource"
+);
+identity!(
+    /// An independent execution or acceptance case.
+    CaseId,
+    "case"
 );
 identity!(
     /// An intervention.
@@ -401,6 +417,7 @@ macro_rules! kinds {
 kinds! {
     PlanItemAdded => (Plan, "item_added"),
     PlanActivityRecorded => (Plan, "activity_recorded"),
+    PlanHandoffRecorded => (Plan, "handoff_recorded"),
     PlanMoved => (Plan, "moved"),
     PlanAssigned => (Plan, "assigned"),
     PlanOrderSet => (Plan, "order_set"),
@@ -438,6 +455,7 @@ kinds! {
     ControllerMergeObserved => (Controller, "merge_observed"),
     ControllerCloseObserved => (Controller, "close_observed"),
     FactoryForecastIssued => (Factory, "forecast_issued"),
+    FactoryOperationForecastIssued => (Factory, "operation_forecast_issued"),
     FactoryForecastVoided => (Factory, "forecast_voided"),
     FactoryInterventionApplied => (Factory, "intervention_applied"),
     FactoryInterventionOutcome => (Factory, "intervention_outcome"),
@@ -551,6 +569,8 @@ pub enum Resource {
     MergeSlot,
     /// Tokens of a provider and model until a reset.
     TokenBudget,
+    /// An exclusive environment window.
+    Environment,
 }
 
 /// What is known of a resource's capacity. Unknown never means unlimited.

@@ -6,7 +6,7 @@
 //! fact is missing and the move that needs it is not made.
 
 use crate::tracker::Completion;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
@@ -19,6 +19,10 @@ use crate::flow::pack::{FactValue, Pack};
 
 /// A source of facts outside the plan.
 pub trait Observations {
+    /// Suspend or resume the observation journal, returning its previous state.
+    fn set_recording(&self, _enabled: bool) -> bool {
+        false
+    }
     /// The commit the main branch of `repository` points at now.
     ///
     /// # Errors
@@ -89,6 +93,25 @@ pub trait Observations {
         Err("no tracker was given".to_owned())
     }
 
+    /// Reads current provider state for recovery of an unresolved close authorization.
+    ///
+    /// # Errors
+    ///
+    /// The ticket is unavailable, cancelled, or its completion state is unknown.
+    fn read_close(&self, _ticket: &str) -> Result<bool, String> {
+        Err("no current tracker completion state was given".to_owned())
+    }
+
+    /// Requests a close with both tracker calls bounded by the authorization deadline.
+    ///
+    /// # Errors
+    ///
+    /// The authorization expired or the tracker did not confirm the close.
+    fn close_ticket_before(&self, ticket: &str, until_ms: i64) -> Result<Completion, String> {
+        close_time_left(until_ms)?;
+        self.close_ticket(ticket)
+    }
+
     /// Runs `command`, a program and its arguments, to submit a build, and returns what it
     /// printed: the build's request id.
     ///
@@ -110,9 +133,19 @@ pub trait Observations {
     }
 }
 
+fn close_time_left(until_ms: i64) -> Result<std::time::Duration, String> {
+    let left = until_ms.saturating_sub(crate::work_scope::now_ms());
+    u64::try_from(left)
+        .ok()
+        .filter(|left| *left > 0)
+        .map(std::time::Duration::from_millis)
+        .ok_or_else(|| "tracker close authorization expired".into())
+}
+
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
 pub struct Live {
     journal: Option<crate::factory::ingest::controller::Journal>,
+    recording: Cell<bool>,
     program: String,
     repositories: Vec<String>,
     pack: Option<Pack>,
@@ -142,6 +175,7 @@ impl Live {
     ) -> Self {
         Self {
             journal: None,
+            recording: Cell::new(true),
             program,
             repositories,
             pack,
@@ -198,6 +232,9 @@ impl Live {
 }
 
 impl Observations for Live {
+    fn set_recording(&self, enabled: bool) -> bool {
+        self.recording.replace(enabled)
+    }
     fn main_head(&self, repository: &str) -> Result<String, String> {
         self.heads
             .borrow_mut()
@@ -249,7 +286,9 @@ impl Observations for Live {
                 }
             }
         }
-        if let Some(journal) = &self.journal {
+        if self.recording.get()
+            && let Some(journal) = &self.journal
+        {
             journal.observe(&self.program, ticket, observed);
         }
         Ok(facts)
@@ -358,6 +397,24 @@ impl Observations for Live {
                 Ok(result)
             })
             .clone()
+    }
+
+    fn read_close(&self, ticket: &str) -> Result<bool, String> {
+        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+        crate::tracker::LinearTracker(source).read_completion(ticket)
+    }
+
+    fn close_ticket_before(&self, ticket: &str, until_ms: i64) -> Result<Completion, String> {
+        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+        let deadline =
+            crate::read_bound::Deadline::start(&crate::SystemClock, close_time_left(until_ms)?);
+        let tracker =
+            crate::tracker::LinearTracker(crate::tracker::BoundedLinear(source, &deadline));
+        let (result, completed_at) = tracker.complete_with_date(ticket)?;
+        if let Some(journal) = &self.journal {
+            journal.closed(&self.program, ticket, completed_at.as_deref());
+        }
+        Ok(result)
     }
 
     /// Not memoised: a build that was queued a minute ago may have failed since.

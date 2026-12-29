@@ -38,9 +38,15 @@ The schedule reserves a resource only in the stages that use it: a named lane fo
 
 Work is placed by a serial schedule generation scheme in plan order, with batch waits, ticket dependencies, file conflicts, landing order and the resources above as constraints. Durations are drawn by bootstrap from the comparable journeys, with the seed recorded, for at least `RUNS` replays (default 1000). The result for an item is the 10th, 50th and 90th percentile of its finish. The binding waits are the chain of constraints, each naming its kind (dependency, lane, host, reviewer, merge slot, hold), that decided the median finish of the last item. Alternative orders may be replayed with `--order <file>`; each is a separate, unissued forecast.
 
+`factory forecast --scenario <file>` previews alternate compatible lane and environment capacity from the JSON maps `lane_slots` and `environment_slots`. The preview uses the same handoff and policy decisions, comparable samples, and observed bookings as the live calculation. A required environment without a confirmed booking or an explicit scenario assumption is undated.
+
 ### Issued forecasts
 
 An issued forecast, `forecast-issued/1`, holds: its id, the plan revision, the observation cut-off, the model version, the seed and run count, the resources and whether each was known, for each item its range and sample count or its `no estimate` reason, and the binding chain. It is appended once. A later plan or log change leaves it as it was. `plan project` appends it to the forecast history that SWM-1161 built (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger) and, unless `--no-record` is given, appends a `forecast_issued` event to the factory log naming it by id; the history is the record and the event holds no range. The lifecycle `SM-CODE-FACTORY-FORECAST` declares its states: `Issued`, `PartlyMatured` (some items ended), `Matured` (all ended) and `Voided`, the last moved by a `forecast_voided` event when a cancelled item voids it.
+
+`forecast-issued/2` adds typed operation placements with proposed start and finish ranges, the scheduler identity used by binding constraints, and confirmed bookings. A preview may include an explicit scenario. The archive accepts forecasts from both versions and stores only issued calculations.
+
+`factory forecast --operation-model` selects operation placement and the version 2 archive. A governed member admission uses a compatible work lane according to the exported dispatch binding. A tracker hold at the same cut prevents a date until its prerequisite can be scheduled or its release is observed.
 
 ### Scoring
 
@@ -51,6 +57,8 @@ When an item of an issued forecast reaches its final state, its forecast matures
 A finish date is shown as a range only when its stages have enough distinct journeys, and while a source of its stages was in a gap it is `no estimate`. A duplicate observation never raises a sample count. No view or report turns a missing estimate into a date.
 
 ## Acceptance Criteria
+
+Place typed operations using the scheduler's full dependency graph, comparable sampled durations and resource interval accounting. Record whether a window is proposed or booked. Use an approved owner's confirmed exclusive booking as observed capacity. An absent or stale observation remains unknown. An unissued scenario can change timing assumptions for compatible resources and preserves live evidence, booking provenance and any existing issued forecast.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
@@ -67,6 +75,7 @@ A finish date is shown as a range only when its stages have enough distinct jour
 | FR-091-AC-11 | A forecast is never scored from evidence later than its cut-off, and no leave-one-out backtest exists. | Test |
 | FR-091-AC-12 | Alternative orders are replayed without issuing, and issue nothing. | Test |
 | FR-091-AC-13 | The command changes neither the plan, the program nor the tracker. | Inspection |
+| FR-091-AC-14 | Alternative compatible slot counts, occupied windows and unknown resources affect placement at the same plan revision and evidence cut. A mandatory external handoff without a qualifying release stays undated under every scenario. | Test |
 
 ## Dependencies
 

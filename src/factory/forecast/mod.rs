@@ -7,30 +7,34 @@ pub(crate) mod archive;
 pub(crate) mod archive_store;
 mod durations;
 mod issue;
+mod operations;
 mod resources;
 mod schedule;
 mod score;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
+pub(super) use issue::issue;
+use ix_trace_rs::implements;
 pub use score::{
     ForecastScore, LeadTimeBand, LeadTimeSummary, MIN_SCORED, ScoreStatus, Scoreboard, score,
     scoreboard,
 };
-
-use std::collections::BTreeMap;
-
-use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use self::archive::Span;
-use super::error::{FactoryError, FactoryErrorCode};
-use super::event::Event;
-use super::fold::{Cut, FoldKind, Replay, project};
-use super::model::{Coverage, ForecastId, ItemId, ProgramId, Resource, Timestamp};
-use crate::program_review::LaneRef;
-
-pub(super) use issue::issue;
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    event::Event,
+    fold::{Cut, FoldKind, Replay, project_at, sort_key},
+    model::{
+        Coverage, EnvironmentId, ForecastId, ItemId, ProgramId, Resource, Timestamp,
+        handoff::{Operation, Reservation},
+    },
+};
+use crate::{plan::handoff::Graph, program_review::LaneRef};
 
 /// One source of capacity. Unknown coverage leaves the finish unbounded by this resource.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -60,6 +64,8 @@ pub enum Constraint {
     Reviewer,
     /// The repository's landing test.
     MergeSlot,
+    /// An exclusive environment.
+    Environment,
     /// A recorded wait.
     Hold,
 }
@@ -137,14 +143,98 @@ pub struct Issued {
     pub items: BTreeMap<ItemId, Finish>,
     /// Constraints deciding the last median finish.
     pub chain: Vec<Binding>,
+    /// Operation-level placements in the same schedule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<OperationForecast>,
+    /// Unissued alternative capacity inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<Scenario>,
+}
+
+/// A timing-only alternative to the observed capacity input.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    /// Alternate slot counts for lanes present in the plan roster.
+    #[serde(default)]
+    pub lane_slots: BTreeMap<String, u32>,
+    /// Alternate slot counts for approved compatible environment resources.
+    #[serde(default)]
+    pub environment_slots: BTreeMap<EnvironmentId, u32>,
+}
+
+/// Immutable operation placement within an issued or preview forecast.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationForecast {
+    /// Exact operation evaluated.
+    pub operation: Operation,
+    /// Identifier used in scheduler binding constraints.
+    pub key: ItemId,
+    /// Proposed start range when placement is feasible.
+    pub start: Option<Span>,
+    /// Proposed finish or reason a date is unavailable.
+    pub finish: Finish,
+    /// Observed windows preserved independently of the proposed placement.
+    pub reservations: Vec<Reservation>,
+}
+
+/// The immutable forecast available to an operation at a projection cut.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationForecastLink {
+    /// Issued forecast identity.
+    pub id: ForecastId,
+    /// Plan revision of the forecast.
+    pub revision: u64,
+    /// Observation cut of the forecast.
+    pub as_of: Timestamp,
+    /// Issued operation placement.
+    pub placement: OperationForecast,
 }
 
 const FORMAT: &str = "forecast-issued/1";
+const OPERATIONS_FORMAT: &str = "forecast-issued/2";
+
+#[derive(Clone, Copy)]
+pub(crate) enum ArchiveVersion {
+    Legacy,
+    Operations,
+}
+
+impl ArchiveVersion {
+    pub(crate) fn requested(operation_model: bool) -> Self {
+        if operation_model {
+            Self::Operations
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub(crate) fn format(self) -> &'static str {
+        match self {
+            Self::Legacy => FORMAT,
+            Self::Operations => OPERATIONS_FORMAT,
+        }
+    }
+
+    pub(crate) fn issuance(
+        self,
+        payload: &super::event::Payload,
+    ) -> Option<&super::event::ForecastIssued> {
+        use super::event::Payload;
+        match (self, payload) {
+            (Self::Legacy, Payload::FactoryForecastIssued(issued))
+            | (Self::Operations, Payload::FactoryOperationForecastIssued(issued)) => Some(issued),
+            _ => None,
+        }
+    }
+}
 
 fn read_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;
-    if value != FORMAT {
-        return Err(serde::de::Error::custom("expected forecast-issued/1"));
+    if value != FORMAT && value != OPERATIONS_FORMAT {
+        return Err(serde::de::Error::custom("unknown issued forecast format"));
     }
     Ok(value)
 }
@@ -163,8 +253,43 @@ pub(super) fn forecast(
     as_of: Timestamp,
     seed: u64,
     runs: u32,
-    order: &[ItemId],
+    (order, scenario): (&[ItemId], Option<&Scenario>),
 ) -> Result<Issued, FactoryError> {
+    forecast_for_model(
+        input,
+        lanes,
+        events,
+        as_of,
+        seed,
+        runs,
+        ForecastModel {
+            order,
+            scenario,
+            operations: false,
+        },
+    )
+}
+
+pub(super) struct ForecastModel<'a> {
+    pub order: &'a [ItemId],
+    pub scenario: Option<&'a Scenario>,
+    pub operations: bool,
+}
+
+pub(super) fn forecast_for_model(
+    input: &Replay<'_>,
+    lanes: &[LaneRef],
+    events: &[Event],
+    as_of: Timestamp,
+    seed: u64,
+    runs: u32,
+    model: ForecastModel<'_>,
+) -> Result<Issued, FactoryError> {
+    let ForecastModel {
+        order,
+        scenario,
+        operations: operation_model,
+    } = model;
     if runs < RUNS {
         return Err(invalid(format!("at least {RUNS} runs are required")));
     }
@@ -181,35 +306,111 @@ pub(super) fn forecast(
         })
         .cloned()
         .collect();
+    let cut = Cut {
+        at: Some(as_of),
+        known_at: Some(as_of),
+    };
+    let report = project_at(input, input.plan, events, cut);
+    let mut selected: Vec<_> = observations.iter().collect();
+    selected.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    let mut remaining =
+        super::view::intent::intent(input.plan, events, &selected, cut, input.plan_revision)
+            .into_owned();
+    remaining.handoffs.admitted.clone_from(&report.admitted);
     let events = observations.as_slice();
-    let report = project(
-        input,
-        events,
-        Cut {
-            at: Some(as_of),
-            known_at: Some(as_of),
-        },
-    );
+    let default_scenario = Scenario::default();
+    let capacity = if operation_model {
+        scenario.unwrap_or(&default_scenario)
+    } else {
+        &default_scenario
+    };
+    if capacity.lane_slots.iter().any(|(name, slots)| {
+        *slots == 0
+            || !lanes
+                .iter()
+                .any(|lane| lane.address == *name && lane.binding.is_none())
+    }) || capacity.environment_slots.iter().any(|(name, slots)| {
+        *slots == 0
+            || !remaining
+                .handoffs
+                .environments
+                .iter()
+                .any(|environment| environment.id == *name)
+    }) {
+        return Err(invalid(
+            "scenario names unknown capacity or a nonpositive slot count",
+        ));
+    }
     let history = durations::History::new(input, &report, events);
     // An observed landing can precede plan write-back. Use the same terminal
     // evidence for open work, dependencies and reservations at this cutoff.
-    let mut remaining = input.plan.clone();
+    let typed = !remaining_has_legacy_model(&remaining);
     for item in &report.items {
         if matches!(item.kind, FoldKind::Change | FoldKind::Batch)
-            && input
-                .rules
-                .of(item.kind)
-                .is_some_and(|rules| rules.lifecycle.is_final(&item.state))
+            && let Some(rules) = input.rules.of(item.kind)
             && let Some(status) = remaining.status_mut(&item.id)
         {
-            status.ended = true;
+            if rules.lifecycle.is_final(&item.state) {
+                status.ended = true;
+            }
+            if typed && item.stays.iter().any(|stay| stay.entered.is_some()) {
+                status.state.clone_from(&item.state);
+            }
         }
     }
     let mut resources = resources::Resources::new(&remaining, lanes, events);
+    resources.apply_scenario(capacity);
     let jobs = schedule::jobs(&remaining, &history, &mut resources, order)?;
-    let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
+    let change = input.rules.of(FoldKind::Change);
+    let projection = Graph::new(
+        &remaining,
+        &remaining.handoffs,
+        change.map(|rules| &rules.lifecycle),
+        as_of.millis(),
+    )
+    .with_admissions(input.rules.of(FoldKind::Batch), change)
+    .projection();
+    let (items, chain, operations, order) = if !operation_model || projection.operations.is_empty()
+    {
+        let jobs = schedule::placement_order(&remaining, jobs, &BTreeMap::new());
+        let order = jobs.iter().map(|job| job.id.clone()).collect();
+        let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
+        (items, chain, Vec::new(), order)
+    } else {
+        let evidence = super::view::dispatch_evidence(&remaining, events, input.plan_revision);
+        let planned = operations::jobs(
+            &remaining,
+            &projection,
+            &history,
+            &mut resources,
+            capacity,
+            &evidence,
+            jobs,
+        )?;
+        let (mut items, starts, chain) = schedule::simulate_reserved(
+            &planned.jobs,
+            &planned.reserved,
+            as_of.millis(),
+            seed,
+            runs,
+        );
+        let operations = operations::results(planned.operations, &projection, &mut items, starts);
+        let order = planned
+            .jobs
+            .iter()
+            .map(|job| &job.id)
+            .filter(|id| items.contains_key(*id))
+            .cloned()
+            .collect();
+        (items, chain, operations, order)
+    };
     let mut record = Issued {
-        format: FORMAT.into(),
+        format: if !operation_model {
+            FORMAT
+        } else {
+            OPERATIONS_FORMAT
+        }
+        .into(),
         id: ForecastId::new("preview")?,
         program: ProgramId::new(input.program)?,
         plan_revision: input.plan_revision,
@@ -219,17 +420,32 @@ pub(super) fn forecast(
             .max()
             .unwrap_or(Timestamp::EPOCH),
         as_of,
-        model_version: 1,
+        model_version: if operation_model { 2 } else { 1 },
         seed,
         runs,
         resources: resources.report,
-        order: jobs.iter().map(|job| job.id.clone()).collect(),
+        order,
         items,
         chain,
+        operations,
+        scenario: if operation_model {
+            scenario.cloned()
+        } else {
+            None
+        },
     };
     // Include resource observations, order and model assumptions in the identity.
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&record).map_err(|err| FactoryError::store(err.to_string()))?;
     record.id = ForecastId::new(format!("{:x}", Sha256::digest(bytes)))?;
     Ok(record)
+}
+
+fn remaining_has_legacy_model(plan: &crate::plan::document::Plan) -> bool {
+    plan.handoffs
+        .paths
+        .iter()
+        .all(|path| path.admissions.is_empty())
+        && plan.handoffs.resource_needs.is_empty()
+        && plan.handoffs.waves.is_empty()
 }

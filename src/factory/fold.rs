@@ -10,20 +10,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use super::error::{FactoryError, FactoryErrorCode};
-use super::event::{
-    BuildOutcome, BuildSubject, BuildSubjectKind, Event, EventId, Origin, Payload, ReviewVerdict,
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    event::{
+        BuildOutcome, BuildSubject, BuildSubjectKind, Event, EventId, Origin, Payload,
+        ReviewVerdict,
+    },
+    model::{CommitId, EventKind, PullRequestRef, Source, Subject, Ticket, TimeQuality, Timestamp},
 };
-use super::model::{
-    CommitId, EventKind, PullRequestRef, Source, Subject, Ticket, TimeQuality, Timestamp,
+use crate::{
+    flow::{
+        FlowError,
+        fsl::{Job, Verdict},
+        pack::{FactValue, Operation, Rule, Trigger},
+    },
+    plan::{
+        document::{Kind, Plan},
+        handoff,
+        lifecycle::Move,
+        rules::{KindRules, RuleRunner},
+    },
 };
-use crate::flow::FlowError;
-use crate::flow::fsl::{Job, Verdict};
-use crate::flow::pack::{FactValue, Operation, Rule, Trigger};
-use crate::plan::document::Plan;
-use crate::plan::handoff;
-use crate::plan::lifecycle::Move;
-use crate::plan::rules::{KindRules, RuleRunner};
 
 /// The fields of [`ReplayReport`], so that an unknown one is told from another mismatch.
 const REPLAY_FIELDS: [&str; 10] = [
@@ -38,6 +45,13 @@ const REPLAY_FIELDS: [&str; 10] = [
     "findings",
     "disagreements",
 ];
+
+fn lifecycle_trigger(event: &Event) -> String {
+    match event.kind() {
+        EventKind::FactoryOperationForecastIssued => EventKind::FactoryForecastIssued.trigger(),
+        kind => kind.trigger(),
+    }
+}
 
 /// The format of the output of `factory replay`.
 pub const REPLAY_FORMAT: &str = "factory-replay/1";
@@ -258,6 +272,9 @@ pub struct ReplayReport {
     pub findings: Vec<Finding>,
     /// The merges no declared move covers.
     pub disagreements: Vec<Disagreement>,
+    /// Member admissions proven by the selected events.
+    #[serde(skip)]
+    pub(crate) admitted: Vec<handoff::Operation>,
 }
 
 #[derive(Clone, Debug)]
@@ -414,13 +431,17 @@ fn handoff_baseline(current: &Plan, revision: u64, log: &[Event]) -> Option<Plan
                 .map(|named| (named, &event.payload))
         })
         .collect();
-    if current.handoffs.is_empty() && !entries.iter().any(|(_, payload)| matches!(payload, Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity))) {
+    if current.handoffs.is_empty() && !entries.iter().any(|(_, payload)| {
+        matches!(payload, Payload::PlanHandoffRecorded(_))
+            || matches!(payload, Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity))
+    }) {
         return None;
     }
     entries.sort_by_key(|(revision, _)| *revision);
     let mut plan = current.clone();
     for (_, payload) in entries.into_iter().rev() {
         match payload {
+            Payload::PlanHandoffRecorded(p) => p.apply(&mut plan, false),
             Payload::PlanActivityRecorded(p) => {
                 handoff::apply_activity(&mut plan, &p.activity, false)
             }
@@ -528,6 +549,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                 unapplied: Vec::new(),
                 findings: Vec::new(),
                 disagreements: Vec::new(),
+                admitted: Vec::new(),
             },
         }
     }
@@ -564,6 +586,9 @@ impl<'a, 'cache> Fold<'a, 'cache> {
     }
 
     fn finish(mut self) -> ReplayReport {
+        if let Some(plan) = &mut self.handoff_plan {
+            self.report.admitted = std::mem::take(&mut plan.handoffs.admitted);
+        }
         let items = std::mem::take(&mut self.items);
         let mut out = Vec::new();
         for (key, item) in &items {
@@ -788,6 +813,11 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         }
         if let Some(plan) = &mut self.handoff_plan {
             match &event.payload {
+                Payload::PlanHandoffRecorded(p) => {
+                    p.apply(plan, true);
+                    self.seed_topology_batches();
+                    return;
+                }
                 Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity) => {
                     handoff::apply_activity(plan, &p.activity, true);
                     self.seed_topology_batches();
@@ -867,6 +897,25 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             _ => None,
         };
         match &event.payload {
+            Payload::PlanItemAdded(added) if self.input.plan.handoffs.operation_model => {
+                let kind = match added.item_kind {
+                    Kind::Change => FoldKind::Change,
+                    Kind::Batch => FoldKind::Batch,
+                    Kind::LandingGroup => FoldKind::LandingGroup,
+                };
+                if event.time_quality == TimeQuality::Exact
+                    && let Some(rules) = self.input.rules.of(kind)
+                {
+                    let start = rules.lifecycle.start();
+                    let item = self
+                        .items
+                        .entry(key(kind, added.item.as_str()))
+                        .or_insert_with(|| Item::new(start));
+                    if item.state == start && item.stays.is_empty() && item.entered.is_none() {
+                        item.entered = event.event_time;
+                    }
+                }
+            }
             Payload::RepoPullOpened(opened) => {
                 if let Some(pr) = pr_of(&event.subject) {
                     let ticket = opened.ticket.clone().or_else(|| self.ticket_of(event, &pr));
@@ -932,7 +981,8 @@ impl<'a, 'cache> Fold<'a, 'cache> {
                     }
                 }
             }
-            Payload::FactoryForecastIssued(issued) => {
+            Payload::FactoryForecastIssued(issued)
+            | Payload::FactoryOperationForecastIssued(issued) => {
                 if let Subject::Forecast(id) = &event.subject {
                     let rules = self.input.rules.of(FoldKind::Forecast);
                     let start = rules.map(|rules| rules.lifecycle.start().to_owned());
@@ -1200,7 +1250,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             return false;
         };
         let state = item.state.clone();
-        let trigger = event.kind().trigger();
+        let trigger = lifecycle_trigger(event);
         let payload = event.payload.to_value();
         let own_plan_move = match &event.payload {
             Payload::PlanMoved(moved)
@@ -1310,7 +1360,7 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         state: &str,
         refusal: Option<(FactoryErrorCode, String)>,
     ) -> bool {
-        let trigger = event.kind().trigger();
+        let trigger = lifecycle_trigger(event);
         let payload = event.payload.to_value();
         let late = rules.pack.late_discovery.iter().find(|entry| {
             // A completed reconcile names the discovery in plan.moved. The pack's
@@ -1381,17 +1431,13 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         operation: &str,
         to: &str,
     ) -> bool {
-        let Some(plan) = self
-            .handoff_plan
-            .as_ref()
-            .filter(|p| p.handoffs.path(&target.id).is_some())
-        else {
+        let Some(plan) = self.handoff_plan.as_ref() else {
             return false;
         };
-        if target.kind != FoldKind::Change {
+        if !matches!(target.kind, FoldKind::Change | FoldKind::Batch) {
             return false;
         }
-        let rules = self.input.rules.of(FoldKind::Change);
+        let rules = self.input.rules.of(target.kind);
         if rules.is_some_and(|rules| {
             rules
                 .pack
@@ -1401,25 +1447,38 @@ impl<'a, 'cache> Fold<'a, 'cache> {
         }) {
             return false;
         }
-        let lifecycle = rules.map(|kind| &kind.lifecycle);
+        let change = self.input.rules.of(FoldKind::Change);
+        let lifecycle = change.map(|kind| &kind.lifecycle);
         let graph = handoff::Graph::new(
             plan,
             &plan.handoffs,
             lifecycle,
             event.event_time.unwrap_or(event.observed_time).millis(),
-        );
-        let op = handoff::Operation {
-            change: target.id.clone(),
-            from: from.to_owned(),
-            operation: operation.to_owned(),
-            to: to.to_owned(),
+        )
+        .with_admissions(self.input.rules.of(FoldKind::Batch), change);
+        let hold = if target.kind == FoldKind::Batch {
+            plan.batch(&target.id).and_then(|batch| {
+                graph.member_hold(&batch.members, |op| {
+                    op.from == from && op.operation == operation && op.to == to
+                })
+            })
+        } else {
+            graph
+                .holds(&handoff::Operation {
+                    change: target.id.clone(),
+                    subject: handoff::OperationSubject::Change,
+                    from: from.to_owned(),
+                    operation: operation.to_owned(),
+                    to: to.to_owned(),
+                })
+                .into_iter()
+                .next()
         };
-        let holds = graph.holds(&op);
         let merge = matches!(
             event.kind(),
             EventKind::RepoPullMerged | EventKind::ControllerMergeObserved
         );
-        if let Some(hold) = holds.first() {
+        if let Some(hold) = hold {
             if merge {
                 self.merge_holds.insert(target.id.clone());
             }
@@ -1562,6 +1621,13 @@ impl<'a, 'cache> Fold<'a, 'cache> {
             .rules
             .of(target.kind)
             .is_some_and(|rules| rules.lifecycle.return_operation(to).is_some());
+        if target.kind == FoldKind::Batch
+            && let (Some(plan), Some(item)) = (&mut self.handoff_plan, self.items.get(target))
+        {
+            handoff::record_admission(plan, &target.id, |op| {
+                op.from == item.state && op.operation == operation && op.to == to
+            });
+        }
         if matches!(target.kind, FoldKind::Change | FoldKind::Batch)
             && let Some(status) = self
                 .handoff_plan
@@ -1628,6 +1694,7 @@ pub(super) fn plan_revision(payload: &Payload) -> Option<u64> {
         Payload::PlanHoldReleased(p) => Some(p.revision),
         Payload::PlanRecordTakenBack(p) => Some(p.revision),
         Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity) => Some(p.revision),
+        Payload::PlanHandoffRecorded(p) => Some(p.revision),
         _ => None,
     }
 }

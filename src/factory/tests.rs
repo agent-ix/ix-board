@@ -374,7 +374,8 @@ fn forecast_excludes_a_batch_only_after_its_landing_is_known() {
         merged("repo:m2", 4, 2),
     ];
     let batch = ItemId::new("B-1").unwrap();
-    let at = |t| super::forecast::forecast(&input, &[], &facts, secs(t), 17, 1000, &[]).unwrap();
+    let at =
+        |t| super::forecast::forecast(&input, &[], &facts, secs(t), 17, 1000, (&[], None)).unwrap();
     assert!(at(3).items.contains_key(&batch));
     let issued = at(4);
     assert!(!issued.items.contains_key(&batch));
@@ -428,7 +429,7 @@ fn forecast_duplicate_hosts_do_not_turn_two_journeys_into_three() {
             fact.fact.host = Some(HostName::new("other").unwrap());
             facts.push(fact);
         }
-        let output = forecast(&input, &[], &facts, secs(20), 17, 1000, &[]).unwrap();
+        let output = forecast(&input, &[], &facts, secs(20), 17, 1000, (&[], None)).unwrap();
         let finish = &output.items[&ItemId::new("T-4").unwrap()];
         if i < 3 {
             assert!(
@@ -2397,7 +2398,7 @@ mod view_tests {
             plan_revision: 9,
             runner: &Guards,
         };
-        let record = forecast(&input, &[], &[], secs(10), 17, 1000, &[]).unwrap();
+        let record = forecast(&input, &[], &[], secs(10), 17, 1000, (&[], None)).unwrap();
         let log = [
             plan_move("plan:p:1", 1, "T-1", "approve_queue", "Planned", "Ready"),
             event(
@@ -2509,7 +2510,7 @@ mod view_tests {
             secs(11),
             17,
             1000,
-            &[],
+            (&[], None),
         )
         .unwrap();
         let item = ItemId::new("T-1").unwrap();
@@ -2704,7 +2705,7 @@ mod view_tests {
             serde_json::to_string(&view(&world, &events, Cut::default(), &[])).unwrap(),
             bytes
         );
-        assert!(FactoryView::parse(&bytes.replace("factory-view/1", "factory-view/2")).is_err());
+        assert!(FactoryView::parse(&bytes.replace("factory-view/1", "factory-view/3")).is_err());
         assert!(FactoryView::parse(&bytes.replacen('{', "{\"unexpected\":true,", 1)).is_err());
         let batch = &data(&report.timeline).batches[0];
         assert_eq!(batch.item, "B-1");

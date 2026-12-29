@@ -4,20 +4,22 @@
 //! `factory-event/1` (FR-088): one JSON object on one line, with a typed payload for each kind.
 
 use ix_trace_rs::implements;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use super::error::{FactoryError, FactoryErrorCode};
-use super::model::{
-    BuildRef, CommitId, EventKind, ForecastId, HostName, InterventionId, ItemId, LaneName,
-    PullRequestRef, Repository, RequestId, ReviewMethod, Source, StoreId, Subject, Ticket,
-    TimeQuality, Timestamp, TokenSeries,
+use super::{
+    error::{FactoryError, FactoryErrorCode},
+    model::{
+        BuildRef, CommitId, EventKind, ForecastId, HostName, InterventionId, ItemId, LaneName,
+        PullRequestRef, Repository, RequestId, ReviewMethod, Source, StoreId, Subject, Ticket,
+        TimeQuality, Timestamp, TokenSeries,
+    },
 };
 use crate::plan::document::{Kind as ItemKind, LandingGroup, Radius, Verification};
 
 /// The format of an event.
 pub const EVENT_FORMAT: &str = "factory-event/1";
+const OPERATION_EVENT_FORMAT: &str = "factory-event/2";
 
 /// Longest line of the log, in bytes.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
@@ -506,12 +508,38 @@ payloads! {
     SourceConflict { conflicting: EventId, first: Value, other: Value }
 }
 
+/// A revision-checked handoff record and its prior value for historical replay.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffRecorded {
+    /// Revision of the plan transaction.
+    pub revision: u64,
+    /// Verified editor identity.
+    pub issuer: String,
+    pub(crate) before: crate::plan::handoff::HandoffRecord,
+    pub(crate) after: crate::plan::handoff::HandoffRecord,
+}
+
+impl HandoffRecorded {
+    pub(crate) fn apply(&self, plan: &mut crate::plan::document::Plan, forward: bool) {
+        if forward { &self.after } else { &self.before }
+            .clone()
+            .apply(plan);
+    }
+}
+
+impl Fields for HandoffRecorded {
+    const FIELDS: &'static [&'static str] = &["revision", "issuer", "before", "after"];
+}
+
 /// The typed payload of an event; each variant is the payload of one kind.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Payload {
     /// `plan.activity_recorded`.
     PlanActivityRecorded(ActivityRecorded),
+    /// `plan.handoff_recorded`.
+    PlanHandoffRecorded(Box<HandoffRecorded>),
     /// `plan.item_added`.
     PlanItemAdded(ItemAdded),
     /// `plan.moved`.
@@ -588,6 +616,8 @@ pub enum Payload {
     ControllerCloseObserved(CloseObserved),
     /// `factory.forecast_issued`.
     FactoryForecastIssued(ForecastIssued),
+    /// `factory.operation_forecast_issued`.
+    FactoryOperationForecastIssued(ForecastIssued),
     /// `factory.forecast_voided`.
     FactoryForecastVoided(ForecastVoided),
     /// `factory.intervention_applied`.
@@ -642,6 +672,7 @@ impl Payload {
     pub fn kind(&self) -> EventKind {
         match self {
             Self::PlanActivityRecorded(_) => EventKind::PlanActivityRecorded,
+            Self::PlanHandoffRecorded(_) => EventKind::PlanHandoffRecorded,
             Self::PlanItemAdded(_) => EventKind::PlanItemAdded,
             Self::PlanMoved(_) => EventKind::PlanMoved,
             Self::PlanAssigned(_) => EventKind::PlanAssigned,
@@ -680,6 +711,7 @@ impl Payload {
             Self::ControllerMergeObserved(_) => EventKind::ControllerMergeObserved,
             Self::ControllerCloseObserved(_) => EventKind::ControllerCloseObserved,
             Self::FactoryForecastIssued(_) => EventKind::FactoryForecastIssued,
+            Self::FactoryOperationForecastIssued(_) => EventKind::FactoryOperationForecastIssued,
             Self::FactoryForecastVoided(_) => EventKind::FactoryForecastVoided,
             Self::FactoryInterventionApplied(_) => EventKind::FactoryInterventionApplied,
             Self::FactoryInterventionOutcome(_) => EventKind::FactoryInterventionOutcome,
@@ -706,6 +738,7 @@ impl Payload {
     pub fn parse(kind: EventKind, value: Value) -> Result<Self, FactoryError> {
         Ok(match kind {
             EventKind::PlanActivityRecorded => Self::PlanActivityRecorded(typed(value)?),
+            EventKind::PlanHandoffRecorded => Self::PlanHandoffRecorded(Box::new(typed(value)?)),
             EventKind::PlanItemAdded => Self::PlanItemAdded(typed(value)?),
             EventKind::PlanMoved => Self::PlanMoved(typed(value)?),
             EventKind::PlanAssigned => Self::PlanAssigned(typed(value)?),
@@ -744,6 +777,9 @@ impl Payload {
             EventKind::ControllerMergeObserved => Self::ControllerMergeObserved(typed(value)?),
             EventKind::ControllerCloseObserved => Self::ControllerCloseObserved(typed(value)?),
             EventKind::FactoryForecastIssued => Self::FactoryForecastIssued(typed(value)?),
+            EventKind::FactoryOperationForecastIssued => {
+                Self::FactoryOperationForecastIssued(typed(value)?)
+            }
             EventKind::FactoryForecastVoided => Self::FactoryForecastVoided(typed(value)?),
             EventKind::FactoryInterventionApplied => {
                 Self::FactoryInterventionApplied(typed(value)?)
@@ -941,9 +977,18 @@ impl Event {
     }
 }
 
+fn event_format(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::PlanHandoffRecorded | EventKind::FactoryOperationForecastIssued => {
+            OPERATION_EVENT_FORMAT
+        }
+        _ => EVENT_FORMAT,
+    }
+}
+
 fn line_of(fact: &NewEvent, observed: Option<Timestamp>) -> Result<String, FactoryError> {
     let wire = Wire {
-        format: EVENT_FORMAT,
+        format: event_format(fact.kind()),
         id: &fact.id,
         source: fact.source(),
         host: &fact.host,
@@ -991,7 +1036,7 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         ));
     }
     let format: String = take(&mut object, "format")?;
-    if format != EVENT_FORMAT {
+    if format != EVENT_FORMAT && format != OPERATION_EVENT_FORMAT {
         return Err(wire_error(
             FactoryErrorCode::Format,
             format!("format {format:?} is not {EVENT_FORMAT}"),
@@ -1012,6 +1057,12 @@ fn parse_line(line: &str, stored: bool) -> Result<(NewEvent, Option<Timestamp>),
         )
         .from_source(source)
     })?;
+    if format != event_format(kind) {
+        return Err(wire_error(
+            FactoryErrorCode::Format,
+            format!("{source}.{kind_name} is unavailable in {format}"),
+        ));
+    }
     let id: String = take(&mut object, "id")?;
     let id = EventId::checked(source, id)?;
     let host: Option<HostName> = match object.remove("host") {

@@ -5,16 +5,457 @@ use ix_trace_rs::trace;
 use serde_json::json;
 
 use super::*;
-use crate::flow::FlowError;
-use crate::flow::fsl::{Evaluation, Job, Verdict};
-use crate::flow::pack::{FactValue, Pack};
-use crate::plan::edit::Editor;
-use crate::plan::handoff::{Missing, Operation};
-use crate::plan::rules::{PackDirs, RuleRunner};
+use crate::{
+    flow::{
+        FlowError,
+        fsl::{Evaluation, Job, Verdict},
+        pack::{FactValue, Pack},
+    },
+    plan::{
+        edit::Editor,
+        handoff::{Missing, Operation},
+        rules::{PackDirs, RuleRunner},
+    },
+};
 
 const OWNER: &str = "host:demo:owner";
 const VERIFIER: &str = "host:demo:verifier";
 const LANE: &str = "host:demo:worker";
+
+mod close_recovery;
+
+fn with_member_pack(temp: &tempfile::TempDir) -> Rules {
+    use sha2::{Digest, Sha256};
+    let root = temp.path();
+    std::fs::create_dir(root.join("batch")).unwrap();
+    let mut sources = std::collections::BTreeMap::new();
+    let mut write = |file: &str, data: serde_json::Value| {
+        let bytes = serde_json::to_vec(&data).unwrap();
+        std::fs::write(root.join(file), &bytes).unwrap();
+        sources.insert(file.to_owned(), format!("{:x}", Sha256::digest(bytes)));
+    };
+    let steps = [
+        ("Named", "design", "Designing"),
+        ("Named", "code", "Coding"),
+        ("Designing", "code", "Coding"),
+    ];
+    write(
+        "batch/lifecycle.json",
+        json!({
+            "format":"lifecycle/1","id":"EXAMPLE-MEMBER","title":"Example member",
+            "states":["Named","Designing","Coding"],
+            "moves":steps.map(|(from,operation,to)| json!({"from":from,"to":to,"operation":operation,"guard":null}))
+        }),
+    );
+    write(
+        "batch/pack.json",
+        json!({
+            "format":"flow-rule-pack/2","lifecycle":"EXAMPLE-MEMBER","lifecycle_file":"lifecycle.json",
+            "process":"Example","domain":"Example",
+            "operations":{
+                "design":{"on":[{"event":"plan.dispatch_recorded","payload":{"stage":"spec"}}]},
+                "code":{"on":[{"event":"plan.dispatch_recorded","payload":{"stage":"code"}}]}
+            }
+        }),
+    );
+    write(
+        "lifecycle-execution.json",
+        json!({
+            "format":"lifecycle-execution/1","lifecycles":{"EXAMPLE-MEMBER":{"operations":{
+                "design":{"bindings":[]},"code":{"bindings":[]}
+            }}}
+        }),
+    );
+    let bindings = steps.map(|(from, operation, to)| json!({
+        "subject":"batch_member","lifecycle":"EXAMPLE-MEMBER",
+        "from":from,"operation":operation,"to":to,"before":"dispatch","evidence":["agreed_interface"],
+        "checks":[{"authority":"board","entrypoint":"batch_admission"},{"authority":"protected_runtime","entrypoint":"case_reservation"}]
+    }));
+    std::fs::write(
+        root.join("lifecycle-handoffs.json"),
+        serde_json::to_vec(&json!({
+            "format":"lifecycle-handoffs/1","flow_pack_format":"flow-rule-pack/2",
+            "lifecycle_format":"lifecycle/1","execution_format":"lifecycle-execution/1",
+            "sources":sources,"bindings":bindings
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let existing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs");
+    Rules::load(
+        &PackDirs {
+            change_pack: Some(existing.join("change")),
+            batch_pack: Some(root.join("batch")),
+            landing_pack: None,
+            fsl: "fsl".into(),
+        },
+        Box::new(GuardRunner),
+    )
+    .unwrap()
+}
+
+#[test]
+#[trace("FR-075-AC-33")]
+fn handoff_loads_the_configured_factory_export_set() {
+    use crate::plan::observe::Observations;
+    use crate::tracker::Completion;
+    use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+
+    struct ReferencePull(Rc<Cell<u32>>);
+    impl Observations for ReferencePull {
+        fn main_head(&self, _: &str) -> Result<String, String> {
+            Err("unused".into())
+        }
+
+        fn change_facts(&self, _: &str) -> Result<BTreeMap<String, FactValue>, String> {
+            Ok(BTreeMap::from([
+                ("merged".into(), FactValue::Boolean(true)),
+                ("closed".into(), FactValue::Boolean(self.0.get() > 0)),
+                ("cancelled".into(), FactValue::Boolean(false)),
+            ]))
+        }
+
+        fn pull_request_heads(&self, _: &str) -> Result<BTreeMap<String, String>, String> {
+            Ok(BTreeMap::new())
+        }
+
+        fn closes_ticket(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        fn close_ticket(&self, _: &str) -> Result<Completion, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Completion::Now)
+        }
+    }
+
+    let Some(root) = std::env::var_os("IX_BOARD_TEST_HANDOFF_RULES").map(PathBuf::from) else {
+        return;
+    };
+    let rules = Rules::load(
+        &PackDirs {
+            change_pack: Some(root.join("code-factory-change")),
+            batch_pack: Some(root.join("code-factory-batch")),
+            landing_pack: None,
+            fsl: "fsl".into(),
+        },
+        Box::new(GuardRunner),
+    )
+    .unwrap();
+    let change = Bindings::load(rules.of(Kind::Change).unwrap()).unwrap();
+    let batch = Bindings::load(rules.of(Kind::Batch).unwrap()).unwrap();
+    assert_eq!(
+        change
+            .for_effect(Effect::Close, OperationSubject::Change)
+            .count(),
+        1
+    );
+    assert_eq!(
+        batch
+            .for_effect(Effect::Dispatch, OperationSubject::BatchMember)
+            .count(),
+        3
+    );
+    let operation = change
+        .for_effect(Effect::Close, OperationSubject::Change)
+        .next()
+        .unwrap()
+        .operation("EX-1");
+    let lifecycle = &rules.of(Kind::Change).unwrap().lifecycle;
+    let mut plan: Plan = serde_json::from_value(json!({
+        "changes":[{"ticket":"EX-1","repository":"example/repo","status":{
+            "lifecycle":lifecycle.id,"state":operation.from,"since_ms":0
+        }}]
+    }))
+    .unwrap();
+    plan.handoffs.operation_model = true;
+    plan.handoffs.paths.push(ForwardPath {
+        change: "EX-1".into(),
+        lifecycle: lifecycle.fingerprint().into(),
+        change_binding_revision: Some(change.revision),
+        operations: vec![operation.clone()],
+        admissions: vec![],
+        admission_revision: None,
+    });
+    let id = OutputId {
+        provider: "outside".into(),
+        output: "receipt".into(),
+    };
+    plan.handoffs.uses.push(Use {
+        input: id.clone(),
+        operation,
+    });
+    plan.handoffs.outputs.push(Declaration {
+        output: Output {
+            id,
+            produced_at: None,
+            owner: OWNER.into(),
+            issuer: VERIFIER.into(),
+            scope: Scope::WitnessedProof {
+                criterion: "example criterion".into(),
+                candidate: "example candidate".into(),
+                case: "case-1".into(),
+                policy: "example policy".into(),
+                environment: "test environment".into(),
+                executor: LANE.into(),
+            },
+        },
+        revision: 1,
+    });
+    let calls = Rc::new(Cell::new(0));
+    let mut drifted = rules.of(Kind::Change).unwrap().clone();
+    drifted.pack.operations.get_mut("close").unwrap().on.clear();
+    let drifted = Rules::from_kinds([(Kind::Change, drifted)].into(), Box::new(GuardRunner))
+        .with_observations(Box::new(ReferencePull(calls.clone())));
+    let rules = rules.with_observations(Box::new(ReferencePull(calls.clone())));
+    use crate::plan::cli::{controller_transaction, idle_controller};
+    use crate::program_store::MemoryStore;
+    let set_up = |plan: Plan| {
+        let mut scope = crate::program_review::ProgramScope::new("DEMO");
+        scope.plan = plan;
+        let mut store = MemoryStore::default();
+        crate::program_registry::create(&mut store, &scope, OWNER).unwrap();
+        let program = crate::program_registry::fetch(&mut store, "DEMO").unwrap();
+        (store, program)
+    };
+    let write = Write {
+        program: "DEMO",
+        command: "controller",
+        by: OWNER,
+        revision: None,
+        events: true,
+    };
+    let (mut store, program) = set_up(plan.clone());
+    controller_transaction(&mut store, &program, &rules, &write, &[]).unwrap();
+    assert_eq!(calls.get(), 0);
+    let mut evidence = claim(&plan, "receipt");
+    assert!(attest(&plan, VERIFIER, evidence.clone(), 11).is_err());
+    evidence.occurred_at = Some(Timestamp::EPOCH);
+    evidence.source = Some(EvidenceSource::Case {
+        case: crate::factory::model::CaseId::new("case-1").unwrap(),
+        revision: 1,
+        generation: 1,
+        record: "record-1".into(),
+    });
+    let edits = attest(&plan, VERIFIER, evidence, 11).unwrap();
+    apply(&mut plan, edits);
+    let (mut store, program) = set_up(plan);
+    assert!(
+        idle_controller(&program, &rules, &write, &[])
+            .unwrap()
+            .is_none()
+    );
+    let stale = Write {
+        revision: Some(0),
+        ..write.clone()
+    };
+    assert_eq!(
+        controller_transaction(&mut store, &program, &rules, &stale, &[])
+            .unwrap_err()
+            .code,
+        PlanCode::StaleRevision
+    );
+    let drift = controller_transaction(&mut store, &program, &drifted, &write, &[]).unwrap();
+    assert!(
+        drift
+            .skipped
+            .iter()
+            .any(|skip| skip.operation == "close ticket")
+    );
+    assert_eq!(calls.get(), 0);
+    let program = crate::program_registry::fetch(&mut store, "DEMO").unwrap();
+    let log = crate::factory::log::FactoryLog::new(
+        &mut store,
+        &crate::factory::model::ProgramId::new("DEMO").unwrap(),
+    )
+    .read()
+    .unwrap();
+    store.conflicts = 1;
+    assert_eq!(
+        controller_transaction(&mut store, &program, &rules, &write, &log)
+            .unwrap_err()
+            .code,
+        PlanCode::StaleRevision
+    );
+    assert_eq!(calls.get(), 0);
+    let program = crate::program_registry::fetch(&mut store, "DEMO").unwrap();
+    controller_transaction(&mut store, &program, &rules, &write, &log).unwrap();
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+#[trace("FR-075-AC-33", "FR-089-AC-9")]
+fn handoff_member_admission_survives_split_and_rejects_export_drift() {
+    let temp = tempfile::tempdir().unwrap();
+    let rules = with_member_pack(&temp);
+    let mut plan = plan();
+    plan.handoffs.operation_model = true;
+    let batch = |name, members: &[&str]| {
+        json!({
+            "name":name,"repository":"example/repo","members":members,
+            "status":{"lifecycle":"EXAMPLE-MEMBER","state":"Named","since_ms":0}
+        })
+    };
+    plan.batches
+        .push(serde_json::from_value(batch("both", &["EX-2", "EX-3"])).unwrap());
+    let mut data = input();
+    data.uses.clear();
+    data.outputs.retain(|output| output.id.output == "contract");
+    let member = |from: &str, operation: &str, to: &str| Operation {
+        change: "EX-2".into(),
+        subject: OperationSubject::BatchMember,
+        from: from.into(),
+        operation: operation.into(),
+        to: to.into(),
+    };
+    let design = member("Named", "design", "Designing");
+    let code = member("Designing", "code", "Coding");
+    data.paths[1].admissions = vec![design.clone(), code.clone()];
+    for operation in [design, code] {
+        data.uses.push(Use {
+            input: data.outputs[0].id.clone(),
+            operation,
+        });
+    }
+    let edit = declarations(&plan, &rules, data, 2).unwrap();
+    apply(&mut plan, edit);
+    assert!(
+        plan.handoffs
+            .uses
+            .iter()
+            .any(|entry| entry.operation == member("Named", "code", "Coding"))
+    );
+    let mut editor = Editor::new(plan.clone(), &rules, "move", LANE, 20);
+    for op in ["design", "code"] {
+        assert_eq!(
+            editor.move_item("both", op, None).unwrap_err().code,
+            PlanCode::Handoff
+        );
+    }
+    plan.batches[0].members.retain(|member| member != "EX-3");
+    plan.batches
+        .push(serde_json::from_value(batch("independent", &["EX-3"])).unwrap());
+    let mut editor = Editor::new(plan.clone(), &rules, "move", LANE, 20);
+    editor.move_item("independent", "design", None).unwrap();
+    assert_eq!(
+        editor.move_item("both", "design", None).unwrap_err().code,
+        PlanCode::Handoff
+    );
+    let mut evidence = claim(&plan, "contract");
+    evidence.occurred_at = Some(Timestamp::EPOCH);
+    evidence.source = Some(EvidenceSource::Decision {
+        record: "DEC-17".into(),
+    });
+    let edit = attest(&plan, VERIFIER, evidence, 10).unwrap();
+    apply(&mut plan, edit);
+    let mut editor = Editor::new(plan.clone(), &rules, "move", LANE, 20);
+    editor.move_item("both", "design", None).unwrap();
+    editor.move_item("both", "code", None).unwrap();
+    let execution = temp.path().join("lifecycle-execution.json");
+    let content = std::fs::read_to_string(&execution).unwrap();
+    std::fs::write(execution, format!("{content}\n")).unwrap();
+    let mut editor = Editor::new(plan, &rules, "move", LANE, 20);
+    assert_eq!(
+        editor.move_item("both", "design", None).unwrap_err().code,
+        PlanCode::Handoff
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-9", "FR-088-AC-26")]
+fn handoff_code_admission_remains_a_dependency_after_testing_and_rebatching() {
+    let Some(root) = std::env::var_os("IX_BOARD_TEST_HANDOFF_RULES").map(PathBuf::from) else {
+        return;
+    };
+    let rules = Rules::load(
+        &PackDirs {
+            change_pack: Some(root.join("code-factory-change")),
+            batch_pack: Some(root.join("code-factory-batch")),
+            landing_pack: None,
+            fsl: "fsl".into(),
+        },
+        Box::new(GuardRunner),
+    )
+    .unwrap();
+    let change = rules.of(Kind::Change).unwrap();
+    let change_binding = Bindings::load(change).unwrap();
+    let batch = Bindings::load(rules.of(Kind::Batch).unwrap()).unwrap();
+    let code = batch
+        .for_effect(Effect::Dispatch, OperationSubject::BatchMember)
+        .map(|binding| binding.operation("EX-1"))
+        .find(|operation| operation.operation == "start_code" && operation.from == "Planned")
+        .unwrap();
+    let start = change_binding
+        .for_effect(Effect::StartBuild, OperationSubject::Change)
+        .next()
+        .unwrap()
+        .operation("EX-1");
+    let mut plan: Plan = serde_json::from_value(json!({
+        "changes":[{"ticket":"EX-1","repository":"example/repo","status":{"lifecycle":change.lifecycle.id,
+            "state":"Assigned","since_ms":0}}],
+        "batches":[{"name":"old","repository":"example/repo","members":["EX-1"],
+            "status":{"lifecycle":"SM-CODE-FACTORY-BATCH","state":"Planned","since_ms":0}}]
+    })).unwrap();
+    let id = OutputId {
+        provider: "outside".into(),
+        output: "agreement".into(),
+    };
+    plan.handoffs.operation_model = true;
+    plan.handoffs.paths.push(ForwardPath {
+        change: "EX-1".into(),
+        lifecycle: change.lifecycle.fingerprint().into(),
+        change_binding_revision: Some(change_binding.revision),
+        operations: vec![start.clone()],
+        admissions: vec![code.clone()],
+        admission_revision: Some(batch.revision),
+    });
+    plan.handoffs.outputs.push(Declaration {
+        output: Output {
+            id: id.clone(),
+            produced_at: None,
+            owner: OWNER.into(),
+            issuer: VERIFIER.into(),
+            scope: Scope::AgreedInterface {
+                contract: "v1".into(),
+            },
+        },
+        revision: 1,
+    });
+    plan.handoffs.uses.push(Use {
+        input: id.clone(),
+        operation: code.clone(),
+    });
+    let mut observation = claim(&plan, "agreement");
+    observation.source = Some(EvidenceSource::Decision {
+        record: "decision-1".into(),
+    });
+    observation.occurred_at = Some(Timestamp::EPOCH);
+    let evidence = attest(&plan, VERIFIER, observation, 2).unwrap();
+    apply(&mut plan, evidence);
+    let mut editor = Editor::new(plan, &rules, "move", OWNER, 3);
+    editor.move_item("old", "start_code", None).unwrap();
+    editor.move_item("old", "start_test", None).unwrap();
+    let mut plan = editor.plan;
+    assert_eq!(plan.batches[0].status.state, "Testing");
+    assert_eq!(plan.handoffs.admitted, [code.clone()]);
+    let mut replacement = plan.batches[0].clone();
+    replacement.name = "replacement".into();
+    replacement.status.state = "Planned".into();
+    plan.batches[0].members.clear();
+    plan.batches.push(replacement);
+    let withdrawal = revoke(&plan, VERIFIER, false, id).unwrap();
+    apply(&mut plan, withdrawal);
+    let graph = Graph::new(&plan, &plan.handoffs, Some(&change.lifecycle), 4)
+        .with_admissions(rules.of(Kind::Batch).ok(), Some(change));
+    assert_eq!(graph.holds(&start)[0].reason, Missing::Withdrawn);
+    assert!(
+        graph
+            .projection()
+            .edges
+            .iter()
+            .any(|edge| edge.from.as_ref() == Some(&code) && edge.to == start)
+    );
+}
 
 struct GuardRunner;
 
@@ -67,6 +508,9 @@ fn path(change: &str) -> ForwardPath {
     ForwardPath {
         change: change.to_owned(),
         lifecycle: String::new(),
+        change_binding_revision: None,
+        admissions: Vec::new(),
+        admission_revision: None,
         operations: [
             ("Listed", "clear", "Cleared"),
             ("Cleared", "assign", "Taken"),
@@ -77,6 +521,7 @@ fn path(change: &str) -> ForwardPath {
         .into_iter()
         .map(|(from, operation, to)| Operation {
             change: change.to_owned(),
+            subject: super::super::OperationSubject::Change,
             from: from.to_owned(),
             operation: operation.to_owned(),
             to: to.to_owned(),
@@ -151,6 +596,9 @@ fn input() -> Input {
         outputs,
         uses,
         replace_legacy: Vec::new(),
+        waves: None,
+        environments: None,
+        resource_needs: None,
     }
 }
 
@@ -172,6 +620,8 @@ fn claim(plan: &Plan, output: &str) -> Claim {
         revision: out.revision,
         scope: out.output.scope.clone(),
         reference: format!("evidence/{output}/1"),
+        source: None,
+        occurred_at: None,
         expires_at_ms: None,
     }
 }
@@ -428,17 +878,17 @@ fn handoff_replaces_legacy_wait_atomically_and_external_input_has_no_forecast() 
 }
 
 #[test]
-#[trace("FR-075-AC-31", "FR-088-AC-25", "FR-090-AC-15")]
+#[trace("FR-075-AC-31", "FR-088-AC-25", "FR-088-AC-26", "FR-090-AC-15")]
 fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_revocation() {
-    use crate::factory::event::{
-        ActivityRecorded, EventId, Moved, NewEvent, Origin, Payload, PullMerged,
+    use crate::factory::{
+        event::{ActivityRecorded, EventId, Moved, NewEvent, Origin, Payload, PullMerged},
+        fold::{Cut, FoldKind, FoldRules, Replay, replay},
+        model::{
+            CommitId, ItemId, ProgramId, PullRequestRef, Repository, Source, Subject, Ticket,
+            TimeQuality, Timestamp,
+        },
+        view::{Section, SectionResult, derive_with_history_at},
     };
-    use crate::factory::fold::{Cut, FoldKind, FoldRules, Replay, replay};
-    use crate::factory::model::{
-        CommitId, ItemId, ProgramId, PullRequestRef, Repository, Source, Subject, Ticket,
-        TimeQuality, Timestamp,
-    };
-    use crate::factory::view::{Section, SectionResult, derive_with_history_at};
 
     let timestamp = |ms| Timestamp::from_millis(ms).unwrap();
     let rules = rules();
@@ -532,6 +982,38 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
             .any(|row| row.item.id == "EX-1" && row.observed.contains("Withdrawn"))
     );
     assert!(!current.moves.iter().any(|step| step.item.id == "EX-1"));
+    let typed = |events: &[crate::factory::event::Event]| {
+        events
+            .iter()
+            .map(|source| {
+                let mut event = source.clone();
+                if let Payload::PlanActivityRecorded(record) = &source.payload {
+                    event.fact.payload = Payload::PlanHandoffRecorded(Box::new(
+                        typed_activity(&record.activity, record.revision).unwrap(),
+                    ));
+                    let line = event.line().unwrap();
+                    assert!(line.contains("\"format\":\"factory-event/2\""));
+                    return crate::factory::event::Event::parse(&line).unwrap();
+                }
+                event
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        old,
+        replay(
+            &replay_input,
+            &typed(&earlier),
+            Cut {
+                at: Some(timestamp(4)),
+                known_at: None
+            }
+        )
+    );
+    assert_eq!(
+        current,
+        replay(&replay_input, &typed(&facts), Cut::default())
+    );
     let view_at = |at, sections: &[Section]| {
         derive_with_history_at(
             &replay_input,
@@ -541,7 +1023,10 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
                 known_at: None,
             },
             sections,
-            Ok(&[]),
+            (
+                crate::factory::forecast::ArchiveVersion::Operations,
+                Ok(&[]),
+            ),
             Some(100),
             Some(Err("no tracker snapshot at the historical cut")),
         )
@@ -562,6 +1047,26 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         .unwrap();
     assert!(old_closure.holds.is_empty());
     assert_eq!(old_operations.at_ms, 4);
+    let typed_events = typed(&facts);
+    let typed_before = derive_with_history_at(
+        &replay_input,
+        &typed_events,
+        Cut {
+            at: Some(timestamp(4)),
+            known_at: None,
+        },
+        both,
+        (
+            crate::factory::forecast::ArchiveVersion::Operations,
+            Ok(&[]),
+        ),
+        Some(100),
+        Some(Err("historical fixture")),
+    );
+    assert_eq!(
+        typed_before.gantt.unwrap().handoffs.outputs,
+        old_operations.outputs
+    );
     let view = view_at(6, both);
     let current_only_gantt = view_at(6, why);
     assert_eq!(view.revision, Some(4));
@@ -579,6 +1084,25 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
         .unwrap();
     assert_eq!(closure.holds[0].reason, Missing::Withdrawn);
     assert_eq!(view.gantt.unwrap().handoffs, data.plan.handoffs);
+    let typed_after = derive_with_history_at(
+        &replay_input,
+        &typed_events,
+        Cut {
+            at: Some(timestamp(6)),
+            known_at: None,
+        },
+        why,
+        (
+            crate::factory::forecast::ArchiveVersion::Operations,
+            Ok(&[]),
+        ),
+        Some(100),
+        Some(Err("historical fixture")),
+    );
+    assert_eq!(
+        typed_after.gantt.unwrap().handoffs.outputs,
+        data.plan.handoffs.outputs
+    );
     let Some(SectionResult::Available { data, .. }) = view.why_not_moving else {
         panic!("missing why")
     };
@@ -618,8 +1142,10 @@ fn handoff_replay_uses_the_observation_cut_and_refuses_a_late_discovery_after_re
 #[test]
 #[trace("FR-055-AC-27", "FR-090-AC-15")]
 fn handoff_refusal_cannot_be_downgraded_to_optional_assignment_warning() {
-    use crate::plan::assign::{self, Observed, Wanted};
-    use crate::program_store::{MemoryStore, ProgramStore};
+    use crate::{
+        plan::assign::{self, Observed, Wanted},
+        program_store::{MemoryStore, ProgramStore},
+    };
 
     let rules = rules();
     let mut plan = plan();
@@ -764,12 +1290,14 @@ fn handoff_landed_scope_requires_a_complete_commit_id() {
 #[test]
 #[trace("FR-088-AC-25")]
 fn handoff_replay_uses_batch_membership_and_terminal_status_at_each_move() {
-    use crate::factory::event::{
-        ActivityRecorded, Event as FactoryEvent, Moved, NewEvent, Origin, Payload, PullMerged,
-    };
-    use crate::factory::fold::{Cut, FoldKind, FoldRules, Replay, replay};
-    use crate::factory::model::{
-        CommitId, ItemId, ProgramId, PullRequestRef, Repository, Subject, Ticket, Timestamp,
+    use crate::factory::{
+        event::{
+            ActivityRecorded, Event as FactoryEvent, Moved, NewEvent, Origin, Payload, PullMerged,
+        },
+        fold::{Cut, FoldKind, FoldRules, Replay, replay},
+        model::{
+            CommitId, ItemId, ProgramId, PullRequestRef, Repository, Subject, Ticket, Timestamp,
+        },
     };
 
     let rules = rules();
@@ -812,6 +1340,9 @@ fn handoff_replay_uses_batch_membership_and_terminal_status_at_each_move() {
             operation: path("EX-2").operations[4].clone(),
         }],
         replace_legacy: Vec::new(),
+        waves: None,
+        environments: None,
+        resource_needs: None,
     };
     let edits = declarations(&before, &rules, data, 2).unwrap();
     let initial = journal(edits, OWNER, "DEMO", 2).unwrap();

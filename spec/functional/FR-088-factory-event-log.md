@@ -16,7 +16,7 @@ provenance:
 
 ## Description
 
-`ix-board factory` SHALL keep, for each program, one append-only log of typed events, `factory-event/1`, as one stream in the relay (the Redis bus that holds the program document), that holds every fact about the program's work that a read model needs: what the plan says, what the code host, tracker, review records, build service, token collector and lanes did, and what the factory itself issued (forecasts, interventions). A read model ([FR-090](./FR-090-factory-read-models.md)) is a pure fold of the log. Nothing a read model derives is stored, apart from a cache that can be deleted without loss.
+`ix-board factory` SHALL keep, for each program, one append-only log of typed events as one stream in the relay (the Redis bus that holds the program document), that holds every fact about the program's work that a read model needs: what the plan says, what the code host, tracker, review records, build service, token collector and lanes did, and what the factory itself issued (forecasts, interventions). A read model ([FR-090](./FR-090-factory-read-models.md)) is a pure fold of the log. Nothing a read model derives is stored, apart from a cache that can be deleted without loss.
 
 Each source keeps its own durable record, and the log is the normalised union of them: ix-build its `builds.jsonl`, the collector its token records, the tracker its review comments, the code host its pull requests. The log copies no source's record. It holds an event naming the source record by its id. The plan and the factory's own commands are not read from anywhere: they append their events to the log themselves, and the plan keeps its intent (items, order, waits, groups) and no history. What needs a past move of the plan (`plan next`'s withholding rule of [FR-075](./FR-075-stored-plan.md), the shared `eligibility` of [FR-090](./FR-090-factory-read-models.md), and the ticket stays of `flow batch-report`) reads the plan events from this log.
 
@@ -30,7 +30,7 @@ An event is one JSON object on one line, at most 64 KiB:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `format` | text | `factory-event/1` |
+| `format` | text | `factory-event/2` for typed handoffs and operation forecast issuance, `factory-event/1` for all other event kinds |
 | `id` | `EventId` | `<source>:<source_id>`: the source and the id the source gives the fact. The log's identity and dedupe key. |
 | `source` | `Source` | `plan`, `repo`, `tracker`, `review`, `build`, `token`, `lane`, `controller`, `factory` or `log` |
 | `host` | text | the host the fact came from; absent for a source that is not on a host |
@@ -48,7 +48,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 
 | Source | Kinds |
 |--------|-------|
-| `plan` | `item_added`, `moved` (operation, `from`, `to`, guard not checked), `assigned`, `order_set`, `waits_set`, `radius_set`, `verify_set`, `dispatch_recorded` (the dispatch `fleet assign` links to a batch; its `stage` is `code`), `record_taken_back` (`fleet assign` took back the record of an assignment that was refused), `reconciled`, `hold_set`, `hold_released` |
+| `plan` | `item_added`, `moved` (operation, `from`, `to`, guard not checked), `assigned`, `order_set`, `waits_set`, `radius_set`, `verify_set`, `dispatch_recorded` (batch, lane and `stage` of `spec` or `code`, with `code` the legacy default), `handoff_recorded` (program-scoped editor, revision and typed before and after records), `record_taken_back` (`fleet assign` took back the record of an assignment that was refused), `reconciled`, `hold_set`, `hold_released` |
 | `repo` | `pull_opened`, `draft_changed`, `pushed` (head), `pull_merged`, `pull_closed`, `conflict_changed`, `checks_changed` |
 | `tracker` | `ticket_state_changed`, `blocker_added`, `blocker_removed`, `ticket_closed` |
 | `review` | `review_requested`, `review_recorded` (pull request, head, method, verdict, findings), `disposition_recorded` |
@@ -56,7 +56,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 | `token` | `usage_recorded` (series, role, model, counts) |
 | `lane` | `assigned`, `turn_ended`, `went_quiet` |
 | `controller` | `merge_observed`, `close_observed` |
-| `factory` | `forecast_issued`, `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
+| `factory` | `forecast_issued`, `operation_forecast_issued` (version 2), `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
 | `log` | `source_gap`, `source_resumed`, `source_conflict` |
 
 ### Ingest
@@ -148,6 +148,10 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 
 ## Acceptance Criteria
 
+Write typed declarations, accepted observations, withdrawals and replacements to the existing atomic plan journal. Older named handoff activity entries restore the same model. Apply provider observations at the operation's actual cut and report divergence when the governing operation remains held.
+
+The forecast issuance kind names the archive contract for that record. Both issuance kinds supply the same lifecycle observation.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-088-AC-1 | An event with an unknown field, an unknown kind, a payload of another kind or another `format` is refused with its stable code and line, and nothing of that line is appended. | Test |
@@ -175,6 +179,7 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 | FR-088-AC-23 | Each host ingests its own local records (builds, tokens, lanes) with its `host`; the stream is never trimmed automatically; `factory log` prints its events, one per line, only those of the sources named by `--source`. | Test |
 | FR-088-AC-24 | With the relay down, ingest, `factory log`, `factory replay`, `plan next`, `plan show` and every plan command exit 4 with `FE_STORE` and change or show nothing partial; ingest appends nothing and the next ingest appends what it missed. | Test |
 | FR-088-AC-25 | Replay evaluates typed handoffs at the revision and observation cut for each operation, including late discovery. A reported effect whose mandatory handoff is unmet is visible as a disagreement and never advances plan state. A later replacement or withdrawal does not change the decision at an earlier cut. | Test |
+| FR-088-AC-26 | Typed handoff journal records and their legacy equivalents replay to the same declarations and evidence at a common cut. A premature provider effect is retained as an observation with the exact withheld move. | Test |
 
 ## Dependencies
 

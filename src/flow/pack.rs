@@ -4,13 +4,15 @@
 //! The rule pack and its recorded cases. Every rule name, title, fact list and limit ix-board
 //! prints comes from here.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ix_trace_rs::implements;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 use super::{FlowCode, FlowError};
 
@@ -621,6 +623,8 @@ pub struct Limit {
 /// A loaded rule pack.
 #[derive(Clone, Debug)]
 pub struct Pack {
+    /// Content identity of the pack manifest read by this reader.
+    pub(crate) fingerprint: String,
     /// Its directory, absolute.
     pub dir: PathBuf,
     /// The record that declares the lifecycle the rules are from.
@@ -697,7 +701,9 @@ impl Pack {
     pub fn load(dir: &Path) -> Result<Self, FlowError> {
         let dir = dir.canonicalize().map_err(|error| invalid(dir, error))?;
         let path = dir.join("pack.json");
-        let file: PackFile = read_json(&path)?;
+        let bytes = std::fs::read(&path).map_err(|error| invalid(&path, error))?;
+        let file: PackFile =
+            serde_json::from_slice(&bytes).map_err(|error| invalid(&path, error))?;
         if file.format != PACK_FORMAT {
             return Err(invalid(
                 &path,
@@ -906,6 +912,7 @@ impl Pack {
             None => BTreeSet::new(),
         };
         Ok(Self {
+            fingerprint: format!("{:x}", Sha256::digest(bytes)),
             model: file
                 .model
                 .as_deref()

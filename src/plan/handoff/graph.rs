@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use ix_trace_rs::implements;
 
 use super::{
-    Handoffs, Hold, Missing, Operation, OperationRow, Output, OutputId, Projection, Scope,
+    Handoffs, Hold, Missing, Operation, OperationEdge, OperationRow, OperationSubject, Output,
+    OutputId, OutputProjection, Projection, Scope,
+    bindings::{Bindings, Effect},
 };
-use crate::plan::document::Plan;
-use crate::plan::lifecycle::Lifecycle;
+use crate::plan::{document::Plan, lifecycle::Lifecycle, rules::KindRules};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Node<'a> {
@@ -38,6 +39,9 @@ pub(crate) struct Graph<'a> {
     plan: &'a Plan,
     handoffs: &'a Handoffs,
     lifecycle: Option<&'a Lifecycle>,
+    admissions: Option<Bindings>,
+    change_bindings: Option<Bindings>,
+    build_operations: BTreeSet<String>,
     at: i64,
     needs: BTreeMap<Node<'a>, BTreeSet<Node<'a>>>,
 }
@@ -53,6 +57,9 @@ impl<'a> Graph<'a> {
             plan,
             handoffs,
             lifecycle,
+            admissions: None,
+            change_bindings: None,
+            build_operations: BTreeSet::new(),
             at,
             needs: BTreeMap::new(),
         };
@@ -76,6 +83,82 @@ impl<'a> Graph<'a> {
         graph
     }
 
+    pub(crate) fn with_admissions(
+        mut self,
+        batch: Option<&KindRules>,
+        change: Option<&KindRules>,
+    ) -> Self {
+        if self
+            .handoffs
+            .paths
+            .iter()
+            .any(|path| path.change_binding_revision.is_some() || !path.admissions.is_empty())
+        {
+            self.change_bindings = change.and_then(|rules| Bindings::load(rules).ok());
+        }
+        if !self
+            .handoffs
+            .paths
+            .iter()
+            .any(|path| !path.admissions.is_empty())
+        {
+            return self;
+        }
+        self.admissions = batch.and_then(|rules| Bindings::load(rules).ok());
+        if let Some(change) = change {
+            let stage = serde_json::json!({"stage": "code"});
+            self.build_operations.extend(
+                change
+                    .pack
+                    .operations
+                    .iter()
+                    .filter(|(_, op)| {
+                        op.on
+                            .iter()
+                            .any(|trigger| trigger.matches("plan.dispatch_recorded", &stage))
+                    })
+                    .map(|(name, _)| name.clone()),
+            );
+        }
+        if let (Some(batch), Some(change)) = (&self.admissions, &self.change_bindings) {
+            let mut edges = Vec::new();
+            for path in &self.handoffs.paths {
+                let stage = serde_json::json!({"stage": "code"});
+                let start = change
+                    .for_effect(Effect::StartBuild, OperationSubject::Change)
+                    .map(|binding| binding.operation(&path.change))
+                    .find_map(|op| path.operations.iter().find(|step| **step == op));
+                if let Some(start) = start {
+                    let code = |op: &&Operation| {
+                        batch.matching(op).is_some_and(|binding| {
+                            binding.triggered("plan.dispatch_recorded", &stage)
+                        })
+                    };
+                    let actual: Vec<_> = path
+                        .admissions
+                        .iter()
+                        .filter(code)
+                        .filter(|op| self.handoffs.admitted.contains(op))
+                        .collect();
+                    if actual.is_empty() {
+                        if let Some(next) = self.member_route(path).into_iter().find(code) {
+                            edges.push((next, start));
+                        } else {
+                            // An older plan may not identify the route already taken.
+                            edges.extend(path.admissions.iter().filter(code).map(|op| (op, start)));
+                        }
+                    } else {
+                        edges.extend(actual.into_iter().map(|op| (op, start)));
+                    }
+                }
+            }
+            for (first, after) in edges {
+                self.edge(Node::Operation(first), Node::Operation(after));
+            }
+        }
+        self
+    }
+
     fn edge(&mut self, first: Node<'a>, after: Node<'a>) {
         self.needs.entry(first).or_default();
         self.needs.entry(after).or_default().insert(first);
@@ -87,6 +170,12 @@ impl<'a> Graph<'a> {
             let first = Node::ChangeStart(id);
             let mut previous = first;
             if let Some(path) = self.handoffs.path(id) {
+                for admission in &path.admissions {
+                    self.edge(first, Node::Operation(admission));
+                    for earlier in path.admissions.iter().filter(|op| op.to == admission.from) {
+                        self.edge(Node::Operation(earlier), Node::Operation(admission));
+                    }
+                }
                 for operation in &path.operations {
                     let next = Node::Operation(operation);
                     self.edge(previous, next);
@@ -210,6 +299,14 @@ impl<'a> Graph<'a> {
         {
             if observation.claim.revision != declared.revision
                 || observation.claim.scope != declared.output.scope
+                || !super::write::source_matches(&observation.claim)
+                || self.handoffs.requires_provenance(id)
+                    && (observation.claim.source.is_none()
+                        || observation.claim.occurred_at.is_none())
+                || observation
+                    .claim
+                    .occurred_at
+                    .is_some_and(|at| at.millis() > observation.at_ms)
                 || !self.may_attest(&declared.output, &observation.issuer)
             {
                 reason = Missing::Unverified;
@@ -232,8 +329,22 @@ impl<'a> Graph<'a> {
 
     fn bound(&self, op: &Operation) -> bool {
         self.handoffs.path(&op.change).is_some_and(|path| {
+            if op.subject == OperationSubject::BatchMember {
+                return self.admissions.as_ref().is_some_and(|bindings| {
+                    path.admission_revision.as_ref() == Some(&bindings.revision)
+                        && bindings.matching(op).is_some()
+                });
+            }
             self.lifecycle
                 .is_some_and(|life| life.fingerprint() == path.lifecycle)
+                && path
+                    .change_binding_revision
+                    .as_ref()
+                    .is_none_or(|revision| {
+                        self.change_bindings
+                            .as_ref()
+                            .is_some_and(|bindings| &bindings.revision == revision)
+                    })
         })
     }
 
@@ -257,8 +368,11 @@ impl<'a> Graph<'a> {
         // named destination's full prerequisites for that jump. An ordinary recovery back to
         // an earlier state does not advance along the selected path.
         let from = path.operations.iter().position(|step| step.from == op.from);
-        let direct = path.operations.iter().find(|step| *step == op);
+        let direct = path.all_operations().find(|step| *step == op);
         let Some(selected) = direct.or_else(|| {
+            if !op.subject.is_change() {
+                return None;
+            }
             path.operations
                 .iter()
                 .skip(from.unwrap_or(0))
@@ -283,7 +397,14 @@ impl<'a> Graph<'a> {
             return vec![hold];
         };
         let mut holds = Vec::new();
-        if !self.bound(selected) {
+        if !self.bound(selected)
+            || (!path.admissions.is_empty()
+                && self.build_operations.contains(&selected.operation)
+                && self
+                    .admissions
+                    .as_ref()
+                    .is_none_or(|model| Some(&model.revision) != path.admission_revision.as_ref()))
+        {
             holds.push(Self::binding_hold(op));
         }
         for need in self.ancestors(Node::Operation(selected), |node| {
@@ -320,6 +441,19 @@ impl<'a> Graph<'a> {
             .map_or_else(Vec::new, |op| self.holds(op))
     }
 
+    pub(crate) fn member_hold(
+        &self,
+        members: &[String],
+        applies: impl Fn(&Operation) -> bool,
+    ) -> Option<Hold> {
+        members
+            .iter()
+            .filter_map(|member| self.handoffs.path(member))
+            .flat_map(|path| &path.admissions)
+            .filter(|op| applies(op))
+            .find_map(|op| self.holds(op).into_iter().next())
+    }
+
     fn next_operation(&self, ticket: &str) -> Option<&Operation> {
         let status = self.plan.status(ticket).filter(|status| !status.ended)?;
         self.handoffs.path(ticket).and_then(|path| {
@@ -331,6 +465,12 @@ impl<'a> Graph<'a> {
     }
 
     fn completed(&self, op: &Operation) -> bool {
+        if op.subject == OperationSubject::BatchMember {
+            return self.handoffs.admitted.contains(op)
+                || self
+                    .member_state(&op.change)
+                    .is_some_and(|state| state == op.to);
+        }
         self.plan.status(&op.change).is_some_and(|status| {
             let state = status
                 .wait
@@ -343,6 +483,38 @@ impl<'a> Graph<'a> {
                     .any(|step| &step.to == state)
             })
         })
+    }
+
+    fn member_state(&self, ticket: &str) -> Option<&str> {
+        self.plan
+            .batches
+            .iter()
+            .find(|batch| {
+                !batch.status.ended && batch.members.iter().any(|member| member == ticket)
+            })
+            .map(|batch| {
+                batch
+                    .status
+                    .wait
+                    .as_ref()
+                    .map_or(batch.status.state.as_str(), |wait| &wait.resumes_to)
+            })
+    }
+
+    fn member_route(&self, path: &'a super::ForwardPath) -> Vec<&'a Operation> {
+        let Some(first) = path.admissions.first() else {
+            return Vec::new();
+        };
+        let mut state = self.member_state(&path.change).unwrap_or(&first.from);
+        let mut seen = BTreeSet::new();
+        let mut route = Vec::new();
+        while seen.insert(state)
+            && let Some(step) = path.admissions.iter().find(|step| step.from == state)
+        {
+            route.push(step);
+            state = &step.to;
+        }
+        route
     }
 
     fn delay(&self, node: Node<'a>) -> Option<usize> {
@@ -424,6 +596,29 @@ impl<'a> Graph<'a> {
     pub(crate) fn projection(&self) -> Projection {
         let (levels, _) = self.levels(|node| self.delay(node), |node| self.finished_boundary(node));
         let mut seen = BTreeSet::new();
+        let mut edges = Vec::new();
+        for (node, prerequisites) in &self.needs {
+            let Node::Operation(to) = node else { continue };
+            for prior in prerequisites {
+                let (from, input, missing) = match prior {
+                    Node::Operation(op) => (Some((*op).clone()), None, None),
+                    Node::Output(id) => (
+                        self.handoffs
+                            .output(id)
+                            .and_then(|entry| entry.output.produced_at.clone()),
+                        Some((*id).clone()),
+                        self.missing(id),
+                    ),
+                    _ => continue,
+                };
+                edges.push(OperationEdge {
+                    from,
+                    to: (*to).clone(),
+                    input,
+                    missing,
+                });
+            }
+        }
         let operations = self
             .plan
             .batches
@@ -436,14 +631,26 @@ impl<'a> Graph<'a> {
                 self.handoffs
                     .path(change)
                     .into_iter()
-                    .flat_map(|path| &path.operations)
+                    .flat_map(super::ForwardPath::all_operations)
             })
             .map(|op| {
                 let completed = self.completed(op);
                 let node = Node::Operation(op);
+                let member_route = self
+                    .handoffs
+                    .path(&op.change)
+                    .map(|path| self.member_route(path))
+                    .unwrap_or_default();
+                let alternative = op.subject == OperationSubject::BatchMember
+                    && !completed
+                    && !member_route.contains(&op);
                 OperationRow {
                     operation: op.clone(),
-                    next: self.next_operation(&op.change) == Some(op),
+                    next: if op.subject == OperationSubject::BatchMember {
+                        member_route.first() == Some(&op)
+                    } else {
+                        self.next_operation(&op.change) == Some(op)
+                    },
                     batch: self
                         .plan
                         .batches
@@ -460,13 +667,130 @@ impl<'a> Graph<'a> {
                         .collect(),
                     wave: (!completed).then(|| levels.get(&node).copied()).flatten(),
                     completed,
+                    alternative,
                     holds: self.holds(op),
+                    predecessors: edges
+                        .iter()
+                        .filter(|edge| edge.to == *op)
+                        .filter_map(|edge| edge.from.clone())
+                        .collect(),
+                    inputs: edges
+                        .iter()
+                        .filter(|edge| edge.to == *op)
+                        .filter_map(|edge| edge.input.clone())
+                        .collect(),
+                    successors: edges
+                        .iter()
+                        .filter(|edge| edge.from.as_ref() == Some(op))
+                        .map(|edge| edge.to.clone())
+                        .collect(),
+                    planned_state: if op.subject.is_change() {
+                        self.plan
+                            .status(&op.change)
+                            .map(|status| status.state.clone())
+                    } else {
+                        self.member_state(&op.change).map(str::to_owned)
+                    },
+                    observed_state: None,
+                    resources: self
+                        .handoffs
+                        .resource_needs
+                        .iter()
+                        .filter(|need| need.operation == *op)
+                        .cloned()
+                        .collect(),
+                    forecasts: Vec::new(),
+                    forecast_status: None,
+                    dispatch_stage: self
+                        .admissions
+                        .as_ref()
+                        .and_then(|rules| rules.matching(op))
+                        .and_then(|entry| entry.dispatch_stage()),
                 }
             })
             .collect();
         Projection {
             at_ms: self.at,
             operations,
+            identity: None,
+            delivery_waves: self.handoffs.waves.clone(),
+            reservations: self
+                .handoffs
+                .reservations
+                .iter()
+                .filter(|reservation| {
+                    reservation.recorded_at.millis() <= self.at
+                        && reservation
+                            .withdrawn_at
+                            .is_none_or(|at| self.at < at.millis())
+                        && reservation.window.observed_at <= reservation.recorded_at
+                        && reservation.window.from < reservation.window.until
+                        && self
+                            .handoffs
+                            .resource_needs
+                            .contains(&reservation.window.need)
+                        && self.handoffs.environments.iter().any(|environment| {
+                            environment.id == reservation.window.need.resource
+                                && environment.owner.eq_ignore_ascii_case(&reservation.owner)
+                                && environment.source == reservation.window.source
+                        })
+                })
+                .cloned()
+                .collect(),
+            edges,
+            outputs: self
+                .handoffs
+                .outputs
+                .iter()
+                .map(|declaration| {
+                    let id = &declaration.output.id;
+                    OutputProjection {
+                        declaration: declaration.clone(),
+                        missing: self.missing(id),
+                        legacy_observations: self
+                            .handoffs
+                            .observations
+                            .iter()
+                            .filter(|observation| {
+                                observation.claim.output == *id
+                                    && observation.at_ms <= self.at
+                                    && (observation.claim.source.is_none()
+                                        || observation.claim.occurred_at.is_none())
+                            })
+                            .count(),
+                        observations: self
+                            .handoffs
+                            .observations
+                            .iter()
+                            .filter(|observation| {
+                                observation.claim.output == *id && observation.at_ms <= self.at
+                            })
+                            .cloned()
+                            .collect(),
+                        paths: self.downstream(id),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn identity(
+        &self,
+        program: crate::factory::model::ProgramId,
+        revision: Option<u64>,
+        at: crate::factory::model::Timestamp,
+        known_at: Option<crate::factory::model::Timestamp>,
+    ) -> super::ProjectionIdentity {
+        super::ProjectionIdentity {
+            format: "factory-operation-projection/1".into(),
+            program,
+            revision,
+            at,
+            known_at,
+            lifecycle: self
+                .lifecycle
+                .map(|lifecycle| lifecycle.fingerprint().to_owned()),
+            admissions: self.admissions.as_ref().map(|model| model.revision.clone()),
         }
     }
 

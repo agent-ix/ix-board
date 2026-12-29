@@ -3,216 +3,31 @@
 
 //! Named outputs and the operations that need them, within the revisioned plan.
 
+mod bindings;
 mod graph;
 mod write;
 
+pub(crate) use bindings::{Bindings, Effect};
+pub(crate) use graph::Graph;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
+pub(crate) use write::{
+    Command, Value as HandoffRecord, apply_activity, is_activity, topology_events, typed_activity,
+};
 
-use super::document::{Kind, Plan};
-use super::rules::Rules;
-use super::{PlanCode, PlanError};
-
-pub(crate) use graph::Graph;
-pub(crate) use write::{Command, apply_activity, is_activity, topology_events};
-
-/// A stable output within the producing change and enclosing program.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct OutputId {
-    /// The producing change, or an explicit external producer.
-    pub provider: String,
-    /// The stable name of the artifact or observation.
-    pub output: String,
-}
-
-impl std::fmt::Display for OutputId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.provider, self.output)
-    }
-}
-
-/// The exact transition to which a handoff binds.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Operation {
-    /// The change that makes the move.
-    pub change: String,
-    /// The state it leaves.
-    pub from: String,
-    /// The operation from the existing lifecycle.
-    pub operation: String,
-    /// The state it reaches.
-    pub to: String,
-}
-
-impl std::fmt::Display for Operation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} {} ({} → {})",
-            self.change, self.operation, self.from, self.to
-        )
-    }
-}
-
-/// The exact scope of a named input and its kind.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Scope {
-    /// An agreed version of an interface.
-    AgreedInterface {
-        /// The contract revision the decision approves.
-        contract: String,
-    },
-    /// A particular implementation landed on its integration target.
-    LandedCode {
-        /// The contract implemented by the candidate.
-        contract: String,
-        /// The repository the implementation landed in.
-        repository: String,
-        /// The required integration target.
-        target: String,
-        /// The implementation revision on that target.
-        revision: String,
-    },
-    /// An independent witness's result on a specific case and candidate.
-    WitnessedProof {
-        /// The acceptance criterion witnessed.
-        criterion: String,
-        /// The exact candidate that was exercised.
-        candidate: String,
-        /// The case the witness ran or inspected.
-        case: String,
-        /// The rules applied during the observation.
-        policy: String,
-        /// The environment in which the observation was made.
-        environment: String,
-        /// The verified identity that performed the underlying work.
-        executor: String,
-    },
-}
-
-/// A requested output. Absence of a producing operation explicitly denotes an external input.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Output {
-    /// Its identity in the plan.
-    pub id: OutputId,
-    /// The operation that produces it, absent only for an external input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub produced_at: Option<Operation>,
-    /// Responsibility for supplying the output.
-    pub owner: String,
-    /// The verified decision owner, integration verifier or independent witness.
-    pub issuer: String,
-    /// The exact kind and scope of evidence required.
-    pub scope: Scope,
-}
-
-/// One output required by a change operation.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Use {
-    /// The input required by the operation.
-    pub input: OutputId,
-    /// The operation at which it is required.
-    pub operation: Operation,
-}
-
-/// The selected forward path through a change's existing lifecycle.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ForwardPath {
-    /// The ticket whose lifecycle supplies the path.
-    pub change: String,
-    /// The content identity of the lifecycle that supplied these moves.
-    #[serde(default)]
-    pub lifecycle: String,
-    /// Ordered forward operations. Recovery transitions remain in the lifecycle.
-    pub operations: Vec<Operation>,
-}
-
-/// An output definition as recorded at a plan revision.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Declaration {
-    /// The named output before evidence is supplied.
-    pub output: Output,
-    /// The revision at which this definition was last changed.
-    pub revision: u64,
-}
-
-/// Evidence asserted for a particular version of an output.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Claim {
-    /// The definition this attestation satisfies.
-    pub output: OutputId,
-    /// Which revision of the definition was verified.
-    pub revision: u64,
-    /// Exact scope of the actual observation.
-    pub scope: Scope,
-    /// A decision, integration record, or independently witnessed receipt.
-    pub reference: String,
-    /// Optional expiry, in Unix milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at_ms: Option<i64>,
-}
-
-/// An observation recorded through the program's trusted editor.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Observation {
-    /// What the issuer observed.
-    pub claim: Claim,
-    /// Provenance set by the editor from the verified caller.
-    pub issuer: String,
-    /// Unix milliseconds at publication.
-    pub at_ms: i64,
-    /// Whether this observation was explicitly withdrawn.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub withdrawn: bool,
-}
-
-/// The typed portion of the plan document. Empty legacy plans omit it entirely.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Handoffs {
-    /// Forward operation bindings.
-    pub paths: Vec<ForwardPath>,
-    /// One definition per named output.
-    pub outputs: Vec<Declaration>,
-    /// All gates, using stable change identities across batch edits.
-    pub uses: Vec<Use>,
-    /// Observations and withdrawals of the currently defined output.
-    pub observations: Vec<Observation>,
-}
-
-impl Handoffs {
-    /// Whether the plan has any named handoff records.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
-            && self.outputs.is_empty()
-            && self.uses.is_empty()
-            && self.observations.is_empty()
-    }
-
-    /// Whether an assignment intersects changes taking part in this graph.
-    #[must_use]
-    pub fn concerns(&self, tickets: &[String]) -> bool {
-        self.paths.iter().any(|path| tickets.contains(&path.change))
-    }
-
-    pub(crate) fn path(&self, change: &str) -> Option<&ForwardPath> {
-        self.paths.iter().find(|path| path.change == change)
-    }
-
-    fn output(&self, id: &OutputId) -> Option<&Declaration> {
-        self.outputs.iter().find(|o| &o.output.id == id)
-    }
-}
+use super::{
+    PlanCode, PlanError,
+    document::{Kind, Plan},
+    rules::Rules,
+};
+pub use crate::factory::model::handoff::{
+    Claim, Declaration, ForwardPath, Handoffs, Observation, Operation, OperationSubject, Output,
+    OutputId, Scope, Use,
+};
+use crate::factory::model::{
+    ProgramId, Timestamp,
+    handoff::{DeliveryWave, Reservation, ResourceNeed},
+};
 
 /// The availability of a mandatory input.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -273,13 +88,76 @@ pub struct Projection {
     pub at_ms: i64,
     /// Operations in plan order, including held and completed operations.
     pub operations: Vec<OperationRow>,
+    /// Version and cuts of the full factory projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<ProjectionIdentity>,
+    /// Declared delivery waves, separate from dependency levels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_waves: Vec<DeliveryWave>,
+    /// Approved environment bookings present at the same cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reservations: Vec<Reservation>,
+    /// Complete operation edges and named-input evidence at this cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<OperationEdge>,
+    /// Output provenance and downstream operation paths evaluated at this cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<OutputProjection>,
+}
+
+/// A named output, its observations and all declared downstream paths.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputProjection {
+    /// The requirement and declaration revision.
+    pub declaration: Declaration,
+    /// Current evidence status, absent for a verified output.
+    pub missing: Option<Missing>,
+    /// Original observations available at this cut.
+    pub observations: Vec<Observation>,
+    /// Historical claims without a typed source or occurrence time.
+    pub legacy_observations: usize,
+    /// Operation paths reachable from each direct use.
+    pub paths: Vec<Vec<Operation>>,
+}
+/// A structural predecessor or a named evidence edge.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationEdge {
+    /// Producing operation or structural predecessor, absent for outside producers.
+    pub from: Option<Operation>,
+    /// Consumer operation.
+    pub to: Operation,
+    /// Named evidence for this edge, absent for structural precedence.
+    pub input: Option<OutputId>,
+    /// Current refusal reason, absent for a valid observation or a structural edge.
+    pub missing: Option<Missing>,
+}
+/// Identity of an operation projection at a specific plan and observation cut.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectionIdentity {
+    /// Wire contract.
+    pub format: String,
+    /// Program owning the operation identities.
+    pub program: ProgramId,
+    /// Plan revision visible at the cut, when recorded.
+    pub revision: Option<u64>,
+    /// Occurrence cutoff.
+    pub at: Timestamp,
+    /// Recording cutoff, distinct when requested.
+    pub known_at: Option<Timestamp>,
+    /// Content identity of the governing change lifecycle.
+    pub lifecycle: Option<String>,
+    /// Content identity of the member admission export.
+    pub admissions: Option<String>,
 }
 
 impl Projection {
     /// Whether there is any operation data to publish.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.operations.is_empty()
+        self.operations.is_empty() && self.delivery_waves.is_empty() && self.reservations.is_empty()
     }
 }
 
@@ -299,8 +177,54 @@ pub struct OperationRow {
     pub wave: Option<usize>,
     /// The plan has reached this operation's destination along the selected path.
     pub completed: bool,
+    /// A declared alternative outside the selected forward member route.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alternative: bool,
     /// The mandatory evidence that prevents the operation right now.
     pub holds: Vec<Hold>,
+    /// Direct operation dependencies in the complete graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub predecessors: Vec<Operation>,
+    /// Named inputs used at this operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<OutputId>,
+    /// Direct successors in the complete graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<Operation>,
+    /// Current planned and observed stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_state: Option<String>,
+    /// Replayed state at the same cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_state: Option<String>,
+    /// Environment resource requested at this operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<ResourceNeed>,
+    /// Forecasts available at this cut with an immutable result for this operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forecasts: Vec<crate::factory::forecast::OperationForecastLink>,
+    /// Availability of the immutable operation forecast join at this cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast_status: Option<ForecastStatus>,
+    /// Governing dispatch stage for a member admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_stage: Option<crate::factory::event::Stage>,
+}
+
+/// Result of matching an operation to the issued forecast archive.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastStatus {
+    /// An exact issued placement was available.
+    Joined,
+    /// The issued archive could not be read or was incomplete.
+    ArchiveUnavailable,
+    /// The archive holds only forecasts of other plan revisions.
+    RevisionMismatch,
+    /// An issued record for this revision omitted the operation.
+    OperationMissing,
+    /// No issuance at this cut.
+    NotIssued,
 }
 
 #[implements("FR-081-AC-9")]
@@ -319,10 +243,96 @@ pub(crate) fn check(plan: &Plan, rules: &Rules, op: &Operation, at: i64) -> Resu
     }
     let lifecycle = kind_rules.map(|r| &r.lifecycle);
     if let Some(hold) = Graph::new(plan, &plan.handoffs, lifecycle, at)
+        .with_admissions(rules.of(Kind::Batch).ok(), kind_rules)
         .holds(op)
         .first()
     {
         return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
     }
     Ok(())
+}
+
+#[implements("FR-075-AC-33", "FR-055-AC-27")]
+pub(crate) fn check_members(
+    plan: &Plan,
+    rules: &Rules,
+    members: &[String],
+    at: i64,
+    applies: impl Fn(&Operation) -> bool,
+) -> Result<(), PlanError> {
+    let change = rules.of(Kind::Change).ok();
+    let graph = Graph::new(
+        plan,
+        &plan.handoffs,
+        change.map(|rules| &rules.lifecycle),
+        at,
+    )
+    .with_admissions(rules.of(Kind::Batch).ok(), change);
+    if let Some(hold) = graph.member_hold(members, applies) {
+        return Err(PlanError::new(PlanCode::Handoff, hold.to_string()));
+    }
+    Ok(())
+}
+
+#[implements("FR-081-AC-9", "FR-088-AC-26")]
+pub(crate) fn record_admission(plan: &mut Plan, batch: &str, applies: impl Fn(&Operation) -> bool) {
+    let Some(container) = plan.batch(batch) else {
+        return;
+    };
+    let admitted = container
+        .members
+        .iter()
+        .filter_map(|member| plan.handoffs.path(member))
+        .flat_map(|path| &path.admissions)
+        .filter(|op| applies(op))
+        .cloned()
+        .collect::<Vec<_>>();
+    plan.handoffs.admitted.extend(admitted);
+    plan.handoffs.admitted.sort();
+    plan.handoffs.admitted.dedup();
+}
+
+pub(crate) fn assignment_stage(
+    plan: &Plan,
+    rules: &Rules,
+    members: &[String],
+) -> Result<crate::factory::event::Stage, PlanError> {
+    use crate::factory::event::Stage;
+    let paths: Vec<_> = members
+        .iter()
+        .filter_map(|ticket| plan.handoffs.path(ticket))
+        .filter(|path| !path.admissions.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return Ok(Stage::Code);
+    }
+    let batch = rules
+        .of(Kind::Batch)
+        .map_err(|error| PlanError::new(PlanCode::Handoff, error.message))?;
+    let bindings =
+        Bindings::load(batch).map_err(|reason| PlanError::new(PlanCode::Handoff, reason))?;
+    let mut admitted = None;
+    for path in paths {
+        let from = plan
+            .batches
+            .iter()
+            .find(|b| !b.status.ended && b.members.contains(&path.change))
+            .map_or_else(|| batch.lifecycle.start(), |b| b.status.state.as_str());
+        let stage = path
+            .admissions
+            .iter()
+            .find(|operation| operation.from == from)
+            .and_then(|operation| bindings.matching(operation))
+            .and_then(bindings::Binding::dispatch_stage);
+        if let Some(stage) = stage {
+            if admitted.is_some_and(|prior| prior != stage) {
+                return Err(PlanError::new(
+                    PlanCode::Handoff,
+                    "admit spec and code members separately",
+                ));
+            }
+            admitted = Some(stage);
+        }
+    }
+    Ok(admitted.unwrap_or(Stage::Code))
 }

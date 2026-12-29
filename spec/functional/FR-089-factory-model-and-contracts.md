@@ -62,17 +62,20 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
-| `factory-event` | 1 | ix-board ingest (source events), the plan commands and `fleet assign` (plan events, written in the same atomic step as the program document), `plan project` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
+| `factory-event` | 1, 2 | ix-board ingest, plan and factory commands. Typed handoff and operation forecast issuance records use version 2 only for a program that explicitly enabled the operation model. Legacy forecasts retain their version 1 events. | ix-board folds | unknown field, kind, format |
 | `plan-show` | 1 | ix-board | agents | unknown field, format |
 | `factory-replay` | 1 | ix-board `factory replay` (`factory::fold::ReplayReport`) | ix-board folds, `factory-view` ([FR-090](./FR-090-factory-read-models.md)) | unknown field, format |
-| `factory-view` | 1 | ix-board | ix-display | unknown field, format |
-| `forecast-issued`, `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
+| `factory-view` | 1, 2 | ix-board. The default publishes version 1. The operation model view explicitly requests version 2. | ix-display and version-aware ix-board consumers | unknown field, format |
+| `forecast-issued` | 1, 2 | ix-board. Version 1 is the default. An explicit operation model forecast uses version 2 and a dedicated archive. | ix-board and version-aware display consumers | unknown field, format |
+| `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
 | `flow-round` | 2 | ix-board | ix-board, ix-display | unknown field, format |
 | `build-event`, `build-record`, `host-capacity` | 1 | ix-build | ix-board ingest | unknown field, format |
 | `token-record` | 2 | the collector | ix-board ingest | unknown field, format |
 | `review-record` | 1 | `review post` | ix-board ingest | unknown field, format |
 | `lifecycle` | 1 | kb | ix-board | unknown field, format |
 | `flow-rule-pack` | 2 | kb | ix-board | unknown field, format |
+
+Before opting a program into version 2 handoff journal writes with `plan handoff set --operation-model`, its operator upgrades the readers of that program's log. Views and forecast archives have independent read boundaries. An installed version 1 consumer continues to receive version 1 unless it explicitly requests the operation model. A version 2 reader can replay historical version 1 activities alongside typed records.
 
 ### Error codes
 
@@ -106,6 +109,10 @@ Nothing here edits a lifecycle or a rule pack from ix-board. A new state, move, 
 
 ## Acceptance Criteria
 
+Named handoffs share types across plan, event log, replay and projections. A program owns the output identity, declaration revisions and typed uses. An operation has a stable member ticket or change subject and an exact lifecycle transition. A verified link relates a ticket, protected case or repository pull request with its immutable revision. An observation retains original provenance and distinct occurrence and recording times.
+
+A declared delivery wave has a program-local identity, order, name, purpose, milestone and ordered ticket membership. Its stage may include several computed dependency levels. A reservation identifies its resource, operation, window and provenance. A confirmed exclusive environment reservation carries an authorized owner and booking reference.
+
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-089-AC-1 | Every contract of the table is one Rust type with `deny_unknown_fields`; a value with an unknown field, another `format` or another version is refused with `FE_UNKNOWN_FIELD` or `FE_FORMAT` and no part of it is used. | Test |
@@ -116,6 +123,7 @@ Nothing here edits a lifecycle or a rule pack from ix-board. A new state, move, 
 | FR-089-AC-6 | ix-display and every other reader of a contract of ix-board use the library's type; a second struct with the same members exists nowhere. | Inspection |
 | FR-089-AC-7 | ix-board holds no state name, move, guard, timer or limit: each is read from a lifecycle or a pack, and a command refuses a pack whose lifecycle is not the declared format. | Test |
 | FR-089-AC-8 | No figure derived from the log is stored: deleting a cache leaves every view identical. | Test |
+| FR-089-AC-9 | Typed output uses retain their member or change identity across rebatching. Named waves, evidence and resource reservations decode with their distinct identities; plan and log records written before these fields were introduced still decode. | Test |
 
 ## Dependencies
 

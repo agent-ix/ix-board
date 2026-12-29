@@ -1,34 +1,55 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use clap::Subcommand;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
-    Claim, Declaration, ForwardPath, Graph, Observation, Output, OutputId, Projection, Scope, Use,
+    Claim, Declaration, ForwardPath, Graph, Observation, OperationSubject, Output, OutputId,
+    Projection, Scope, Use,
+    bindings::{Bindings, Effect},
 };
-use crate::plan::cli::{Write, write_plan};
-use crate::plan::document::{Batch, Event, Kind, Plan, Radius, Status};
-use crate::plan::rules::Rules;
-use crate::plan::{PlanCode, PlanError};
-use crate::program_registry::{self, ProgramDefinition};
-use crate::program_store::ProgramStore;
-use crate::work_scope::now_ms;
+use crate::{
+    factory::model::{
+        Timestamp,
+        handoff::{DeliveryWave, Environment, EvidenceSource, Reservation, ResourceNeed, Window},
+    },
+    plan::{
+        PlanCode, PlanError,
+        cli::{Write, write_plan},
+        document::{Batch, Event, Kind, Plan, Radius, Status},
+        rules::Rules,
+    },
+    program_registry::{self, ProgramDefinition},
+    program_store::ProgramStore,
+    work_scope::now_ms,
+};
 
 const JOURNAL: &str = "handoff edit";
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// Replace named handoff declarations from a JSON document.
-    Set { file: PathBuf },
+    Set {
+        file: PathBuf,
+        /// Upgrade this program after its log readers support the operation model.
+        #[arg(long)]
+        operation_model: bool,
+    },
     /// Attest the exact output in a JSON observation using the caller's verified identity.
     Attest { file: PathBuf },
     /// Withdraw current observations of an output.
     Revoke { provider: String, output: String },
+    /// Confirm an environment window from its approved booking source.
+    Book { file: PathBuf },
+    /// Withdraw a window as its approved environment owner.
+    WithdrawBooking { booking: String },
     /// Inspect declarations, their consumers and operation decisions.
     Show {
         #[arg(long)]
@@ -48,6 +69,12 @@ struct Input {
     uses: Vec<Use>,
     #[serde(default)]
     replace_legacy: Vec<ReplaceLegacy>,
+    #[serde(default)]
+    waves: Option<Vec<DeliveryWave>>,
+    #[serde(default)]
+    environments: Option<Vec<Environment>>,
+    #[serde(default)]
+    resource_needs: Option<Vec<ResourceNeed>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,9 +85,16 @@ struct ReplaceLegacy {
 }
 
 /// Reversible intent, one field per entry to preserve the log's event size limit.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "record", rename_all = "snake_case", deny_unknown_fields)]
-enum Value {
+pub(crate) enum Value {
+    OperationModel {
+        enabled: bool,
+    },
+    Admission {
+        operation: super::Operation,
+        admitted: bool,
+    },
     Path {
         key: String,
         value: Option<ForwardPath>,
@@ -89,13 +123,26 @@ enum Value {
         key: String,
         value: Option<Box<BatchTopology>>,
     },
+    Waves {
+        value: Vec<DeliveryWave>,
+    },
+    Environments {
+        value: Vec<Environment>,
+    },
+    ResourceNeeds {
+        value: Vec<ResourceNeed>,
+    },
+    Reservation {
+        booking: String,
+        value: Option<Box<Reservation>>,
+    },
 }
 
 type Edit = (Value, Value);
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct BatchTopology {
+pub(crate) struct BatchTopology {
     repository: String,
     members: Vec<String>,
     waits_on: Vec<String>,
@@ -114,9 +161,18 @@ impl From<&Batch> for BatchTopology {
 }
 
 impl Value {
-    fn apply(self, plan: &mut Plan) {
+    pub(crate) fn apply(self, plan: &mut Plan) {
         let handoffs = &mut plan.handoffs;
         match self {
+            Self::OperationModel { enabled } => handoffs.operation_model = enabled,
+            Self::Admission {
+                operation,
+                admitted,
+            } => {
+                handoffs.admitted.retain(|entry| *entry != operation);
+                handoffs.admitted.extend(admitted.then_some(operation));
+                handoffs.admitted.sort();
+            }
             Self::Path { key, value } => {
                 handoffs.paths.retain(|path| path.change != key);
                 handoffs.paths.extend(value);
@@ -183,12 +239,43 @@ impl Value {
                     }
                 }
             },
+            Self::Waves { value } => handoffs.waves = value,
+            Self::Environments { value } => handoffs.environments = value,
+            Self::ResourceNeeds { value } => handoffs.resource_needs = value,
+            Self::Reservation { booking, value } => {
+                handoffs
+                    .reservations
+                    .retain(|current| current.window.booking != booking);
+                handoffs.reservations.extend(value.map(|item| *item));
+                handoffs
+                    .reservations
+                    .sort_by(|a, b| a.window.booking.cmp(&b.window.booking));
+            }
         }
     }
 }
 
 pub(crate) fn is_activity(event: &Event) -> bool {
     event.command == JOURNAL
+}
+
+pub(crate) fn typed_activity(
+    event: &Event,
+    revision: u64,
+) -> Result<crate::factory::event::HandoffRecorded, crate::factory::error::FactoryError> {
+    use crate::factory::error::{FactoryError, FactoryErrorCode};
+    let read = |text: Option<&str>| {
+        text.and_then(|text| serde_json::from_str(text).ok())
+            .ok_or_else(|| {
+                FactoryError::new(FactoryErrorCode::Payload, "invalid handoff journal record")
+            })
+    };
+    Ok(crate::factory::event::HandoffRecorded {
+        revision,
+        issuer: event.by.clone(),
+        before: read(event.from.as_deref())?,
+        after: read(event.to.as_deref())?,
+    })
 }
 
 #[implements("FR-075-AC-31", "FR-088-AC-25")]
@@ -214,6 +301,23 @@ pub(crate) fn topology_events(
     at_ms: i64,
 ) -> Result<Vec<Event>, PlanError> {
     let mut edits = Vec::new();
+    for operation in after
+        .handoffs
+        .admitted
+        .iter()
+        .filter(|operation| !before.handoffs.admitted.contains(operation))
+    {
+        edits.push((
+            Value::Admission {
+                operation: operation.clone(),
+                admitted: false,
+            },
+            Value::Admission {
+                operation: operation.clone(),
+                admitted: true,
+            },
+        ));
+    }
     let tickets: BTreeSet<_> = before
         .changes
         .iter()
@@ -303,6 +407,24 @@ pub(super) fn scope_is_valid(scope: &Scope) -> bool {
 }
 
 fn validate_paths(plan: &Plan, rules: &Rules, paths: &mut [ForwardPath]) -> Result<(), PlanError> {
+    let change_bindings = plan
+        .handoffs
+        .operation_model
+        .then(|| {
+            rules
+                .of(Kind::Change)
+                .ok()
+                .and_then(|kind| Bindings::load(kind).ok())
+        })
+        .flatten();
+    let bindings = paths
+        .iter()
+        .any(|path| !path.admissions.is_empty())
+        .then(|| {
+            Bindings::load(rules.of(Kind::Batch)?)
+                .map_err(|reason| PlanError::new(PlanCode::Handoff, reason))
+        })
+        .transpose()?;
     let mut seen = BTreeSet::new();
     for path in paths {
         if !seen.insert(path.change.clone()) || path.operations.is_empty() {
@@ -323,10 +445,28 @@ fn validate_paths(plan: &Plan, rules: &Rules, paths: &mut [ForwardPath]) -> Resu
             )));
         }
         path.lifecycle = lifecycle.fingerprint().to_owned();
+        if path
+            .change_binding_revision
+            .as_ref()
+            .is_some_and(|expected| {
+                change_bindings
+                    .as_ref()
+                    .is_none_or(|bindings| &bindings.revision != expected)
+            })
+        {
+            return Err(PlanError::refused(format!(
+                "{} change binding changed",
+                path.change
+            )));
+        }
+        path.change_binding_revision = change_bindings
+            .as_ref()
+            .map(|bindings| bindings.revision.clone());
         let mut from = lifecycle.start();
         let mut states = BTreeSet::from([from]);
         for op in &path.operations {
-            if op.change != path.change
+            if !op.subject.is_change()
+                || op.change != path.change
                 || op.from != from
                 || !states.insert(&op.to)
                 || lifecycle
@@ -347,12 +487,64 @@ fn validate_paths(plan: &Plan, rules: &Rules, paths: &mut [ForwardPath]) -> Resu
                 path.change
             )));
         }
+        if !path.admissions.is_empty() {
+            let bindings = bindings.as_ref().expect("admissions require bindings");
+            if path
+                .admission_revision
+                .as_ref()
+                .is_some_and(|revision| revision != &bindings.revision)
+            {
+                return Err(PlanError::refused(format!(
+                    "{} admission binding changed",
+                    path.change
+                )));
+            }
+            let mut seen = BTreeSet::new();
+            for op in &path.admissions {
+                if op.change != path.change
+                    || op.subject != OperationSubject::BatchMember
+                    || !seen.insert(op)
+                    || bindings.matching(op).is_none()
+                {
+                    return Err(PlanError::refused(format!("invalid batch admission {op}")));
+                }
+            }
+            path.admission_revision = Some(bindings.revision.clone());
+        } else if path.admission_revision.is_some() {
+            return Err(PlanError::refused(
+                "admission revision has no batch operation",
+            ));
+        }
     }
     Ok(())
 }
 
-fn validate_inputs(plan: &Plan, input: &Input) -> Result<(), PlanError> {
-    let operations: BTreeSet<_> = input.paths.iter().flat_map(|p| &p.operations).collect();
+fn validate_inputs(plan: &Plan, rules: &Rules, input: &Input) -> Result<(), PlanError> {
+    let operations: BTreeSet<_> = input
+        .paths
+        .iter()
+        .flat_map(ForwardPath::all_operations)
+        .collect();
+    let batch = input
+        .uses
+        .iter()
+        .any(|usage| !usage.operation.subject.is_change())
+        .then(|| {
+            Bindings::load(rules.of(Kind::Batch)?)
+                .map_err(|reason| PlanError::new(PlanCode::Handoff, reason))
+        })
+        .transpose()?;
+    let changes = (plan.handoffs.operation_model
+        && input
+            .uses
+            .iter()
+            .any(|usage| usage.operation.subject.is_change()))
+    .then(|| {
+        rules.of(Kind::Change).and_then(|kind| {
+            Bindings::load(kind).map_err(|reason| PlanError::new(PlanCode::Handoff, reason))
+        })
+    })
+    .transpose()?;
     let mut outputs = BTreeSet::new();
     for output in &input.outputs {
         if !outputs.insert(&output.id)
@@ -388,6 +580,25 @@ fn validate_inputs(plan: &Plan, input: &Input) -> Result<(), PlanError> {
                 usage.input, usage.operation
             )));
         }
+        let bindings = if usage.operation.subject.is_change() {
+            changes.as_ref()
+        } else {
+            batch.as_ref()
+        };
+        if let Some(bindings) = bindings {
+            let allowed = bindings.matching(&usage.operation).is_some_and(|binding| {
+                input
+                    .outputs
+                    .iter()
+                    .any(|output| output.id == usage.input && binding.accepts(&output.scope))
+            });
+            if !allowed {
+                return Err(PlanError::refused(format!(
+                    "{} has an incompatible input kind",
+                    usage.operation
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -407,9 +618,25 @@ fn declarations(
     mut input: Input,
     revision: u64,
 ) -> Result<Vec<Edit>, PlanError> {
+    if !plan.handoffs.operation_model
+        && (input.waves.is_some()
+            || input.environments.is_some()
+            || input.resource_needs.is_some()
+            || input.paths.iter().any(|path| {
+                !path.admissions.is_empty()
+                    || path.change_binding_revision.is_some()
+                    || path.admission_revision.is_some()
+            }))
+    {
+        return Err(PlanError::refused(
+            "enable the operation model on plan handoff set first",
+        ));
+    }
+    add_code_admission_alternatives(rules, &mut input)?;
     validate_paths(plan, rules, &mut input.paths)?;
-    validate_inputs(plan, &input)?;
+    validate_inputs(plan, rules, &input)?;
     let mut edits = Vec::new();
+    planning_records(plan, &input, &mut edits)?;
     let paths: BTreeSet<_> = plan
         .handoffs
         .paths
@@ -466,6 +693,226 @@ fn declarations(
     }
     replace_legacy(plan, &input, &mut edits)?;
     Ok(edits)
+}
+
+#[implements("FR-089-AC-9", "FR-075-AC-33")]
+fn add_code_admission_alternatives(rules: &Rules, input: &mut Input) -> Result<(), PlanError> {
+    if !input
+        .uses
+        .iter()
+        .any(|usage| !usage.operation.subject.is_change())
+    {
+        return Ok(());
+    }
+    let bindings = Bindings::load(rules.of(Kind::Batch)?)
+        .map_err(|reason| PlanError::new(PlanCode::Handoff, reason))?;
+    let stage = serde_json::json!({"stage":"code"});
+    let uses = input.uses.clone();
+    for usage in uses {
+        if usage.operation.subject.is_change()
+            || !bindings
+                .matching(&usage.operation)
+                .is_some_and(|binding| binding.triggered("plan.dispatch_recorded", &stage))
+        {
+            continue;
+        }
+        let path = input
+            .paths
+            .iter_mut()
+            .find(|path| path.change == usage.operation.change)
+            .ok_or_else(|| PlanError::refused("member admission needs its ticket path"))?;
+        for binding in bindings
+            .for_effect(Effect::Dispatch, OperationSubject::BatchMember)
+            .filter(|binding| binding.triggered("plan.dispatch_recorded", &stage))
+        {
+            let operation = binding.operation(&path.change);
+            if !path.admissions.contains(&operation) {
+                path.admissions.push(operation.clone());
+            }
+            let use_at = Use {
+                input: usage.input.clone(),
+                operation,
+            };
+            if !input.uses.contains(&use_at) {
+                input.uses.push(use_at);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn planning_records(plan: &Plan, input: &Input, edits: &mut Vec<Edit>) -> Result<(), PlanError> {
+    let handoffs = &plan.handoffs;
+    if let Some(waves) = &input.waves {
+        let mut ids = BTreeSet::new();
+        let mut order = BTreeSet::new();
+        let mut tickets = BTreeSet::new();
+        for wave in waves {
+            if !ids.insert(&wave.id)
+                || !order.insert(wave.order)
+                || !exact(&[&wave.name, &wave.purpose, &wave.milestone])
+                || wave
+                    .members
+                    .iter()
+                    .any(|ticket| plan.change(ticket.as_str()).is_none() || !tickets.insert(ticket))
+            {
+                return Err(PlanError::refused(format!(
+                    "invalid delivery wave {}",
+                    wave.id
+                )));
+            }
+        }
+        if waves != &handoffs.waves {
+            edits.push((
+                Value::Waves {
+                    value: handoffs.waves.clone(),
+                },
+                Value::Waves {
+                    value: waves.clone(),
+                },
+            ));
+        }
+    }
+    let environments = input
+        .environments
+        .as_ref()
+        .unwrap_or(&handoffs.environments);
+    let needs = input
+        .resource_needs
+        .as_ref()
+        .unwrap_or(&handoffs.resource_needs);
+    let operations: BTreeSet<_> = input
+        .paths
+        .iter()
+        .flat_map(ForwardPath::all_operations)
+        .collect();
+    let mut resources = BTreeSet::new();
+    if environments.iter().any(|entry| {
+        !resources.insert(&entry.id)
+            || !crate::relay_address::is_valid(&entry.owner)
+            || !exact(&[&entry.source])
+    }) {
+        return Err(PlanError::refused("invalid environment owner or source"));
+    }
+    let mut unique_needs = BTreeSet::new();
+    if needs.iter().any(|need| {
+        !resources.contains(&need.resource)
+            || !operations.contains(&need.operation)
+            || !unique_needs.insert((&need.operation, &need.resource))
+    }) {
+        return Err(PlanError::refused("invalid operation resource requirement"));
+    }
+    if handoffs.reservations.iter().any(|booking| {
+        booking.withdrawn_at.is_none()
+            && (!needs.contains(&booking.window.need)
+                || !environments.iter().any(|resource| {
+                    resource.id == booking.window.need.resource
+                        && resource.owner.eq_ignore_ascii_case(&booking.owner)
+                        && resource.source == booking.window.source
+                }))
+    }) {
+        return Err(PlanError::refused(
+            "withdraw the confirmed window before changing its requirement or source",
+        ));
+    }
+    if environments != &handoffs.environments {
+        edits.push((
+            Value::Environments {
+                value: handoffs.environments.clone(),
+            },
+            Value::Environments {
+                value: environments.clone(),
+            },
+        ));
+    }
+    if needs != &handoffs.resource_needs {
+        edits.push((
+            Value::ResourceNeeds {
+                value: handoffs.resource_needs.clone(),
+            },
+            Value::ResourceNeeds {
+                value: needs.clone(),
+            },
+        ));
+    }
+    Ok(())
+}
+
+fn booking(
+    plan: &Plan,
+    issuer: &str,
+    key: String,
+    window: Option<Window>,
+    at_ms: i64,
+) -> Result<Vec<Edit>, PlanError> {
+    let at =
+        Timestamp::from_millis(at_ms).map_err(|error| PlanError::refused(error.to_string()))?;
+    let handoffs = &plan.handoffs;
+    let old = handoffs
+        .reservations
+        .iter()
+        .find(|entry| entry.window.booking == key);
+    let updated = if let Some(window) = window {
+        if !exact(&[&key])
+            || window.from >= window.until
+            || window.until <= at
+            || window.observed_at > at
+            || !handoffs.resource_needs.contains(&window.need)
+            || !handoffs.environments.iter().any(|resource| {
+                resource.id == window.need.resource
+                    && resource.owner.eq_ignore_ascii_case(issuer)
+                    && resource.source == window.source
+            })
+        {
+            return Err(PlanError::refused("unverified booking or invalid window"));
+        }
+        if let Some(old) = old {
+            if old.withdrawn_at.is_none() && old.window == window {
+                return Ok(Vec::new());
+            }
+            return Err(PlanError::refused("booking reference already recorded"));
+        }
+        if handoffs.reservations.iter().any(|entry| {
+            entry.withdrawn_at.is_none()
+                && entry.window.need.resource == window.need.resource
+                && entry.window.from < window.until
+                && window.from < entry.window.until
+        }) {
+            return Err(PlanError::refused(
+                "exclusive environment already booked for part of that window",
+            ));
+        }
+        Reservation {
+            window,
+            owner: issuer.to_owned(),
+            recorded_at: at,
+            withdrawn_at: None,
+        }
+    } else {
+        let mut previous = old
+            .cloned()
+            .ok_or_else(|| PlanError::refused("unknown booking"))?;
+        if !previous.owner.eq_ignore_ascii_case(issuer) {
+            return Err(PlanError::refused(
+                "only the environment owner can withdraw its booking",
+            ));
+        }
+        if previous.withdrawn_at.is_some() {
+            return Ok(Vec::new());
+        }
+        previous.withdrawn_at = Some(at);
+        previous
+    };
+    Ok(vec![(
+        Value::Reservation {
+            booking: key.clone(),
+            value: old.cloned().map(Box::new),
+        },
+        Value::Reservation {
+            booking: key,
+            value: Some(Box::new(updated)),
+        },
+    )])
 }
 
 fn push_output_edits(
@@ -559,6 +1006,11 @@ fn attest(plan: &Plan, issuer: &str, claim: Claim, at: i64) -> Result<Vec<Edit>,
         || output.revision != claim.revision
         || output.output.scope != claim.scope
         || claim.reference.trim().is_empty()
+        || claim.occurred_at.is_some_and(|when| when.millis() > at)
+        || !source_matches(&claim)
+        || (claim.source.is_none() || claim.occurred_at.is_none())
+            && plan.handoffs.requires_provenance(&key)
+        || !plan.handoffs.operation_model && (claim.source.is_some() || claim.occurred_at.is_some())
     {
         return Err(PlanError::refused(format!(
             "unverified issuer or mismatched observation for {key}"
@@ -590,6 +1042,40 @@ fn attest(plan: &Plan, issuer: &str, claim: Claim, at: i64) -> Result<Vec<Edit>,
         },
         Value::Observations { key, value: new },
     )])
+}
+
+pub(super) fn source_matches(claim: &Claim) -> bool {
+    match (&claim.scope, &claim.source) {
+        (_, None) => true,
+        (Scope::AgreedInterface { .. }, Some(EvidenceSource::Decision { record })) => {
+            exact(&[record])
+        }
+        (
+            Scope::LandedCode {
+                repository,
+                revision,
+                ..
+            },
+            Some(EvidenceSource::Repository {
+                pull_request,
+                revision: landed,
+            }),
+        ) => {
+            pull_request.number > 0
+                && pull_request.repository.as_str() == repository
+                && landed.as_str() == revision
+        }
+        (
+            Scope::WitnessedProof { case, .. },
+            Some(EvidenceSource::Case {
+                case: source,
+                revision,
+                generation,
+                record,
+            }),
+        ) => source.as_str() == case && *revision > 0 && *generation > 0 && exact(&[record]),
+        _ => false,
+    }
 }
 
 fn revoke(plan: &Plan, issuer: &str, planner: bool, key: OutputId) -> Result<Vec<Edit>, PlanError> {
@@ -645,9 +1131,7 @@ fn journal(
 }
 
 fn edit_time(store: &mut dyn ProgramStore, program: &str) -> Result<i64, PlanError> {
-    use crate::factory::event::Payload;
-    use crate::factory::log::FactoryLog;
-    use crate::factory::model::ProgramId;
+    use crate::factory::{event::Payload, log::FactoryLog, model::ProgramId};
 
     let unavailable = |error: crate::factory::error::FactoryError| {
         PlanError::new(PlanCode::Store, error.to_string())
@@ -662,6 +1146,7 @@ fn edit_time(store: &mut dyn ProgramStore, program: &str) -> Result<i64, PlanErr
             Payload::PlanActivityRecorded(recorded) if is_activity(&recorded.activity) => {
                 Some(recorded.activity.at_ms)
             }
+            Payload::PlanHandoffRecorded(_) => event.event_time.map(Timestamp::millis),
             _ => None,
         })
         .max();
@@ -735,11 +1220,28 @@ impl Command {
         let plan = &program.scope().plan;
         let at = edit_time(store, program.name())?;
         let edits = match self {
-            Self::Set { file } if planner => {
+            Self::Set {
+                file,
+                operation_model,
+            } if planner => {
                 let next = revision
                     .checked_add(1)
                     .ok_or_else(|| PlanError::refused("program revision exhausted"))?;
-                declarations(plan, rules, read(file)?, next)?
+                if *operation_model && !plan.handoffs.operation_model {
+                    let mut upgraded = plan.clone();
+                    upgraded.handoffs.operation_model = true;
+                    let mut edits = declarations(&upgraded, rules, read(file)?, next)?;
+                    edits.insert(
+                        0,
+                        (
+                            Value::OperationModel { enabled: false },
+                            Value::OperationModel { enabled: true },
+                        ),
+                    );
+                    edits
+                } else {
+                    declarations(plan, rules, read(file)?, next)?
+                }
             }
             Self::Set { .. } => {
                 return Err(PlanError::refused(
@@ -747,6 +1249,14 @@ impl Command {
                 ));
             }
             Self::Attest { file } => attest(plan, &actor, read(file)?, at)?,
+            Self::Book { file } => {
+                let window: Window = read(file)?;
+                if window.program.as_str() != program.name() {
+                    return Err(PlanError::refused("booking belongs to a different program"));
+                }
+                booking(plan, &actor, window.booking.clone(), Some(window), at)?
+            }
+            Self::WithdrawBooking { booking: key } => booking(plan, &actor, key.clone(), None, at)?,
             Self::Revoke { provider, output } => revoke(
                 plan,
                 &actor,
@@ -816,7 +1326,8 @@ fn show(
     let plan = &program.scope().plan;
     let lifecycle = rules.of(Kind::Change).ok().map(|kind| &kind.lifecycle);
     let at = now_ms();
-    let graph = Graph::new(plan, &plan.handoffs, lifecycle, at);
+    let graph = Graph::new(plan, &plan.handoffs, lifecycle, at)
+        .with_admissions(rules.of(Kind::Batch).ok(), rules.of(Kind::Change).ok());
     let mut projection = graph.projection();
     if let Some(consumer) = consumer {
         projection

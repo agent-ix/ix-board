@@ -261,11 +261,17 @@ impl Context<'_> {
 
     fn forecast(&self, id: &str) -> String {
         for event in self.events.iter().rev() {
+            let Subject::Forecast(forecast) = &event.subject else {
+                continue;
+            };
+            if !self.forecast_issuances.contains(forecast) {
+                continue;
+            }
             match &event.payload {
                 Payload::FactoryForecastVoided(f) if f.item.as_str() == id => {
                     return "no estimate: forecast voided".into();
                 }
-                Payload::FactoryForecastIssued(f)
+                Payload::FactoryForecastIssued(f) | Payload::FactoryOperationForecastIssued(f)
                     if f.items.iter().any(|item| item.as_str() == id) =>
                 {
                     if let Some(reason) = self.forecast_gap {
