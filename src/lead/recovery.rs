@@ -494,23 +494,21 @@ pub(super) fn codex_tracker_snapshot(selected: &[&LaneRow]) -> Option<crate::Wor
         return Some(snapshot);
     }
 
-    let now_ms = crate::coordinator::now_ms();
-    let age_secs = now_ms.saturating_sub(newest).max(0) as u64 / 1000;
-    let max_age = age_secs
-        .saturating_sub(1)
-        .min(crate::CACHE_TTL_SECONDS as u64);
-    let refreshed = service
-        .workspace_snapshot_bounded(&crate::ReadPolicy {
-            max_age: Duration::from_secs(max_age),
-            deadline: Duration::from_secs(15),
-        })
-        .ok()
-        .filter(|snapshot| {
-            tracker_snapshot_is_suitable(snapshot, newest, crate::coordinator::now_ms())
-        });
-    if refreshed.is_some() {
-        return refreshed;
+    let now_secs = crate::coordinator::now_ms() / 1000;
+    let first_suitable_second = newest
+        .div_euclid(1000)
+        .saturating_add(i64::from(newest.rem_euclid(1000) != 0));
+    if first_suitable_second > now_secs {
+        return None;
     }
+    let max_age = now_secs
+        .saturating_sub(first_suitable_second)
+        .max(0)
+        .min(crate::CACHE_TTL_SECONDS) as u64;
+    let _ = service.workspace_snapshot_bounded(&crate::ReadPolicy {
+        max_age: Duration::from_secs(max_age),
+        deadline: Duration::from_secs(15),
+    });
     cached_codex_tracker_snapshot(
         &service.cache,
         explicit,
@@ -533,12 +531,15 @@ fn cached_codex_tracker_snapshot(
         .filter(|snapshot| tracker_snapshot_is_suitable(snapshot, scope_set_at_ms, now_ms)))
 }
 
-fn tracker_snapshot_is_suitable(
+pub(super) fn tracker_snapshot_is_suitable(
     snapshot: &crate::WorkspaceSnapshot,
     scope_set_at_ms: i64,
     now_ms: i64,
 ) -> bool {
-    snapshot.fetched_at >= scope_set_at_ms / 1000
+    snapshot
+        .fetched_at
+        .checked_mul(1000)
+        .is_some_and(|fetched_at_ms| fetched_at_ms >= scope_set_at_ms)
         && (0..=crate::CACHE_TTL_SECONDS)
             .contains(&(now_ms / 1000).saturating_sub(snapshot.fetched_at))
 }
@@ -979,7 +980,7 @@ mod tests {
             .unwrap()
             .as_secs() as i64;
         let mut snapshot = fixture().2;
-        snapshot.fetched_at = now - 2;
+        snapshot.fetched_at = now - 1;
         cache.replace(snapshot.fetched_at, &snapshot).unwrap();
 
         let mut lock_path = path.as_os_str().to_owned();
@@ -992,11 +993,27 @@ mod tests {
             .unwrap();
         owner.lock().unwrap();
 
+        let scope_set_at_ms = (now - 1) * 1000 + 1;
+        assert!(
+            cached_codex_tracker_snapshot(
+                &cache,
+                true,
+                directory.path(),
+                scope_set_at_ms,
+                now * 1000,
+            )
+            .unwrap()
+            .is_none(),
+            "same-second snapshot predates assignment"
+        );
+
+        snapshot.fetched_at = now;
+        cache.replace(snapshot.fetched_at, &snapshot).unwrap();
         let selected = cached_codex_tracker_snapshot(
             &cache,
             true,
             directory.path(),
-            (now - 3) * 1000,
+            scope_set_at_ms,
             now * 1000,
         )
         .unwrap()
@@ -1008,6 +1025,39 @@ mod tests {
             contender.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
         ));
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-3")]
+    fn equal_time_shared_and_private_tracker_conflict_stays_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let shared_path = directory.path().join("shared.sqlite3");
+        let fallback_dir = directory.path().join("fallback");
+        std::fs::create_dir(&fallback_dir).unwrap();
+        let fallback_path = fallback_dir.join("linear.sqlite3");
+        let mut shared = SnapshotCache::open(&shared_path, "fixture-default").unwrap();
+        let mut fallback = SnapshotCache::open(&fallback_path, "fixture-default").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut refreshed = fixture().2;
+        refreshed.fetched_at = now - 1;
+        shared.replace(refreshed.fetched_at, &refreshed).unwrap();
+        let mut divergent = refreshed.clone();
+        divergent.issues.clear();
+        fallback.replace(divergent.fetched_at, &divergent).unwrap();
+
+        assert_eq!(
+            cached_codex_tracker_snapshot(
+                &shared,
+                false,
+                &fallback_path,
+                (now - 2) * 1000,
+                now * 1000,
+            ),
+            Err("conflicting tracker snapshots")
+        );
     }
 
     #[test]

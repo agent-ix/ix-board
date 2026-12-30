@@ -335,6 +335,13 @@ impl Watch {
         if report.program_revision != program.revision() {
             return Err("Codex wake program revision changed");
         }
+        if !recovery::tracker_snapshot_is_suitable(
+            snapshot,
+            report.scope_set_at_ms,
+            crate::coordinator::now_ms(),
+        ) {
+            return Err("tracker snapshot unavailable for the current assignment");
+        }
         if !report.native_complete || report.binding.kind != "codex" {
             return Err("verified Codex native lifecycle unavailable");
         }
