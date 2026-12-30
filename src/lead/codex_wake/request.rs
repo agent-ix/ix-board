@@ -960,9 +960,8 @@ pub(super) fn read_recipient(
         .map_err(|_| "request wake registry unavailable")?
         .filter(|lease| accepted.matches(lease))
         .ok_or("original request registration is unavailable or changed")?;
-    let caller = caller_lane(&mut relay, &settings.machine.value)
-        .filter(|caller| caller.to_string().eq_ignore_ascii_case(&report.lane))
-        .and_then(|_| current_caller_binding(&report.lane))
+    let caller = readback_caller(&mut relay, &settings.machine.value, &report.lane)
+        .ok()
         .filter(|caller| {
             *caller == lease.recipient && work_binding(&report.binding).as_ref() == Some(caller)
         })
@@ -974,7 +973,7 @@ pub(super) fn read_recipient(
     }
     #[cfg(target_os = "linux")]
     {
-        crate::agents::lead_eval::verify_declared_wake_caller(&report.binding)?;
+        verify_native_readback(&report.binding)?;
         current_case(report, &lease, &caller, Some(accepted))?;
         let builds = report
             .builds

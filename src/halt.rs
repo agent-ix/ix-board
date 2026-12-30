@@ -466,6 +466,11 @@ pub(crate) struct StopRecord {
     pub(crate) decision: Value,
 }
 
+#[cfg(test)]
+pub(crate) fn record_wait_fixture(context: &Context<'_>, event: Value) {
+    append(context, vec![event]).expect("test Stop must commit in the protected journal");
+}
+
 /// Read the latest main Stop even when the build outlives the audit history window.
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
 pub(crate) fn saved_stop(context: &Context<'_>) -> Result<Option<StopRecord>, &'static str> {

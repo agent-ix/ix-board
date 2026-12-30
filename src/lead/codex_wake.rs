@@ -1221,14 +1221,7 @@ fn rebind_from_stored(
 fn declared_work(
     report: &Report,
 ) -> Result<(Snapshot, super::epochs::AssignmentRevision), &'static str> {
-    let work = super::read_work_with_timeout(
-        &Target {
-            program: report.program.clone(),
-            lane: report.lane.clone(),
-        },
-        None,
-        Duration::from_secs(2),
-    )?;
+    let work = read_declared_work(report)?;
     if work.binding != report.binding
         || work.paused.is_some()
         || work.scope.as_ref().map(|scope| scope.set_at_ms) != Some(report.scope_set_at_ms)
@@ -1238,6 +1231,21 @@ fn declared_work(
     let assignment = super::epochs::read_assignment_revision(&work)
         .ok_or("declared build assignment revision unavailable")?;
     Ok((work, assignment))
+}
+
+fn read_declared_work(report: &Report) -> Result<Snapshot, &'static str> {
+    #[cfg(test)]
+    if let Some(work) = tests::readback_fixture() {
+        return Ok(work);
+    }
+    super::read_work_with_timeout(
+        &Target {
+            program: report.program.clone(),
+            lane: report.lane.clone(),
+        },
+        None,
+        Duration::from_secs(2),
+    )
 }
 
 fn current_declared_case<'a>(
@@ -1574,13 +1582,7 @@ fn read_recipient_wait(
         .map_err(|_| "Codex wake registry unavailable")?
         .with_prefix(settings.prefix.value);
     let lease = read_accepted_lease(&mut relay, report, accepted, now)?;
-    let caller_lane = caller_lane(&mut relay, &settings.machine.value)
-        .ok_or("verified Codex readback caller unavailable")?;
-    if !caller_lane.to_string().eq_ignore_ascii_case(&report.lane) {
-        return Err("Codex readback caller is outside the assigned lane");
-    }
-    let caller =
-        current_caller_binding(&report.lane).ok_or("Codex readback binding unavailable")?;
+    let caller = readback_caller(&mut relay, &settings.machine.value, &report.lane)?;
     if caller != lease.recipient {
         return Err("Codex readback caller is outside the current lease");
     }
@@ -1592,7 +1594,7 @@ fn read_recipient_wait(
         return Err("declared build readback requires the local verified Codex host");
         #[cfg(target_os = "linux")]
         {
-            crate::agents::lead_eval::verify_declared_wake_caller(&report.binding)?;
+            verify_native_readback(&report.binding)?;
             declared_case_for_delivery(report, accepted, &lease)?;
         }
     }
@@ -1620,6 +1622,33 @@ fn read_recipient_wait(
         &spent,
         crate::work_scope::now_ms(),
     ))
+}
+
+fn readback_caller(
+    relay: &mut relay_core::Relay,
+    machine: &relay_core::MachineName,
+    lane: &str,
+) -> Result<WorkBinding, &'static str> {
+    #[cfg(test)]
+    if let Some(fixture) = tests::readback_fixture() {
+        return work_binding(&fixture.binding).ok_or("invalid test readback caller");
+    }
+    let caller = caller_lane(relay, machine).ok_or("verified Codex readback caller unavailable")?;
+    if !caller.to_string().eq_ignore_ascii_case(lane) {
+        return Err("Codex readback caller is outside the assigned lane");
+    }
+    current_caller_binding(lane).ok_or("Codex readback binding unavailable")
+}
+
+#[cfg(target_os = "linux")]
+fn verify_native_readback(binding: &Binding) -> Result<(), &'static str> {
+    #[cfg(test)]
+    if let Some(fixture) = tests::readback_fixture() {
+        return (fixture.binding == *binding)
+            .then_some(())
+            .ok_or("test readback caller changed");
+    }
+    crate::agents::lead_eval::verify_declared_wake_caller(binding)
 }
 
 #[implements("FR-057-AC-8", "FR-058-AC-1", "FR-058-AC-2")]
