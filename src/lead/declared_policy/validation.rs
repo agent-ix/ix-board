@@ -52,8 +52,58 @@ pub(super) fn validate(
     validate_facts(policy, lifecycle)?;
     validate_operations(policy, lifecycle, execution)?;
     validate_rules(policy, lifecycle, execution)?;
+    validate_case_trigger_sources(policy)?;
     validate_lane(policy)?;
     validate_build(policy)?;
+    Ok(())
+}
+
+fn validate_case_trigger_sources(policy: &Policy) -> Checked {
+    use CaseTriggerIdentity::{
+        AssignmentEpoch, CaseId, Lane, MergeCommit, NativeBinding, Program, PullRequestNumber,
+        SourceRepository, Ticket,
+    };
+    if policy.case_trigger_sources.is_empty() {
+        return Ok(());
+    }
+    let source = policy
+        .case_trigger_sources
+        .get("close")
+        .ok_or(InvalidPolicy("unknown protected case trigger source"))?;
+    let matching = [
+        CaseId,
+        Ticket,
+        Program,
+        Lane,
+        NativeBinding,
+        AssignmentEpoch,
+        SourceRepository,
+        PullRequestNumber,
+        MergeCommit,
+    ];
+    if policy.format != PolicyFormat::V2
+        || policy.case_trigger_sources.len() != 1
+        || source.case_rule != "CL-STOP-07"
+        || source.producer != CaseTriggerProducer::ProtectedVerifiedMerge
+        || source.matching != matching
+        || source.facts != ["merge_verified", "guard:CloseAfterMerge"]
+        || policy.fact_sources("merge_verified")
+            != Some(&[FactSource::ProtectedCase, FactSource::ProviderPull])
+        || !policy.case_rules.iter().any(|rule| {
+            rule.id == source.case_rule
+                && rule.state.as_deref() == Some("Merged")
+                && rule.branches.iter().any(|branch| {
+                    branch.effect.operation.as_deref() == Some("close")
+                        && branch.effect.result == EffectResult::Move
+                        && branch.effect.owner == Some(Owner::CodeLead)
+                        && branch.requires == source.facts
+                })
+        })
+    {
+        return Err(InvalidPolicy(
+            "invalid protected verified merge trigger source",
+        ));
+    }
     Ok(())
 }
 

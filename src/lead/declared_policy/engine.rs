@@ -16,9 +16,9 @@ use model::{
     ValidatedAuthority,
 };
 pub(crate) use model::{
-    BuildIdentity, BuildPhase, Decision, Delivery, Disposition, Effect, EffectResult,
-    ExecutionBinding, ExecutionRole, FactSource, Facts, Input, Instruction, Lifecycle,
-    OperationEvidence, OperationMode, Owner, Policy, PolicyFormat, RequestBuildIdentity,
+    BuildIdentity, BuildPhase, CaseTriggerSource, Decision, Delivery, Disposition, Effect,
+    EffectResult, ExecutionBinding, ExecutionRole, FactSource, Facts, Input, Instruction,
+    Lifecycle, OperationEvidence, OperationMode, Owner, Policy, PolicyFormat, RequestBuildIdentity,
     Resolution, Substate, TrackerRead, Transition,
 };
 
@@ -213,6 +213,13 @@ impl Policy {
     /// Declared fact identifiers and their authenticated producer families.
     pub(crate) fn fact_sources(&self, fact: &str) -> Option<&[FactSource]> {
         self.facts.get(fact).map(|fact| fact.sources.as_slice())
+    }
+
+    /// The validated exact protected source for the Merged case's close trigger.
+    pub(crate) fn verified_merge_trigger_facts(&self) -> Option<&[String]> {
+        self.case_trigger_sources
+            .get("close")
+            .map(|source| source.facts.as_slice())
     }
 
     /// Evaluate one typed scenario without performing any I/O or provider action.

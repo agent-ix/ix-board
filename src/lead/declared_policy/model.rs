@@ -343,6 +343,31 @@ wire_enum!(FactSource {
     WakeRegistry,
 });
 wire_enum!(ResumeField { ResumesTo });
+wire_enum!(CaseTriggerProducer {
+    ProtectedVerifiedMerge
+});
+wire_enum!(CaseTriggerIdentity {
+    CaseId,
+    Ticket,
+    Program,
+    Lane,
+    NativeBinding,
+    AssignmentEpoch,
+    SourceRepository,
+    PullRequestNumber,
+    MergeCommit,
+});
+
+/// Exact protected source that may establish a recorded case trigger.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaseTriggerSource {
+    pub(crate) case_rule: String,
+    pub(super) producer: CaseTriggerProducer,
+    #[serde(rename = "match")]
+    pub(super) matching: Vec<CaseTriggerIdentity>,
+    pub(crate) facts: Vec<String>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -399,6 +424,8 @@ pub(crate) struct Policy {
     pub(super) role: String,
     pub(super) facts: BTreeMap<String, Fact>,
     pub(super) case_move_selection: CaseSelection,
+    #[serde(default)]
+    pub(super) case_trigger_sources: BTreeMap<String, CaseTriggerSource>,
     pub(super) operation_evidence: BTreeMap<String, OperationEvidence>,
     pub(super) case_rules: Vec<Rule>,
     pub(super) child_rule: Rule,
