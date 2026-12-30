@@ -314,6 +314,7 @@ fn legacy_public_literals_compile_and_absent_outcome_is_unknown() {
         cache_path: "fixture.sqlite".to_owned(),
         datasets: Vec::new(),
         quota,
+        caller_requests_last_hour: Vec::new(),
         rate_limit_until: None,
         latest_refresh: None,
     };

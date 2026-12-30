@@ -580,16 +580,36 @@ fn run_job_with_executor(
 /// Runs a job. The child reads the same manifest, so a `fleet_tick` job finds itself there.
 fn execute(job: &Job, manifest_path: &Path) -> Result<std::process::ExitStatus, std::io::Error> {
     let executable = std::env::current_exe()?;
-    let status = Command::new(&executable)
-        .args(job_args(job))
+    let status = attributed_command(&executable, &job_args(job), &job.id)
         .env("IX_BOARD_CADENCE_MANIFEST", manifest_path)
         .status()?;
     if status.success()
         && let Some(after_success) = &job.after_success
     {
-        return Command::new(executable).args(after_success).status();
+        return attributed_command(&executable, after_success, &job.id).status();
     }
     Ok(status)
+}
+
+fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .env("IX_BOARD_REQUEST_CALLER", cadence_caller_label(job_id));
+    command
+}
+
+fn cadence_caller_label(job_id: &str) -> String {
+    if !job_id.is_empty()
+        && job_id.len() <= 160
+        && job_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
+    {
+        format!("cadence.run.{job_id}")
+    } else {
+        "cadence.run.unknown".to_owned()
+    }
 }
 
 /// The arguments a job runs with. A cadence run has no session, so a `fleet_tick` job names itself
@@ -887,6 +907,35 @@ mod tests {
                 ..job("plan")
             }),
             ["plan", "controller"]
+        );
+    }
+
+    #[test]
+    #[trace("FR-049-AC-7")]
+    fn cadence_job_and_after_success_children_receive_job_attribution() {
+        let executable = std::path::Path::new("ix-board-test");
+        let args = vec!["retro".to_owned(), "snapshot".to_owned()];
+        let child = super::attributed_command(executable, &args, "weekly-audit");
+        assert_eq!(
+            child
+                .get_envs()
+                .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("cadence.run.weekly-audit"))
+        );
+        let after_success = vec![
+            "retro".to_owned(),
+            "delta".to_owned(),
+            "--program".to_owned(),
+            "AIDLC".to_owned(),
+        ];
+        let child = super::attributed_command(executable, &after_success, "weekly-audit");
+        assert_eq!(
+            child
+                .get_envs()
+                .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("cadence.run.weekly-audit"))
         );
     }
 

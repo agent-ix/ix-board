@@ -5,7 +5,7 @@
 //! orchestrator can replenish. Neither operation takes a wake claim.
 
 use super::{
-    ProgramDefinition, ProgramScope, Queue, Start, StartState, matches_role, plan,
+    ProgramDefinition, ProgramScope, Queue, Start, StartState, cached_snapshot, matches_role, plan,
     program_registry, snapshot,
 };
 use crate::{
@@ -402,13 +402,26 @@ fn starts(
 }
 
 #[implements("FR-058-AC-4", "FR-061-AC-5")]
-pub(crate) fn tick(
+#[implements("FR-058-AC-2", "FR-061-AC-5", "FR-062-AC-3")]
+pub(crate) fn tick_observer(
     def: &ProgramDefinition,
     config: &FleetConfig,
     fleet: &FleetReport,
     replenish: bool,
     activate: bool,
     selected: Option<&[String]>,
+) -> Result<Value, String> {
+    tick_mode(def, config, fleet, replenish, activate, selected, true)
+}
+
+fn tick_mode(
+    def: &ProgramDefinition,
+    config: &FleetConfig,
+    fleet: &FleetReport,
+    replenish: bool,
+    activate: bool,
+    selected: Option<&[String]>,
+    observer: bool,
 ) -> Result<Value, String> {
     let policy = &def.scope().automation;
     if policy.is_empty()
@@ -442,7 +455,11 @@ pub(crate) fn tick(
     } else {
         String::new()
     };
-    let data = snapshot(Duration::from_secs(60))?;
+    let data = snapshot_for_tick(
+        observer && !replenish && !activate,
+        || cached_snapshot(Duration::from_secs(60)),
+        || snapshot(Duration::from_secs(60)),
+    )?;
     let supply = queues(
         &mut p,
         config,
@@ -474,4 +491,12 @@ pub(crate) fn tick(
                 .is_some_and(|rows| rows.iter().all(|l| l.get("error").is_none()))
         });
     Ok(json!({"queues":queues,"starts":starts,"complete":complete,"errors":errors}))
+}
+
+pub(super) fn snapshot_for_tick<T, E>(
+    cache_only: bool,
+    cached: impl FnOnce() -> Result<T, E>,
+    refresh: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    if cache_only { cached() } else { refresh() }
 }

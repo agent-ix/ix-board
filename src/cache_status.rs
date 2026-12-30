@@ -3,7 +3,7 @@
 
 //! Offline inspection of dataset provenance and the shared Linear allocation.
 
-use crate::quota::{QuotaConfig, QuotaGate, QuotaStatus};
+use crate::quota::{QuotaConfig, QuotaGate, QuotaStatus, RequestCallerCount};
 use crate::{Clock, Error, SystemClock};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -35,6 +35,8 @@ pub struct CacheStatus {
     pub datasets: Vec<DatasetStatus>,
     /// Machine/cache-shared allocation and cooldown.
     pub quota: QuotaStatus,
+    /// Admitted GraphQL requests grouped by command/program/lane in the preceding hour.
+    pub caller_requests_last_hour: Vec<RequestCallerCount>,
     /// End of server cooldown in Unix seconds, rounded up from transport precision.
     pub rate_limit_until: Option<i64>,
     /// Latest refresh counters, null until a refresh has been recorded.
@@ -65,11 +67,12 @@ pub struct RefreshCounters {
 
 /// Reads status locally; does not resolve a Linear authorization identity.
 pub fn read_status(path: &Path) -> Result<CacheStatus, Error> {
-    let quota = QuotaGate::open(
+    let quota_gate = QuotaGate::open(
         path,
         &QuotaConfig::from_config(crate::settings::load()?.as_ref())?,
-    )?
-    .status()?;
+    )?;
+    let quota = quota_gate.status()?;
+    let caller_requests_last_hour = quota_gate.request_caller_counts_last_hour()?;
     let connection = Connection::open(path).map_err(Error::Cache)?;
     let now = SystemClock.now_epoch_seconds();
     let ttl = crate::cache::ordinary_ttl()?;
@@ -157,6 +160,7 @@ pub fn read_status(path: &Path) -> Result<CacheStatus, Error> {
             .rate_limit_until
             .map(|until| until.div_euclid(1000) + i64::from(until.rem_euclid(1000) > 0)),
         quota,
+        caller_requests_last_hour,
         latest_refresh,
     })
 }
@@ -250,6 +254,16 @@ pub fn render_text(status: &CacheStatus) -> String {
         lines.push(format!("coverage: {} | stale: {} | age_seconds: {} | last_successful_sync: {:?} | last_full_reconciliation: {:?}",dataset.coverage,dataset.stale,dataset.age_seconds.map_or_else(|| "unknown".to_owned(),|age| age.to_string()),dataset.last_successful_sync,dataset.last_full_reconciliation));
     }
     lines.push(format!("latest_refresh: {:?}", status.latest_refresh));
+    lines.push("caller requests, last hour:".to_owned());
+    for caller in &status.caller_requests_last_hour {
+        lines.push(format!(
+            "  {} | program: {} | lane: {} | requests: {}",
+            caller.command,
+            caller.program.as_deref().unwrap_or("not recorded"),
+            caller.lane.as_deref().unwrap_or("not recorded"),
+            caller.requests
+        ));
+    }
     lines.join("\n")
 }
 
