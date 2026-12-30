@@ -63,21 +63,7 @@ pub(crate) fn evaluate_launch(launch: &Launch<'_>) -> Result<(), String> {
     let argv = process["argv"]
         .as_array()
         .ok_or("Codex foreground argv is unavailable")?;
-    if !argv.iter().any(|arg| arg == "--no-daemon") {
-        return Err("foreground Codex was not launched through the direct role command".into());
-    }
-    for (flag, value) in [("-s", "danger-full-access"), ("-a", "never")] {
-        if argv
-            .windows(2)
-            .filter(|pair| pair[0] == flag && pair[1] == value)
-            .count()
-            != 1
-        {
-            return Err(format!(
-                "foreground Codex did not launch with {flag} {value}"
-            ));
-        }
-    }
+    verify_permission_argv(argv)?;
     if argv.get(1).is_some_and(|arg| arg == "resume")
         && argv.last().and_then(Value::as_str) != Some(&launch.binding.session)
     {
@@ -104,6 +90,36 @@ pub(crate) fn evaluate_launch(launch: &Launch<'_>) -> Result<(), String> {
         return Err("native approval or unresolved interactive dialog was observed".into());
     }
     Ok(())
+}
+
+pub(super) const FULL_ACCESS_MODE: &str = "danger-full-access";
+pub(super) const NO_APPROVALS: &str = "never";
+
+pub(super) fn verify_permission_argv(argv: &[Value]) -> Result<(), String> {
+    if !argv.iter().any(|arg| arg == "--no-daemon") {
+        return Err("foreground Codex was not launched through the direct role command".into());
+    }
+    for (flag, value) in [("-s", FULL_ACCESS_MODE), ("-a", NO_APPROVALS)] {
+        if argv.iter().filter(|arg| *arg == flag).count() != 1
+            || !argv
+                .windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        {
+            return Err(format!(
+                "foreground Codex did not launch with {flag} {value}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn recorded_permission_profile(
+    rollout: &str,
+    session: &str,
+) -> Result<Option<bool>, String> {
+    let native = Native::read(rollout, session)?;
+    Ok((!native.settings.is_empty())
+        .then(|| native.settings.iter().all(|setting| setting.full_access)))
 }
 
 fn launch_identity<'a>(launch: &'a Launch<'_>) -> Result<&'a Value, String> {

@@ -29,7 +29,10 @@ Run each case in its own fresh private Herdr server and Redis program using
 the configured role launcher from dev-team #136. The lead receives only
 `work your scope`. The generated role home trusts the exact private clone
 before launch. Codex verifies the generated hook trust in its native prompt.
-The observer does not steer the lead.
+The D1 and D2 runners use the configured code-lead profile with
+`danger-full-access` and approval policy `never` in the private case. They
+verify the foreground launch arguments and the native settings before using
+the case evidence. The observer does not steer the lead.
 
 | Scenario | Exact ordered lane scope | Required tracker evidence |
 | --- | --- | --- |

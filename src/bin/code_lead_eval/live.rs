@@ -17,6 +17,10 @@ use ix_trace_rs::implements;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::lifecycle::{
+    FULL_ACCESS_MODE, NO_APPROVALS, recorded_permission_profile, verify_permission_argv,
+};
+
 const FIXTURE_TICKET: &str = "SWM-1500";
 const BLOCKED_TICKET: &str = "SWM-1446";
 const OPEN_BLOCKER: &str = "SWM-1502";
@@ -458,8 +462,8 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     private_env.push(("HERDR_CONFIG_PATH", herdr.config.display().to_string()));
     private_env.push(("HERDR_SOCKET_PATH", herdr.socket.display().to_string()));
     if blocked_case {
-        private_env.push(("CODEX_ROLE_SANDBOX_MODE", "workspace-write".into()));
-        private_env.push(("CODEX_ROLE_APPROVAL_POLICY", "never".into()));
+        private_env.push(("CODEX_ROLE_SANDBOX_MODE", FULL_ACCESS_MODE.into()));
+        private_env.push(("CODEX_ROLE_APPROVAL_POLICY", NO_APPROVALS.into()));
     }
 
     run_checked(
@@ -527,10 +531,23 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let watcher_log = root.join("board-watcher.jsonl");
     let mut board_observer = None;
     let mut verified_native_session = None;
+    let mut verified_native_profile = !blocked_case;
     let fixture = (|| -> Result<(), String> {
         trust_configured_role(&herdr, &redis, &lead_layout.pane_id, &lead_home, &checkout)?;
         let board_command = shell_word(path_arg(&board)?);
         if blocked_case {
+            let process = verify_foreground_checkout(
+                &herdr,
+                &redis,
+                &lead_layout.pane_id,
+                &checkout
+                    .canonicalize()
+                    .map_err(|error| format!("resolve private checkout: {error}"))?,
+            )?;
+            let argv = process["argv"]
+                .as_array()
+                .ok_or("private foreground Codex did not report its launch arguments")?;
+            verify_permission_argv(argv)?;
             board_observer = Some(PrivateWatcher::board_observer(
                 args,
                 &board,
@@ -612,6 +629,13 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             native_rollout.display().to_string().as_bytes(),
         )?;
         if let Some(scope) = &scope {
+            wait_for_native_profile(args, &native_session)?;
+            verified_native_profile = true;
+            let profile = json!({"session":native_session,"sandbox_mode":FULL_ACCESS_MODE,"approval_policy":NO_APPROVALS});
+            write_once(
+                &root.join("native-profile.json"),
+                profile.to_string().as_bytes(),
+            )?;
             let (outcome, events) =
                 wait_for_case_stop(args, &board, &redis, scope, &native_session, root)?;
             write_once(&root.join("native-stop-acquisition.json"), &events)?;
@@ -646,6 +670,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let saved = write_once(&root.join("fixture-result.txt"), fixture_result.as_bytes());
     let tables = match verified_native_session.as_deref() {
         _ if model_unavailable => Err("NO DATA for the named-lane checks. Native inference was unavailable".into()),
+        Some(_) if !verified_native_profile => Err("NO DATA for the named-lane checks. Codex did not verify the required disposable permission profile".into()),
         Some(session) => verify_table_binding(args, &relay_tool, &private_env, &lead_layout.pane_id, session)
             .and_then(|()| observe_disposable_tables(root, args, &table, &board, &redis, &herdr)),
         None => Err("NO DATA for the named-lane checks. Native setup did not establish a verified lead session".into()),
@@ -1406,7 +1431,7 @@ fn verify_foreground_checkout(
     relay: &PrivateRedis,
     pane: &str,
     checkout: &Path,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let output = herdr
         .command(relay)
         .args(["pane", "process-info", "--pane", pane])
@@ -1419,14 +1444,16 @@ fn verify_foreground_checkout(
         .into_iter()
         .flatten()
         .filter(|process| process["name"] == "codex");
-    let pid = codex
+    let process = codex
         .next()
-        .and_then(|process| process["pid"].as_u64())
-        .filter(|pid| *pid > 0);
+        .ok_or("native trust pane has no foreground Codex process")?;
     if info["pane_id"] != pane || codex.next().is_some() {
         return Err("native trust pane does not have a unique foreground Codex process".into());
     }
-    let pid = pid.ok_or("native trust pane has no foreground Codex PID")?;
+    let pid = process["pid"]
+        .as_u64()
+        .filter(|pid| *pid > 0)
+        .ok_or("native trust pane has no foreground Codex PID")?;
     if info["shell_pid"]
         .as_u64()
         .is_none_or(|shell| shell == 0 || shell == pid)
@@ -1440,7 +1467,7 @@ fn verify_foreground_checkout(
     if actual != checkout {
         return Err("native trust target is outside the approved private checkout".into());
     }
-    Ok(())
+    Ok(process.clone())
 }
 
 fn verify_table_binding(
@@ -1726,6 +1753,24 @@ fn read_case_events(
         .map_err(|error| format!("read private native Stop events: {error}"))?;
     require_success("read private native Stop events", &output)?;
     Ok(output.stdout)
+}
+
+fn wait_for_native_profile(args: &LiveArgs, session: &str) -> Result<(), String> {
+    use super::live_lane::{PARENT_WINDOW, capture_rollout_window};
+
+    for sample in 0..args.samples {
+        let window = capture_rollout_window(&args.rollout, PARENT_WINDOW)?;
+        if window.prefix_omitted {
+            return Err("NO DATA for native permission preflight. The settings evidence window omitted the launch".into());
+        }
+        match recorded_permission_profile(&window.text, session)? {
+            Some(true) => return Ok(()),
+            Some(false) => return Err("NO DATA for native permission preflight. Codex applied a different permission profile".into()),
+            None if sample + 1 < args.samples => thread::sleep(Duration::from_millis(args.interval_ms)),
+            None => break,
+        }
+    }
+    Err("NO DATA for native permission preflight. Codex did not record current settings for the exact session".into())
 }
 
 fn wait_for_case_stop(
@@ -2246,6 +2291,46 @@ mod tests {
         assert!(model_rejected(report, "gpt-5.2-codex"));
         assert!(!model_rejected(report, "gpt-6-luna"));
         assert!(!model_rejected("Codex is connecting", "gpt-6-luna"));
+    }
+
+    #[test]
+    #[trace("FR-053-AC-5", "FR-053-AC-6")]
+    fn disposable_profile_requires_exact_launch_and_applied_permissions() {
+        let args = json!([
+            "codex",
+            "--no-daemon",
+            "-s",
+            FULL_ACCESS_MODE,
+            "-a",
+            NO_APPROVALS
+        ]);
+        assert!(verify_permission_argv(args.as_array().unwrap()).is_ok());
+        let conflicting = json!([
+            "codex",
+            "--no-daemon",
+            "-s",
+            FULL_ACCESS_MODE,
+            "-s",
+            "workspace-write",
+            "-a",
+            NO_APPROVALS
+        ]);
+        assert!(verify_permission_argv(conflicting.as_array().unwrap()).is_err());
+        let header = "{\"ordinal\":0,\"timestamp\":\"2026-12-29T20:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"native\"}}\n";
+        assert_eq!(recorded_permission_profile(header, "native").unwrap(), None);
+        let row = "{\"ordinal\":1,\"timestamp\":\"2026-12-29T20:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_settings_applied\",\"thread_id\":\"native\",\"thread_settings\":{\"approval_policy\":\"never\",\"permission_profile\":{\"type\":\"disabled\"}}}}\n";
+        assert_eq!(
+            recorded_permission_profile(&format!("{header}{row}"), "native").unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            recorded_permission_profile(
+                &format!("{header}{row}").replace("disabled", "managed"),
+                "native"
+            )
+            .unwrap(),
+            Some(false)
+        );
     }
 
     #[test]
