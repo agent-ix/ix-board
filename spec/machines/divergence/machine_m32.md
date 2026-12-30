@@ -7,43 +7,43 @@ relationships:
   - type: references
     target: ix://agent-ix/ix-board/subject_m32
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e001
+    target: ix://agent-ix/dev-team/E001
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e002
+    target: ix://agent-ix/dev-team/E002
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e003
+    target: ix://agent-ix/dev-team/E003
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e006
+    target: ix://agent-ix/dev-team/E006
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e008
+    target: ix://agent-ix/dev-team/E008
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e009
+    target: ix://agent-ix/dev-team/E009
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e084
+    target: ix://agent-ix/dev-team/E084
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e085
+    target: ix://agent-ix/ix-board/E085
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e086
+    target: ix://agent-ix/ix-board/E086
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e149
+    target: ix://agent-ix/ix-runtime/E149
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e159
+    target: ix://agent-ix/ix-board/E159
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e160
+    target: ix://agent-ix/dev-team/E160
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e161
+    target: ix://agent-ix/ix-board/E161
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e162
+    target: ix://agent-ix/ix-runtime/E162
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e209
+    target: ix://agent-ix/ix-runtime/E209
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e210
+    target: ix://agent-ix/ix-runtime/E210
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e211
+    target: ix://agent-ix/dev-team/E211
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e392
+    target: ix://agent-ix/dev-team/E392
   - type: consumes
-    target: ix://agent-ix/dev-team/factory_event_e394
+    target: ix://agent-ix/ix-board/E394
   - type: consumes
     target: ix://agent-ix/ix-board/m32_obligation_read
   - type: consumes
@@ -51,7 +51,7 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/m32_read_observation
   - type: raises
-    target: ix://agent-ix/dev-team/factory_event_e393
+    target: ix://agent-ix/ix-board/E393
 operating_contract:
   owner: ix://agent-ix/ix-board/FR-1593
   subject: ix://agent-ix/ix-board/subject_m32
@@ -95,49 +95,49 @@ operating_contract:
   transitions:
     - id: m32_t03_detected_1_1
       operation: m32_t03_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t03_detected_1_2
       operation: m32_t03_detected_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t04_detected_1_1
       operation: m32_t04_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e394
+      event: ix://agent-ix/ix-board/E394
       actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t05_detected_1_1
       operation: m32_t05_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t05_detected_2_1
       operation: m32_t05_detected_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t24_detected_1_1
       operation: m32_t24_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e394
+      event: ix://agent-ix/ix-board/E394
       actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t25_closed_1_1
       operation: m32_t25_closed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
@@ -151,98 +151,98 @@ operating_contract:
       emitted_events: []
     - id: m32_t06_classified_1_1
       operation: m32_t06_classified_1_1
-      event: ix://agent-ix/dev-team/factory_event_e392
+      event: ix://agent-ix/dev-team/E392
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t06_classified_1_2
       operation: m32_t06_classified_1_2
-      event: ix://agent-ix/dev-team/factory_event_e392
+      event: ix://agent-ix/dev-team/E392
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_classified_1_1
       operation: m32_t07_classified_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_classified_1_2
       operation: m32_t07_classified_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_contained_1_1
       operation: m32_t07_contained_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_contained_1_2
       operation: m32_t07_contained_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_reconciling_1_1
       operation: m32_t07_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_reconciling_1_2
       operation: m32_t07_reconciling_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_awaitingevidence_1_1
       operation: m32_t07_awaitingevidence_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_awaitingevidence_1_2
       operation: m32_t07_awaitingevidence_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_routed_1_1
       operation: m32_t07_routed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t07_routed_1_2
       operation: m32_t07_routed_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t08_contained_1_1
       operation: m32_t08_contained_1_1
-      event: ix://agent-ix/dev-team/factory_event_e086
+      event: ix://agent-ix/ix-board/E086
       actor: board_action_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t09_reconciling_1_1
       operation: m32_t09_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e001
+      event: ix://agent-ix/dev-team/E001
       actor: owning_source_adapter
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
@@ -256,546 +256,546 @@ operating_contract:
       emitted_events: []
     - id: m32_t10_reconciling_2_1
       operation: m32_t10_reconciling_2_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-1"]
       emitted_events: []
     - id: m32_t11_awaitingevidence_1_1
       operation: m32_t11_awaitingevidence_1_1
-      event: ix://agent-ix/dev-team/factory_event_e086
+      event: ix://agent-ix/ix-board/E086
       actor: board_action_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t12_awaitingevidence_1_1
       operation: m32_t12_awaitingevidence_1_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
-      emitted_events: ["ix://agent-ix/dev-team/factory_event_e393"]
+      emitted_events: ["ix://agent-ix/ix-board/E393"]
     - id: m32_t13_reconciling_1_1
       operation: m32_t13_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e001
+      event: ix://agent-ix/dev-team/E001
       actor: owning_source_adapter
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t13_reconciling_2_1
       operation: m32_t13_reconciling_2_1
-      event: ix://agent-ix/dev-team/factory_event_e009
+      event: ix://agent-ix/dev-team/E009
       actor: reconciliation_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t13_reconciling_3_1
       operation: m32_t13_reconciling_3_1
-      event: ix://agent-ix/dev-team/factory_event_e006
+      event: ix://agent-ix/dev-team/E006
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t14_reconciling_1_1
       operation: m32_t14_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e009
+      event: ix://agent-ix/dev-team/E009
       actor: reconciliation_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
-      emitted_events: ["ix://agent-ix/dev-team/factory_event_e393"]
+      emitted_events: ["ix://agent-ix/ix-board/E393"]
     - id: m32_t15_reconciling_1_1
       operation: m32_t15_reconciling_1_1
       event: ix://agent-ix/ix-board/m32_read_authorization_refusal
       actor: source_authorization_owner
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
-      emitted_events: ["ix://agent-ix/dev-team/factory_event_e393"]
+      emitted_events: ["ix://agent-ix/ix-board/E393"]
     - id: m32_t16_routed_1_1
       operation: m32_t16_routed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e161
+      event: ix://agent-ix/ix-board/E161
       actor: board
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t16_routed_2_1
       operation: m32_t16_routed_2_1
-      event: ix://agent-ix/dev-team/factory_event_e009
+      event: ix://agent-ix/dev-team/E009
       actor: reconciliation_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: []
     - id: m32_t17_routed_1_1
       operation: m32_t17_routed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e159
+      event: ix://agent-ix/ix-board/E159
       actor: board
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t17_routed_2_1
       operation: m32_t17_routed_2_1
-      event: ix://agent-ix/dev-team/factory_event_e160
+      event: ix://agent-ix/dev-team/E160
       actor: assigned_role
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t18_resolved_1_1
       operation: m32_t18_resolved_1_1
-      event: ix://agent-ix/dev-team/factory_event_e394
+      event: ix://agent-ix/ix-board/E394
       actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t19_resolved_1_1
       operation: m32_t19_resolved_1_1
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: board
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t19_resolved_1_2
       operation: m32_t19_resolved_1_2
-      event: ix://agent-ix/dev-team/factory_event_e211
+      event: ix://agent-ix/dev-team/E211
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_detected_1_1
       operation: m32_t20_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_detected_2_1
       operation: m32_t20_detected_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_classified_1_1
       operation: m32_t20_classified_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_classified_2_1
       operation: m32_t20_classified_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_contained_1_1
       operation: m32_t20_contained_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_contained_2_1
       operation: m32_t20_contained_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_reconciling_1_1
       operation: m32_t20_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_reconciling_2_1
       operation: m32_t20_reconciling_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_awaitingevidence_1_1
       operation: m32_t20_awaitingevidence_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_awaitingevidence_2_1
       operation: m32_t20_awaitingevidence_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_routed_1_1
       operation: m32_t20_routed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_routed_2_1
       operation: m32_t20_routed_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_resolved_1_1
       operation: m32_t20_resolved_1_1
-      event: ix://agent-ix/dev-team/factory_event_e209
+      event: ix://agent-ix/ix-runtime/E209
       actor: native_stop_hook
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t20_resolved_2_1
       operation: m32_t20_resolved_2_1
-      event: ix://agent-ix/dev-team/factory_event_e210
+      event: ix://agent-ix/ix-runtime/E210
       actor: runtime_after_board_decision
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_detected_1_1
       operation: m32_t21_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_detected_1_2
       operation: m32_t21_detected_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_detected_2_1
       operation: m32_t21_detected_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_classified_1_1
       operation: m32_t21_classified_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_classified_1_2
       operation: m32_t21_classified_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_classified_2_1
       operation: m32_t21_classified_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_contained_1_1
       operation: m32_t21_contained_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_contained_1_2
       operation: m32_t21_contained_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_contained_2_1
       operation: m32_t21_contained_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_reconciling_1_1
       operation: m32_t21_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_reconciling_1_2
       operation: m32_t21_reconciling_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_reconciling_2_1
       operation: m32_t21_reconciling_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_awaitingevidence_1_1
       operation: m32_t21_awaitingevidence_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_awaitingevidence_1_2
       operation: m32_t21_awaitingevidence_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_awaitingevidence_2_1
       operation: m32_t21_awaitingevidence_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_routed_1_1
       operation: m32_t21_routed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_routed_1_2
       operation: m32_t21_routed_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_routed_2_1
       operation: m32_t21_routed_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_resolved_1_1
       operation: m32_t21_resolved_1_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_resolved_1_2
       operation: m32_t21_resolved_1_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t21_resolved_2_1
       operation: m32_t21_resolved_2_1
-      event: ix://agent-ix/dev-team/factory_event_e149
+      event: ix://agent-ix/ix-runtime/E149
       actor: runtime_authority
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m32_t23_detected_1_1
       operation: m32_t23_detected_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_detected_2_1
       operation: m32_t23_detected_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_detected_3_1
       operation: m32_t23_detected_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_detected_3_2
       operation: m32_t23_detected_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_classified_1_1
       operation: m32_t23_classified_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_classified_2_1
       operation: m32_t23_classified_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_classified_3_1
       operation: m32_t23_classified_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_classified_3_2
       operation: m32_t23_classified_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_contained_1_1
       operation: m32_t23_contained_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_contained_2_1
       operation: m32_t23_contained_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_contained_3_1
       operation: m32_t23_contained_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_contained_3_2
       operation: m32_t23_contained_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_reconciling_1_1
       operation: m32_t23_reconciling_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_reconciling_2_1
       operation: m32_t23_reconciling_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_reconciling_3_1
       operation: m32_t23_reconciling_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_reconciling_3_2
       operation: m32_t23_reconciling_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_awaitingevidence_1_1
       operation: m32_t23_awaitingevidence_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_awaitingevidence_2_1
       operation: m32_t23_awaitingevidence_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_awaitingevidence_3_1
       operation: m32_t23_awaitingevidence_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_awaitingevidence_3_2
       operation: m32_t23_awaitingevidence_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_routed_1_1
       operation: m32_t23_routed_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_routed_2_1
       operation: m32_t23_routed_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_routed_3_1
       operation: m32_t23_routed_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_routed_3_2
       operation: m32_t23_routed_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_resolved_1_1
       operation: m32_t23_resolved_1_1
-      event: ix://agent-ix/dev-team/factory_event_e002
+      event: ix://agent-ix/dev-team/E002
       actor: source_clock
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_resolved_2_1
       operation: m32_t23_resolved_2_1
-      event: ix://agent-ix/dev-team/factory_event_e085
+      event: ix://agent-ix/ix-board/E085
       actor: board_deadline_evaluator
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_resolved_3_1
       operation: m32_t23_resolved_3_1
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: native_harness
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
     - id: m32_t23_resolved_3_2
       operation: m32_t23_resolved_3_2
-      event: ix://agent-ix/dev-team/factory_event_e162
+      event: ix://agent-ix/ix-runtime/E162
       actor: runtime
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
@@ -803,38 +803,38 @@ operating_contract:
   guards:
     - clause: all_types_reconciled_and_release_scoped
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e394
+        - fact: ix://agent-ix/ix-board/E394
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e392
+        - fact: ix://agent-ix/dev-team/E392
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e009
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: reconcile
     - clause: compatible_additional_type
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e211
+        - fact: ix://agent-ix/dev-team/E211
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: corrective_duty_in_progress
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e159
+        - fact: ix://agent-ix/ix-board/E159
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e160
+        - fact: ix://agent-ix/dev-team/E160
           authority: ix://agent-ix/ix-runtime/M29
       on_unknown: refuse
     - clause: evidence_expired_and_investigation_duty_retained
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e002
+        - fact: ix://agent-ix/dev-team/E002
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: exact_corrective_move_and_provider_result
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e161
+        - fact: ix://agent-ix/ix-board/E161
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: reconcile
     - clause: exact_evidence_deadline_due
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e085
+        - fact: ix://agent-ix/ix-board/E085
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: exact_independent_read_refused
@@ -844,19 +844,19 @@ operating_contract:
       on_unknown: refuse
     - clause: exact_source_observation_expired
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e002
+        - fact: ix://agent-ix/dev-team/E002
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: fence_retains_owner
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e149
+        - fact: ix://agent-ix/ix-runtime/E149
           authority: ix://agent-ix/ix-runtime/M26
       on_unknown: refuse
     - clause: fresh_verified_negative_evidence_for_exact_source
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e394
+        - fact: ix://agent-ix/ix-board/E394
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e001
+        - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: independent_provider_read_unreadable
@@ -866,105 +866,105 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: independent_read_claim_and_containment_ready
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e086
+        - fact: ix://agent-ix/ix-board/E086
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e392
+        - fact: ix://agent-ix/dev-team/E392
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: independent_read_retry_within_budget
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e086
+        - fact: ix://agent-ix/ix-board/E086
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: inquiry_closure_authority_and_original_unsettled_duty
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e394
+        - fact: ix://agent-ix/ix-board/E394
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e084
+        - fact: ix://agent-ix/dev-team/E084
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: interruption_retains_owner
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e162
+        - fact: ix://agent-ix/ix-runtime/E162
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: original_investigation_due_and_retained
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e085
+        - fact: ix://agent-ix/ix-board/E085
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: outstanding_obligation_due
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e085
+        - fact: ix://agent-ix/ix-board/E085
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: owner_interrupted
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e162
+        - fact: ix://agent-ix/ix-runtime/E162
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: protected_investigation_duty_still_live_on_exact_cut
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e209
+        - fact: ix://agent-ix/ix-runtime/E209
           authority: ix://agent-ix/ix-runtime/M30
-        - fact: ix://agent-ix/dev-team/factory_event_e084
+        - fact: ix://agent-ix/dev-team/E084
           authority: ix://agent-ix/ix-board/FR-1593
         - fact: ix://agent-ix/ix-board/m32_obligation_read
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: wait-for-evidence
     - clause: provider_and_case_agree
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e001
+        - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e009
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/FR-1593
-        - fact: ix://agent-ix/dev-team/factory_event_e006
+        - fact: ix://agent-ix/dev-team/E006
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: reconcile
     - clause: qualified_controls_verified_or_observe_only
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e392
+        - fact: ix://agent-ix/dev-team/E392
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: read_evidence_matches_claim_and_subject
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e001
+        - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: read_or_claim_expired
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e002
+        - fact: ix://agent-ix/dev-team/E002
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: recurrence_of_resolved_occurrence
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e211
+        - fact: ix://agent-ix/dev-team/E211
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: stop_does_not_release_occurrence
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e209
+        - fact: ix://agent-ix/ix-runtime/E209
           authority: ix://agent-ix/ix-runtime/M30
-        - fact: ix://agent-ix/dev-team/factory_event_e210
+        - fact: ix://agent-ix/ix-runtime/E210
           authority: ix://agent-ix/ix-runtime/M30
       on_unknown: refuse
     - clause: verified_contradiction_with_all_supported_types
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e211
+        - fact: ix://agent-ix/dev-team/E211
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
     - clause: verified_outcome_needs_corrective_authority
       evidence:
-        - fact: ix://agent-ix/dev-team/factory_event_e009
+        - fact: ix://agent-ix/dev-team/E009
           authority: ix://agent-ix/ix-board/FR-1593
       on_unknown: refuse
   clocks:
     - id: source_investigation
       authority: ix://agent-ix/ix-board/FR-1593
-      starts_on: ix://agent-ix/dev-team/factory_event_e084
-      expires_as: ix://agent-ix/dev-team/factory_event_e085
+      starts_on: ix://agent-ix/dev-team/E084
+      expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/FR-1593-AC-4
-      cancel_on: ["ix://agent-ix/dev-team/factory_event_e394"]
+      cancel_on: ["ix://agent-ix/ix-board/E394"]
 ---
 # [M32] M32 Divergence and reconciliation
 
