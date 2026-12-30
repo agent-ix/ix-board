@@ -9,7 +9,7 @@ relationships:
 ---
 # [M12-TransferSettlement] Assignment transfer custody verified
 
-This local candidate input supports FR-1572. It has no numbered catalogue allocation and cannot authorize a runtime transition until schema, issuer and causal binding are approved. The evidence record binds exact members, old fences, outstanding dispositions and successor authority.
+This local candidate input supports FR-1572. It has no numbered catalogue allocation and cannot authorize a runtime transition until schema, issuer and causal binding are approved. The evidence record binds exact members, old fences, outstanding dispositions and the successor's authorized issuance route. A direct Coordinator replacement issues from the scoped current Coordinator decision and required custody readback. For a real offered transfer, include the original independently qualified E105 and its exact pre-issuance M21 handoff scope. Later native E333 acknowledgment and E075 remain downstream of the successor issuance and cannot authorize that commit.
 
 ## Properties
 

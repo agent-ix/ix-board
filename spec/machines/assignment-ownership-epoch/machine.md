@@ -31,6 +31,8 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-relay/E105
   - type: consumes
+    target: ix://agent-ix/ix-runtime/E333
+  - type: consumes
     target: ix://agent-ix/ix-board/M12-AdoptionRequested
   - type: consumes
     target: ix://agent-ix/ix-board/E039
@@ -226,15 +228,43 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E342]
-    - id: M12-T14
-      operation: m12_t14
+    - id: M12-T14H
+      operation: m12_t14h
       guard_mode: clause
       event: ix://agent-ix/ix-relay/E105
+      actor: relay
+      permitted_effects: []
+      emitted_events: []
+    - id: M12-T14C
+      operation: m12_t14c
+      guard_mode: clause
+      event: ix://agent-ix/ix-runtime/E333
       actor: native
       permitted_effects: []
       emitted_events: []
-    - id: M12-T15
-      operation: m12_t15
+    - id: M12-T14P
+      operation: m12_t14p
+      guard_mode: clause
+      event: ix://agent-ix/ix-runtime/E333
+      actor: native
+      permitted_effects: []
+      emitted_events: []
+    - id: M12-T14D
+      operation: m12_t14d
+      guard_mode: clause
+      event: ix://agent-ix/ix-runtime/E333
+      actor: native
+      permitted_effects: []
+      emitted_events: []
+    - id: M12-T15R
+      operation: m12_t15r
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AdoptionRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E075]
+    - id: M12-T15N
+      operation: m12_t15n
       guard_mode: clause
       event: ix://agent-ix/ix-board/M12-AdoptionRequested
       actor: board
@@ -588,12 +618,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: ReservationCommitAuthorizedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: OriginalUncertain
@@ -636,16 +670,48 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: ExactAcceptance
+    - clause: ExactHandoffOffer
       evidence:
-        - fact: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-relay/E105
+          authority: ix://agent-ix/ix-relay/M21
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: AdoptionCurrent
+    - clause: ExactNativeAcknowledgement
+      evidence:
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: AdoptionRelayCurrent
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-relay/E101
+          authority: ix://agent-ix/ix-relay/M20
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: AdoptionNativeCurrent
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-runtime/E333
+          authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: MemberActivationCurrent
@@ -668,12 +734,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferWholeWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: WithdrawalCustody
@@ -720,12 +790,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferPartialCommittedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: RestoreCommitted
@@ -744,12 +818,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferPartialDispatchPendingWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: RestoreDispatchPending
@@ -763,12 +841,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferPartialDeliveredWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: RestoreDelivered
@@ -782,12 +864,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferPartialAdoptedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: RestoreAdopted
@@ -801,12 +887,16 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
+          authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferPartialActiveWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: RestoreActive
@@ -826,7 +916,7 @@ operating_contract:
 
 [Owning specification](FR-1572-assignment-ownership-epoch.md) records guard evidence, operating effects, migrations, and diagnostic rows that select no state advance. The numbered event IDs are provisional reference bindings until the shared catalogue and exact production authorities are approved. Each local candidate input lists its own wire and authority dependencies without claiming a catalogue allocation.
 
-The Board creates Proposed from the exact original proposal qualified by M07. The durable proposal and its case bindings are sufficient for every eligible declared task kind. When there is an applicable ordered tracker-backed proposal, E071 projects the coordinator's original record with its real ticket list and can supply attributed evidence. The Board authority owns state changes and preserves the issuing authority of each input, including the original grant authority. Transfer restoration verifies the preserved prior state and custody guard before selecting its destination.
+The Board creates Proposed from the exact original proposal qualified by M07. The durable proposal and its case bindings are sufficient for every eligible declared task kind. When there is an applicable ordered tracker-backed proposal, E071 projects the coordinator's original record with its real ticket list and can supply attributed evidence. The Board authority owns state changes and preserves the issuing authority of each input, including the original grant authority. Authorized Coordinator issuance binds at the protected commit. Native M29 may start the exact bound acknowledgment turn before E075. Protected work still requires its own current qualified adoption/activation or effect guards. Transfer restoration verifies the preserved prior state and custody guard before selecting its destination.
 
 ## Diagram
 
@@ -843,6 +933,7 @@ stateDiagram-v2
     DispatchPending --> Committed
     Delivered --> Committed
     Delivered --> Adopted
+    Committed --> Adopted
     Adopted --> Active
     TransferPending --> Superseded
     Active --> Cancelled
@@ -889,8 +980,13 @@ stateDiagram-v2
 | exactconsumption_established | Boolean | 1..1 | |
 | verifiedsuccessor_established | Boolean | 1..1 | |
 | exactterminaldispatch_established | Boolean | 1..1 | |
-| exactacceptance_established | Boolean | 1..1 | |
+| exacthandoffoffer_established | Boolean | 1..1 | |
+| exactnativeacknowledgement_established | Boolean | 1..1 | |
+| originaluptakechain_established | Boolean | 1..1 | |
+| issuancebasiscurrent_established | Boolean | 1..1 | |
 | adoptioncurrent_established | Boolean | 1..1 | |
+| relayroute_established | Boolean | 1..1 | |
+| exactrelayadoptionproof_established | Boolean | 1..1 | |
 | memberactivationcurrent_established | Boolean | 1..1 | |
 | returnedmemberclose_established | Boolean | 1..1 | |
 | transferwhole_established | Boolean | 1..1 | |
@@ -913,7 +1009,7 @@ stateDiagram-v2
 
 ## Invariants
 
-Each typed transition lists exactly its outgoing events. E072, E073 and E074 each have mutually exclusive verified-applicable and verified-inapplicable arms on the original operation. An unknown comparison leaves the operation held before claims, grant spend or epoch change. The inapplicable arm still commits the authoritative result. Transfer emits E077 in both arms. E073 and E074 require actual ordered tracker ticket bindings that match their payloads. A standalone non-ticket case has a durable commit available by original lookup without a ticket-order publication. E075 resolves the Assignment reference and bound case independently of E073 or E074 publication. No message can substitute for the active Board adoption receipt.
+Each typed transition lists exactly its outgoing events. E072, E073 and E074 each have mutually exclusive verified-applicable and verified-inapplicable arms on the original operation. An unknown comparison leaves the operation held before claims, grant spend or epoch change. The inapplicable arm still commits the authoritative result. Transfer emits E077 in both arms. E073 and E074 require actual ordered tracker ticket bindings that match their payloads. A standalone non-ticket case has a binding durable issuance available by original lookup without a ticket-order publication. E075 resolves the Assignment reference and bound case independently of E073 or E074 publication. No message can substitute for the active Board adoption receipt. For an out-of-order event, retain the original issued identity and raw source without authority. Reconcile against exact current provider readbacks and apply once when its source boundary qualifies. A replay cannot create a second observation, adoption, epoch or spend. M14 independently tracks any configured assignment-uptake obligation from original issuance. An absent parameter or unresolved clock does not block issuance, and a missed clock never reopens the issued order.
 
 The properties are projections of positively qualified guards at one recorded revision. An unknown input remains unknown in the owning selector. The Boolean clause never converts it into a verified false or a permitted move.
 
@@ -956,7 +1052,7 @@ self.reservationdefinitivelydenied_established = true
 The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### ReservationCommitAuthorizedWithoutProjection
@@ -964,12 +1060,12 @@ self.reservationcommitauthorized_established = true and self.declaredbindingcurr
 The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### ReservationCommitProved
 
-Durable readback by the original lookup proves one atomic Board write of the exact case bindings, corresponding epochs, required M05 spends and stable outbox identities for applicable publications. A qualified ticket-order projection records E073. The original Assignment readback is available whether that projection applies or not. Replay returns the same result.
+Durable readback by the original lookup proves one atomic Board write of the exact binding Coordinator issuance, case bindings, corresponding epochs, required M05 spends and stable outbox identities for applicable publications. Issuance authority takes effect at this commit; no recipient acknowledgment, offer reply or timer is required. A qualified ticket-order projection records E073. The original Assignment readback is available whether that projection applies or not. Replay returns the same result.
 
 ```filament
 self.reservationcommitproved_established = true and self.catalogueprojectionrecorded_established = self.catalogueprojectionapplicable_established
@@ -993,10 +1089,10 @@ self.originalunused_established = true
 
 ### ExactQueued
 
-The exact original order and current expected recipient are bound to the Relay queue receipt.
+The original authoritative issued binding declares the Relay-routed attempt. The exact original order and current expected recipient are bound to the Relay queue receipt.
 
 ```filament
-self.exactqueued_established = true
+self.exactqueued_established = true and self.relayroute_established = true
 ```
 
 ### ExactRefusal
@@ -1039,21 +1135,41 @@ Readback qualifies final delivery disposition for the exact assignment and messa
 self.exactterminaldispatch_established = true
 ```
 
-### ExactAcceptance
+### ExactHandoffOffer
 
-Acceptance evidence matches current assignment, message and session.
-
-```filament
-self.exactacceptance_established = true
-```
-
-### AdoptionCurrent
-
-Consumption, explicit acceptance, recipient generation and exact case and epoch match the current authoritative Assignment binding and its declaration revisions. On first Change adoption, the exact verified original M06 E039 can establish the Assigned successor revision of the pinned Ready case. Compare the durable move and both revisions against identical case, assignment, epoch, lane and declaration bindings. An unrelated revision does not qualify. The adoption commit records the independent active receipt and E075 together. Prior M05 accounting is read back without spending again.
+Only a real offered transfer in TransferPending can qualify E105. Read the original M21 handoff, independently verified recipient action, intended successor scope, transfer identity and original affirmative evidence. Match the offered successor and scoped case set to the current Board transfer before issuing a successor. Keep E105 as the original pre-issuance handoff receipt. It cannot acknowledge a later issued Assignment, satisfy E333, or issue a successor epoch.
 
 ```filament
-self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true
+self.exacthandoffoffer_established = true
 ```
+
+### ExactNativeAcknowledgement
+
+Read the original Runtime M29 E333 `assignment.taken_up`, with its exact `assignment`, `assignment_revision`, `recipient_seat`, `turn` and attributed `authentication`. Re-read the authoritative Board issued Assignment by exact original operation lookup. Compare Assignment ID and immutable issued revision, current role/task-kind pins, case/order/epoch binding and intended recipient. Independently resolve the current authenticated M27 seat, native session generation and provider generation where required.
+
+Establish `originaluptakechain_established` from the E333 envelope's exact original E067 cause and the M26 protected ingress record for that opening. The readback must join the authenticated E067 native opening and its original occurrence to the exact protected assignment, immutable issued revision, case member, original protected native invocation identity and native attempt for the issued Assignment, native session and generation, and exact native turn. Match the E333 turn and occurrence to that opening. Verify the invocation identity and native attempt against the original assigned native input record. This M26 readback applies to both delivery routes independently of Relay, and is separate from the current M27 seat check. E067 is causal evidence read through M26, without a direct M12 subscription. Missing or conflicting original readback cannot qualify uptake or E075. A later opening, replay time, a current seat, E101 transport correlation, or an E105 offer response cannot supply that original chain. Exact replay retains the original identity, cause and occurrence. E333 qualification requires neither E075 nor Relay evidence.
+
+```filament
+self.exactnativeacknowledgement_established = true and self.originaluptakechain_established = true
+```
+
+### AdoptionRelayCurrent
+
+Require the exact original Board-issued `relay_routed` delivery binding. Read the original Relay message and delivery attempt and independently verify required M20 E101 consumption for that exact Relay message, attempt, recipient, session, order and epoch. Requalify original M29 E333 using both the exact E067/M26 original ingress chain and the current M27 seat and generation checks under ExactNativeAcknowledgement. If the two provider facts name distinct turns, only independently verified original lineage between that Relay message and the protected native invocation for the same binding and authenticated recipient qualifies. Relay correlation does not replace the exact original native invocation, attempt or opening. Verify current declared scope, exact issuing route, and any permitted case successor before adoption.
+
+```filament
+self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = true and self.exactrelayadoptionproof_established = true
+```
+
+### AdoptionNativeCurrent
+
+Require independently verified `native_binding` in the original protected issued Assignment. Requalify original M29 E333 using both the exact E067/M26 original ingress chain and the current M27 seat and generation checks under ExactNativeAcknowledgement. No Relay delivery or consumption receipt is required. Missing or stale Relay evidence cannot turn a Relay-routed assignment into a native binding. Re-read the same case and declaration continuity, exact issuing route and epoch.
+
+```filament
+self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = false
+```
+
+For both paths, verify any pre-issuance E105 solely as the immutable offered-transfer authority. A direct Coordinator issuance has no such receipt. For first Change adoption, original M06 E039 may qualify the Assigned successor of the pinned Ready revision. Verify the original move, both revisions and unchanged case, assignment, epoch, lane and declaration identities. Board commits the active receipt and E075 once, with no further claim or M05 spend.
 
 ### MemberActivationCurrent
 
@@ -1073,18 +1189,18 @@ self.returnedmemberclose_established = true and self.declaredbindingcurrent_esta
 
 ### TransferWholeWithProjection
 
-Transfer custody is complete, exact successor was verified, and no old member remains. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Transfer custody is complete, the exact successor was verified, and no old member remains. Read the current direct Coordinator authority or earlier qualified E105 for the pinned offered transfer. No subsequent E333 or E075 is required before issuing the successor. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### TransferWholeWithoutProjection
 
-Transfer custody is complete, exact successor was verified, and no old member remains. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Transfer custody is complete, the exact successor was verified, and no old member remains. Read the current direct Coordinator authority or earlier qualified E105 for the pinned offered transfer. No subsequent E333 or E075 is required before issuing the successor. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### WithdrawalCustody
@@ -1137,18 +1253,18 @@ self.transferfenced_established = true and self.declaredbindingcurrent_establish
 
 ### TransferPartialCommittedWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### TransferPartialCommittedWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### RestoreCommitted
@@ -1169,18 +1285,18 @@ self.wholesupersession_established = true
 
 ### TransferPartialDispatchPendingWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### TransferPartialDispatchPendingWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### RestoreDispatchPending
@@ -1193,18 +1309,18 @@ self.restoredispatchpending_established = true
 
 ### TransferPartialDeliveredWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### TransferPartialDeliveredWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### RestoreDelivered
@@ -1217,18 +1333,18 @@ self.restoredelivered_established = true
 
 ### TransferPartialAdoptedWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### TransferPartialAdoptedWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### RestoreAdopted
@@ -1241,18 +1357,18 @@ self.restoreadopted_established = true
 
 ### TransferPartialActiveWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true and self.issuancebasiscurrent_established = true
 ```
 
 ### TransferPartialActiveWithoutProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. Before issuing, verify the pinned direct Coordinator authority or the earlier exact E105 for this real offered transfer. Neither route requires later E333 or E075 before successor issuance. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
+self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false and self.issuancebasiscurrent_established = true
 ```
 
 ### RestoreActive
@@ -1375,17 +1491,41 @@ M12-T13D records the qualified M12-DispatchTerminalObserved boundary for Deliver
 
 Pre: ExactTerminalDispatch
 
-### m12_t14
+### m12_t14h
 
-M12-T14 records the qualified E105 boundary for Delivered to Delivered.  See the owning specification for input and effect details.
+Retain the exact E105 as the original pre-issuance acted evidence for the real offered transfer only. Board still verifies custody and pins the issuance basis before committing the successor.
 
-Pre: ExactAcceptance
+Pre: ExactHandoffOffer
 
-### m12_t15
+### m12_t14c
 
-M12-T15 records the qualified M12-AdoptionRequested boundary for Delivered to Adopted.  See the owning specification for input and effect details.
+Retain independently qualified E333 for this exact issued binding. Its delivery/consumption record may still be in flight. Keep Committed.
 
-Pre: AdoptionCurrent
+Pre: ExactNativeAcknowledgement
+
+### m12_t14p
+
+Retain independently qualified E333 for this exact issued binding. Do not synthesize receipt E098 or consumption E101. Keep DispatchPending.
+
+Pre: ExactNativeAcknowledgement
+
+### m12_t14d
+
+Retain independently qualified E333 for this exact issued binding. Preserve its original event identity on replay. Keep Delivered while any adoption evidence remains unresolved.
+
+Pre: ExactNativeAcknowledgement
+
+### m12_t15r
+
+Read back the original Relay delivery and required E101 consumption for the pinned Relay route, separately from exact E333 and current Board scope. Commit one E075 and the original active receipt together.
+
+Pre: AdoptionRelayCurrent
+
+### m12_t15n
+
+Read back the issued non-Relay binding and independently prove the exact bound E333, current native and case scopes, without a transport prerequisite. Commit one E075 and the original active receipt together.
+
+Pre: AdoptionNativeCurrent
 
 ### m12_t17
 
@@ -1716,7 +1856,7 @@ Pre: RestoreActive
 | Committed | A durable case assignment exists without delivery |
 | DispatchPending | Exact message awaits transport evidence |
 | Delivered | Transport proof exists and adoption remains to be proved |
-| Adopted | Current recipient owns the order but the first case need not be active |
+| Adopted | Board verified current native uptake and recorded E075. The first case need not be active |
 | Active | One or more member cases have activated under exact epochs |
 | TransferPending | Named old epochs are fenced until verified disposition |
 | Released | Member epochs and custody settled under M49 |
@@ -1745,8 +1885,12 @@ Pre: RestoreActive
 | Delivered | DispatchPending | m12_t12d | VerifiedSuccessor | |
 | DispatchPending | Committed | m12_t13p | ExactTerminalDispatch | |
 | Delivered | Committed | m12_t13d | ExactTerminalDispatch | |
-| Delivered | Delivered | m12_t14 | ExactAcceptance | |
-| Delivered | Adopted | m12_t15 | AdoptionCurrent | |
+| TransferPending | TransferPending | m12_t14h | ExactHandoffOffer | |
+| Committed | Committed | m12_t14c | ExactNativeAcknowledgement | |
+| DispatchPending | DispatchPending | m12_t14p | ExactNativeAcknowledgement | |
+| Delivered | Delivered | m12_t14d | ExactNativeAcknowledgement | |
+| Delivered | Adopted | m12_t15r | AdoptionRelayCurrent | |
+| Committed | Adopted | m12_t15n | AdoptionNativeCurrent | |
 | Adopted | Active | m12_t17 | MemberActivationCurrent | |
 | Active | Active | m12_t21 | MemberActivationCurrent | |
 | Active | Active | m12_t22 | ReturnedMemberClose | |
