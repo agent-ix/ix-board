@@ -1,0 +1,418 @@
+// M74. Two ordered repositories, protected writes and immutable release authority.
+// Identity values are bounded witnesses of independently verified owner records.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Unopened, Open, GatheringEvidence, Accepted, Authorized, Publishing, Held, Published, Confirmed, Withdrawn }
+enum ReasonClass { ProjectFinished, SecurityFix, OutsideBlocked, PackageOnly, OwnerOrdered, Unsupported }
+enum AuthorityKind { StandingEvaluator, OwnerDecision, OtherAuthority }
+enum WriteKind { TagPush, PinMove }
+enum SlotState { Vacant, InFlight, Uncertain, NoEffect, Settled }
+enum ProviderResult { Applied, VerifiedNoEffect, UnknownResult }
+enum OwnerOrderReadback { VerifiedCurrent, VerifiedAbsent, InvalidOrStale, UnknownLookup }
+enum DecisionRoute { QualifiedReasonTicket, MissingDeclaredRoute, UnqualifiedRoute }
+enum DecisionRequestHistory { VerifiedUnfiled, VerifiedFiled, ExactReplay, ConflictingReplay, UnknownHistory }
+enum OwnerAdmission { FileDecision, ReuseDisposition, HoldRoute, HoldEvidence, UseQualifiedOrder, RefuseInput }
+
+record PublicationTarget { repository: Integer; gitCommit: Integer; gitTag: Integer; }
+record Candidate {
+  releaseKey: Integer;
+  revisionKey: Integer;
+  projectKey: Integer;
+  reason: ReasonClass;
+  reasonEvidenceKey: Integer;
+  laneKey: Integer;
+  upstream: PublicationTarget;
+  downstream: PublicationTarget;
+}
+record AcceptanceProof { candidate: Candidate; independent: Boolean; verified: Boolean; }
+record AuthorityProof {
+  candidate: Candidate;
+  issuer: AuthorityKind;
+  authorityRevision: Integer;
+  authenticatedCurrent: Boolean;
+  exactReasonEvidence: Boolean;
+}
+record WriteRef { writeKey: Integer; kind: WriteKind; target: PublicationTarget; }
+record Progress {
+  candidate: Candidate;
+  phase: Phase;
+  acceptanceRecorded: Boolean;
+  published: Integer;
+  pinned: Integer;
+  confirmed: Integer;
+  slot: SlotState;
+  original: WriteRef;
+}
+
+function sameTarget using v(a: PublicationTarget, b: PublicationTarget): Boolean pure {
+  a.repository = b.repository and a.gitCommit = b.gitCommit and a.gitTag = b.gitTag
+}
+
+function sameRelease using v(a: Candidate, b: Candidate): Boolean pure {
+  a.releaseKey = b.releaseKey and a.projectKey = b.projectKey and a.laneKey = b.laneKey
+}
+
+function sameCandidate using v(a: Candidate, b: Candidate): Boolean pure {
+  sameRelease(a, b) and a.revisionKey = b.revisionKey and a.reason = b.reason
+    and a.reasonEvidenceKey = b.reasonEvidenceKey and sameTarget(a.upstream, b.upstream) and sameTarget(a.downstream, b.downstream)
+}
+
+function sameWrite using v(a: WriteRef, b: WriteRef): Boolean pure {
+  a.writeKey = b.writeKey and a.kind = b.kind and sameTarget(a.target, b.target)
+}
+
+function acceptanceCurrent using v(candidate: Candidate, proof: AcceptanceProof): Boolean pure {
+  proof.verified and proof.independent and sameCandidate(candidate, proof.candidate)
+}
+
+function standingReason using v(reason: ReasonClass): Boolean pure {
+  reason = ReasonClass::ProjectFinished or reason = ReasonClass::SecurityFix
+    or reason = ReasonClass::OutsideBlocked or reason = ReasonClass::PackageOnly
+}
+
+function authorityCurrent using v(candidate: Candidate, proof: AuthorityProof): Boolean pure {
+  proof.authenticatedCurrent and proof.exactReasonEvidence and proof.authorityRevision > 0 and sameCandidate(candidate, proof.candidate)
+    and ((proof.issuer = AuthorityKind::StandingEvaluator and standingReason(candidate.reason))
+      or (proof.issuer = AuthorityKind::OwnerDecision and candidate.reason = ReasonClass::OwnerOrdered))
+}
+
+function updateProgress using v(progress: Progress, phase: Phase, published: Integer, pinned: Integer,
+                                confirmed: Integer, slot: SlotState, original: WriteRef): Progress pure {
+  Progress {
+    candidate: progress.candidate, phase: phase, acceptanceRecorded: progress.acceptanceRecorded,
+    published: published, pinned: pinned, confirmed: confirmed,
+    slot: slot, original: original
+  }
+}
+
+function phaseOnly using v(progress: Progress, phase: Phase): Progress pure {
+  updateProgress(progress, phase, progress.published, progress.pinned, progress.confirmed, progress.slot, progress.original)
+}
+
+function opened using v(candidate: Candidate): Progress pure {
+  Progress {
+    candidate: candidate, phase: Phase::Open, acceptanceRecorded: false,
+    published: 0, pinned: 0, confirmed: 0, slot: SlotState::Vacant,
+    original: WriteRef {writeKey: 0, kind: WriteKind::TagPush, target: candidate.upstream}
+  }
+}
+
+function openCandidate using v(candidate: Candidate, indexAvailable: Boolean, exactCoordinatorAndLane: Boolean,
+                               reasonQualified: Boolean): Progress pure {
+  let allowedReason: Boolean = standingReason(candidate.reason) or candidate.reason = ReasonClass::OwnerOrdered in
+  let admitted: Boolean = indexAvailable and exactCoordinatorAndLane and reasonQualified and allowedReason in
+  phaseOnly(opened(candidate), if admitted then Phase::Open else Phase::Unopened)
+}
+
+function evidenceBound using v(progress: Progress, scopeVerified: Boolean): Progress pure {
+  if scopeVerified and (progress.phase = Phase::Open or progress.phase = Phase::GatheringEvidence or progress.phase = Phase::Held)
+  then phaseOnly(progress, Phase::GatheringEvidence) else progress
+}
+
+function acceptRelease using v(progress: Progress, proof: AcceptanceProof): Progress pure {
+  if progress.phase = Phase::GatheringEvidence and acceptanceCurrent(progress.candidate, proof)
+  then Progress {
+    candidate: progress.candidate, phase: Phase::Accepted, acceptanceRecorded: true, published: progress.published,
+    pinned: progress.pinned, confirmed: progress.confirmed, slot: progress.slot, original: progress.original
+  } else progress
+}
+
+function hasUnsettledWrite using v(progress: Progress): Boolean pure {
+  progress.slot = SlotState::InFlight or progress.slot = SlotState::Uncertain
+}
+
+function applyAuthority using v(progress: Progress, acceptance: AcceptanceProof, authority: AuthorityProof,
+                                holdCleared: Boolean): Progress pure {
+  let eligible: Boolean = progress.phase = Phase::Accepted
+    or (progress.phase = Phase::Held and holdCleared and not hasUnsettledWrite(progress)) in
+  if eligible and progress.acceptanceRecorded and acceptanceCurrent(progress.candidate, acceptance)
+    and authorityCurrent(progress.candidate, authority)
+  then phaseOnly(progress, if progress.published = 2 and progress.pinned = 2 then Phase::Published else Phase::Authorized)
+  else progress
+}
+
+// Verified absence is an independent result of exact authoritative coverage.
+// A failed authority check, stale source or unreadable source cannot establish it.
+function ownerOrderAdmission using v(progress: Progress, requestCandidate: Candidate, authenticatedRequester: Boolean,
+                                     readback: OwnerOrderReadback, route: DecisionRoute,
+                                     history: DecisionRequestHistory): OwnerAdmission pure {
+  if not authenticatedRequester or history = DecisionRequestHistory::ConflictingReplay then OwnerAdmission::RefuseInput
+  else if history = DecisionRequestHistory::ExactReplay then OwnerAdmission::ReuseDisposition
+  else if (progress.phase != Phase::Accepted and progress.phase != Phase::Held)
+    or progress.candidate.reason != ReasonClass::OwnerOrdered or not sameCandidate(progress.candidate, requestCandidate)
+  then OwnerAdmission::RefuseInput
+  else if readback = OwnerOrderReadback::VerifiedCurrent then OwnerAdmission::UseQualifiedOrder
+  else if readback != OwnerOrderReadback::VerifiedAbsent then OwnerAdmission::HoldEvidence
+  else if route != DecisionRoute::QualifiedReasonTicket then OwnerAdmission::HoldRoute
+  else if history = DecisionRequestHistory::VerifiedFiled then OwnerAdmission::ReuseDisposition
+  else if history = DecisionRequestHistory::VerifiedUnfiled then OwnerAdmission::FileDecision
+  else OwnerAdmission::HoldEvidence
+}
+
+function ownerOrderAdmissionPhase using v(progress: Progress, decision: OwnerAdmission): Progress pure {
+  if decision = OwnerAdmission::HoldRoute or decision = OwnerAdmission::HoldEvidence
+  then phaseOnly(progress, Phase::Held) else progress
+}
+
+function eligibleTarget using v(progress: Progress, writeRequest: WriteRef): Boolean pure {
+  if writeRequest.kind = WriteKind::TagPush
+  then progress.published = progress.pinned and progress.published < 2
+    and sameTarget(writeRequest.target, if progress.published = 0 then progress.candidate.upstream else progress.candidate.downstream)
+  else progress.pinned < progress.published
+    and sameTarget(writeRequest.target, if progress.pinned = 0 then progress.candidate.upstream else progress.candidate.downstream)
+}
+
+function dispatch using v(progress: Progress, writeRequest: WriteRef, laneKey: Integer, freshWriteKey: Boolean,
+                           liveCapability: Boolean, verifiedPrerequisites: Boolean,
+                           acceptance: AcceptanceProof, authority: AuthorityProof): Progress pure {
+  let requestEligible: Boolean = freshWriteKey and writeRequest.writeKey != progress.original.writeKey
+    and (progress.slot != SlotState::NoEffect or (writeRequest.kind = progress.original.kind
+      and sameTarget(writeRequest.target, progress.original.target))) and eligibleTarget(progress, writeRequest) in
+  if (progress.phase = Phase::Authorized or progress.phase = Phase::Publishing) and not hasUnsettledWrite(progress)
+    and laneKey = progress.candidate.laneKey and liveCapability and verifiedPrerequisites and requestEligible
+    and progress.acceptanceRecorded and acceptanceCurrent(progress.candidate, acceptance) and authorityCurrent(progress.candidate, authority)
+  then updateProgress(progress, Phase::Publishing, progress.published, progress.pinned, progress.confirmed, SlotState::InFlight, writeRequest)
+  else progress
+}
+
+function reportUncertain using v(progress: Progress, original: WriteRef): Progress pure {
+  if progress.slot = SlotState::InFlight and sameWrite(progress.original, original)
+  then updateProgress(progress, progress.phase, progress.published, progress.pinned, progress.confirmed, SlotState::Uncertain, original)
+  else progress
+}
+
+function settleOriginal using v(progress: Progress, original: WriteRef, observation: ProviderResult, qualifiedReadback: Boolean,
+                                 requiredChannelReady: Boolean): Progress pure {
+  if not hasUnsettledWrite(progress) or not sameWrite(progress.original, original) or not qualifiedReadback then progress
+  else if observation = ProviderResult::VerifiedNoEffect then
+    updateProgress(progress, progress.phase, progress.published, progress.pinned, progress.confirmed, SlotState::NoEffect, original)
+  else if observation = ProviderResult::Applied then
+    let publicationCount: Integer = progress.published + (if original.kind = WriteKind::TagPush then 1 else 0) in
+    let pinCount: Integer = progress.pinned + (if original.kind = WriteKind::PinMove then 1 else 0) in
+    let nextPhase: Phase = if progress.phase = Phase::Held or not requiredChannelReady then Phase::Held
+      else if publicationCount = 2 and pinCount = 2 then Phase::Published else Phase::Publishing in
+    updateProgress(progress, nextPhase, publicationCount, pinCount, progress.confirmed, SlotState::Settled, original)
+  else progress
+}
+
+function holdRelease using v(progress: Progress): Progress pure {
+  if progress.phase = Phase::GatheringEvidence or progress.phase = Phase::Accepted or progress.phase = Phase::Authorized
+    or progress.phase = Phase::Publishing then phaseOnly(progress, Phase::Held) else progress
+}
+
+function reviseHeld using v(progress: Progress, candidate: Candidate, planVerified: Boolean): Progress pure {
+  let keepsPrefix: Boolean = (progress.published = 0 or sameTarget(candidate.upstream, progress.candidate.upstream))
+    and (progress.published < 2 or sameTarget(candidate.downstream, progress.candidate.downstream)) in
+  if progress.phase = Phase::Held and planVerified and not hasUnsettledWrite(progress) and keepsPrefix
+    and candidate.revisionKey != progress.candidate.revisionKey and sameRelease(progress.candidate, candidate)
+  then Progress {
+    candidate: candidate, phase: Phase::GatheringEvidence, acceptanceRecorded: false,
+    published: progress.published, pinned: progress.pinned,
+    confirmed: progress.confirmed, slot: SlotState::Settled, original: progress.original
+  } else progress
+}
+
+function withdrawRelease using v(progress: Progress, verifiedOwnerScope: Boolean, verifiedNoPublication: Boolean): Progress pure {
+  let withdrawable: Boolean = progress.phase = Phase::Open or progress.phase = Phase::GatheringEvidence
+    or progress.phase = Phase::Accepted or progress.phase = Phase::Authorized or progress.phase = Phase::Held in
+  if withdrawable and verifiedOwnerScope and verifiedNoPublication and progress.published = 0 and not hasUnsettledWrite(progress)
+  then phaseOnly(progress, Phase::Withdrawn) else progress
+}
+
+function confirmPublication using v(progress: Progress, target: PublicationTarget, independent: Boolean,
+                                    qualifiedProviderReadback: Boolean, requiredChannelReady: Boolean): Progress pure {
+  let expected: PublicationTarget = if progress.confirmed = 0 then progress.candidate.upstream else progress.candidate.downstream in
+  if progress.phase = Phase::Published and independent and qualifiedProviderReadback and requiredChannelReady and sameTarget(target, expected)
+  then let nextCount: Integer = progress.confirmed + 1 in
+    updateProgress(progress, if nextCount = 2 then Phase::Confirmed else Phase::Published, progress.published,
+                   progress.pinned, nextCount, progress.slot, progress.original)
+  else progress
+}
+
+function fixtureCandidate using v(reason: ReasonClass, revisionKey: Integer, secondTag: Integer): Candidate pure {
+  Candidate {
+    releaseKey: 2, revisionKey: revisionKey, projectKey: 1, reason: reason, reasonEvidenceKey: 5, laneKey: 3,
+    upstream: PublicationTarget {repository: 12, gitCommit: 340, gitTag: 89},
+    downstream: PublicationTarget {repository: 16, gitCommit: 478, gitTag: secondTag}
+  }
+}
+
+function verifiedAcceptance using v(candidate: Candidate, independent: Boolean): AcceptanceProof pure {
+  AcceptanceProof {candidate: candidate, independent: independent, verified: true}
+}
+
+function verifiedAuthority using v(candidate: Candidate, issuer: AuthorityKind, authenticated: Boolean, evidence: Boolean): AuthorityProof pure {
+  AuthorityProof {candidate: candidate, issuer: issuer, authorityRevision: 4, authenticatedCurrent: authenticated, exactReasonEvidence: evidence}
+}
+
+function writeRequest using v(key: Integer, kind: WriteKind, target: PublicationTarget): WriteRef pure {
+  WriteRef {writeKey: key, kind: kind, target: target}
+}
+
+function authorizedFixture using v(candidate: Candidate, acceptance: AcceptanceProof, authority: AuthorityProof): Progress pure {
+  applyAuthority(acceptRelease(evidenceBound(openCandidate(candidate, true, true, true), true), acceptance),
+                 acceptance, authority, false)
+}
+
+function standingAndOwnerChecks using v(): Boolean pure {
+  let reasons: Sequence<ReasonClass>[6, 6] = sequence[
+    ReasonClass::ProjectFinished, ReasonClass::SecurityFix, ReasonClass::OutsideBlocked, ReasonClass::PackageOnly,
+    ReasonClass::OwnerOrdered, ReasonClass::Unsupported
+  ] in
+  let standing: Sequence<ReasonClass>[4, 4] = sequence[
+    ReasonClass::ProjectFinished, ReasonClass::SecurityFix, ReasonClass::OutsideBlocked, ReasonClass::PackageOnly
+  ] in
+  let issuers: Sequence<AuthorityKind>[3, 3] = sequence[AuthorityKind::StandingEvaluator, AuthorityKind::OwnerDecision, AuthorityKind::OtherAuthority] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  (forall(reason in reasons: forall(issuer in issuers: forall(authentic in flags:
+    forall(evidence in flags: forall(independent in flags:
+      let candidate: Candidate = fixtureCandidate(reason, 11, 80) in
+      let state: Progress = authorizedFixture(candidate, verifiedAcceptance(candidate, independent),
+                                              verifiedAuthority(candidate, issuer, authentic, evidence)) in
+      (state.phase = Phase::Authorized) = (authentic and evidence and independent
+        and ((issuer = AuthorityKind::StandingEvaluator and (exists(item in standing: item = reason)))
+          or (issuer = AuthorityKind::OwnerDecision and reason = ReasonClass::OwnerOrdered)))
+  ))))))
+}
+
+function orderedPublicationChecks using v(): Boolean pure {
+  let candidate: Candidate = fixtureCandidate(ReasonClass::ProjectFinished, 11, 80) in
+  let acceptance: AcceptanceProof = verifiedAcceptance(candidate, true) in
+  let authority: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::StandingEvaluator, true, true) in
+  let start: Progress = authorizedFixture(candidate, acceptance, authority) in
+  let upstream: WriteRef = writeRequest(1, WriteKind::TagPush, candidate.upstream) in
+  let downstream: WriteRef = writeRequest(2, WriteKind::TagPush, candidate.downstream) in
+  let pinFirst: WriteRef = writeRequest(3, WriteKind::PinMove, candidate.upstream) in
+  let pinSecond: WriteRef = writeRequest(4, WriteKind::PinMove, candidate.downstream) in
+  let retriedWrite: WriteRef = writeRequest(5, WriteKind::TagPush, candidate.upstream) in
+  let running: Progress = dispatch(start, upstream, 3, true, true, true, acceptance, authority) in
+  let uncertain: Progress = reportUncertain(running, upstream) in
+  let noEffectState: Progress = settleOriginal(uncertain, upstream, ProviderResult::VerifiedNoEffect, true, true) in
+  let firstPublished: Progress = settleOriginal(uncertain, upstream, ProviderResult::Applied, true, true) in
+  let firstPinned: Progress = settleOriginal(dispatch(firstPublished, pinFirst, 3, true, true, true, acceptance, authority),
+                                              pinFirst, ProviderResult::Applied, true, true) in
+  let secondPublished: Progress = settleOriginal(dispatch(firstPinned, downstream, 3, true, true, true, acceptance, authority),
+                                                 downstream, ProviderResult::Applied, true, true) in
+  let complete: Progress = settleOriginal(dispatch(secondPublished, pinSecond, 3, true, true, true, acceptance, authority),
+                                          pinSecond, ProviderResult::Applied, true, true) in
+  let firstConfirmed: Progress = confirmPublication(complete, candidate.upstream, true, true, true) in
+  activeReleaseChecks(start, running, uncertain, upstream, downstream, acceptance, authority)
+    and dispatch(uncertain, retriedWrite, 3, true, true, true, acceptance, authority).slot = SlotState::Uncertain
+    and noEffectState.slot = SlotState::NoEffect
+    and dispatch(noEffectState, upstream, 3, true, true, true, acceptance, authority).slot = SlotState::NoEffect
+    and dispatch(noEffectState, retriedWrite, 3, true, true, true, acceptance, authority).slot = SlotState::InFlight
+    and firstPublished.published = 1 and firstPublished.pinned = 0
+    and settleOriginal(firstPublished, upstream, ProviderResult::Applied, true, true).published = 1
+    and dispatch(firstPublished, downstream, 3, true, true, true, acceptance, authority).slot = SlotState::Settled
+    and firstPinned.pinned = 1 and secondPublished.published = 2 and secondPublished.phase = Phase::Publishing
+    and complete.phase = Phase::Published
+    and confirmPublication(complete, candidate.upstream, true, false, true).confirmed = 0
+    and confirmPublication(complete, candidate.downstream, true, true, true).confirmed = 0
+    and firstConfirmed.phase = Phase::Published and firstConfirmed.confirmed = 1
+    and confirmPublication(firstConfirmed, candidate.upstream, true, true, true).confirmed = 1
+    and confirmPublication(firstConfirmed, candidate.downstream, true, true, true).phase = Phase::Confirmed
+}
+
+function activeReleaseChecks using v(start: Progress, running: Progress, uncertain: Progress, upstream: WriteRef, downstream: WriteRef,
+                                     acceptance: AcceptanceProof, authority: AuthorityProof): Boolean pure {
+  dispatch(start, upstream, 7, true, true, true, acceptance, authority).slot = SlotState::Vacant
+    and dispatch(start, downstream, 3, true, true, true, acceptance, authority).slot = SlotState::Vacant
+    and dispatch(start, upstream, 3, true, false, true, acceptance, authority).slot = SlotState::Vacant
+    and dispatch(start, upstream, 3, true, true, false, acceptance, authority).slot = SlotState::Vacant
+    and running.slot = SlotState::InFlight and uncertain.slot = SlotState::Uncertain
+    and dispatch(uncertain, upstream, 3, true, true, true, acceptance, authority).slot = SlotState::Uncertain
+    and settleOriginal(uncertain, upstream, ProviderResult::VerifiedNoEffect, false, true).slot = SlotState::Uncertain
+    and settleOriginal(uncertain, upstream, ProviderResult::UnknownResult, true, true).slot = SlotState::Uncertain
+    and settleOriginal(uncertain, downstream, ProviderResult::Applied, true, true).slot = SlotState::Uncertain
+    and withdrawRelease(holdRelease(uncertain), true, true).phase = Phase::Held
+}
+
+function holdAndRevisionChecks using v(): Boolean pure {
+  let candidate: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 11, 80) in
+  let revised: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 12, 82) in
+  let mismatchedScope: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 12, 80) in
+  let forgedPrefix: Candidate = Candidate {
+    releaseKey: revised.releaseKey, revisionKey: revised.revisionKey, projectKey: revised.projectKey,
+    reason: revised.reason, reasonEvidenceKey: revised.reasonEvidenceKey, laneKey: revised.laneKey,
+    upstream: PublicationTarget {repository: 12, gitCommit: 340, gitTag: 90}, downstream: revised.downstream
+  } in
+  let acceptance: AcceptanceProof = verifiedAcceptance(candidate, true) in
+  let authority: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::OwnerDecision, true, true) in
+  let preAcceptanceHold: Progress = holdRelease(evidenceBound(opened(candidate), true)) in
+  let newerAcceptance: AcceptanceProof = verifiedAcceptance(revised, true) in
+  let newerAuthority: AuthorityProof = verifiedAuthority(revised, AuthorityKind::OwnerDecision, true, true) in
+  let start: Progress = authorizedFixture(candidate, acceptance, authority) in
+  let tagWrite: WriteRef = writeRequest(1, WriteKind::TagPush, candidate.upstream) in
+  let started: Progress = dispatch(start, tagWrite, 3, true, true, true, acceptance, authority) in
+  let held: Progress = settleOriginal(started, tagWrite, ProviderResult::Applied, true, false) in
+  let revisedState: Progress = reviseHeld(held, revised, true) in
+  let newlyAccepted: Progress = acceptRelease(revisedState, newerAcceptance) in
+  held.phase = Phase::Held and held.published = 1 and held.pinned = 0
+    and reviseHeld(held, forgedPrefix, true).phase = Phase::Held
+    and dispatch(held, tagWrite, 3, true, true, true, acceptance, authority).phase = Phase::Held
+    and applyAuthority(preAcceptanceHold, acceptance, authority, true).phase = Phase::Held
+    and applyAuthority(held, verifiedAcceptance(candidate, false), authority, true).phase = Phase::Held
+    and withdrawRelease(held, true, true).phase = Phase::Held
+    and applyAuthority(held, acceptance, authority, false).phase = Phase::Held
+    and applyAuthority(held, acceptance, authority, true).published = 1
+    and revisedState.phase = Phase::GatheringEvidence and revisedState.published = 1
+    and acceptRelease(revisedState, acceptance).phase = Phase::GatheringEvidence
+    and applyAuthority(newlyAccepted, newerAcceptance, authority, true).phase = Phase::Accepted
+    and applyAuthority(newlyAccepted, newerAcceptance,
+                       verifiedAuthority(mismatchedScope, AuthorityKind::OwnerDecision, true, true), true).phase = Phase::Accepted
+    and applyAuthority(newlyAccepted, newerAcceptance, newerAuthority, true).phase = Phase::Authorized
+    and withdrawRelease(holdRelease(start), true, true).phase = Phase::Withdrawn
+    and withdrawRelease(holdRelease(start), true, false).phase = Phase::Held
+}
+
+function missingOwnerOrderChecks using v(): Boolean pure {
+  let candidate: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 11, 80) in
+  let staleCandidate: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 10, 80) in
+  let acceptance: AcceptanceProof = verifiedAcceptance(candidate, true) in
+  let authority: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::OwnerDecision, true, true) in
+  let gathered: Progress = evidenceBound(opened(candidate), true) in
+  let accepted: Progress = acceptRelease(gathered, acceptance) in
+  let held: Progress = holdRelease(accepted) in
+  let preAcceptanceHold: Progress = holdRelease(gathered) in
+  let ticket: DecisionRoute = DecisionRoute::QualifiedReasonTicket in
+  let noRoute: DecisionRoute = DecisionRoute::MissingDeclaredRoute in
+  let unfiled: DecisionRequestHistory = DecisionRequestHistory::VerifiedUnfiled in
+  let provedMissing: OwnerOrderReadback = OwnerOrderReadback::VerifiedAbsent in
+  let ticketless: OwnerAdmission = ownerOrderAdmission(accepted, candidate, true, provedMissing, noRoute, unfiled) in
+  ownerOrderAdmission(accepted, candidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::FileDecision
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::FileDecision
+    and ownerOrderAdmission(preAcceptanceHold, candidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::FileDecision
+    and applyAuthority(preAcceptanceHold, acceptance, authority, true).phase = Phase::Held
+    and ownerOrderAdmissionPhase(accepted, ticketless).phase = Phase::Held and ticketless = OwnerAdmission::HoldRoute
+    and ownerOrderAdmission(held, candidate, true, provedMissing, noRoute, unfiled) = OwnerAdmission::HoldRoute
+    and ownerOrderAdmission(held, candidate, true, provedMissing, DecisionRoute::UnqualifiedRoute, unfiled) = OwnerAdmission::HoldRoute
+    and ownerOrderAdmission(held, candidate, true, OwnerOrderReadback::UnknownLookup, ticket, unfiled) = OwnerAdmission::HoldEvidence
+    and ownerOrderAdmission(held, candidate, true, OwnerOrderReadback::InvalidOrStale, ticket, unfiled) = OwnerAdmission::HoldEvidence
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket, DecisionRequestHistory::VerifiedFiled) = OwnerAdmission::ReuseDisposition
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket, DecisionRequestHistory::UnknownHistory) = OwnerAdmission::HoldEvidence
+    and ownerOrderAdmission(held, staleCandidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::RefuseInput
+    and ownerOrderAdmission(held, candidate, false, provedMissing, ticket, unfiled) = OwnerAdmission::RefuseInput
+    and ownerOrderAdmission(held, staleCandidate, true, OwnerOrderReadback::UnknownLookup, noRoute,
+                            DecisionRequestHistory::ExactReplay) = OwnerAdmission::ReuseDisposition
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket,
+                            DecisionRequestHistory::ConflictingReplay) = OwnerAdmission::RefuseInput
+    and ownerOrderAdmission(held, candidate, true, OwnerOrderReadback::VerifiedCurrent, noRoute, unfiled) = OwnerAdmission::UseQualifiedOrder
+    and applyAuthority(held, acceptance, authority, true).phase = Phase::Authorized
+}
+
+function intakeChecks using v(): Boolean pure {
+  let project: Candidate = fixtureCandidate(ReasonClass::ProjectFinished, 11, 80) in
+  let exception: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 12, 80) in
+  let unsupported: Candidate = fixtureCandidate(ReasonClass::Unsupported, 13, 80) in
+  openCandidate(project, true, true, true).phase = Phase::Open
+    and openCandidate(project, false, true, true).phase = Phase::Unopened
+    and openCandidate(project, true, false, true).phase = Phase::Unopened
+    and openCandidate(project, true, true, false).phase = Phase::Unopened
+    and openCandidate(exception, true, true, true).phase = Phase::Open
+    and openCandidate(unsupported, true, true, true).phase = Phase::Unopened
+}
+
+function checkRelease using v(): Boolean pure {
+  intakeChecks() and standingAndOwnerChecks() and orderedPublicationChecks() and holdAndRevisionChecks() and missingOwnerOrderChecks()
+}
