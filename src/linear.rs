@@ -3742,11 +3742,9 @@ mod tests {
 
     #[test]
     #[trace("FR-076-AC-29")]
-    fn fresh_cache_controller_observation_does_not_read_paginated_review_records() {
+    fn warm_cache_controller_reads_reviews_in_bounded_chunks_for_the_live_pr_volume() {
         let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let (seed_endpoint, seed_server) = mock_linear(vec![project_page, issue_page]);
-        let seed_source = LinearGraphQlSource::with_endpoint("fixture", seed_endpoint).unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -3754,14 +3752,8 @@ mod tests {
         let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(now)));
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join("cache.sqlite3");
-        ReadService::with_clock(seed_source, &cache_path, clock)
-            .unwrap()
-            .workspace_snapshot()
-            .unwrap();
-        assert_eq!(seed_server.join().unwrap().len(), 2);
-
-        // This 680-PR fixture forces the old controller path through 34 review-ticket pages
-        // and 34 review-record pages on a fresh snapshot.
+        // Model 680 current pull requests. Review lookup makes one ticket search per 20 PRs,
+        // then one record query per 20 distinct matching tickets: 34 + 34 requests.
         let nodes = (1..=680)
             .map(|number| {
                 serde_json::json!({
@@ -3790,11 +3782,22 @@ mod tests {
             std::time::Duration::from_secs(10),
         );
 
-        // The endpoint is deliberately unreachable: a cache-only observer must not attempt
-        // any Linear request while it evaluates this fresh shared workspace snapshot.
-        let source =
-            LinearGraphQlSource::with_endpoint("fixture", "http://127.0.0.1:9/graphql".to_owned())
-                .unwrap();
+        let mut responses = vec![project_page, issue_page];
+        for chunk in 0..34 {
+            let nodes = (chunk * 20..((chunk + 1) * 20).min(680))
+                .map(|number| serde_json::json!({"issue":{"id":format!("ticket-{number}")}}))
+                .collect::<Vec<_>>();
+            responses.push(serde_json::json!({"data":{"comments":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
+        }
+        for _ in 0..34 {
+            responses.push(serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
+        }
+        let (endpoint, linear_server) = mock_linear(responses);
+        let source = LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap();
+        ReadService::with_clock(source.clone(), &cache_path, clock)
+            .unwrap()
+            .workspace_snapshot()
+            .unwrap();
         let request_start = source.metrics_start();
         let controller = crate::plan::observe::Live::new(
             "FPC".to_owned(),
@@ -3814,12 +3817,40 @@ mod tests {
         .with_github_reads(github);
         let observed = controller.observed();
         assert!(observed.is_ok(), "controller observation failed");
+        assert_eq!(observed.as_ref().unwrap().subjects.len(), 680);
+        assert!(observed.as_ref().unwrap().completed.is_ok());
+        let first = &observed.as_ref().unwrap().subjects[0];
+        assert_eq!(
+            first.facts["review_recorded"].value,
+            crate::flow::pack::FactValue::Boolean(false)
+        );
+        assert_eq!(
+            first.facts["findings_resolved"].value,
+            crate::flow::pack::FactValue::Boolean(false)
+        );
+        assert_eq!(
+            first.facts["review_passed_at"].value,
+            crate::flow::pack::FactValue::Time(None)
+        );
+        assert_eq!(
+            first.facts["findings_recorded_at"].value,
+            crate::flow::pack::FactValue::Time(None)
+        );
         let requests = source
             .metrics
             .requests
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_sub(request_start.0);
-        assert_eq!(requests, 0, "fresh-cache controller made Linear requests");
+        assert_eq!(
+            requests, 68,
+            "680 PRs require 34 ticket and 34 record chunks"
+        );
+        let linear_requests = linear_server.join().unwrap();
+        assert_eq!(
+            linear_requests.len(),
+            70,
+            "two cache seed requests plus 68 review reads"
+        );
         assert_eq!(github_server.join().unwrap().len(), 2);
     }
 
