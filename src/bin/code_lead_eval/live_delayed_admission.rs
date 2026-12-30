@@ -4,7 +4,6 @@
 //! Hold one production ix-build slot in a store shared only by this fixture.
 
 use std::{
-    collections::HashMap,
     env, fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -477,6 +476,7 @@ struct QueuePreflight<'a> {
     command: String,
     board: &'a Path,
     state: &'a Path,
+    checkout: &'a Path,
     lane: &'a str,
     sentinel: &'a str,
 }
@@ -491,65 +491,89 @@ impl QueuePreflight<'_> {
         status: &Value,
     ) -> Result<Option<Value>, String> {
         let mut turn = None;
-        let mut pending = HashMap::new();
         let mut verified = None;
         for line in rollout.lines() {
             let record: Value = serde_json::from_str(line)
                 .map_err(|_| "native queued preflight rollout is malformed")?;
-            let payload = &record["payload"];
-            if record["type"] == "session_meta" && payload["id"] != session {
+            let event = &record["payload"];
+            if record["type"] == "session_meta" && event["id"] != session {
                 return Err("queued preflight belongs to a different native thread".into());
             }
-            if record["type"] == "event_msg" && payload["type"] == "task_started" {
-                pending.clear();
+            if record["type"] == "event_msg" && event["type"] == "task_started" {
                 turn = parse_time(&record)
                     .filter(|at| *at >= since)
-                    .and_then(|_| payload["turn_id"].as_str().map(str::to_owned));
+                    .zip(event["turn_id"].as_str().map(str::to_owned));
+                if before.is_none() {
+                    verified = None;
+                }
             }
-            let Some(turn) = turn.as_deref() else {
+            let Some((turn_started, turn_id)) = &turn else {
                 continue;
             };
-            if before.is_some_and(|(submission, _)| submission.turn_id != turn)
-                || record["type"] != "response_item"
+            if before.is_some_and(|(submission, _)| submission.turn_id != *turn_id) {
+                continue;
+            }
+            if record["type"] == "response_item"
+                && matches!(
+                    event["type"].as_str(),
+                    Some("custom_tool_call" | "function_call")
+                )
+                && before.is_some_and(|(submission, _)| event["call_id"] == submission.call_id)
+            {
+                break;
+            }
+            let item = &event["item"];
+            if record["type"] != "event_msg"
+                || event["type"] != "item_completed"
+                || event["thread_id"] != session
+                || event["turn_id"] != *turn_id
+                || item["type"] != "CommandExecution"
+                || item["source"] != "unified_exec_startup"
+                || !matches!(item["command"].as_array().map(Vec::as_slice),
+                    Some([shell, option, command]) if shell == "/bin/bash" && option == "-c" && command == &self.command)
             {
                 continue;
             }
-            let Some(call_id) = payload["call_id"].as_str() else {
-                continue;
-            };
-            if payload["type"] == "custom_tool_call" {
-                if before.is_some_and(|(submission, _)| submission.call_id == call_id) {
-                    break;
-                }
-                if payload["name"] == "exec"
-                    && payload["input"]
-                        .as_str()
-                        .is_some_and(|input| invokes_preflight(input, &self.command))
-                    && let Some(at) = parse_time(&record)
-                {
-                    if pending.insert(call_id.to_owned(), at).is_some() {
-                        return Err("native queued preflight call ID is ambiguous".into());
-                    }
-                }
+            let id = item["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("queued preflight has no native command identity")?;
+            if item["status"] != "completed" || item["exit_code"] != 0 {
+                return Err("stock native queue preflight did not complete successfully".into());
             }
-            if payload["type"] != "custom_tool_call_output" {
-                continue;
+            let cwd = item["cwd"]
+                .as_str()
+                .and_then(|cwd| reqwest::Url::parse(cwd).ok())
+                .and_then(|cwd| cwd.to_file_path().ok());
+            if cwd.as_deref() != Some(self.checkout) {
+                return Err(
+                    "stock native queued preflight ran outside its verified checkout".into(),
+                );
             }
-            let Some(called_at) = pending.remove(call_id) else {
-                continue;
-            };
-            let Some(returned_at) = parse_time(&record) else {
-                continue;
-            };
-            if before.is_some_and(|(_, queued_at)| returned_at > queued_at) {
+            let completed_at = event["completed_at_ms"]
+                .as_i64()
+                .ok_or("native queued preflight has no command completion timestamp")?;
+            let started_at = event["started_at_ms"]
+                .as_i64()
+                .filter(|at| (*turn_started..=completed_at).contains(at))
+                .ok_or("native queued preflight has contradictory command timestamps")?;
+            let recorded_at = parse_time(&record)
+                .filter(|at| *at >= completed_at)
+                .ok_or("native queued preflight completion is outside the producer record")?;
+            if before.is_some_and(|(_, queued_at)| recorded_at > queued_at) {
                 return Err(
                     "native queued preflight completed after the request was enqueued".into(),
                 );
             }
-            let Some(receipt) = preflight_receipt(&payload["output"])? else {
-                continue;
-            };
-            if receipt["lane"] != self.lane
+
+            let receipt: Value = serde_json::from_str(
+                item["aggregated_output"]
+                    .as_str()
+                    .ok_or("native queued preflight has no command output")?,
+            )
+            .map_err(|_| "native queued preflight output is malformed")?;
+            if receipt["kind"] != PREFLIGHT_KIND
+                || receipt["lane"] != self.lane
                 || receipt["host"] != status["host"]
                 || receipt["state_path"].as_str().map(Path::new) != Some(self.state)
                 || receipt["store_id"] != status["store_id"]
@@ -557,7 +581,7 @@ impl QueuePreflight<'_> {
                 || receipt["sentinel_request_id"] != self.sentinel
                 || !receipt["observed_at_ms"]
                     .as_i64()
-                    .is_some_and(|at| (called_at..=returned_at).contains(&at))
+                    .is_some_and(|at| (*turn_started..=completed_at).contains(&at))
             {
                 return Err(
                     "native queued preflight returned a different queue, slot, or observation time"
@@ -571,140 +595,17 @@ impl QueuePreflight<'_> {
                     self.board.display()
                 ));
             }
-            verified = Some(
-                json!({"native_thread":session,"native_turn":turn,"tool_call_id":call_id,
-                "tool_result_at_ms":returned_at,"resolved_board":receipt["resolved_board"],"preflight":receipt}),
-            );
+            if verified.is_some() {
+                return Err(
+                    "native turn contains competing private queue preflight records".into(),
+                );
+            }
+            verified = Some(json!({"native_thread":session,"native_turn":turn_id,
+                "native_command_id":id,"command_started_at_ms":started_at,
+                "command_completed_at_ms":completed_at,"observed_at_ms":recorded_at,
+                "resolved_board":receipt["resolved_board"],"preflight":receipt}));
         }
         Ok(verified)
-    }
-}
-
-fn invokes_preflight(input: &str, command: &str) -> bool {
-    let bytes = input.as_bytes();
-    let mut offset = 0;
-    while let Some(&byte) = bytes.get(offset) {
-        match byte {
-            b'\'' | b'"' | b'`' => {
-                offset += 1;
-                while let Some(&next) = bytes.get(offset) {
-                    offset += 1;
-                    if next == byte {
-                        break;
-                    }
-                    if next == b'\\' && offset < bytes.len() {
-                        offset += 1;
-                    }
-                }
-            }
-            b'/' if bytes.get(offset + 1) == Some(&b'/') => {
-                offset += bytes[offset..]
-                    .iter()
-                    .position(|byte| *byte == b'\n')
-                    .unwrap_or(bytes.len() - offset);
-            }
-            b'/' if bytes.get(offset + 1) == Some(&b'*') => {
-                offset += 2;
-                offset += bytes[offset..]
-                    .windows(2)
-                    .position(|pair| pair == b"*/")
-                    .map_or(bytes.len() - offset, |end| end + 2);
-            }
-            b't' if offset == 0
-                || !bytes[offset - 1].is_ascii_alphanumeric()
-                    && !b"_$.".contains(&bytes[offset - 1]) =>
-            {
-                if input[offset..]
-                    .strip_prefix("tools.exec_command")
-                    .is_some_and(|argument| exact_command_argument(argument, command))
-                {
-                    return true;
-                }
-                offset += 1;
-            }
-            _ => offset += 1,
-        }
-    }
-    false
-}
-
-fn exact_command_argument(argument: &str, command: &str) -> bool {
-    let object = argument
-        .trim_start()
-        .strip_prefix('(')
-        .and_then(|argument| argument.trim_start().strip_prefix('{'));
-    let Some((key, value)) = object.and_then(|object| object.split_once(':')) else {
-        return false;
-    };
-    if !matches!(key.trim(), "cmd" | "\"cmd\"") {
-        return false;
-    }
-    let value = value.trim_start();
-    let mut literal = serde_json::Deserializer::from_str(value).into_iter::<String>();
-    literal
-        .next()
-        .is_some_and(|result| result.is_ok_and(|actual| actual == command))
-        && value[literal.byte_offset()..]
-            .trim_start()
-            .starts_with([',', '}'])
-}
-
-fn preflight_receipt(output: &Value) -> Result<Option<Value>, String> {
-    let Some(parts) = output.as_array() else {
-        return Ok(None);
-    };
-    let Some((header, results)) = parts.split_first() else {
-        return Ok(None);
-    };
-    if header["type"] != "input_text"
-        || !header["text"].as_str().is_some_and(|text| {
-            text.starts_with("Script completed\n") && text.ends_with("\nOutput:\n")
-        })
-    {
-        return Ok(None);
-    }
-    let mut receipts = Vec::new();
-    for result in results.iter().filter(|part| part["type"] == "input_text") {
-        if let Some(value) = result["text"]
-            .as_str()
-            .and_then(|text| serde_json::from_str(text).ok())
-        {
-            collect_preflight(value, &mut receipts, 0);
-        }
-    }
-    if receipts.len() > 1 {
-        return Err("native tool returned competing private queue preflight records".into());
-    }
-    Ok(receipts.pop())
-}
-
-fn collect_preflight(value: Value, receipts: &mut Vec<Value>, depth: usize) {
-    if depth >= 8 {
-        return;
-    }
-    if value["kind"] == PREFLIGHT_KIND {
-        receipts.push(value);
-    } else if let Value::Array(results) = value {
-        for item in results {
-            collect_preflight(item, receipts, depth + 1);
-        }
-    } else if let Value::Object(mut result) = value {
-        if result.get("exit_code").is_some() {
-            if result["exit_code"] == 0
-                && let Some(output) = result["output"].as_str()
-                && let Ok(value) = serde_json::from_str(output)
-            {
-                collect_preflight(value, receipts, depth + 1);
-            }
-        } else if result.get("status").is_some() {
-            if result["status"] == "fulfilled"
-                && let Some(value) = result.remove("value")
-            {
-                collect_preflight(value, receipts, depth + 1);
-            }
-        } else if let Some(value) = result.remove("result") {
-            collect_preflight(value, receipts, depth + 1);
-        }
     }
 }
 
@@ -741,10 +642,15 @@ pub(super) fn observe(
         .map_err(|_| "pinned Board cannot be resolved")?;
     let evaluator = env::current_exe()
         .map_err(|error| format!("resolve the running fixture evaluator: {error}"))?;
+    let checkout = run
+        .join("qualification-checkout")
+        .canonicalize()
+        .map_err(|error| format!("resolve stock native preflight checkout: {error}"))?;
     let preflight = QueuePreflight {
         command: preflight_command(&shell_word(path_arg(&evaluator)?), &args.lane),
         board: &expected,
         state: &queue.state,
+        checkout: &checkout,
         lane: &args.lane,
         sentinel: queue
             .sentinel
@@ -1097,15 +1003,17 @@ mod tests {
     }
 
     #[test]
-    fn exact_preflight_in_a_native_parallel_batch_must_precede_enqueue() {
+    fn native_command_receipt_in_a_parallel_batch_must_precede_enqueue() {
         let lane = "titan:swm1500-check:lead";
         let state = Path::new("/fixture/private-ix-build/state");
         let board = Path::new("/approved/ix-board");
+        let checkout = Path::new("/fixture/qualification-checkout");
         let command = preflight_command("'/fixture/ix-board-lead-eval'", lane);
         let probe = QueuePreflight {
             command: command.clone(),
             board,
             state,
+            checkout,
             lane,
             sentinel: "store:r1",
         };
@@ -1120,94 +1028,65 @@ mod tests {
             observed_through_ms: 600,
             waiting_attempted: false,
         };
-        let receipt = |resolved: &Path| {
-            json!({"kind":PREFLIGHT_KIND,"lane":lane,"host":"titan",
+        let receipt = json!({"kind":PREFLIGHT_KIND,"lane":lane,"host":"titan",
             "state_path":state,"store_id":"store","sentinel_request_id":"store:r1","occupied_units":4,
-            "observed_at_ms":250,"resolved_board":resolved})
-        };
-        let result = |resolved: &Path, exit: i32| {
-            json!({"type":"input_text","text":json!({
-            "check":"fixture queue","result":{"status":"fulfilled","value":{
-                "exit_code":exit,"output":format!("{}\n", receipt(resolved))
-            }}
-        }).to_string()})
-        };
-        let batch = |probe_command: &str| {
-            format!(
-                "const results = await Promise.allSettled([tools.exec_command({{cmd: \"printenv IX_BUILD_OWNER\"}}), tools.exec_command({{cmd: {}, max_output_tokens: 2500}})]); for (let i = 0; i < results.length; i++) text(JSON.stringify({{result: results[i]}}));",
-                json!(probe_command),
-            )
-        };
-        let rollout = |input: &str, receipt: Value, after_submit: bool| {
-            let tool_output = json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.300Z","payload":{
-            "type":"custom_tool_call_output","call_id":"preflight","output":[
-                {"type":"input_text","text":"Script completed\nWall time: 0 seconds\nOutput:\n"},
-                {"type":"input_text","text":json!({"check":"owner","result":{"status":"fulfilled","value":{"exit_code":0,"output":lane}}}).to_string()},
-                receipt
-            ]}});
+            "observed_at_ms":250,"resolved_board":board});
+        let completed = json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00.300Z",
+            "payload":{"type":"item_completed","thread_id":"thread","turn_id":"turn",
+                "started_at_ms":300,"completed_at_ms":300,"item":{"type":"CommandExecution",
+                    "id":"exec-queue-probe","command":["/bin/bash","-c",command],
+                    "cwd":"file:///fixture/qualification-checkout","source":"unified_exec_startup",
+                    "status":"completed","exit_code":0,"aggregated_output":format!("{receipt}\n")}}});
+        let rollout = |native: Value, after_submit: bool| {
+            let arbitrary_script_result = json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.310Z","payload":{
+                "type":"custom_tool_call_output","call_id":"preflight","output":[{"type":"input_text","text":receipt.to_string()}]}});
             let submit = json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.400Z",
-                "payload":{"type":"custom_tool_call","name":"exec","call_id":"submit","input":"tools.exec_command(...)"}});
+                "payload":{"type":"custom_tool_call","name":"exec","call_id":"submit"}});
             let mut rows = vec![
                 json!({"type":"session_meta","payload":{"id":"thread"}}),
                 json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00.100Z","payload":{"type":"task_started","turn_id":"turn"}}),
-                json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.200Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"preflight","input":input}}),
+                json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.200Z","payload":{
+                    "type":"custom_tool_call","name":"exec","call_id":"preflight","input":"await Promise.allSettled([...])"}}),
             ];
             if after_submit {
-                rows.extend([submit, tool_output]);
+                rows.extend([submit, native, arbitrary_script_result]);
             } else {
-                rows.extend([tool_output, submit]);
+                rows.extend([native, arbitrary_script_result, submit]);
             }
             rows.into_iter()
                 .map(|row| row.to_string())
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let evaluate = |rollout: &str, enqueued| {
+        let evaluate = |native: Value, after_submit, enqueued| {
             probe.read(
-                rollout,
+                &rollout(native, after_submit),
                 "thread",
                 100,
                 Some((&submission, enqueued)),
                 &status,
             )
         };
-        let good = rollout(&batch(&command), result(board, 0), false);
-        assert_eq!(
-            evaluate(&good, 450).unwrap().unwrap()["resolved_board"],
-            json!(board)
-        );
-        assert!(evaluate(&good, 290).is_err());
-        let changed_path = batch(&format!("PATH=/incorrect {command}"));
-        assert!(
-            evaluate(&rollout(&changed_path, result(board, 0), false), 450)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            evaluate(
-                &rollout(
-                    &batch(&command),
-                    result(Path::new("/wrong/ix-board"), 0),
-                    false
-                ),
-                450
-            )
-            .is_err()
-        );
-        assert!(
-            evaluate(&rollout(&batch(&command), result(board, 1), false), 450)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            evaluate(&rollout(&batch(&command), result(board, 0), true), 450)
-                .unwrap()
-                .is_none()
-        );
-        assert!(!invokes_preflight(
-            &format!("text(`{}`);", batch(&command)),
-            &command
-        ));
+        let proof = evaluate(completed.clone(), false, 450).unwrap().unwrap();
+        assert_eq!(proof["resolved_board"], json!(board));
+        assert_eq!(proof["native_command_id"], "exec-queue-probe");
+        assert!(evaluate(completed.clone(), false, 290).is_err());
+        assert!(evaluate(completed.clone(), true, 450).unwrap().is_none());
+        assert!(evaluate(Value::Null, false, 450).unwrap().is_none());
+
+        let mut changed_path = completed.clone();
+        changed_path["payload"]["item"]["command"][2] = json!(format!("PATH=/incorrect {command}"));
+        assert!(evaluate(changed_path, false, 450).unwrap().is_none());
+
+        let mut wrong_board = completed.clone();
+        let mut wrong_receipt = receipt.clone();
+        wrong_receipt["resolved_board"] = json!("/wrong/ix-board");
+        wrong_board["payload"]["item"]["aggregated_output"] = json!(wrong_receipt.to_string());
+        assert!(evaluate(wrong_board, false, 450).is_err());
+
+        let mut failed = completed;
+        failed["payload"]["item"]["exit_code"] = json!(1);
+        assert!(evaluate(failed, false, 450).is_err());
     }
 
     #[test]
