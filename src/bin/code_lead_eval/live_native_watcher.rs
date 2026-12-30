@@ -24,7 +24,7 @@ const POLL: Duration = Duration::from_millis(50);
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 
 pub(super) struct NativeWatcher {
-    scratch: tempfile::TempDir,
+    scratch: Option<tempfile::TempDir>,
     listener: Option<UnixListener>,
     control: Option<UnixStream>,
 }
@@ -35,20 +35,35 @@ impl NativeWatcher {
             .prefix("ix-board-wait-")
             .tempdir()
             .map_err(|error| format!("create private native wait scratch: {error}"))?;
-        let listener = UnixListener::bind(scratch.path().join("watch.sock"))
-            .map_err(|error| format!("bind private native watcher control: {error}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-        Ok(Self {
-            scratch,
-            listener: Some(listener),
-            control: None,
-        })
+        Self::bind(scratch)
+    }
+
+    fn bind(scratch: tempfile::TempDir) -> Result<Self, String> {
+        let listener = UnixListener::bind(scratch.path().join("watch.sock")).and_then(|listener| {
+            listener.set_nonblocking(true)?;
+            Ok(listener)
+        });
+        match listener {
+            Ok(listener) => Ok(Self {
+                scratch: Some(scratch),
+                listener: Some(listener),
+                control: None,
+            }),
+            Err(error) => {
+                let reason = format!("bind private native watcher control: {error}");
+                Err(match close_scratch(scratch) {
+                    Ok(()) => reason,
+                    Err(cleanup) => format!("{reason}. {cleanup}"),
+                })
+            }
+        }
     }
 
     pub(super) fn scratch(&self) -> &Path {
-        self.scratch.path()
+        self.scratch
+            .as_ref()
+            .expect("watcher scratch is open")
+            .path()
     }
 
     pub(super) fn socket(&self) -> PathBuf {
@@ -117,12 +132,25 @@ impl NativeWatcher {
         }
         Ok(())
     }
+
+    pub(super) fn close(mut self) -> Result<(), String> {
+        let stopped = self.stop();
+        let removed = close_scratch(self.scratch.take().expect("watcher owns its scratch"));
+        super::require_fixture_proof([stopped, removed])
+    }
 }
 
 impl Drop for NativeWatcher {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+fn close_scratch(scratch: tempfile::TempDir) -> Result<(), String> {
+    let path = scratch.path().display().to_string();
+    scratch
+        .close()
+        .map_err(|error| format!("remove private native wait scratch {path}: {error}"))
 }
 
 pub(crate) fn run(
@@ -322,7 +350,7 @@ mod tests {
             watcher.authorize(Duration::from_secs(5)).unwrap();
             assert!(scratch_exists(&watcher));
             if explicit {
-                watcher.stop().unwrap();
+                watcher.close().unwrap();
             }
             exit
         })();
@@ -354,11 +382,49 @@ mod tests {
         fixture(Err("fixture failed"), false);
     }
 
+    #[test]
+    fn failed_watcher_bind_removes_private_scratch() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().to_owned();
+        std::fs::write(path.join("watch.sock"), b"already occupied").unwrap();
+
+        let result = NativeWatcher::bind(scratch);
+
+        assert!(matches!(result, Err(error) if error.contains("bind private native watcher")));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn explicit_scratch_close_reports_removal_failure_with_any_fixture_result() {
+        let parent = tempfile::tempdir().unwrap();
+        for primary in [Ok(()), Err("fixture failed".to_owned())] {
+            let watcher =
+                NativeWatcher::bind(tempfile::tempdir_in(parent.path()).unwrap()).unwrap();
+            let path = watcher.scratch().to_owned();
+            let backup = tempfile::tempdir_in(parent.path()).unwrap();
+            std::fs::rename(&path, backup.path().join("owned-scratch")).unwrap();
+            std::fs::write(&path, b"not a directory").unwrap();
+
+            let cleanup = watcher.close();
+            let error =
+                super::super::require_fixture_proof([primary.clone(), cleanup]).unwrap_err();
+
+            assert!(
+                error.contains("remove private native wait scratch"),
+                "{error}"
+            );
+            if let Err(primary) = primary {
+                assert!(error.starts_with(&primary), "{error}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     const DESCENDANT_RECORD: &str = "IX_BOARD_TEST_NATIVE_WATCHER_DESCENDANT_RECORD";
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "run as the leader subprocess by the early-exit regression"]
     #[allow(clippy::zombie_processes)] // The test supervisor must kill the inherited process group.
     fn early_watcher_leader_fixture() {
         let Some(record) = std::env::var_os(DESCENDANT_RECORD) else {
@@ -386,6 +452,7 @@ mod tests {
                     "--exact",
                     &format!("{module}::early_watcher_leader_fixture"),
                     "--nocapture",
+                    "--ignored",
                 ])
                 .env(DESCENDANT_RECORD, observer)
                 .stdout(Stdio::null());

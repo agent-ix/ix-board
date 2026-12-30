@@ -439,6 +439,20 @@ pub(crate) fn run(args: LiveArgs) -> Result<(), String> {
 }
 
 fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
+    let mut native_watcher = (args.scenario == Scenario::Wait)
+        .then(native_watcher::NativeWatcher::prepare)
+        .transpose()?;
+    let result = run_fixture_providers(args, root, native_watcher.as_mut());
+    // The providers and all of their handles have shut down before closing TMPDIR.
+    let cleanup = native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::close);
+    require_fixture_proof([result, cleanup])
+}
+
+fn run_fixture_providers(
+    args: &LiveArgs,
+    root: &Path,
+    mut owned_native_watcher: Option<&mut native_watcher::NativeWatcher>,
+) -> Result<(), String> {
     let board = approved_board(&args.board, args.scenario != Scenario::DeclaredPlan)?;
     if args.scenario == Scenario::DeclaredPlan {
         return native_plan::provision(args, &board, root);
@@ -473,9 +487,6 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
 
     let mut build_queue = (args.wait_check == wait_driver::Check::DelayedAdmission)
         .then(|| delayed_admission::PrivateQueue::new(root, &args.lane))
-        .transpose()?;
-    let mut owned_native_watcher = (!blocked_case)
-        .then(native_watcher::NativeWatcher::prepare)
         .transpose()?;
     let mut build_env = Vec::new();
     if let Some(queue) = &build_queue {
@@ -935,9 +946,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             _ => Err("disposable lead's native association did not survive the table runs".into()),
         },
     };
-    let native_cleanup = owned_native_watcher
-        .as_mut()
-        .map_or(Ok(()), native_watcher::NativeWatcher::stop);
+    let native_cleanup = owned_native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::stop);
     let result = require_fixture_proof([
         fixture,
         saved,
