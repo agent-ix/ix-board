@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+pub(super) const POLICY_FORMAT: &str = "lifecycle-lead-stop/1";
+
 /// The sections of the authoritative export, in generation order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleGroup {
@@ -85,7 +87,7 @@ struct ExportIds {
 /// The full rule loader owns validation and interpretation of branches and effects.
 pub fn declared_guardrails(bytes: &[u8]) -> Result<Vec<DeclaredGuardrail>, ExportError> {
     let export: ExportIds = serde_json::from_slice(bytes)?;
-    if export.format != "lifecycle-lead-stop/1" {
+    if export.format != POLICY_FORMAT {
         return Err(ExportError::Format(export.format));
     }
     Ok([
