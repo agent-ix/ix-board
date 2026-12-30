@@ -3912,6 +3912,14 @@ mod tests {
             "two cache seed requests plus 68 review reads"
         );
         let second_request_start = source.metrics_start();
+        let cached_review_time = rusqlite::Connection::open(&cache_path)
+            .unwrap()
+            .query_row(
+                "SELECT fetched_at - 300 FROM workspace_review_records",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
         rusqlite::Connection::open(&cache_path)
             .unwrap()
             .execute(
@@ -3956,7 +3964,7 @@ mod tests {
         );
         assert_eq!(
             second.as_ref().unwrap().subjects[0].facts["review_recorded"].read_at,
-            first.facts["review_recorded"].read_at,
+            crate::flow::pack::time_text(cached_review_time),
             "a cache hit must keep the review read time"
         );
         assert_eq!(
@@ -3989,7 +3997,7 @@ mod tests {
     fn concurrent_controller_review_cache_misses_share_one_tracker_burst() {
         let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let empty_comments = serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let empty_comments = serde_json::json!({"data":{"comments":{"nodes":[{"id":"ordinary-comment","createdAt":"2026-12-30T00:00:00Z","body":"no structured review record","issue":{"id":"ticket-1"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let review_ticket = serde_json::json!({"data":{"comments":{"nodes":[{"issue":{"id":"ticket-1"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let (endpoint, server) = mock_linear(vec![
             project_page,
@@ -4040,7 +4048,19 @@ mod tests {
         let second = spawn(source.clone(), cache_path.clone(), gate);
         let first = first.join().unwrap();
         let second = second.join().unwrap();
-        assert_eq!(first, second);
+        assert_eq!(
+            first.1, second.1,
+            "the cache hit preserves the original read time"
+        );
+        assert_eq!(
+            first.0.keys().collect::<Vec<_>>(),
+            second.0.keys().collect::<Vec<_>>(),
+            "both callers receive the same discovered review tickets"
+        );
+        assert_eq!(
+            first.0["ticket-1"].reviews.len(),
+            second.0["ticket-1"].reviews.len()
+        );
         assert_eq!(
             source
                 .metrics

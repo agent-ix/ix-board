@@ -294,6 +294,9 @@ fn post(
     }
     operation.check_head(read_head)?;
     operation.check_expiry()?;
+    let cache_lock = crate::flow::sources::ControllerReviewCacheLock::acquire(None)
+        .map_err(|_| Refusal::Linear)?;
+    cache_lock.invalidate().map_err(|_| Refusal::Linear)?;
     let comment_id = tracker
         .post_comment(target.issue_id, &target.body)
         .map_err(|_| Refusal::Linear)?;

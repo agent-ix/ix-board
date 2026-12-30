@@ -500,10 +500,9 @@ pub(crate) fn cached_review_records(
         .map(Ok)
         .unwrap_or_else(crate::default_cache_path)
         .map_err(|error| error.to_string())?;
+    let _lock = ControllerReviewCacheLock::acquire(Some(&path))?;
     let service =
         crate::ReadService::open(linear.clone(), &path).map_err(|error| error.to_string())?;
-    let _lock =
-        crate::cache::RefreshLock::acquire(&path, None).map_err(|error| error.to_string())?;
     let snapshot = cached_current_snapshot(&service)?;
     let mut identity = linear.cache_namespace();
     let issues = snapshot.issues.iter().collect::<Vec<_>>();
@@ -568,33 +567,51 @@ pub(crate) fn cached_review_records(
 pub(crate) fn invalidate_controller_review_cache(
     path: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    let path = path
-        .map(std::path::Path::to_owned)
-        .map(Ok)
-        .unwrap_or_else(crate::default_cache_path)
-        .map_err(|error| error.to_string())?;
-    if !path.exists() {
-        return Ok(());
+    ControllerReviewCacheLock::acquire(path)?.invalidate()
+}
+
+/// Serializes controller review cache reads, fetches and invalidation with review writes.
+/// Writers invalidate while holding this lock before their tracker comment can be committed.
+pub(crate) struct ControllerReviewCacheLock {
+    path: std::path::PathBuf,
+    _lock: crate::cache::RefreshLock,
+}
+
+impl ControllerReviewCacheLock {
+    pub(crate) fn acquire(path: Option<&std::path::Path>) -> Result<Self, String> {
+        let path = path
+            .map(std::path::Path::to_owned)
+            .map(Ok)
+            .unwrap_or_else(crate::default_cache_path)
+            .map_err(|error| error.to_string())?;
+        let _lock =
+            crate::cache::RefreshLock::acquire(&path, None).map_err(|error| error.to_string())?;
+        Ok(Self { path, _lock })
     }
-    let _lock =
-        crate::cache::RefreshLock::acquire(&path, None).map_err(|error| error.to_string())?;
-    let connection = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(|error| error.to_string())?;
-    let exists: bool = connection
-        .query_row(
+
+    pub(crate) fn invalidate(&self) -> Result<(), String> {
+        if !self.path.exists() {
+            return Ok(());
+        }
+        let connection =
+            rusqlite::Connection::open(&self.path).map_err(|error| error.to_string())?;
+        connection
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(|error| error.to_string())?;
+        let exists: bool = connection
+            .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_review_records')",
             [],
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
-    if exists {
-        connection
-            .execute("DELETE FROM workspace_review_records", [])
-            .map_err(|error| error.to_string())?;
+        if exists {
+            connection
+                .execute("DELETE FROM workspace_review_records", [])
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// GitHub with this process's credentials.
