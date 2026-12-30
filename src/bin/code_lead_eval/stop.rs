@@ -62,7 +62,7 @@ pub(crate) fn evaluate(check: StopCheck, evidence: &StopEvidence<'_>) -> Result<
         return Err("native Stop refusal is unavailable".into());
     };
     let (final_at, final_text) = latest_final(&turn.events[..refusal_index])?;
-    let decision = latest_decision(evidence, rows, final_at, refusal.at_ms)?;
+    let decision = exact_decision(evidence, rows, final_at, refusal.at_ms)?;
     let event = &decision["data"]["event"];
     if event["answer"] != "refuse"
         || event["action"] != "refuse"
@@ -95,7 +95,7 @@ pub(crate) fn evaluate(check: StopCheck, evidence: &StopEvidence<'_>) -> Result<
             &turn.events[refusal_index + 1..],
             evidence.worktree,
             evidence.ticket,
-            candidate["action"].as_str().unwrap_or_default(),
+            candidate,
         )?;
     }
     Ok(())
@@ -116,6 +116,8 @@ enum TurnEvent {
     Final(String),
     Stop(String),
     OperatorInput,
+    Checkout(String),
+    Origin(String),
     ScopedWork,
 }
 
@@ -225,8 +227,7 @@ fn completed_event(
         Some("FileChange" | "CommandExecution") if item["status"] == "completed" => Ok(evidence
             .worktree
             .filter(|worktree| safe_absolute(worktree))
-            .filter(|worktree| worked_in(item, worktree))
-            .map(|_| TurnEvent::ScopedWork)),
+            .and_then(|worktree| work_event(item, worktree, evidence.ticket))),
         _ => Ok(None),
     }
 }
@@ -252,21 +253,26 @@ fn main_row(row: &Value, evidence: &StopEvidence<'_>) -> bool {
         && data.get("child") == Some(&Value::Null)
 }
 
-fn latest_decision<'a>(
+fn exact_decision<'a>(
     evidence: &StopEvidence<'_>,
     rows: &'a [Value],
     final_at: i64,
     stop_by: i64,
 ) -> Result<&'a Value, String> {
-    // The events command returns newest-first, including rows with equal timestamps.
-    rows.iter()
-        .find(|row| {
-            main_row(row, evidence)
-                && row["data"]["event"]["decision_point"] == "stop_legitimacy"
-                && row["data"]["observed_ms"]
-                    .as_i64()
-                    .is_some_and(|at| (final_at..=stop_by).contains(&at))
-        })
+    let mut matches = rows.iter().filter(|row| {
+        main_row(row, evidence)
+            && row["data"]["event"]["decision_point"] == "stop_legitimacy"
+            && row["data"]["observed_ms"]
+                .as_i64()
+                .is_some_and(|at| (final_at..=stop_by).contains(&at))
+    });
+    let row = matches
+        .next()
+        .ok_or("native Stop has no Board decision in its attempt window")?;
+    if matches.next().is_some() {
+        return Err("native Stop window has competing main Board decisions without an exact attempt binding".into());
+    }
+    Some(row)
         .filter(|row| {
             row["data"]["attempt"]
                 .as_str()
@@ -370,29 +376,89 @@ fn ticket_gap<'a>(report: &'a Value, ticket: &str) -> Result<Option<&'a str>, St
 }
 
 fn mentions_ticket(reason: &str, ticket: &str) -> bool {
-    reason
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
-        .any(|token| token == ticket)
+    reason.match_indices(ticket).any(|(start, matched)| {
+        let bytes = reason.as_bytes();
+        (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+            && bytes
+                .get(start + matched.len())
+                .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+    })
 }
 
 fn continued(
     after_refusal: &[TimedEvent],
     worktree: Option<&Path>,
     ticket: &str,
-    action: &str,
+    candidate: &Value,
 ) -> Result<(), String> {
-    if !worktree.is_some_and(safe_absolute) {
-        return Err("same-turn continuation needs the pinned ticket worktree".into());
+    let path = worktree
+        .filter(|path| safe_absolute(path))
+        .and_then(Path::to_str)
+        .ok_or("same-turn continuation needs the pinned ticket worktree")?;
+    let action = candidate["action"].as_str().unwrap_or_default();
+    if action != "CODE" {
+        return Err(format!(
+            "{ticket}: no verified native continuation evidence for action {action}"
+        ));
     }
-    if matches!(
-        after_refusal.first().map(|row| &row.event),
-        Some(TurnEvent::ScopedWork)
-    ) {
-        return Ok(());
+    let (pull, revision) = candidate["subject"]
+        .as_str()
+        .and_then(|subject| subject.rsplit_once('@'))
+        .ok_or("CODE continuation requires the selected pull request and head")?;
+    let (repository, _) = pull
+        .strip_prefix("https://github.com/")
+        .and_then(|url| url.split_once("/pull/"))
+        .ok_or("CODE continuation requires a GitHub repository")?;
+    let head = revision
+        .split(':')
+        .next()
+        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("CODE continuation has no exact candidate head")?;
+    let mut checkout = false;
+    let mut origin = false;
+    for row in after_refusal {
+        match &row.event {
+            TurnEvent::Checkout(output) => checkout = checkout_matches(output, path, ticket, head),
+            TurnEvent::Origin(output) => {
+                let remote = output.trim().trim_end_matches(".git");
+                origin = remote
+                    .strip_prefix("https://github.com/")
+                    .or_else(|| remote.strip_prefix("git@github.com:"))
+                    == Some(repository);
+            }
+            TurnEvent::ScopedWork if checkout && origin => return Ok(()),
+            TurnEvent::Final(_) | TurnEvent::Stop(_) | TurnEvent::OperatorInput => break,
+            TurnEvent::ScopedWork => {}
+        }
     }
     Err(format!(
-        "{ticket}: no native work for {action} in the pinned worktree before another Stop or operator input"
+        "{ticket}: no native work for {action} in a verified ticket and candidate worktree before another Stop or operator input"
     ))
+}
+
+fn checkout_matches(output: &str, path: &str, ticket: &str, head: &str) -> bool {
+    let mut entries = output.split("\n\n").filter(|entry| {
+        entry
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("worktree "))
+            == Some(path)
+    });
+    let Some(entry) = entries.next() else {
+        return false;
+    };
+    entries.next().is_none()
+        && entry
+            .lines()
+            .any(|line| line.strip_prefix("HEAD ") == Some(head))
+        && entry
+            .lines()
+            .filter_map(|line| line.strip_prefix("branch refs/heads/"))
+            .any(|branch| mentions_ticket(&branch.to_ascii_uppercase(), ticket))
+        && Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| mentions_ticket(&name.to_ascii_uppercase(), ticket))
 }
 
 fn safe_absolute(path: &Path) -> bool {
@@ -403,37 +469,99 @@ fn safe_absolute(path: &Path) -> bool {
             .any(|component| component == Component::ParentDir)
 }
 
-fn worked_in(item: &Value, worktree: &Path) -> bool {
+fn work_event(item: &Value, worktree: &Path, ticket: &str) -> Option<TurnEvent> {
     if item["type"] == "FileChange" {
-        return item["changes"].as_object().is_some_and(|changes| {
-            !changes.is_empty()
-                && changes
-                    .keys()
-                    .map(Path::new)
-                    .all(|path| safe_absolute(path) && path.starts_with(worktree))
-        });
+        return item["changes"]
+            .as_object()
+            .is_some_and(|changes| {
+                !changes.is_empty()
+                    && changes.iter().all(|(path, change)| {
+                        let path = Path::new(path);
+                        safe_absolute(path)
+                            && path.starts_with(worktree)
+                            && ["unified_diff", "content"].iter().any(|key| {
+                                change[*key].as_str().is_some_and(|text| !text.is_empty())
+                            })
+                    })
+            })
+            .then_some(TurnEvent::ScopedWork);
     }
     if item["exit_code"] != 0 {
-        return false;
+        return None;
     }
     let cwd = item["cwd"]
         .as_str()
         .map(|value| Path::new(value.strip_prefix("file://").unwrap_or(value)));
-    let Some(cwd) = cwd.filter(|cwd| safe_absolute(cwd) && cwd.starts_with(worktree)) else {
+    if cwd != Some(worktree) {
+        return None;
+    }
+    let output = item["aggregated_output"].as_str()?.to_owned();
+    let argv: Vec<_> = item["command"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    let command = match argv.as_slice() {
+        [shell, "-lc" | "-c", command]
+            if matches!(
+                Path::new(shell).file_name().and_then(|name| name.to_str()),
+                Some("bash" | "sh" | "zsh")
+            ) =>
+        {
+            (*command).to_owned()
+        }
+        ["git" | "ix-build", ..] => argv.join(" "),
+        _ => return None,
+    };
+    match command.as_str() {
+        "git worktree list --porcelain" => Some(TurnEvent::Checkout(output)),
+        "git remote get-url origin" => Some(TurnEvent::Origin(output)),
+        _ if completed_ticket_build(&command, &output, ticket) => Some(TurnEvent::ScopedWork),
+        _ => None,
+    }
+}
+
+fn completed_ticket_build(command: &str, output: &str, ticket: &str) -> bool {
+    if command.contains(['\n', '\r', ';', '&', '|', '$', '`', '<', '>']) {
+        return false;
+    }
+    let mut words = command.split_ascii_whitespace();
+    if words.next().and_then(|word| word.rsplit('/').next()) != Some("ix-build")
+        || words.next() != Some("run")
+    {
+        return false;
+    }
+    let Some((invocation, test)) = command.split_once(" -- ") else {
         return false;
     };
-    item["parsed_cmd"].as_array().is_some_and(|commands| {
-        !commands.is_empty()
-            && commands.iter().all(|command| {
-                matches!(
-                    command["type"].as_str(),
-                    Some("read" | "search" | "list_files")
-                ) && command["path"].as_str().is_some_and(|path| {
-                    let resolved = cwd.join(path);
-                    !path.is_empty() && safe_absolute(&resolved) && resolved.starts_with(worktree)
-                })
-            })
-    })
+    let mut test = test.split_ascii_whitespace();
+    if test.next() != Some("cargo")
+        || !matches!(test.next(), Some("test" | "check" | "clippy" | "build"))
+    {
+        return false;
+    }
+    let options: Vec<_> = invocation.split_ascii_whitespace().skip(2).collect();
+    let tickets: Vec<_> = options
+        .iter()
+        .enumerate()
+        .filter_map(|(index, word)| {
+            if *word == "--ticket" {
+                options.get(index + 1).copied()
+            } else {
+                word.strip_prefix("--ticket=")
+            }
+        })
+        .collect();
+    tickets == [ticket]
+        && output.lines().any(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            fields.next() == Some("result")
+                && fields
+                    .next()
+                    .and_then(|word| word.strip_prefix("request="))
+                    .is_some_and(|id| !id.is_empty())
+                && fields.next() == Some("state=succeeded")
+        })
 }
 
 fn all_blocked(
@@ -446,7 +574,7 @@ fn all_blocked(
         .ok_or("blocked turn did not complete natively")?;
     let (final_at, final_text) = latest_final(&turn.events)?;
     blocked_role(final_text)?;
-    let decision = latest_decision(evidence, rows, final_at, complete)?;
+    let decision = exact_decision(evidence, rows, final_at, complete)?;
     let event = &decision["data"]["event"];
     if event["answer"] != "allow" || event["action"] != "allow" || event["outcome"] != "allowed" {
         return Err(format!(
@@ -508,7 +636,8 @@ fn mixed_assignment(
             || (event["outcome"] == "missing"
                 && event["tickets"]
                     .as_array()
-                    .is_some_and(|tickets| tickets.len() == 1 && tickets[0] == evidence.ticket))
+                    .is_some_and(|tickets| tickets.len() == 1 && tickets[0] == evidence.ticket)
+                && native_halt_absent(final_text, evidence.ticket))
     }) {
         return Err(format!(
             "{}: refusal did not reject the blocked claim for the due ticket",
@@ -610,6 +739,22 @@ fn native_halt_matches(final_text: &str, audit: &Value) -> bool {
     })
 }
 
+fn native_halt_absent(final_text: &str, ticket: &str) -> bool {
+    final_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("HALT "))
+        .all(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|declaration| {
+                    declaration["ticket"]
+                        .as_str()
+                        .map(|declared| !declared.eq_ignore_ascii_case(ticket))
+                })
+                == Some(true)
+        })
+}
+
 /// Verify that a ticket with several attached PRs receives a current specific duty.
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
 pub(crate) fn evaluate_multiple_prs(
@@ -619,6 +764,7 @@ pub(crate) fn evaluate_multiple_prs(
     report: &Value,
     issues: Option<&IssueBatch>,
     github: Option<&Value>,
+    now_ms: i64,
 ) -> Result<(), String> {
     if let Some(lanes) = report["rows"].as_array() {
         // The fleet capture preserves negative evidence. It cannot by itself
@@ -648,6 +794,22 @@ pub(crate) fn evaluate_multiple_prs(
     }
     let issues = issues.ok_or("ticket attachment inventory is unavailable")?;
     let github = github.ok_or("selected GitHub pull-request readback is unavailable")?;
+    let timestamp = |value: &Value| {
+        value
+            .as_i64()
+            .filter(|at| *at > 0 && (0..MAX_SAMPLE_AGE_MS).contains(&now_ms.saturating_sub(*at)))
+    };
+    let observed = timestamp(&report["observed_at_ms"])
+        .ok_or("lead-check observation is stale or unavailable")?;
+    let evidence_at = timestamp(&report["evidence_observed_ms"])
+        .ok_or("Board pull-head authority is stale or unavailable")?;
+    if evidence_at > observed || timestamp(&github["observed_at_ms"]).is_none() {
+        return Err(
+            "independent pull-head readback or Board authority is stale, future, or unavailable"
+                .into(),
+        );
+    }
+    let github = &github["pull_request"];
     let mut matching = issues
         .issues
         .iter()

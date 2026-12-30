@@ -74,7 +74,12 @@ ix-board-lead-eval check --only B1,B3 --program AIDLC \
 ```
 
 B2 uses the same inputs for each of the Core, Sandbox and Process lanes. B3
-and D2 require the pinned checkout to verify where work continued. For D1
+and D2 verify a CODE continuation using native output from
+`git worktree list --porcelain` and `git remote get-url origin` in the
+selected checkout after refusal. The checkout and branch must identify the
+ticket, and the repository and head must match the Board candidate. A
+successful terminal ticketed Rust build or a substantive native file change in
+that checkout must follow in the same turn. For D1
 omit `--ticket` because the check verifies the full assigned scope.
 
 B4 takes the same lane and ticket selectors and a saved lead check. For a
@@ -89,5 +94,13 @@ ix-board-lead-eval check --only B4 --program AIDLC \
 ```
 
 A historical fleet capture passed as `--lead-check` can reproduce the
-recorded B4 refusal. A passing verdict requires the direct lead check and
-independent PR readbacks above.
+recorded B4 refusal. For a passing verdict, save `pull.json` with the
+independent GitHub read time in Unix milliseconds and the unmodified
+response under `pull_request`:
+
+```json
+{"observed_at_ms":1798590000000,"pull_request":{"url":"https://github.com/example/repo/pull/42","number":42,"headRefOid":"0123456789abcdef0123456789abcdef01234567","state":"OPEN","isDraft":false}}
+```
+
+The lead decision, its Board PR authority, and the independent GitHub
+read must each be younger than 60 seconds when evaluated.

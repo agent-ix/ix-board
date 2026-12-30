@@ -104,6 +104,7 @@ pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &A
                     report,
                     issues.as_ref(),
                     pr.as_ref(),
+                    ix_board::work_scope::now_ms(),
                 );
             }
             let (board, rollout) = native

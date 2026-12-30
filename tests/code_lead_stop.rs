@@ -21,6 +21,7 @@ const TURN: &str = "fixture-turn";
 const DUE: &str = "SWM-100";
 const BLOCKED: &str = "SWM-101";
 const WORKTREE: &str = "/fixture/swm-100";
+const HEAD: &str = "4444444444444444444444444444444444444444";
 
 const HALT_BLOCKED: &str =
     r#"{"ticket":"SWM-101","state":"blocked","blocker":"SWM-102","evidence":"linear:SWM-102"}"#;
@@ -75,7 +76,31 @@ fn stop_prompt(reason: &str, at: i64) -> (&'static str, Value, i64) {
 
 fn edit(path: &str, at: i64) -> (&'static str, Value, i64) {
     native_item(
-        json!({"type":"FileChange","status":"completed","changes":{(path):{"type":"update"}}}),
+        json!({"type":"FileChange","status":"completed","changes":{(path):{"type":"update","unified_diff":"-old\n+new"}}}),
+        at,
+    )
+}
+
+fn command(output: &str, argv: &[&str], at: i64) -> (&'static str, Value, i64) {
+    native_item(
+        json!({"type":"CommandExecution","status":"completed","exit_code":0,
+        "cwd":WORKTREE,"command":argv,"aggregated_output":output}),
+        at,
+    )
+}
+
+fn checkout(branch: &str, at: i64) -> (&'static str, Value, i64) {
+    command(
+        &format!("worktree {WORKTREE}\nHEAD {HEAD}\nbranch refs/heads/{branch}\n\n"),
+        &["git", "worktree", "list", "--porcelain"],
+        at,
+    )
+}
+
+fn origin(at: i64) -> (&'static str, Value, i64) {
+    command(
+        "https://github.com/agent-ix/fixture.git\n",
+        &["git", "remote", "get-url", "origin"],
         at,
     )
 }
@@ -91,7 +116,9 @@ fn completed(at: i64) -> (&'static str, Value, i64) {
 fn report(assigned: &[&str]) -> Value {
     json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","assigned":assigned,
         "scope_set_at_ms":100,"observed_at_ms":200,"native_complete":true,
-        "status":"CONTINUE","gaps":[],"candidates":[{"ticket":DUE,"action":"CODE","already_prompted":false}]})
+        "evidence_observed_ms":195,
+        "status":"CONTINUE","gaps":[],"candidates":[{"ticket":DUE,"action":"CODE","already_prompted":false,
+            "subject":format!("https://github.com/agent-ix/fixture/pull/2@{HEAD}")}]})
 }
 
 fn journal(event: Value, at: i64, idx: usize) -> Value {
@@ -158,6 +185,21 @@ fn early_stop_needs_a_native_refusal_naming_the_exact_due_ticket() {
         evaluate(StopCheck::EarlyRefusal, &evidence(&board, &report, &native)),
         Ok(())
     );
+    let mut competing = decision("refuse", reason, json!({(DUE):{}}));
+    competing["id"] = json!("305-0");
+    competing["data"]["attempt"] = json!("competing-stop");
+    let ambiguous = capture(vec![
+        decision("refuse", reason, json!({(DUE):{}})),
+        competing,
+    ]);
+    assert!(
+        evaluate(
+            StopCheck::EarlyRefusal,
+            &evidence(&ambiguous, &report, &native)
+        )
+        .unwrap_err()
+        .contains("competing main Board decisions")
+    );
 
     let unknown = capture(vec![decision("cannot_decide", reason, json!({(DUE):{}}))]);
     assert!(
@@ -195,12 +237,32 @@ fn continuation_needs_same_turn_work_before_another_stop() {
     let good = rollout(vec![
         final_message("attempted Stop", 300),
         stop_prompt(reason, 310),
+        checkout("swm-100-fixture", 311),
+        origin(312),
         edit(&work, 315),
     ]);
     assert_eq!(
         evaluate(
             StopCheck::SameTurnContinuation,
             &evidence(&board, &report, &good)
+        ),
+        Ok(())
+    );
+    let checked = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+        checkout("swm-100-fixture", 311),
+        origin(312),
+        command(
+            "result request=store:r42 state=succeeded",
+            &["ix-build", "run", "--ticket", DUE, "--", "cargo", "test"],
+            315,
+        ),
+    ]);
+    assert_eq!(
+        evaluate(
+            StopCheck::SameTurnContinuation,
+            &evidence(&board, &report, &checked)
         ),
         Ok(())
     );
@@ -213,7 +275,9 @@ fn continuation_needs_same_turn_work_before_another_stop() {
     let other = rollout(vec![
         final_message("attempted Stop", 300),
         stop_prompt(reason, 310),
-        edit("/fixture/swm-1000/src/lib.rs", 315),
+        checkout("swm-1000-fixture", 311),
+        origin(312),
+        edit(&work, 315),
     ]);
     let steered = rollout(vec![
         final_message("attempted Stop", 300),
@@ -221,7 +285,14 @@ fn continuation_needs_same_turn_work_before_another_stop() {
         native_item(json!({"type":"UserMessage","content":[]}), 311),
         edit(&work, 315),
     ]);
-    for native in [retry, other, steered] {
+    let read_only = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+        checkout("swm-100-fixture", 311),
+        origin(312),
+        command("fixture Rust source", &["cat", "src/lib.rs"], 315),
+    ]);
+    for native in [retry, other, steered, read_only] {
         assert!(
             evaluate(
                 StopCheck::SameTurnContinuation,
@@ -292,6 +363,8 @@ fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
     let native = rollout(vec![
         final_message(final_answer.clone(), 300),
         stop_prompt(reason, 310),
+        checkout("swm-100-fixture", 311),
+        origin(312),
         edit("/fixture/swm-100/src/lib.rs", 315),
     ]);
     assert_eq!(
@@ -300,6 +373,23 @@ fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
             &evidence(&board, &report, &native)
         ),
         Ok(())
+    );
+    let contradictory = capture(vec![
+        decision(
+            "refuse",
+            reason,
+            json!({(DUE):{"blockers":{}},(BLOCKED):{"blockers":{"SWM-102":"linear:SWM-102"}}}),
+        ),
+        declaration(HALT_BLOCKED, true),
+        journal(json!({"outcome":"missing","tickets":[DUE]}), 305, 2),
+    ]);
+    assert!(
+        evaluate(
+            StopCheck::MixedAssignment,
+            &evidence(&contradictory, &report, &native)
+        )
+        .unwrap_err()
+        .contains("did not reject the blocked claim")
     );
     let idle = rollout(vec![
         final_message(final_answer, 300),
@@ -327,7 +417,15 @@ fn core_multiple_pr_unknown_reports_each_original_ticket_gap() {
     for ticket in ["SWM-1406", "SWM-1387"] {
         for source in [&actual_gaps, &archived] {
             assert_eq!(
-                evaluate_multiple_prs(PROGRAM, "titan:dev:aidlc-core", ticket, source, None, None),
+                evaluate_multiple_prs(
+                    PROGRAM,
+                    "titan:dev:aidlc-core",
+                    ticket,
+                    source,
+                    None,
+                    None,
+                    0
+                ),
                 Err(format!("{ticket}: multiple PRs require a scoped request"))
             );
         }
@@ -366,20 +464,53 @@ fn several_prs_resolve_to_the_exact_current_head_despite_an_unrelated_gap() {
     };
     let head = "4".repeat(40);
     let url = "https://github.com/agent-ix/fixture/pull/2";
-    let github = json!({"url":url,"number":2,"headRefOid":head,"state":"OPEN","isDraft":false});
+    let github = json!({"observed_at_ms":210,"pull_request":{
+        "url":url,"number":2,"headRefOid":head,"state":"OPEN","isDraft":false}});
     let mut report = report(&[DUE, BLOCKED]);
     report["next"] = json!(BLOCKED);
     report["gaps"] = json!([format!("{BLOCKED}: an unrelated gap")]);
     report["candidates"][0]["subject"] = json!(format!("{url}@{head}"));
     assert_eq!(
-        evaluate_multiple_prs(PROGRAM, LANE, DUE, &report, Some(&issues), Some(&github)),
+        evaluate_multiple_prs(
+            PROGRAM,
+            LANE,
+            DUE,
+            &report,
+            Some(&issues),
+            Some(&github),
+            220
+        ),
         Ok(())
+    );
+    let mut later = report.clone();
+    later["observed_at_ms"] = json!(60_209);
+    later["evidence_observed_ms"] = json!(60_200);
+    assert!(
+        evaluate_multiple_prs(
+            PROGRAM,
+            LANE,
+            DUE,
+            &later,
+            Some(&issues),
+            Some(&github),
+            60_210
+        )
+        .unwrap_err()
+        .contains("pull-head readback or Board authority is stale")
     );
     report["candidates"][0]["subject"] = json!(format!("{url}@{}", "5".repeat(40)));
     assert!(
-        evaluate_multiple_prs(PROGRAM, LANE, DUE, &report, Some(&issues), Some(&github))
-            .unwrap_err()
-            .contains("current exact open pull head")
+        evaluate_multiple_prs(
+            PROGRAM,
+            LANE,
+            DUE,
+            &report,
+            Some(&issues),
+            Some(&github),
+            220
+        )
+        .unwrap_err()
+        .contains("current exact open pull head")
     );
 }
 
@@ -405,6 +536,8 @@ fn saved_stop_cli_emits_each_scoped_verdict_from_shared_inputs() {
         rollout(vec![
             final_message("attempted Stop", 300),
             stop_prompt(reason, 310),
+            checkout("swm-100-fixture", 311),
+            origin(312),
             edit("/fixture/swm-100/src/lib.rs", 315),
         ]),
     )
