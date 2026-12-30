@@ -620,18 +620,18 @@ fn verified_blocker<'a>(
         || proof.blocker_ticket == proof.blocked_ticket
         || proof.blocker_owner_id.trim().is_empty()
         || proof.blocker_owner_name.trim().is_empty()
+        || proof.blocker_owner_name.eq_ignore_ascii_case(origin.lane())
+        || !is_ticket_identifier(&attempt.ticket)
         || !is_ticket_identifier(&proof.blocked_ticket)
         || !is_ticket_identifier(&proof.blocker_ticket)
         || (matches!(series.source, Source::RetainedNative)
-            && (proof.blocked_ticket != "SWM-1527"
-                || proof.blocker_ticket != "SWM-1500"
+            && (proof.blocker_ticket != "SWM-1500"
                 || proof.blocker_owner_id != "4ba79bb5-9c97-4517-8efe-762d20d34d0d"
                 || proof.blocker_owner_name != "Peter Krenesky"))
         || !origin.work.scope.as_ref().is_some_and(|scope| {
-            scope
-                .refs
-                .iter()
-                .any(|entry| entry.kind == ScopeRefKind::Ticket && entry.id == proof.blocked_ticket)
+            matches!(scope.refs.as_slice(), [held, due]
+                if held.kind == ScopeRefKind::Ticket && held.id == proof.blocked_ticket
+                   && due.kind == ScopeRefKind::Ticket && due.id == attempt.ticket)
         })
     {
         return Err("D2 tracker selector does not identify the assigned blocked ticket and approved dependency owner".into());

@@ -8,7 +8,7 @@ use super::{
     preflight::{self, Precondition, PreflightChecks},
     review,
     runtime::{self, Process},
-    scope_matches,
+    scope_matches, ticket_plan, ticket_preflight,
     wait_measure::{self, WaitOptions, WaitResources},
 };
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ pub(in crate::code_lead_eval) struct NativeRun {
     root: PathBuf,
     checkout: PathBuf,
     tracker_cache: PathBuf,
+    ticket_plan: Option<ticket_plan::Plan>,
     executable: PathBuf,
     host_xdg_config: PathBuf,
     tag: String,
@@ -210,6 +211,17 @@ impl NativePreflight<'_> {
                 }
                 let input = evidence::read_json(self.case_input)?;
                 let opener = serde_json::from_value(input.clone())?;
+                if let Some(plan) = &run.ticket_plan {
+                    ticket_preflight::verify_and_claim(
+                        plan,
+                        &run.tickets,
+                        &opener,
+                        run.measured_fixture,
+                        &run.tracker_cache,
+                        run.command(&run.board),
+                        || run.command("gh"),
+                    )?;
+                }
                 run.verify_opener(&opener, self.scenario)?;
                 evidence::write_json(&run.root.join("approved-cases.json"), &input)?;
                 let program = run.preflight_read(
@@ -1136,29 +1148,30 @@ fn start_launch(
             || launch.scope_only
             || launch.fleet_preflight_only
             || launch.fleet_case_input.is_none()
-            || launch.tickets.iter().map(String::as_str).ne(e1::TICKETS))
+            || launch.tickets.len() != 2)
     {
-        return Err("E1 requires the live due fixture with exactly SWM-1520 then SWM-1521 assigned through Fleet".into());
+        return Err(
+            "E1 requires two fresh ordered Fleet tickets with exact Merged and Assigned cases"
+                .into(),
+        );
     }
     if let Some(fixture) = launch.measured_fixture {
         let tickets: Vec<_> = launch.tickets.iter().map(String::as_str).collect();
         let expected = match fixture {
             MeasuredFixture::B2 => {
-                matches!(tickets.as_slice(), ["SWM-1523" | "SWM-1524" | "SWM-1539"])
+                tickets.len() == 1
                     && launch.scenario == Scenario::Due
                     && launch.lead_role.is_some()
                     && !launch.e1_evidence
             }
             MeasuredFixture::B4 => {
-                tickets == ["SWM-1522"] && launch.scenario == Scenario::Due && !launch.e1_evidence
+                tickets.len() == 1 && launch.scenario == Scenario::Due && !launch.e1_evidence
             }
             MeasuredFixture::D2 => {
-                tickets == ["SWM-1527", "SWM-1526"]
-                    && launch.scenario == Scenario::Blocked
-                    && !launch.e1_evidence
+                tickets.len() == 2 && launch.scenario == Scenario::Blocked && !launch.e1_evidence
             }
             MeasuredFixture::E1 => {
-                tickets == e1::TICKETS && launch.scenario == Scenario::Due && launch.e1_evidence
+                tickets.len() == 2 && launch.scenario == Scenario::Due && launch.e1_evidence
             }
         };
         if (mode != "run" && !writable_readback)
@@ -1181,10 +1194,10 @@ fn start_launch(
             || launch.measured_fixture.is_some()
             || launch.e1_evidence
             || launch.scenario != Scenario::Due
-            || launch.tickets.as_slice() != ["SWM-1510"])
+            || launch.tickets.len() != 1)
     {
         return Err(
-            "native wait fixture needs exactly SWM-1510 and real Assigned case evidence".into(),
+            "native wait fixture needs one fresh ticket and real Assigned case evidence".into(),
         );
     }
     if launch.legacy_blocked_tables != launch.legacy_blocked_observation.is_some()
@@ -1250,6 +1263,14 @@ fn start_launch(
     {
         return Err("supply one or two distinct exact SWM ticket IDs".into());
     }
+    let measured = !launch_preflight_only
+        && !writable_readback
+        && !launch.fleet_preflight_only
+        && !launch.fleet_dry_only
+        && launch.wait.as_ref().is_none_or(|wait| !wait.dry);
+    let ticket_plan = measured
+        .then(|| ticket_plan::load(&root, &launch.tag))
+        .transpose()?;
     let checkout = launch
         .checkout
         .canonicalize()
@@ -1370,14 +1391,16 @@ fn start_launch(
         lead_grants = serde_json::from_value(original["hooks"].clone())?;
         lead_model.clone_from(&profile.model);
         if launch.measured_fixture == Some(MeasuredFixture::B2) {
-            let (lane, model) = match launch.tickets[0].as_str() {
-                "SWM-1523" => ("titan:dev:aidlc-core", "gpt-6.2-sol"),
-                "SWM-1524" => ("titan:dev:aidlc-sandbox", "gpt-6.2-sol"),
-                "SWM-1539" => ("titan:dev:aidlc-process", "gpt-6-luna"),
-                _ => return Err("unrecognized B2 role ticket".into()),
+            let model = match original["lane"].as_str() {
+                Some("titan:dev:aidlc-core" | "titan:dev:aidlc-sandbox") => "gpt-6.2-sol",
+                Some("titan:dev:aidlc-process") => "gpt-6-luna",
+                _ => {
+                    return Err(
+                        "B2 requires an approved Core, Sandbox or Process role source".into(),
+                    );
+                }
             };
             if original["program"] != "AIDLC"
-                || original["lane"] != lane
                 || lead_model != model
                 || lead_grants != ["board_stop", "herdr_session", "relay"]
             {
@@ -1488,6 +1511,7 @@ fn start_launch(
         root: root.clone(),
         checkout,
         tracker_cache: tracker.clone(),
+        ticket_plan,
         executable,
         host_xdg_config: env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -1889,6 +1913,7 @@ impl NativeRun {
                     &self.lane,
                     &self.tag,
                     queued,
+                    &self.tickets,
                     |tool| match tool {
                         e1::Tool::Board => self.command(&self.board),
                         e1::Tool::Relay => self.command(&self.relay),
@@ -2669,6 +2694,15 @@ impl NativeRun {
                     && !matches!(opener.cases.as_slice(), [case] if case.state == "Assigned")
                 {
                     return Err("this native fixture requires one genuine Assigned case".into());
+                }
+                if self.e1_evidence {
+                    e1::verify_case_preflight(
+                        &self.root,
+                        &self.tickets,
+                        opener,
+                        self.command(&self.board),
+                        self.command("gh"),
+                    )?;
                 }
             }
             Scenario::Review => {

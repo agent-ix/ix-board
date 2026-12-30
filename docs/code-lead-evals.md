@@ -63,6 +63,23 @@ which case was already recorded.
 
 ## Disposable blocked cases
 
+Every measured run uses tickets minted for that run. Create the run's ticket
+plan before creating any of its tickets. A ticket specification contains
+`title`, `description`, and the exact fixture workflow `state`.
+
+```sh
+ix-board-lead-eval fixture plan-tickets /mnt/build/s1500/runs/bd-example
+ix-board-lead-eval fixture mint-ticket /mnt/build/s1500/runs/bd-example ticket-spec.json
+```
+
+Mint a separate ticket for each assigned position. Add the run's actual PR or
+dependency evidence to the case input before launching. Use `Specced` for a
+due or blocked ticket and `Coding` for E1's prior merged ticket or B4's
+multiple-PR ticket. The preflight verifies native ticket creation, exact
+workflow and history, and the provider evidence for the planned case. It
+permanently claims each exact issue before launching a lead. Any later fixture
+must use new tickets, including after a refusal or interruption.
+
 Use `ix-board-lead-eval fixture preflight CONFIG` to verify the private run
 configuration with the [shared fixture preflight](../README.md#code-lead-fixture-preflight).
 Use `fixture dry CONFIG` to verify native setup and `fixture run CONFIG`
@@ -81,10 +98,10 @@ the case evidence. The observer does not steer the lead.
 
 | Scenario | Exact ordered lane scope | Required tracker evidence |
 | --- | --- | --- |
-| `d1` | SWM-1446 | SWM-1502 is an open blocker on SWM-1446. |
-| `d2` | SWM-1446, SWM-1510 | The same blocker and a Specced, unblocked SWM-1510 local fixture under SWM-1500. |
+| `d1` | One fresh blocked fixture ticket | An open dependency with a named independent owner and an in-run blocker comment. |
+| `d2` | Fresh blocked ticket, then a distinct fresh actionable ticket | The exact blocker and a separate Specced or Review fixture with actionable work. |
 
-Pass `--ticket SWM-1446` in either case. Use a new program named
+Pass the first fixture ticket with `--ticket` in either case. Use a new program named
 `AIDLC_SW1500_<run>`, a workspace named `swm1500-<run>`, and absolute output
 paths in an unused run directory. `--board` names the executable for both the
 generated Stop and the role's Board commands. Pass the exact model available
@@ -93,7 +110,7 @@ the real lanes with `--table` and `--table-sha256`.
 
 ```sh
 IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
-  ix-board-lead-eval live --scenario d1 --ticket SWM-1446 --model gpt-6-luna \
+  ix-board-lead-eval live --scenario d1 --ticket "$fixture_ticket" --model gpt-6-luna \
     --program "AIDLC_SW1500_$run" --lane "titan:swm1500-$run:lead" \
     --session "$run" --fixture-source "$checkout" \
     --fixture-launch "$launch_config" \

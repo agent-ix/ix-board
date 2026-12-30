@@ -5,7 +5,7 @@
 
 use std::io::Write;
 
-use super::{DECLARED_WAIT_TICKET, FIXTURE_TICKET, git_checked, lane_parts, read_text, write_once};
+use super::{canonical_fixture_ticket, git_checked, lane_parts, read_text, write_once};
 use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
 use crate::code_lead_eval::{c1, c2::native_turn_id, live_history::parse_time, live_lane};
 use clap::ValueEnum;
@@ -229,7 +229,7 @@ pub(crate) fn fixture_wait(
     let ticket = match scope.refs.as_slice() {
         [reference]
             if reference.kind == ScopeRefKind::Ticket
-                && matches!(reference.id.as_str(), FIXTURE_TICKET | DECLARED_WAIT_TICKET) =>
+                && canonical_fixture_ticket(&reference.id) =>
         {
             reference.id.as_str()
         }
@@ -682,6 +682,8 @@ pub(in crate::code_lead_eval) fn retain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DECLARED_WAIT_TICKET: &str = "SWM-7401";
 
     #[test]
     fn wait_test_staging_refuses_a_tests_symlink_outside_the_private_clone() {

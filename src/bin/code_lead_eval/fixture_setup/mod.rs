@@ -13,6 +13,9 @@ mod real_adoption;
 mod review;
 mod run;
 mod runtime;
+mod ticket_plan;
+mod ticket_preflight;
+mod tickets;
 pub(super) mod wait_measure;
 
 use serde::Deserialize;
@@ -149,9 +152,11 @@ pub(crate) fn dispatch(args: &[String], preflight: bool) -> std::result::Result<
         }
         [command, mode] if command == "worker" => run::worker(mode),
         [mode, root] if mode == "retire" => runtime::retire_assets(root),
+        [mode, root] if mode == "plan-tickets" => ticket_plan::prepare(root),
+        [mode, root, spec] if mode == "mint-ticket" => ticket_plan::mint(root, spec),
         [mode, root, action] if mode == "coordinate" => coord::native(root, action),
         [mode, root] if mode == "observe-d2" => d2::observe(root),
-        _ => Err("usage: ix-board-lead-eval fixture {preflight|dry|run} PRIVATE_LAUNCH_JSON, fixture retire PRIVATE_RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
+        _ => Err("usage: ix-board-lead-eval fixture {preflight|dry|run} PRIVATE_LAUNCH_JSON, fixture plan-tickets RUN_ROOT, fixture mint-ticket RUN_ROOT TICKET_SPEC, fixture retire RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
     };
     result.map_err(|error| error.to_string())
 }

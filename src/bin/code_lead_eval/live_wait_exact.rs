@@ -14,12 +14,11 @@ use super::{
     super::{
         c1::{self, CompletedWait, wire},
         c2::{self, RegistrationPhase},
+        live::canonical_fixture_ticket,
         live_lane,
     },
     journal,
 };
-
-const FIXTURE_TICKET: &str = "SWM-1500";
 
 pub(super) struct Observation {
     pub(super) work: Snapshot,
@@ -215,12 +214,8 @@ pub(super) fn fixture_ticket<'a>(
     let [reference] = scope.refs.as_slice() else {
         return None;
     };
-    matches!(
-        reference.id.as_str(),
-        FIXTURE_TICKET | super::super::live::DECLARED_WAIT_TICKET
-    )
-    .then_some(reference.id.as_str())
-    .filter(|ticket| assigned(scope, ticket))
+    let ticket = reference.id.as_str();
+    (canonical_fixture_ticket(ticket) && assigned(scope, ticket)).then_some(ticket)
 }
 
 pub(super) struct Anchor {
@@ -652,6 +647,32 @@ pub(super) fn terminal_in_submission_turn(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const FIXTURE_TICKET: &str = "SWM-7401";
+
+    #[test]
+    fn exact_fixture_selection_uses_the_private_positive_singleton_scope() {
+        let program = "AIDLC_SW1500_QUALIFY";
+        let lane = "titan:swm1500-native:lead";
+        let mut raw = json!({"set_at_ms":100,"set_by":"titan:swm1500-native:coordinator",
+            "refs":[{"id":FIXTURE_TICKET,"kind":"ticket","label":null}]});
+        let select = |raw: &Value| serde_json::from_value::<LaneScope>(raw.clone()).unwrap();
+        assert_eq!(
+            fixture_ticket(program, lane, &select(&raw)),
+            Some(FIXTURE_TICKET)
+        );
+        assert_eq!(fixture_ticket("AIDLC", lane, &select(&raw)), None);
+        raw["refs"][0]["id"] = json!("SWM-1510");
+        assert_eq!(
+            fixture_ticket(program, lane, &select(&raw)),
+            Some("SWM-1510")
+        );
+        raw["refs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":FIXTURE_TICKET,"kind":"ticket"}));
+        assert_eq!(fixture_ticket(program, lane, &select(&raw)), None);
+    }
 
     #[test]
     fn fixture_build_selects_only_the_independent_lane_ticket_and_queue_window() {

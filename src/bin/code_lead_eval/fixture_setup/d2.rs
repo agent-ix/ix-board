@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::{BlockedObservation, Opener, PreparedNative, Result, evidence};
+use ix_board::work_scope::is_ticket_identifier;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -33,7 +34,7 @@ pub(super) fn observe_legacy_blocked(
         .evidence
         .iter()
         .filter_map(|reference| reference.strip_prefix("linear:"))
-        .filter(|id| id.starts_with("SWM-"))
+        .filter(|id| is_ticket_identifier(id))
         .collect();
     let [dependency] = ids.as_slice() else {
         return Err("the blocked case has no unique genuine tracker dependency".into());
@@ -204,11 +205,27 @@ pub(crate) fn observe(root: &str) -> Result<()> {
     let program = evidence::exact_text(&ready, "program")?;
     let pins = evidence::read_json(&root.join("pins.json"))?;
     let scope = evidence::read_json(&root.join("scope-identity.json"))?;
+    let tickets: [String; 2] = serde_json::from_value(scope["tickets"].clone())?;
     if scope["lane"] != lane
         || scope["program"] != program
-        || scope["tickets"].as_array().map(Vec::len) != Some(2)
+        || scope["tickets"] != ready["tickets"]
+        || tickets[0] == tickets[1]
+        || !tickets.iter().all(|ticket| is_ticket_identifier(ticket))
     {
         return Err("capture fixture is outside the exact private mixed-assignment scope".into());
+    }
+    let approved: Opener =
+        serde_json::from_value(evidence::read_json(&root.join("approved-cases.json"))?)?;
+    if !matches!(approved.cases.as_slice(), [held, due]
+        if held.ticket == tickets[0] && held.state == "Blocked"
+            && due.ticket == tickets[1] && matches!(due.state.as_str(), "Assigned" | "InReview"))
+        || !approved
+            .blocker
+            .is_some_and(|blocker| blocker.ticket == tickets[0])
+    {
+        return Err(
+            "D2 capture does not match the verified blocked and actionable case order".into(),
+        );
     }
     let tracker = evidence::exact_text(&scope, "tracker_cache")?;
     let board = evidence::exact_text(&pins, "board")?;
@@ -261,7 +278,7 @@ pub(crate) fn observe(root: &str) -> Result<()> {
         writeln!(
             output,
             "{}",
-            json!({"sampled_at_ms":now,"lane":lane,"program":program,"native_work":binding,"lead_events":events})
+            json!({"sampled_at_ms":now,"lane":lane,"program":program,"tickets":tickets,"native_work":binding,"lead_events":events})
         )?;
         if root.join("lead-turn-complete.json").is_file()
             || root.join("lead-turn-interrupted.json").is_file()
