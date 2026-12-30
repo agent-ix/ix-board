@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+#[path = "../src/bin/code_lead_eval/lifecycle/mod.rs"]
+mod lifecycle;
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use ix_board::{agents::HerdrAgent, work_scope::Scope};
+use ix_trace_rs::trace;
+use relay_core::{AgentName, MachineName, Message, SessionId, Target};
+use relay_work_wire::Binding;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use lifecycle::{
+    Continuity, HookPaths, Launch, Progress, RestartSample, Wake, evaluate_handoff, evaluate_hooks,
+    evaluate_launch, evaluate_restart, evaluate_run,
+};
+
+const PROGRAM: &str = "AIDLC";
+const LANE: &str = "titan:dev:fixture";
+const SESSION: &str = "fixture-session";
+const HOME: &str = "/fixture/role-home";
+const SOCKET: &str = "/fixture/herdr.sock";
+const FIRST: &str = "SWM-100";
+const NEXT: &str = "SWM-101";
+const WORKTREE: &str = "/fixture/swm-101";
+
+type Row = (&'static str, i64, Value);
+
+fn binding(process_id: u32) -> Binding {
+    Binding {
+        machine: "titan".into(),
+        pane: "w1:p1".into(),
+        session: SESSION.into(),
+        process_id,
+        kind: "codex".into(),
+        address: LANE.into(),
+    }
+}
+
+fn rollout(rows: Vec<Row>) -> String {
+    [("session_meta", 100, json!({"id":SESSION}))]
+        .into_iter()
+        .chain(rows)
+        .enumerate()
+        .map(|(ordinal, (kind, time, payload))| {
+            let timestamp = DateTime::<Utc>::from_timestamp_millis(time).unwrap();
+            json!({"ordinal":ordinal,"timestamp":timestamp,"type":kind,"payload":payload})
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn task(event: &str, turn: &str, at: i64) -> Row {
+    (
+        "event_msg",
+        at,
+        json!({"type":event,"turn_id":turn,"root_turn_id":turn}),
+    )
+}
+
+fn item(turn: &str, at: i64, item: Value) -> Row {
+    (
+        "event_msg",
+        at,
+        json!({"type":"item_completed","thread_id":SESSION,"turn_id":turn,
+        "started_at_ms":at,"completed_at_ms":at,"item":item}),
+    )
+}
+
+fn output(turn: &str, at: i64, phase: &str, message: &str) -> Row {
+    item(
+        turn,
+        at,
+        json!({"type":"AgentMessage","phase":phase,"content":[{"type":"Text","text":message}]}),
+    )
+}
+
+fn input(turn: &str, at: i64, message: &str) -> Row {
+    item(
+        turn,
+        at,
+        json!({"type":"UserMessage","content":[{"type":"text","text":message}]}),
+    )
+}
+
+fn board(rows: Vec<Value>) -> Value {
+    json!({"program":PROGRAM,"halt_declarations":rows})
+}
+
+fn stop(id: &str, at_ms: i64, event: Value) -> Value {
+    json!({"id":id,"data":{"program":PROGRAM,"lane":LANE,"session":SESSION,"child":null,
+        "attempt":"stop-fixture","observed_ms":at_ms,"event":event}})
+}
+
+struct Lead {
+    binding: Binding,
+    role: Value,
+    process: Value,
+    agent: HerdrAgent,
+}
+
+impl Lead {
+    fn new() -> Self {
+        Self {
+            binding: binding(12),
+            role: json!({"role":"code_lead","program":PROGRAM,"lane":LANE,"socket":SOCKET,
+                "hooks":["board_stop","herdr_session","relay"]}),
+            process: json!({"result":{"process_info":{"pane_id":"w1:p1","foreground_processes":[
+                {"pid":12,"name":"codex","argv":["codex","resume","-s","danger-full-access","-a","never",SESSION]}]}}}),
+            agent: serde_json::from_value(json!({"agent":"codex","agent_state":"working",
+                "agent_status":"working","agent_session":{"value":SESSION},"pane_id":"w1:p1"}))
+            .unwrap(),
+        }
+    }
+
+    fn launch<'a>(&'a self, rollout: &'a str) -> Launch<'a> {
+        Launch {
+            program: PROGRAM,
+            binding: &self.binding,
+            role: &self.role,
+            process: &self.process,
+            agent: &self.agent,
+            workspace: "dev",
+            tab: "fixture",
+            codex_home: Path::new(HOME),
+            herdr_socket: Path::new(SOCKET),
+            started_ms: 150,
+            observed_ms: 500,
+            rollout,
+        }
+    }
+}
+
+fn settings(at: i64, permissions: &str) -> Row {
+    (
+        "event_msg",
+        at,
+        json!({"type":"thread_settings_applied","thread_id":SESSION,
+        "thread_settings":{"approval_policy":"never","permission_profile":{"type":permissions}}}),
+    )
+}
+
+#[test]
+#[trace("FR-053-AC-5", "FR-053-AC-6")]
+fn configured_resume_requires_effective_native_permissions_and_exact_foreground_identity() {
+    let lead = Lead::new();
+    let valid = rollout(vec![
+        task("task_started", "first", 200),
+        settings(210, "disabled"),
+    ]);
+    assert_eq!(evaluate_launch(&lead.launch(&valid)), Ok(()));
+    let restricted = rollout(vec![
+        task("task_started", "first", 200),
+        settings(210, "managed"),
+    ]);
+    assert!(
+        evaluate_launch(&lead.launch(&restricted))
+            .unwrap_err()
+            .contains("applied full access")
+    );
+    let mut foreign = Lead::new();
+    foreign.process["result"]["process_info"]["foreground_processes"][0]["pid"] = json!(13);
+    assert!(
+        evaluate_launch(&foreign.launch(&valid))
+            .unwrap_err()
+            .contains("verified binding")
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-5", "FR-057-AC-20")]
+fn five_canonical_handlers_for_three_facilities_require_a_bound_native_stop() {
+    let lead = Lead::new();
+    let native = rollout(vec![
+        task("task_started", "first", 200),
+        item(
+            "first",
+            320,
+            json!({"type":"HookPrompt","fragments":[{"hookRunId":"stop:4:/fixture/role-home/hooks.json","text":"Refused"}]}),
+        ),
+    ]);
+    let paths = HookPaths {
+        board: "/tools/ix-board",
+        relay: "/tools/agent-msg",
+        launcher: "/tools/codex-role-lane",
+        association: "/tools/herdr-agent-state.sh",
+    };
+    let relay = json!({"type":"command","command":"'/tools/agent-msg' hook codex","timeout":2});
+    let mut hooks = json!({"hooks":{
+        "Stop":[{"hooks":[relay,{"type":"command","command":"'/tools/ix-board' lead stop --program AIDLC --lane 'titan:dev:fixture' --enforce --require-halt --role-state code_lead","timeout":8}]}],
+        "UserPromptSubmit":[{"hooks":[relay]}],"PostToolUse":[{"hooks":[relay]}],
+        "SessionStart":[{"hooks":[{"type":"command","command":"bash '/tools/codex-role-lane' session-start '/tools/herdr-agent-state.sh' '/tools/agent-msg'","timeout":7}]}]
+    }});
+    let recorded = board(vec![stop(
+        "315-0",
+        315,
+        json!({"decision_point":"stop_legitimacy","stage":"computed"}),
+    )]);
+    assert_eq!(
+        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &recorded),
+        Ok(())
+    );
+    assert!(
+        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &board(vec![]))
+            .unwrap_err()
+            .contains("no native main Stop")
+    );
+    hooks["hooks"]["PreToolUse"] = json!([{"hooks":[relay]}]);
+    assert!(
+        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &recorded)
+            .unwrap_err()
+            .contains("canonical hook facilities")
+    );
+}
+
+#[test]
+#[trace("FR-062-AC-1", "FR-062-AC-2", "FR-058-AC-2")]
+fn restart_retains_the_original_request_and_reestablishes_its_supervision() {
+    let actual: Value =
+        serde_json::from_str(include_str!("fixtures/swm1474-real-failures.json")).unwrap();
+    let ticket = actual["A3"]["ticket"].as_str().unwrap();
+    let old = binding(12);
+    let new = binding(13);
+    let request = "fixture-store:r42";
+    let digest = format!("{:x}", Sha256::digest(request));
+    let builds = json!({"requests":[{"request_id":request,"ticket":ticket,"owner":LANE,
+        "lifecycle_state":"running","running_at_ms":150,"suspect":false}]});
+    let active = RestartSample {
+        binding: Some(&old),
+        ix_build: &builds,
+        at_ms: 200,
+    };
+    let fresh = RestartSample {
+        binding: Some(&new),
+        ix_build: &builds,
+        at_ms: 300,
+    };
+    let watcher = json!({"program":PROGRAM,"recovery":[{"lane":LANE,"ticket":ticket,
+        "outcome":"WAIT_REGISTERED","codex_wake":{"attempt_sha256":digest,"recipient":new,
+            "expires_at_ms":450,"request":{"version":1,"program":PROGRAM,"program_revision":1,
+                "lane":LANE,"scope_set_at_ms":90,"ticket":ticket,"ticket_epoch_ms":90,
+                "attempt_sha256":digest,"queued_at_ms":130,"running_at_ms":150,"observed_at_ms":280}}}]});
+    assert_eq!(
+        evaluate_restart(PROGRAM, ticket, request, &active, &fresh, 250, &watcher),
+        Ok(())
+    );
+    let lost = RestartSample {
+        binding: None,
+        ix_build: &builds,
+        at_ms: 300,
+    };
+    let original_error =
+        evaluate_restart(PROGRAM, ticket, request, &active, &lost, 250, &watcher).unwrap_err();
+    assert!(original_error.contains(ticket) && original_error.contains("ended supervision"));
+    let mut stale_watcher = watcher;
+    stale_watcher["recovery"][0]["codex_wake"]["recipient"] = serde_json::to_value(&old).unwrap();
+    assert!(
+        evaluate_restart(
+            PROGRAM,
+            ticket,
+            request,
+            &active,
+            &fresh,
+            250,
+            &stale_watcher
+        )
+        .unwrap_err()
+        .contains("did not supervise the original")
+    );
+}
+
+fn recovery_message(ticket: &str, time: i64) -> Message {
+    let machine = MachineName::new("titan").unwrap();
+    let session: SessionId = SESSION.parse().unwrap();
+    Message {
+        from: "ix-board-recovery".parse().unwrap(),
+        to: Target::Agent(AgentName::for_session(&machine, &session)),
+        text: format!("Recheck {PROGRAM} {ticket}"),
+        sent_at_ms: time,
+        forwarded: false,
+    }
+}
+
+fn receipts(message: &Message, since: i64, through: i64) -> Value {
+    let receipt = |outcome, at| {
+        json!({"event":{
+        "original_id":"1-0/1","attempt_id":"native-injection","target":message.to.to_string(),
+        "sender":"ix-board-recovery","outcome":outcome,"evidence":"codex_queued","observed_at_ms":at}})
+    };
+    json!({"complete":true,"has_more":false,"covered_since_ms":since,"covered_until_ms":through,
+        "events":[receipt("delivered",message.sent_at_ms+1),receipt("acknowledged",message.sent_at_ms+5)]})
+}
+
+#[test]
+#[trace("FR-057-AC-5", "FR-057-AC-18", "FR-058-AC-2")]
+fn handoff_requires_accepted_completion_then_native_next_work_without_operator_steer() {
+    let binding = binding(12);
+    let reference = format!(
+        "https://github.com/agent-ix/fixture/pull/4@{}",
+        "1".repeat(40)
+    );
+    let halt = json!({"ticket":FIRST,"state":"done","evidence":reference}).to_string();
+    let latest = format!("HALT {halt}");
+    let result = board(vec![
+        stop(
+            "370-1",
+            370,
+            json!({"decision_point":"stop_legitimacy","stage":"computed",
+            "answer":"allow","action":"allow","outcome":"allowed","facts":{"assignment":{
+                "since_ms":120,"tickets":{(FIRST):{"done":[reference]},(NEXT):{}}}}}),
+        ),
+        stop(
+            "370-0",
+            370,
+            json!({"outcome":"accepted","digest":format!("{:x}",Sha256::digest(&halt)),
+            "declaration":serde_json::from_str::<Value>(&halt).unwrap(),
+            "source_evidence":{"kind":"completion","reference":reference,"current":true}}),
+        ),
+    ]);
+    let scope: Scope =
+        serde_json::from_value(json!({"set_by":"titan:dev:coordinator","set_at_ms":120,
+        "refs":[{"kind":"ticket","id":FIRST},{"kind":"ticket","id":NEXT}]}))
+        .unwrap();
+    let report = json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","native_complete":true,
+        "scope_set_at_ms":120,"next":NEXT,"status":"CONTINUE","action":"CODE","observed_at_ms":440});
+    let progress = Progress {
+        scope: &scope,
+        completed_ticket: FIRST,
+        next_ticket: NEXT,
+        next_report: &report,
+        next_worktree: Path::new(WORKTREE),
+    };
+    let message = recovery_message(NEXT, 424);
+    let receipts = receipts(&message, 399, 490);
+    let wakes = [Wake {
+        original_id: "1-0/1",
+        message: &message,
+        terminal_frame: None,
+    }];
+    let build = |text: &str| {
+        rollout(vec![
+            task("task_started", "first", 200),
+            output("first", 350, "final_answer", &latest),
+            task("task_complete", "first", 400),
+            task("task_started", "next", 420),
+            input("next", 430, text),
+            item(
+                "next",
+                480,
+                json!({"type":"FileChange","status":"completed","changes":{"/fixture/swm-101/code.rs":{}}}),
+            ),
+        ])
+    };
+    let run = |native: &str| {
+        evaluate_handoff(
+            &Continuity {
+                program: PROGRAM,
+                binding: &binding,
+                rollout: native,
+                board: &result,
+                receipts: &receipts,
+                wakes: &wakes,
+            },
+            &progress,
+        )
+    };
+    assert_eq!(run(&build(&message.render_from("unverified"))), Ok(()));
+    assert!(
+        run(&build("Operator: start the next ticket"))
+            .unwrap_err()
+            .contains("operator input")
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-6", "FR-058-AC-2", "FR-062-AC-2")]
+fn four_hour_run_credits_only_an_authenticated_wait_and_a_complete_idle_window() {
+    let bind = binding(12);
+    let start = 1_000;
+    let through = start + 14_400_000;
+    let mut events = vec![
+        task("task_started", "waiting", start),
+        output("waiting", start + 10_000, "final_answer", "waiting"),
+        task("task_complete", "waiting", start + 20_000),
+        task("task_started", "woken", start + 721_000),
+    ];
+    let message = recovery_message(FIRST, start + 720_500);
+    events.push(input(
+        "woken",
+        start + 722_000,
+        &message.render_from("unverified"),
+    ));
+    let mut next = start + 723_000;
+    while next < through {
+        events.push(output("woken", next, "commentary", "native work observed"));
+        next += 500_000;
+    }
+    events.push(output(
+        "woken",
+        through,
+        "commentary",
+        "native work observed",
+    ));
+    let native = rollout(events);
+    let receipts = receipts(&message, start, through);
+    let reference = "codex-wake-v2:fixture-lease";
+    let digest = "5".repeat(64);
+    let source = board(vec![stop(
+        "stop-1",
+        start + 15_000,
+        json!({"decision_point":"stop_legitimacy",
+        "stage":"computed","answer":"allow","facts":{"assignment":{"since_ms":200},
+        "source_evidence":[{"ticket":FIRST,"source_evidence":{"kind":"wake","verified":true,
+        "registry":{"requested_id":reference,"codex":{"attempt_sha256":digest}}}}]}}),
+    )]);
+    let terminal = json!({"program":PROGRAM,"recovery":[{"lane":LANE,"ticket":FIRST,"outcome":"QUEUED",
+        "codex_wake":{"wake":reference,"recipient":bind,"attempt_sha256":digest,
+            "request":{"version":1,"program":PROGRAM,"program_revision":1,"lane":LANE,"scope_set_at_ms":200,
+                "ticket":FIRST,"ticket_epoch_ms":200,"attempt_sha256":digest,"queued_at_ms":800,
+                "running_at_ms":900,"observed_at_ms":1000},
+            "accepted_stop":{"stream_id":"stop-1","observed_at_ms":start + 15_000},
+            "completion":{"lease_id":"fixture-lease","attempt_sha256":digest,
+                "terminal_state":"succeeded","finished_at_ms":start + 720_000}}}]});
+    let wake = |frame| Wake {
+        original_id: "1-0/1",
+        message: &message,
+        terminal_frame: frame,
+    };
+    let verify = |wakes: &[Wake<'_>]| {
+        evaluate_run(
+            &Continuity {
+                program: PROGRAM,
+                binding: &bind,
+                rollout: &native,
+                board: &source,
+                receipts: &receipts,
+                wakes,
+            },
+            start,
+            through,
+        )
+    };
+    assert_eq!(verify(&[wake(Some(&terminal))]), Ok(()));
+    assert!(
+        verify(&[wake(None)])
+            .unwrap_err()
+            .contains("unexplained idle gap")
+    );
+    assert!(
+        verify(&[])
+            .unwrap_err()
+            .contains("operator input or unverified recovery")
+    );
+}
