@@ -769,10 +769,31 @@ fn reports(policy: &Policy) -> BTreeMap<String, Observation<Option<u64>>> {
         .collect()
 }
 
+fn comments_for_sample(
+    policy: &Policy,
+    read_linear: bool,
+    fetch: impl FnOnce(&Policy) -> BTreeMap<String, Observation<Option<u64>>>,
+) -> BTreeMap<String, Observation<Option<u64>>> {
+    if read_linear {
+        fetch(policy)
+    } else {
+        BTreeMap::new()
+    }
+}
+
 /// Collect current observations regardless of relay registration lease age.
 #[implements("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28")]
 pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, Input> {
-    collect_activity(config, report, None)
+    collect_activity(config, report, None, true)
+}
+
+/// Collect host activity without querying Linear; configured Linear signals remain unknown.
+#[implements("FR-058-AC-2", "FR-062-AC-3")]
+pub(crate) fn collect_cached(
+    config: &FleetConfig,
+    report: &FleetReport,
+) -> BTreeMap<String, Input> {
+    collect_activity(config, report, None, false)
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-4")]
@@ -781,15 +802,20 @@ pub(in crate::fleet) fn collect_exact_lane(
     report: &FleetReport,
     lane: &str,
 ) -> BTreeMap<String, Input> {
-    collect_activity(config, report, Some(lane))
+    collect_activity(config, report, Some(lane), true)
 }
 
 fn collect_activity(
     config: &FleetConfig,
     report: &FleetReport,
     exact_lane: Option<&str>,
+    read_linear_comments: bool,
 ) -> BTreeMap<String, Input> {
-    if config.hosts.is_empty() && config.activity.hosts.is_empty() && report.rows.is_empty() {
+    if config.hosts.is_empty()
+        && config.activity.hosts.is_empty()
+        && config.activity.linear_users.is_empty()
+        && report.rows.is_empty()
+    {
         return BTreeMap::new();
     }
     let hosts = config
@@ -809,7 +835,7 @@ fn collect_activity(
     let (comment_tx, comment_rx) = std::sync::mpsc::channel();
     let policy = config.activity.clone();
     std::thread::spawn(move || {
-        let _ = comment_tx.send(reports(&policy));
+        let _ = comment_tx.send(comments_for_sample(&policy, read_linear_comments, reports));
     });
     let (tx, rx) = std::sync::mpsc::channel();
     for host in &hosts {
@@ -1551,6 +1577,22 @@ mod tests {
     use ix_trace_rs::trace;
     use serde::Deserialize;
     use serde_json::json;
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-3")]
+    fn observer_comment_sample_never_calls_the_linear_reader() {
+        let mut policy = Policy::default();
+        policy
+            .linear_users
+            .insert("host:swm:worker".into(), "lane-author".into());
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let comments = comments_for_sample(&policy, false, |_| {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
+            BTreeMap::new()
+        });
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(comments.is_empty());
+    }
 
     // Process lines captured on draco and titan on 2026-12-01.
     const PS: &str = "\

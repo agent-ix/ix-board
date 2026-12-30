@@ -309,6 +309,130 @@ fn codex_paths(
     }
     files
 }
+
+/// Discover the exact thread and direct children using the same alias and
+/// ancestry rules as the live native probe.
+#[cfg(target_os = "linux")]
+pub(super) fn evaluation_rollouts(
+    home: &Path,
+    scope: &RoleHomeScope,
+    session: &str,
+    children_requested: bool,
+) -> Result<(PathBuf, Vec<PathBuf>), &'static str> {
+    let mut availability = Availability::available();
+    let mut budget = Budget {
+        remaining: MAX_IDENTITY_READ_BYTES,
+        record_limit: 4 * 1024 * 1024,
+        deadline: Instant::now() + Duration::from_secs(6),
+    };
+    let adapter = adapter_for("codex").ok_or("Codex parser unavailable")?;
+    let mut parent = None;
+    let mut children = BTreeMap::new();
+    let paths = codex_paths(
+        home,
+        Some(scope),
+        &mut availability,
+        &mut budget,
+        &mut Vec::new(),
+    );
+    let filename_suffix = format!("-{session}.jsonl");
+    for path in paths {
+        budget.check()?;
+        if !children_requested
+            && !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(&filename_suffix))
+        {
+            continue;
+        }
+        if !matching_rollout_prefix(&path, session) {
+            continue;
+        }
+        let header = match read_header(&path, adapter, &mut budget) {
+            Ok(header) => header,
+            Err("header_empty") => continue,
+            Err(reason) => return Err(reason),
+        };
+        let Some((id, linked_parent)) = header.identity else {
+            continue;
+        };
+        if id.0 == session && linked_parent.is_none() {
+            if parent.replace(path).is_some() {
+                return Err("multiple native rollout files claim the same parent session");
+            }
+        } else if linked_parent.is_some_and(|id| id.0 == session)
+            && children.insert(id, path).is_some()
+        {
+            return Err("multiple rollout files claim the same native child session");
+        }
+    }
+    if !availability.complete || !availability.reasons.is_empty() {
+        return Err("native rollout discovery was incomplete");
+    }
+    Ok((
+        parent.ok_or("verified Codex session has no matching native rollout")?,
+        children.into_values().collect(),
+    ))
+}
+
+/// Reuse the established Codex tail collector for one already verified parent.
+#[cfg(target_os = "linux")]
+pub(super) fn evaluation_interval(path: &Path, session: &str) -> Result<Probe, &'static str> {
+    let started_at = epoch_now();
+    let mut budget = Budget {
+        remaining: MAX_TRANSCRIPT,
+        record_limit: 16 * 1024 * 1024,
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let adapter = adapter_for("codex").ok_or("Codex parser unavailable")?;
+    let parent_lifecycle = read_transcript_tail(path, adapter, &mut budget)?;
+    if !matches!(&parent_lifecycle.identity, Some((id, None)) if id.0 == session) {
+        return Err("native interval belongs to a different parent session");
+    }
+    let finished_at = epoch_now();
+    Ok(Probe {
+        now: finished_at,
+        started_at,
+        finished_at,
+        sessions: [(
+            session.to_owned(),
+            SessionFiles {
+                parent_lifecycle,
+                transcript_availability: Availability::available(),
+                ..SessionFiles::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Probe::default()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn matching_rollout_prefix(path: &Path, session: &str) -> bool {
+    let parent_filename = format!("-{session}.jsonl");
+    if path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(&parent_filename))
+    {
+        return true;
+    }
+    // Stock Codex writes session and parent IDs near the start of session_meta,
+    // ahead of its potentially large instructions. Read full, verified headers
+    // only for candidates to avoid exhausting the identity budget on other lanes.
+    let mut prefix = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(2048).read_to_end(&mut prefix))
+        .is_ok()
+        && memmem::find(
+            &prefix[..prefix
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap_or(prefix.len())],
+            session.as_bytes(),
+        )
+        .is_some()
+}
 #[implements("FR-018-AC-20")]
 fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str> {
     retry_sample(|| {

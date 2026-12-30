@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::path::{Component, Path};
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    path::{Component, Path},
+    time::{Duration, Instant},
+};
 
 use chrono::DateTime;
 use ix_trace_rs::implements;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Default)]
-pub(super) struct Native {
-    pub(super) first_ms: i64,
-    pub(super) last_ms: i64,
+pub(crate) struct Native {
+    pub(crate) first_ms: i64,
+    pub(crate) last_ms: i64,
     pub(super) settings: Vec<Setting>,
     pub(super) approvals: Vec<i64>,
     pub(super) uncertain_turns: Vec<i64>,
@@ -46,11 +51,75 @@ pub(super) struct Work {
 
 impl Native {
     pub(super) fn read(source: &str, session: &str) -> Result<Self, String> {
+        Self::read_records(source.lines().map(Ok), session, i64::MIN)
+    }
+
+    /// Stream the original verified rollout, checking every complete record in order.
+    pub(crate) fn read_file(path: &Path, session: &str, retain_from: i64) -> Result<Self, String> {
+        const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
+        let file = File::open(path).map_err(|_| "verified native rollout could not be opened")?;
+        let before = file
+            .metadata()
+            .map_err(|_| "verified native rollout metadata is unavailable")?;
+        if !before.is_file() {
+            return Err("verified native rollout is not a regular file".into());
+        }
+        let mut reader = BufReader::new(file.take(before.len()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let rows = std::iter::from_fn(|| {
+            if Instant::now() >= deadline {
+                return Some(Err(
+                    "verified native rollout stream exceeded its 60-second read bound".into(),
+                ));
+            }
+            let mut line = String::new();
+            match (&mut reader)
+                .take(MAX_RECORD_BYTES + 1)
+                .read_line(&mut line)
+            {
+                Ok(0) => None,
+                Ok(size) if size as u64 > MAX_RECORD_BYTES => {
+                    Some(Err("native rollout record exceeds its read bound".into()))
+                }
+                Ok(_) if !line.ends_with('\n') => None, // The live writer can be appending this record.
+                Ok(_) => Some(Ok(line)),
+                Err(_) => Some(Err("native rollout stream is unreadable".into())),
+            }
+        });
+        let native = Self::read_records(rows, session, retain_from)?;
+        let after = fs::metadata(path)
+            .map_err(|_| "verified native rollout disappeared during streaming")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+                return Err("verified native rollout was replaced during streaming".into());
+            }
+        }
+        if after.len() < before.len() {
+            return Err("verified native rollout was truncated during streaming".into());
+        }
+        Ok(native)
+    }
+
+    pub(crate) fn work_items(&self) -> impl Iterator<Item = (i64, &Value)> {
+        self.turns
+            .iter()
+            .flat_map(|turn| turn.work.iter().map(|work| (work.at_ms, &work.item)))
+    }
+
+    fn read_records(
+        source: impl IntoIterator<Item = Result<impl AsRef<str>, String>>,
+        session: &str,
+        retain_from: i64,
+    ) -> Result<Self, String> {
         let mut result = Self::default();
         let mut last_ordinal = None::<u64>;
         let mut cursor = None::<usize>;
-        for (index, line) in source.lines().enumerate() {
-            if line.is_empty() {
+        for (index, line) in source.into_iter().enumerate() {
+            let line = line?;
+            let line = line.as_ref();
+            if line.trim().is_empty() {
                 continue;
             }
             let row: Value = serde_json::from_str(line)
@@ -79,9 +148,13 @@ impl Native {
                 Some("session_meta") if payload["id"] != session => {
                     return Err("rollout belongs to another native session".into());
                 }
-                Some("event_msg") => result.observe(payload, session, at_ms, &mut cursor)?,
+                Some("event_msg") => {
+                    result.observe(payload, session, at_ms, at_ms >= retain_from, &mut cursor)?
+                }
                 Some("token_usage_record")
-                    if payload["thread_id"] == session && cursor.is_some() =>
+                    if payload["thread_id"] == session
+                        && cursor.is_some()
+                        && at_ms >= retain_from =>
                 {
                     result.activity.push(at_ms);
                 }
@@ -99,6 +172,7 @@ impl Native {
         payload: &Value,
         session: &str,
         at_ms: i64,
+        retain: bool,
         cursor: &mut Option<usize>,
     ) -> Result<(), String> {
         match payload["type"].as_str() {
@@ -138,7 +212,7 @@ impl Native {
                     self.uncertain_turns.push(at_ms);
                 }
             }
-            Some("thread_settings_applied") if payload["thread_id"] == session => {
+            Some("thread_settings_applied") if payload["thread_id"] == session && retain => {
                 let settings = &payload["thread_settings"];
                 self.settings.push(Setting {
                     at_ms,
@@ -148,10 +222,10 @@ impl Native {
             }
             Some(
                 "exec_approval_request" | "apply_patch_approval_request" | "request_permissions",
-            ) => {
+            ) if retain => {
                 self.approvals.push(at_ms);
             }
-            Some("item_completed") if payload["thread_id"] == session => {
+            Some("item_completed") if payload["thread_id"] == session && retain => {
                 if let Some(index) = *cursor
                     && self.turns[index].id == payload["turn_id"]
                 {
@@ -212,15 +286,71 @@ impl Native {
                 {
                     self.activity.push(at_ms);
                 }
-                self.turns[index].work.push(Work {
-                    at_ms,
-                    item: item.clone(),
-                });
+                if let Some(item) = retained_work(item) {
+                    self.turns[index].work.push(Work { at_ms, item });
+                }
             }
             _ => {}
         }
         Ok(())
     }
+}
+
+fn retained_work(item: &Value) -> Option<Value> {
+    if item["type"] == "FileChange" {
+        let changes: serde_json::Map<String, Value> = item["changes"]
+            .as_object()?
+            .iter()
+            .map(|(path, change)| {
+                let first = ["unified_diff", "content"]
+                    .iter()
+                    .find_map(|field| change[*field].as_str().and_then(|text| text.chars().next()));
+                (
+                    path.clone(),
+                    json!({"content":first.map(|character| character.to_string())}),
+                )
+            })
+            .collect();
+        return Some(json!({"type":"FileChange","status":"completed","changes":changes}));
+    }
+    if item["exit_code"] != 0 {
+        return None;
+    }
+    let args: Vec<_> = item["command"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    let words: Vec<_> = match args.as_slice() {
+        [shell, "-lc" | "-c", instruction]
+            if matches!(shell.rsplit('/').next(), Some("bash" | "sh" | "zsh")) =>
+        {
+            instruction.split_ascii_whitespace().collect()
+        }
+        _ => args,
+    };
+    let executable = words.first()?.rsplit('/').next()?.trim_matches('\'');
+    let rest = words.get(1..)?;
+    let output = item["aggregated_output"].as_str()?;
+    let output = match (executable, rest) {
+        ("ix-build", ["run", ..]) => output
+            .lines()
+            .filter(|line| line.trim_start().starts_with("result request="))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        ("git", ["worktree", "list", "--porcelain"] | ["remote", "get-url", "origin"])
+        | ("gh", ["pr", "view", ..]) => output.to_owned(),
+        (exe, ["lead", "check", ..] | ["issues", ..])
+            if exe == "ix-board" || exe.starts_with("ix-board-") =>
+        {
+            output.to_owned()
+        }
+        _ => return None,
+    };
+    Some(
+        json!({"type":"CommandExecution","status":"completed","command":item["command"],"cwd":item["cwd"],
+        "exit_code":item["exit_code"],"aggregated_output":output}),
+    )
 }
 
 fn text(item: &Value) -> Result<String, String> {

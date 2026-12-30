@@ -538,8 +538,15 @@ fn main_stop(
         halt,
     };
     let timeout = timeout.saturating_sub(started.elapsed());
+    let refresh_worker = |program: &str, timeout| {
+        supervise_with_caller(
+            program,
+            timeout,
+            refresh.then_some("coordinator.hook.refresh"),
+        )
+    };
     let reads = HookReads {
-        refresh: &supervise,
+        refresh: &refresh_worker,
         verify: &super::live::verified_coordinator_binding,
     };
     if require_complete {
@@ -1107,6 +1114,15 @@ fn capture(reader: impl Read + Send + 'static) -> mpsc::Receiver<Result<Vec<u8>,
 
 #[implements("FR-054-AC-8")]
 fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
+    supervise_with_caller(program, timeout, None)
+}
+
+#[implements("FR-054-AC-8")]
+fn supervise_with_caller(
+    program: &str,
+    timeout: Duration,
+    request_caller: Option<&str>,
+) -> Result<Report, GuardError> {
     let started = Instant::now();
     let (config, name, entry) = super::load_within(program, timeout)?;
     let attempt = Store::begin_refresh(&config.state_path, &entry.coordinator, &name)?;
@@ -1118,10 +1134,24 @@ fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
             "check deadline exhausted before source worker launch".into(),
         ));
     }
-    let mut command = ProcessCommand::new(executable);
-    command.args(worker_args(program, timeout));
+    let mut command = worker_command(executable, program, timeout, request_caller);
     command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
     supervise_command(command, timeout)
+}
+
+fn worker_command(
+    executable: std::path::PathBuf,
+    program: &str,
+    timeout: Duration,
+    request_caller: Option<&str>,
+) -> ProcessCommand {
+    let mut command = ProcessCommand::new(executable);
+    command.args(worker_args(program, timeout));
+    command.env_remove("IX_BOARD_REQUEST_CALLER");
+    if let Some(request_caller) = request_caller {
+        command.env("IX_BOARD_REQUEST_CALLER", request_caller);
+    }
+    command
 }
 
 /// The command line of the check worker the supervisor starts: its `--timeout` is the worker
@@ -1290,6 +1320,33 @@ mod tests {
             args[at + 1],
             "25s",
             "the worker is not given the whole deadline"
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-8")]
+    fn only_hook_refresh_workers_receive_the_hook_request_caller_label() {
+        let executable = std::path::PathBuf::from("ix-board-test");
+        let hook = worker_command(
+            executable.clone(),
+            "AIDLC",
+            Duration::from_secs(30),
+            Some("coordinator.hook.refresh"),
+        );
+        assert_eq!(
+            hook.get_envs()
+                .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("coordinator.hook.refresh"))
+        );
+
+        let check = worker_command(executable, "AIDLC", Duration::from_secs(30), None);
+        assert_eq!(
+            check
+                .get_envs()
+                .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+                .and_then(|(_, value)| value),
+            None
         );
     }
 

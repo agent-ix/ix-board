@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use relay_work_wire::Binding;
+use serde_json::Value;
+
+use super::{
+    Probe, RoleHomeScope,
+    codex_recipient::CodexProcess,
+    collect::{evaluation_interval, evaluation_rollouts},
+};
+use crate::lead::eval_sources::BoardRead;
+
+pub(crate) fn role_files(
+    binding: &Binding,
+) -> Result<(PathBuf, PathBuf, PathBuf, Vec<PathBuf>), String> {
+    let (process, owner_home, home, socket) = configured_role(binding)?;
+    let role =
+        RoleHomeScope::verified_environment(home.clone(), socket.clone(), binding.address.clone());
+    let (parent, children) = evaluation_rollouts(&owner_home, &role, &binding.session, true)?;
+    if !process.still_current() {
+        return Err("verified Codex process changed during rollout discovery".into());
+    }
+    Ok((home, socket, parent, children))
+}
+
+pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
+    let (process, owner_home, home, socket) = configured_role(binding)?;
+    let role = RoleHomeScope::verified_environment(home, socket, binding.address.clone());
+    let (parent, _) = evaluation_rollouts(&owner_home, &role, &binding.session, false)?;
+    let probe = evaluation_interval(&parent, &binding.session)?;
+    if !process.still_current() {
+        return Err("verified Codex process changed during native interval collection".into());
+    }
+    Ok(probe)
+}
+
+fn configured_role(binding: &Binding) -> Result<(CodexProcess, PathBuf, PathBuf, PathBuf), String> {
+    if binding.kind != "codex"
+        || !relay_core::machine_name()
+            .is_ok_and(|machine| machine.as_str().eq_ignore_ascii_case(&binding.machine))
+    {
+        return Err("native role files require the matching local Codex/Herdr host".into());
+    }
+    let process = CodexProcess::open(binding).ok_or("verified Codex process disappeared")?;
+    let environment = process
+        .role_environment(&binding.pane)?
+        .ok_or("verified Codex process has no configured role home")?;
+    let home = PathBuf::from(environment.home);
+    let socket = PathBuf::from(environment.socket);
+    let owner_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("home is unavailable")?;
+    let role =
+        RoleHomeScope::verified_environment(home.clone(), socket.clone(), binding.address.clone());
+    if !RoleHomeScope::matches_home(&owner_home, &role) {
+        return Err("native Codex process does not have the exact verified lane role home".into());
+    }
+    Ok((process, owner_home, home, socket))
+}
+
+pub(crate) fn read_deployed_board(
+    program: &str,
+    binding: &Binding,
+    read: BoardRead<'_>,
+) -> Result<Value, String> {
+    let (process, owner_home, home, socket) = configured_role(binding)?;
+    let role = read_role_json(&home.join(".codex-role-lane.json"), 4096)?;
+    if role["program"] != program
+        || role["lane"] != binding.address
+        || role["role"] != "code_lead"
+        || role["socket"].as_str().map(Path::new) != Some(socket.as_path())
+        || !role["hooks"]
+            .as_array()
+            .is_some_and(|hooks| hooks.iter().any(|hook| hook == "board_stop"))
+    {
+        return Err(
+            "deployed role manifest does not bind the requested program, lane and code-lead Stop"
+                .into(),
+        );
+    }
+    let hooks = read_role_json(&home.join("hooks.json"), 64 * 1024)?;
+    let configured = board_pin(&hooks, program, &binding.address)?;
+    let (path, identity) = executable_identity(configured, &owner_home)?;
+    let cache = match read {
+        BoardRead::Check | BoardRead::Issues(_) | BoardRead::ProgramScope => {
+            let configured_cache = process.board_cache(&owner_home)?;
+            let (path, identity) = cache_identity(&configured_cache)?;
+            Some((configured_cache, path, identity))
+        }
+        BoardRead::Events | BoardRead::LaneScope | BoardRead::Program => None,
+    };
+    let check = matches!(read, BoardRead::Check);
+    let mut command = Command::new(&path);
+    command
+        .env("HERDR_SOCKET_PATH", &socket)
+        .env_remove("IX_BOARD_CACHE_PATH");
+    if let Some((_, path, _)) = &cache {
+        command.env("IX_BOARD_CACHE_PATH", path);
+    }
+    match read {
+        BoardRead::Check => command.args([
+            "lead",
+            "check",
+            "--program",
+            program,
+            "--lane",
+            &binding.address,
+            "--json",
+        ]),
+        BoardRead::Events => command.args([
+            "lead",
+            "events",
+            "--program",
+            program,
+            "--lane",
+            &binding.address,
+            "--limit",
+            "100",
+            "--json",
+        ]),
+        BoardRead::Issues(tickets)
+            if !tickets.is_empty()
+                && tickets
+                    .iter()
+                    .all(|ticket| crate::work_scope::is_ticket_identifier(ticket)) =>
+        {
+            command.args(["issues", "--json"]).args(tickets)
+        }
+        BoardRead::Issues(_) => return Err("tracker read needs verified ticket identifiers".into()),
+        BoardRead::LaneScope => {
+            command.args(["scope", "show", "--lane", &binding.address, "--json"])
+        }
+        BoardRead::Program => command.args(["program", "show", program, "--json"]),
+        BoardRead::ProgramScope => {
+            command.args(["scope", "expand", "--program", program, "--json"])
+        }
+    };
+    let (stdout, exit) = super::probe::run_with_output_status(
+        &mut command,
+        None,
+        Duration::from_secs(13),
+        1024 * 1024,
+        |code| code.success() || (check && code.code() == Some(1)),
+    )
+    .map_err(|error| match error {
+        super::AgentsError::Timeout { .. } => "deployed Board lane check exceeded its deadline",
+        super::AgentsError::OutputLimitExceeded { .. } => {
+            "deployed Board lane check exceeded its output bound"
+        }
+        _ => "deployed Board lane check could not be executed",
+    })?;
+    let report: Value = serde_json::from_str(&stdout)
+        .map_err(|_| "deployed Board did not return a valid JSON lane report")?;
+    if !exit.success() && report["status"] != "UNKNOWN" {
+        return Err(
+            "deployed Board returned an unsuccessful exit without an UNKNOWN judgment".into(),
+        );
+    }
+    if !process.still_current() || executable_identity(configured, &owner_home)? != (path, identity)
+    {
+        return Err(
+            "verified role process or deployed Board pin changed during the lane check".into(),
+        );
+    }
+    if let Some((configured, path, identity)) = cache
+        && cache_identity(&configured)? != (path, identity)
+    {
+        return Err("verified role tracker cache changed during the lane read".into());
+    }
+    Ok(report)
+}
+
+fn cache_identity(configured: &Path) -> Result<(PathBuf, (u64, u64)), String> {
+    let path = configured
+        .canonicalize()
+        .map_err(|_| "verified role tracker cache cannot be resolved")?;
+    let metadata = fs::metadata(&path).map_err(|_| "verified role tracker cache is unavailable")?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err("verified role tracker cache is not an owner-controlled file".into());
+    }
+    Ok((path, (metadata.dev(), metadata.ino())))
+}
+
+fn read_role_json(path: &Path, limit: u64) -> Result<Value, String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|_| "generated role configuration is unavailable")?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() > limit
+    {
+        return Err("generated role configuration is not a protected bounded file".into());
+    }
+    let file = File::open(path).map_err(|_| "generated role configuration could not be opened")?;
+    let opened = file
+        .metadata()
+        .map_err(|_| "generated role configuration identity is unavailable")?;
+    if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+        return Err("generated role configuration changed during collection".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "generated role configuration could not be read")?;
+    if bytes.len() as u64 > limit {
+        return Err("generated role configuration exceeds its collection bound".into());
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| "generated role configuration is not valid JSON".into())
+}
+
+fn board_pin<'a>(hooks: &'a Value, program: &str, lane: &str) -> Result<&'a Path, &'static str> {
+    let suffix = format!(
+        " lead stop --program {program} --lane '{lane}' --enforce --require-halt --role-state code_lead"
+    );
+    let mut pins = hooks["hooks"]["Stop"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+        .filter(|handler| handler["type"] == "command")
+        .filter_map(|handler| {
+            let path = handler["command"]
+                .as_str()?
+                .strip_suffix(&suffix)?
+                .strip_prefix('\'')?
+                .strip_suffix('\'')?;
+            let candidate = Path::new(path);
+            (candidate.is_absolute()
+                && !path.contains('\'')
+                && !path.chars().any(char::is_control)
+                && !candidate
+                    .components()
+                    .any(|part| part == Component::ParentDir))
+            .then_some(candidate)
+        });
+    let path = pins
+        .next()
+        .ok_or("generated role home does not identify an exact code-lead Board Stop pin")?;
+    if pins.next().is_some() {
+        return Err("generated role home has competing exact code-lead Board Stop pins");
+    }
+    Ok(path)
+}
+
+fn executable_identity(
+    configured: &Path,
+    owner_home: &Path,
+) -> Result<(PathBuf, (u64, u64)), String> {
+    let path = configured
+        .canonicalize()
+        .map_err(|_| "deployed Board pin cannot be resolved")?;
+    let metadata = fs::metadata(&path).map_err(|_| "deployed Board executable is unavailable")?;
+    let board_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "ix-board"
+                || name.strip_prefix("ix-board-").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        });
+    if !board_name
+        || !path.starts_with(owner_home)
+        || !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o022 != 0
+        || metadata.mode() & 0o100 == 0
+    {
+        return Err("deployed Board pin is outside the verified owner executables".into());
+    }
+    Ok((path, (metadata.dev(), metadata.ino())))
+}

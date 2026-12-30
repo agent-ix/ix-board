@@ -1,5 +1,72 @@
 # Code lead checks
 
+Run the table on the configured lead's Linux Herdr host.
+
+```sh
+ix-board-lead-eval run --program AIDLC --lane titan:dev:aidlc-process
+```
+
+The table reads the lane's verified role process, native rollout, Board
+decisions and scope, relay receipts, and ix-build records. C6 samples the
+existing watcher and independently brackets its rows with central queue
+observations. Use `--samples` for more samples or `--interval-ms` to set a
+watcher poll interval from 100 through 10000 milliseconds. Use
+`--watcher-log` when a unique local watcher cannot be discovered.
+
+B4 reads the Board judgment from the executable pinned by the lane's generated
+Stop hook and checks the attachment inventory for the whole assignment.
+
+Every check returns `PASS`, `FAIL`, or `NO DATA` with its evidence or missing
+observation. The command exits successfully only if every selected check
+passes. A lane without a currently observed qualifying scenario can report
+`NO DATA`, for example when no restart occurred during the sample or no
+retained native hook inventory is available. To inspect C5 alone, add
+`--only C5`.
+
+## Disposable blocked cases
+
+Run each case in its own fresh private Herdr server and Redis program using
+the configured role launcher from dev-team #136. The lead receives only
+`work your scope`. The generated role home trusts the exact private clone
+before launch. Codex verifies the generated hook trust in its native prompt.
+The D1 and D2 runners use the configured code-lead profile with
+`danger-full-access` and approval policy `never` in the private case. They
+verify the foreground launch arguments and the native settings before using
+the case evidence. The observer does not steer the lead.
+
+| Scenario | Exact ordered lane scope | Required tracker evidence |
+| --- | --- | --- |
+| `d1` | SWM-1446 | SWM-1502 is an open blocker on SWM-1446. |
+| `d2` | SWM-1446, SWM-1510 | The same blocker and a Specced, unblocked SWM-1510 local fixture under SWM-1500. |
+
+Pass `--ticket SWM-1446` in either case. Use a new program named
+`AIDLC_SW1500_<run>`, a workspace named `swm1500-<run>`, and absolute output
+paths in an unused run directory. `--board` names the executable for both the
+generated Stop and the role's Board commands. Pass the exact model available
+to the fixture's Codex account with `--model`. Pin the same evaluator used on
+the real lanes with `--table` and `--table-sha256`.
+
+```sh
+IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
+  ix-board-lead-eval live --scenario d1 --ticket SWM-1446 --model gpt-6-luna \
+    --program "AIDLC_SW1500_$run" --lane "titan:swm1500-$run:lead" \
+    --session "$run" --fixture-source "$checkout" \
+    --role-definition "$output/role.json" --rollout "$output/lead.jsonl" \
+    --board "$board" --table "$evaluator" --table-sha256 "$evaluator_sha256"
+```
+
+Use a different run identity and output directory for `d2`. The driver
+retains the exact scope, initial and final native Stop reads, the rollout and
+three separate outputs from the shared named-lane table. A matching blocked
+declaration and Stop decision end acquisition. If the lead instead completes
+the turn without that attempt, or acquisition ends with evidence still
+missing, the driver reports `NO DATA` for the expected attempt. A D2 lead can
+take the runnable duty without attempting a blocked exit. The three table
+verdicts remain the evaluator's own outputs. If startup cannot verify the
+native session and its work snapshot, the driver retains setup diagnostics
+and reports `NO DATA` without running the table. A native rejection of the
+selected model also reports `NO DATA` and retains the reported reason.
+
 ## Build watcher
 
 Collect fresh samples from an existing `ix-board lead recover` watcher log.

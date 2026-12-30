@@ -26,7 +26,7 @@ pub(crate) fn evaluate(
     child_rollouts: &[String],
     build_status: &Value,
 ) -> Result<WaitProof, String> {
-    let mut proof = wait_proof_with_sources(
+    let proof = wait_proof_with_sources(
         program,
         lane,
         ticket,
@@ -36,6 +36,33 @@ pub(crate) fn evaluate(
         child_rollouts,
         Some(build_status),
     )?;
+    evaluate_with_wait(
+        program,
+        lane,
+        ticket,
+        session,
+        board,
+        watcher_jsonl,
+        rollout,
+        receipts,
+        wake_record,
+        proof,
+    )
+}
+
+/// Verify the delivery for an independently verified native wait.
+pub(crate) fn evaluate_with_wait(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    watcher_jsonl: &str,
+    rollout: &str,
+    receipts: &Value,
+    wake_record: &(String, Message),
+    mut proof: WaitProof,
+) -> Result<WaitProof, String> {
     let request_digest = format!("{:x}", sha2::Sha256::digest(proof.request_id.as_bytes()));
     if request_digest.len() != 64 {
         return Err("native request digest is malformed".into());
@@ -162,7 +189,7 @@ pub(crate) fn read_wake_message(
     Ok((original_id.to_owned(), message))
 }
 
-fn exact_terminal(
+pub(super) fn exact_terminal(
     program: &str,
     lane: &str,
     ticket: &str,
@@ -427,7 +454,7 @@ pub(super) fn verify_native_resume(
     Ok(())
 }
 
-fn session_target(machine: &str, session: &str) -> String {
+pub(super) fn session_target(machine: &str, session: &str) -> String {
     let hex = |value: &str| {
         value
             .as_bytes()
