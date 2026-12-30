@@ -151,12 +151,12 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
                     "case fixture state {state} has multiple declared rules"
                 ));
             }
-            Ok(rule.id.as_str())
+            Ok(rule.id.clone())
         })
         .collect::<Result<Vec<_>, String>>()?;
     let registry: Vec<_> = case_ids
         .into_iter()
-        .chain(guardrail_scenarios::rule_ids())
+        .chain(guardrail_scenarios::rule_ids().map(str::to_owned))
         .collect();
     let groups = policy.groups();
     let declared = groups
@@ -169,7 +169,7 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
         })
         .collect();
     let ordered =
-        bind_scenarios(declared, &registry, |id| id).map_err(|error| error.to_string())?;
+        bind_scenarios(declared, &registry, String::as_str).map_err(|error| error.to_string())?;
     let mut ids = BTreeSet::new();
     let mut checks = Vec::with_capacity(ordered.len());
     for binding in ordered {
