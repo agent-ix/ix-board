@@ -31,7 +31,7 @@ function maySeal using v(custodySettled: Grade, carry: Grade): Boolean pure {
 function mayApplyDelta using v(designRevision: Grade, reviewerStatement: Grade, matchOpenCorrection: Grade): Boolean pure {
   designRevision = Grade::Agreed and reviewerStatement = Grade::Agreed and matchOpenCorrection = Grade::Agreed
 }
-function checkM45 using v(): Boolean pure {
+function checkReviewEvidence using v(): Boolean pure {
   let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
   let heads: Sequence<Head>[2, 2] = sequence[Head::A, Head::B] in
   let sets: Sequence<FindingSet>[4, 4] = sequence[FindingSet::Missing, FindingSet::Empty,
@@ -55,4 +55,78 @@ function checkM45 using v(): Boolean pure {
       and (mayApplyDelta(subject, reviewer, original) =
         (subject = Grade::Agreed and reviewer = Grade::Agreed and original = Grade::Agreed))
   ))))))
+}
+
+enum RecoveryPhase { Examining, RecordingCurrent, RecordingHistorical }
+
+record RecoveredAttempt {
+  phase: RecoveryPhase;
+  originalAttempt: Integer;
+  emittedDispatch: Boolean;
+}
+
+function recoverAttempt using v(allocatedAttempt: Integer, sameLineage: Boolean,
+    dispatchNotification: Boolean, validOwnerRead: Grade, subject: Grade): RecoveredAttempt pure {
+  let qualified: Boolean = allocatedAttempt != 0 and sameLineage
+    and (dispatchNotification or validOwnerRead = Grade::Agreed) in
+  let phase: RecoveryPhase =
+    if not qualified or subject = Grade::Missing then RecoveryPhase::Examining
+    else if subject = Grade::Agreed then RecoveryPhase::RecordingCurrent
+    else RecoveryPhase::RecordingHistorical in
+  RecoveredAttempt {
+    phase: phase,
+    originalAttempt: (if phase = RecoveryPhase::Examining then 0 else allocatedAttempt),
+    emittedDispatch: false
+  }
+}
+
+function canCloseDue using v(sameRoundAndDuty: Boolean, originalApplied: Grade, closureReadback: Grade): Boolean pure {
+  sameRoundAndDuty and originalApplied = Grade::Agreed and closureReadback = Grade::Agreed
+}
+
+function checkMissingDispatchRecovery using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  let actualAttempts: Sequence<Integer>[2, 2] = sequence[0, 17] in
+  let inventories: Sequence<FindingSet>[4, 4] = sequence[FindingSet::Missing, FindingSet::Empty,
+    FindingSet::CompleteWithFindings, FindingSet::Partial] in
+  forall(attemptId in actualAttempts:
+    forall(lineage in flags:
+      forall(ownerRead in grades:
+        forall(subject in grades:
+          forall(inventory in inventories:
+            let absentNotification: RecoveredAttempt = recoverAttempt(attemptId, lineage, false, ownerRead, subject) in
+            let verified: Boolean = attemptId = 17 and lineage and ownerRead = Grade::Agreed in
+            let active: Boolean = verified and subject = Grade::Agreed in
+            let historic: Boolean = verified and subject = Grade::Denied in
+            let receipt: Boolean = (active or historic)
+              and issueReceipt(Custody::OpenAttempt, ownerRead = Grade::Agreed, inventory) in
+            let custody: Custody =
+              (if receipt then Custody::ReceiptWritten else Custody::OpenAttempt) in
+            (absentNotification.phase = RecoveryPhase::RecordingCurrent) = active
+            and (absentNotification.phase = RecoveryPhase::RecordingHistorical) = historic
+            and (absentNotification.phase = RecoveryPhase::Examining) = (not active and not historic)
+            and absentNotification.originalAttempt = (if active or historic then 17 else 0)
+            and not absentNotification.emittedDispatch
+            and (receipt = ((active or historic)
+              and (inventory = FindingSet::Empty or inventory = FindingSet::CompleteWithFindings)))
+            and (receipt implies not issueReceipt(custody, true, inventory))
+            and (historic implies projectReview(false, inventory) = ReviewProjection::Wait)
+          )
+        )
+      )
+    )
+  )
+  and forall(matching in flags:
+    forall(applied in grades:
+      forall(closed in grades:
+        canCloseDue(matching, applied, closed) =
+          (matching and applied = Grade::Agreed and closed = Grade::Agreed)
+      )
+    )
+  )
+}
+
+function checkM45 using v(): Boolean pure {
+  checkReviewEvidence() and checkMissingDispatchRecovery()
 }
