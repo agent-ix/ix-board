@@ -72,8 +72,8 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
     tickets before acting. Refuse unsafe text even when the message would be compact.
 16. When an explicit ticket-only scope is assigned, the relay SHALL also write the
     exact verified assignment revision, scope commit time and per-ticket
-    assignment epochs. A successful assignment SHALL provide the generation consumed
-    by declared case adoption and lead check without a later repair or inferred epoch.
+    assignment epochs in the same assignment transaction. Declared case adoption and
+    lead check SHALL read this stored generation without a later repair or inferred epoch.
     Replaying the current assignment preserves its original generation.
 
 ## Acceptance Criteria
