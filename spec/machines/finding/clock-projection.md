@@ -55,30 +55,30 @@ operating_contract:
     - clause: ProjectT01
       evidence:
         - fact: ix://agent-ix/ix-board/M46-FindingClockProjectionReadback
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
         - fact: ix://agent-ix/ix-board/M46-FindingClockPolicy
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       on_unknown: wait-for-evidence
     - clause: ProjectT02
       evidence:
         - fact: ix://agent-ix/ix-board/M46-FindingClockProjectionReadback
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
         - fact: ix://agent-ix/ix-board/M46-FindingClockPolicy
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       on_unknown: wait-for-evidence
     - clause: ProjectT03
       evidence:
         - fact: ix://agent-ix/ix-board/M46-FindingClockProjectionReadback
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
         - fact: ix://agent-ix/ix-board/M46-FindingClockPolicy
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       on_unknown: wait-for-evidence
     - clause: ProjectT04
       evidence:
         - fact: ix://agent-ix/ix-board/M46-FindingClockProjectionReadback
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
         - fact: ix://agent-ix/ix-board/M46-FindingClockPolicy
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       on_unknown: wait-for-evidence
   clocks: []
 ---

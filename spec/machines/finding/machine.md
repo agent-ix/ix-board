@@ -974,13 +974,13 @@ operating_contract:
       on_unknown: wait-for-evidence
   clocks:
     - id: finding_unanswered
-      authority: ix://agent-ix/ix-board/M14
+      authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       starts_on: ix://agent-ix/ix-board/M46-FindingUnansweredArmed
       expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M46-FindingClockPolicy
       cancel_on: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: finding_verification
-      authority: ix://agent-ix/ix-board/M14
+      authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       starts_on: ix://agent-ix/ix-board/M46-FindingVerificationArmed
       expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M46-FindingClockPolicy
