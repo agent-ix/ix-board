@@ -4,6 +4,7 @@
 use std::path::{Component, Path};
 
 use chrono::DateTime;
+use ix_trace_rs::implements;
 use serde_json::Value;
 
 #[derive(Default)]
@@ -162,6 +163,7 @@ impl Native {
         Ok(())
     }
 
+    #[implements("FR-053-AC-6")]
     fn item(&mut self, index: usize, item: &Value, at_ms: i64) -> Result<(), String> {
         match item["type"].as_str() {
             Some("UserMessage") => self.inputs.push(Text {
