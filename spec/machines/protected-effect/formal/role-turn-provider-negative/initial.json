@@ -1,0 +1,62 @@
+{
+  "format": "filament.state.snapshot/v1",
+  "identity": {
+    "authority": "agent-ix",
+    "identity": "ix://agent-ix/i53-m29-m31-receipt-negative/initial"
+  },
+  "model": {
+    "identity": "agent-ix/i53-m29-m31-receipt-negative"
+  },
+  "observation": "current",
+  "anchor": {
+    "kind": "initialization",
+    "name": "start"
+  },
+  "populations": [
+    {
+      "population": "ix://agent-ix/i53-m29-m31-receipt-negative/boundaries",
+      "complete": true,
+      "objects": [
+        {
+          "key": "only",
+          "type": "ix://agent-ix/i53-m29-m31-receipt-negative/Boundary",
+          "fields": {
+            "id": {
+              "integer": "1"
+            },
+            "phase": {
+              "integer": "0"
+            },
+            "roleReplay": {
+              "boolean": false
+            },
+            "wrongAdmission": {
+              "boolean": false
+            },
+            "admissionReplay": {
+              "boolean": false
+            },
+            "claimReplay": {
+              "boolean": false
+            },
+            "wrongReceipt": {
+              "boolean": false
+            },
+            "calls": {
+              "integer": "0"
+            },
+            "exactProviderReceipt": {
+              "boolean": false
+            },
+            "localRefusal": {
+              "boolean": false
+            },
+            "turnRechecked": {
+              "boolean": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

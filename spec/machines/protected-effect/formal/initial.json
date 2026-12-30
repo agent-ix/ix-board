@@ -1,0 +1,47 @@
+{
+  "format": "filament.state.snapshot/v1",
+  "identity": {
+    "authority": "agent-ix",
+    "identity": "ix://agent-ix/i53-m31/initial"
+  },
+  "model": {
+    "identity": "agent-ix/i53-m31"
+  },
+  "observation": "current",
+  "anchor": {
+    "kind": "initialization",
+    "name": "start"
+  },
+  "populations": [
+    {
+      "population": "ix://agent-ix/i53-m31/machines",
+      "complete": true,
+      "objects": [
+        {
+          "key": "only",
+          "type": "ix://agent-ix/i53-m31/Machine",
+          "fields": {
+            "id": {
+              "integer": "1"
+            },
+            "phase": {
+              "integer": "0"
+            },
+            "intent": {
+              "integer": "0"
+            },
+            "firstCalls": {
+              "integer": "0"
+            },
+            "secondCalls": {
+              "integer": "0"
+            },
+            "absenceVerified": {
+              "boolean": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

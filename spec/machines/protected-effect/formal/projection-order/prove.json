@@ -1,0 +1,63 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "agent-ix/i53-m31-projection-order",
+          "document": "domain",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "program": {
+      "source": {
+        "file": "rules.fsl",
+        "authority": "agent-ix",
+        "identity": "ix://agent-ix/i53-m31-projection-order/rules",
+        "document": "rules",
+        "formal_revision": 1
+      }
+    },
+    "documents": [
+      {
+        "file": "initial.json"
+      }
+    ],
+    "items": [
+      {
+        "claim": "PrematureProjectionDoesNotReserveOrSend"
+      },
+      {
+        "claim": "OriginalReserveThenOneDispatchFact"
+      },
+      {
+        "claim": "SealedUnclaimedExpiry"
+      },
+      {
+        "claim": "UncertainClaimBeforeE005HasCustody"
+      },
+      {
+        "claim": "PossiblyInvokedWithoutE005StillOwned"
+      },
+      {
+        "claim": "AcceptedReadbackOwnerLeavesDutyActive"
+      },
+      {
+        "claim": "OnlyM14SettlementSettlesDuty"
+      },
+      {
+        "claim": "NoDispatchFactBeforeInvocation"
+      },
+      {
+        "claim": "NoReplayInvocation"
+      },
+      {
+        "claim": "NoSealWhenClaimMayExist"
+      }
+    ]
+  }
+}

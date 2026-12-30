@@ -1,0 +1,52 @@
+language "ix:native" edition "1-draft";
+domain "agent-ix/i53-m31";
+
+// Two attempts for one irreversible operation on one protected subject.
+// phase codes: 0=Proposed, 1=Authorized, 2=Reserved, 3=Dispatching, 4=Submitted, 5=ReadingBack, 6=CommitUnknown, 7=Verified, 8=Reconciling, 9=Committed, 10=Refused, 11=Abandoned.
+// Distinct operations expose accepted proof branches and competing/repeated requests.
+// Both call counters can represent 2, so the property can detect a double send.
+object Machine identity (id) {
+  id: Int[1, 1];
+  phase: Int[0, 11];
+  intent: Int[0, 1];
+  firstCalls: Int[0, 2];
+  secondCalls: Int[0, 2];
+  absenceVerified: Boolean;
+  operation T02() modifies self.phase;
+  operation T03() modifies self.phase;
+  operation T04() modifies self.phase;
+  operation T05() modifies self.phase;
+  operation T06() modifies self.phase;
+  operation T07() modifies self.phase;
+  operation T08() modifies self.phase;
+  operation T09() modifies self.phase;
+  operation T10() modifies self.phase, self.firstCalls, self.secondCalls;
+  operation T11() modifies self.phase;
+  operation T12() modifies self.phase;
+  operation T13() modifies self.phase;
+  operation T14() modifies self.phase;
+  operation T15() modifies self.phase;
+  operation T16() modifies self.phase;
+  operation T17() modifies self.phase;
+  operation T18() modifies self.phase;
+  operation T19() modifies self.phase;
+  operation T20() modifies self.phase;
+  operation T21() modifies self.phase;
+  operation T22() modifies self.phase;
+  operation T23() modifies self.phase, self.absenceVerified;
+  operation T24() modifies self.phase;
+  operation T25() modifies self.phase;
+  operation T26Committed() modifies self.phase;
+  operation T26Abandoned() modifies self.phase, self.absenceVerified;
+  operation T27() modifies self.phase;
+  operation T28() modifies self.phase;
+  operation T29() modifies self.phase;
+  operation T30() modifies self.phase, self.intent;
+  operation T31() modifies self.phase;
+  operation T32() modifies self.phase;
+  operation T33() modifies self.phase;
+  operation T34() modifies self.phase;
+  operation T35() modifies self.phase;
+}
+
+population machines: Machine;

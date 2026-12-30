@@ -1,0 +1,60 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "agent-ix/i53-m32",
+          "document": "domain",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "program": {
+      "source": {
+        "file": "rules.fsl",
+        "authority": "agent-ix",
+        "identity": "ix://agent-ix/i53-m32/rules",
+        "document": "rules",
+        "formal_revision": 1
+      }
+    },
+    "documents": [
+      {
+        "file": "initial.json"
+      }
+    ],
+    "items": [
+      {
+        "claim": "ReachDetected"
+      },
+      {
+        "claim": "ReachClassified"
+      },
+      {
+        "claim": "ReachContained"
+      },
+      {
+        "claim": "ReachReconciling"
+      },
+      {
+        "claim": "ReachAwaitingEvidence"
+      },
+      {
+        "claim": "ReachRouted"
+      },
+      {
+        "claim": "ReachResolved"
+      },
+      {
+        "claim": "ReachClosed"
+      },
+      {
+        "claim": "NonterminalCanFinish"
+      }
+    ]
+  }
+}

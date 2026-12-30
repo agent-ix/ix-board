@@ -1,0 +1,60 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "agent-ix/i53-m29-m31-boundary",
+          "document": "domain",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "program": {
+      "source": {
+        "file": "rules.fsl",
+        "authority": "agent-ix",
+        "identity": "ix://agent-ix/i53-m29-m31-boundary/rules",
+        "document": "rules",
+        "formal_revision": 1
+      }
+    },
+    "documents": [
+      {
+        "file": "initial.json"
+      }
+    ],
+    "items": [
+      {
+        "claim": "ReplayBeforeClaimDoesNotDispatch"
+      },
+      {
+        "claim": "ForeignAdmissionDoesNotDispatch"
+      },
+      {
+        "claim": "ExactJoinedCommitWithReplays"
+      },
+      {
+        "claim": "ForeignOriginalFactCannotVerify"
+      },
+      {
+        "claim": "LocalRefusalCanRecheck"
+      },
+      {
+        "claim": "NoRepeatedDispatch"
+      },
+      {
+        "claim": "NoDispatchBeforeAdapterClaim"
+      },
+      {
+        "claim": "NoCommitWithoutOriginalProviderFact"
+      },
+      {
+        "claim": "LocalDecisionDoesNotSend"
+      }
+    ]
+  }
+}

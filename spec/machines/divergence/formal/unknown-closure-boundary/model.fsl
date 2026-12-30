@@ -1,0 +1,23 @@
+language "ix:native" edition "1-draft";
+domain "agent-ix/i53-m32-closure-boundary";
+
+// M32 T04/T05/T24/T25: administrative closure preserves M14 investigation membership for M30.
+object Boundary identity (id) {
+  id: Int[1, 1];
+  phase: Int[0, 2];
+  due: Boolean;
+  duty: Boolean;
+  closureAuth: Boolean;
+  negativeEvidence: Boolean;
+  stopHold: Boolean;
+  laterRoute: Boolean;
+  operation PersistExactInvestigationBeforeDeadline() modifies self.duty, self.stopHold;
+  operation T05UnknownAtOwnerDeadline() modifies self.due, self.duty, self.stopHold;
+  operation T04FreshNegativeProof() modifies self.phase, self.negativeEvidence;
+  operation IssueExactInquiryClosureAuthority() modifies self.closureAuth;
+  operation T24CloseInquiryRetainDuty() modifies self.phase, self.stopHold;
+  operation T25ProtectDutyInStopCut() modifies self.stopHold;
+  operation T26OriginalDeadlineAfterClosure() modifies self.due, self.laterRoute;
+}
+
+population boundaries: Boundary;
