@@ -12,6 +12,7 @@ struct State {
     comments: Vec<MarkerComment>,
     requests: usize,
     posts: usize,
+    race: Option<MarkerComment>,
 }
 
 impl GraphQl for History {
@@ -41,6 +42,9 @@ impl GraphQl for History {
             }}));
         }
         if query.contains("mutation ReviewComment(") {
+            if let Some(race) = state.race.take() {
+                state.comments.push(race);
+            }
             state.posts += 1;
             let id = format!("new-{}", state.posts);
             let at = format!("2026-01-02T00:00:{:02}Z", state.posts);
@@ -116,6 +120,7 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
             comments,
             requests: 0,
             posts: 0,
+            race: None,
         })));
         let mut ids = Vec::new();
         for index in 0..6 {
@@ -173,4 +178,26 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
         after.0, 52,
         "fresh filtered-history request count after filtering"
     );
+}
+
+#[test]
+#[trace("FR-066-AC-4", "FR-066-AC-9", "FR-066-AC-14")]
+fn filtered_live_history_detects_concurrent_sr_collision_and_refuses_repost_duplicate() {
+    let mut competing = review_request("other-review", 'a');
+    competing.pr = "example-repo#43".into();
+    let race = plan(&competing, &clean("SR-001"), &[]).unwrap();
+    let history = History(Rc::new(RefCell::new(State {
+        comments: vec![], requests: 0, posts: 0,
+        race: Some(comment("earlier", 0, &race.body)),
+    })));
+    let request = review_request("code-review", 'a');
+    let first = post(&request, &clean("SR-001"), &LinearTracker(history.clone())).unwrap();
+    assert_eq!(first.outcome, super::super::PostOutcome::SrIdCollision);
+    assert_eq!(first.collision.unwrap().winner_comment_id, "earlier");
+    let second = post(&request, &clean("SR-001"), &LinearTracker(history.clone())).unwrap();
+    assert_eq!(second.outcome, super::super::PostOutcome::Posted);
+    assert_eq!(second.sr_id, "SR-002");
+    let third = post(&request, &clean("SR-001"), &LinearTracker(history.clone())).unwrap_err();
+    assert_eq!(third.code, Code::Duplicate);
+    assert_eq!(history.0.borrow().posts, 2);
 }
