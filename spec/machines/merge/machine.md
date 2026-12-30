@@ -737,7 +737,7 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M04
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
-          authority: ix://agent-ix/ix-board/M12
+          authority: ix://agent-ix/ix-board/M12-AssignmentOwnershipEpoch
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M31
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
@@ -792,7 +792,7 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M04
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
-          authority: ix://agent-ix/ix-board/M12
+          authority: ix://agent-ix/ix-board/M12-AssignmentOwnershipEpoch
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
           authority: ix://agent-ix/ix-board/M43
         - fact: ix://agent-ix/ix-board/M47-MergeGuardEvidence
@@ -1460,7 +1460,7 @@ operating_contract:
       duration_rule: ix://agent-ix/ix-board/M47-MergeClockPolicy
       cancel_on: [ix://agent-ix/ix-board/M47-MergeClockSettled]
     - id: merge_duty_due
-      authority: ix://agent-ix/ix-board/M14
+      authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       starts_on: ix://agent-ix/ix-board/M47-MergeDutyArmed
       expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/M47-MergeClockPolicy

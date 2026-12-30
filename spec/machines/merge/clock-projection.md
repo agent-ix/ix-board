@@ -78,9 +78,9 @@ operating_contract:
     - clause: ProjectT02
       evidence:
         - fact: ix://agent-ix/ix-board/M47-MergeClockProjectionReadback
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
         - fact: ix://agent-ix/ix-board/M47-MergeClockPolicy
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       on_unknown: wait-for-evidence
     - clause: ProjectT03
       evidence:
@@ -99,9 +99,9 @@ operating_contract:
     - clause: ProjectT05
       evidence:
         - fact: ix://agent-ix/ix-board/M47-MergeClockProjectionReadback
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
         - fact: ix://agent-ix/ix-board/M47-MergeClockPolicy
-          authority: ix://agent-ix/ix-board/M14
+          authority: ix://agent-ix/ix-board/M14-OperationalIntervention
       on_unknown: wait-for-evidence
     - clause: ProjectT06
       evidence:
