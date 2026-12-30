@@ -594,7 +594,7 @@ self.resourcessettled_established = true
 
 ### ResourceChanged
 
-One exact attributable resource receipt or open obligation changed. It identifies the original resource, its owner, applicable case/epoch and current disposition without settling unrelated resources.
+One attributable current scoped resource receipt changed or a named resource remains outstanding. For an evaluation input this branch applies only when the complete ResourcesSettled predicate remains unestablished. It cannot settle unrelated resources.
 
 ```filament
 self.resourcechanged_established = true
