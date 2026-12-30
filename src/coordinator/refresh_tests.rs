@@ -313,7 +313,7 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
 
 #[test]
 #[trace("FR-054-AC-25", "FR-054-AC-26", "FR-057-AC-20")]
-fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
+fn swm1474_role_replay_verified_operator_pause_allows_blocked_stop() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
     let at = crate::coordinator::now_ms();
@@ -387,6 +387,16 @@ fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
     assert_eq!(declaration.role, Role::Coordinator);
     assert_eq!(declaration.state, State::Blocked);
     assert_eq!(declaration.result, TurnResult::Blocked);
+    crate::role_state::replay_case(
+        "blocked-stop-with-verified-operator-pause",
+        "blocked_allowed",
+        if declaration.result == TurnResult::Blocked && value["decision"].is_null() {
+            "blocked_allowed"
+        } else {
+            "blocked_refused"
+        },
+        &[],
+    );
 }
 
 #[test]
