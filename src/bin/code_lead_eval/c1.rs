@@ -214,7 +214,7 @@ fn accepted_stop(
         .collect();
     let latest = rows
         .iter()
-        .filter(|r| {
+        .find(|r| {
             let d = &r["data"];
             let e = &d["event"];
             d["program"].as_str() == Some(program)
@@ -227,7 +227,6 @@ fn accepted_stop(
         })
         // `lead events` is returned newest-first. Keep that producer order for
         // equal-millisecond records so an older allow cannot mask a refusal.
-        .next()
         .ok_or("native turn has no timestamped Stop decision in its own turn")?;
     {
         let r = latest;
