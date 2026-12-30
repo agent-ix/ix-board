@@ -296,15 +296,8 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
-    - id: M48-T27-Interrupt
-      operation: m48_t27_interrupt
-      event: ix://agent-ix/ix-board/M48-EvaluateDelivery
-      actor: board
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedRecorded]
-    - id: M48-T27-Fence
-      operation: m48_t27_fence
+    - id: M48-T27
+      operation: m48_t27
       event: ix://agent-ix/ix-board/M48-EvaluateDelivery
       actor: board
       guard_mode: clause
@@ -456,16 +449,6 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E426
           authority: ix://agent-ix/ix-board/E426
       on_unknown: wait-for-evidence
-    - clause: GenerationInterrupted
-      evidence:
-        - fact: ix://agent-ix/ix-runtime/E162
-          authority: ix://agent-ix/ix-runtime/E162
-      on_unknown: reconcile
-    - clause: GenerationFenced
-      evidence:
-        - fact: ix://agent-ix/ix-runtime/E149
-          authority: ix://agent-ix/ix-runtime/E149
-      on_unknown: reconcile
     - clause: MustRebind
       evidence:
         - fact: ix://agent-ix/ix-board/M48-EvaluateDelivery
@@ -491,6 +474,11 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/M48-EvaluateDelivery
           authority: ix://agent-ix/ix-board/M48
       on_unknown: wait-for-evidence
+    - clause: RuntimeUncertain
+      evidence:
+        - fact: ix://agent-ix/ix-runtime/E162
+          authority: ix://agent-ix/ix-runtime/E149
+      on_unknown: reconcile
   clocks:
     - id: partial_due
       authority: ix://agent-ix/ix-board/M48
@@ -578,13 +566,12 @@ stateDiagram-v2
 | earlyclose_established | Boolean | 1..1 | |
 | earlyreadback_established | Boolean | 1..1 | |
 | reopenexact_established | Boolean | 1..1 | |
-| generationinterrupted_established | Boolean | 1..1 | |
-| generationfenced_established | Boolean | 1..1 | |
 | mustrebind_established | Boolean | 1..1 | |
 | expiredunused_established | Boolean | 1..1 | |
 | deadlineobserved_established | Boolean | 1..1 | |
 | earlymerge_established | Boolean | 1..1 | |
 | earlydelivery_established | Boolean | 1..1 | |
+| runtimeuncertain_established | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -624,7 +611,7 @@ self.completeproof_established = true
 
 ### MixedProof
 
-The current complete evaluation establishes a nonempty verified delivery subset and a nonempty known missing subset, with an owned obligation for each missing part.
+A complete current evaluation establishes a nonempty delivered subset and a nonempty known missing subset with an owned obligation for each uncovered part. No current authorized exception covers every otherwise missing part.
 
 ```filament
 self.mixedproof_established = true
@@ -632,7 +619,7 @@ self.mixedproof_established = true
 
 ### SourceGap
 
-The exact evidence source recorded a current error, unavailable result or incomplete coverage for this part. Store the cause and owner without deciding delivery.
+Required evidence coverage remains incomplete for an uncovered part; a current source error, unavailability or incomplete result is attributable. No complete or qualified mixed decision is available. Store the cause and owner.
 
 ```filament
 self.sourcegap_established = true
@@ -640,7 +627,7 @@ self.sourcegap_established = true
 
 ### NewEvidence
 
-The owning source supplied an attributable changed proof or exception proposal for this exact part and case. Evaluate the complete expected set again.
+The recheck-evidence step reads a new attributable proof or proposed exception for this exact part and case. It schedules a complete expected-set evaluation, which is a separate step.
 
 ```filament
 self.newevidence_established = true
@@ -766,22 +753,6 @@ An exact current Linear reopen follows the retained premature close at a newer v
 self.reopenexact_established = true
 ```
 
-### GenerationInterrupted
-
-The interruption evaluation reads original Runtime E162 for this exact generation. It may follow dispatch and lacks positive proof that its result resolved.
-
-```filament
-self.generationinterrupted_established = true
-```
-
-### GenerationFenced
-
-The distinct fence evaluation reads original Runtime E149 for this exact generation. Existing dispatch or result remains unresolved. Preserve the original attempt and reconcile.
-
-```filament
-self.generationfenced_established = true
-```
-
 ### MustRebind
 
 The generation changed before protected dispatch. M31 independently verifies final nonapplication and current successor authority before any rebind. The Board retains the existing case and discards no provider evidence.
@@ -820,6 +791,14 @@ This is the reconcile-delivery evaluation for the retained premature closure. Co
 
 ```filament
 self.earlydelivery_established = true
+```
+
+### RuntimeUncertain
+
+The Board interruption evaluation verifies at least one original attributable Runtime E162 interruption or E149 fence for this exact generation and protected attempt. Preserve both original causes when present. The already requested close still has unresolved dispatch or result.
+
+```filament
+self.runtimeuncertain_established = true
 ```
 
 ## Operations
@@ -1022,17 +1001,11 @@ M48-T26 applies M48-EvaluateDelivery from CloseAuthorized. Requalify current aut
 
 Pre: MustRebind
 
-### m48_t27_interrupt
+### m48_t27
 
-M48-T27-Interrupt applies M48-EvaluateDelivery from CloseRequested. Read the original E162 under its owning authority and exact scope. Submit original-attempt reconciliation to M31.
+M48-T27 applies M48-EvaluateDelivery from CloseRequested. Record the one original uncertainty instance and route the same attempt to M31. Retain both separately attributed original receipts if available.
 
-Pre: GenerationInterrupted
-
-### m48_t27_fence
-
-M48-T27-Fence applies M48-EvaluateDelivery from CloseRequested. Read the original E149 under its owning authority and exact scope. Submit original-attempt reconciliation without assuming finality.
-
-Pre: GenerationFenced
+Pre: RuntimeUncertain
 
 ### m48_t28
 
@@ -1116,8 +1089,7 @@ Pre: DeadlineObserved
 | ReconciliationRequired | Reopened | m48_t24 | ReopenExact | |
 | ReconciliationRequired | Closed | m48_t25 | EarlyReadback | |
 | CloseAuthorized | Delivered | m48_t26 | MustRebind | |
-| CloseRequested | CloseUnconfirmed | m48_t27_interrupt | GenerationInterrupted | |
-| CloseRequested | CloseUnconfirmed | m48_t27_fence | GenerationFenced | |
+| CloseRequested | CloseUnconfirmed | m48_t27 | RuntimeUncertain | |
 | CloseAuthorized | Delivered | m48_t28 | ExpiredUnused | |
 | PartlyDelivered | PartlyDelivered | m48_t31_clock_1 | DeadlineObserved | |
 | Delivered | Delivered | m48_t31_clock_2 | DeadlineObserved | |
@@ -1155,7 +1127,7 @@ Pre: DeadlineObserved
 |---|---|---|
 | Partial delivery age | Board M48 at the committed E425 for this attempt | Versioned `partial_delivery_due` from the owning closure policy; value declared by that policy. Elapsed observation names the missing part and owner. |
 | Closure due | Board M48 at qualified E202 while the request is outstanding | Versioned `closure_request_due` from the owning closure policy. Elapsed observation names CompleteClosure. |
-| Close intent lifetime | M31 at the committed authorization, bound to its original ordinal | M31's versioned expiry value, read at reservation. The original scoped clock emits M48-ClosureDeadline. M31 final nonapplication proof is required before another attempt. |
+| Close intent lifetime | M31 at the committed authorization, bound to its original ordinal | M31's versioned expiry value, read at reservation. M31 seals and authorizes the original deadline instance with the original reservation. The Board clock may project M48-ClosureDeadline only from that exact M31 issuer-qualified clock record. M31 final nonapplication proof is required before another attempt. |
 | Unconfirmed close age | M31 and Board M48 at the committed M48-UnconfirmedRecorded from E008 or Runtime evidence | Versioned `closure_reconciliation_due` from the reconciliation policy. Elapsed observation names the unresolved intent. |
 
 Each duration is an elapsed timer in its owning clock domain read at its original recorded start, with owner, subject revision, clock revision and expiry event sealed together. A missing numeric policy remains an explicit unresolved clock parameter. No missing value acts as zero. Replaced, canceled and duplicate deadlines are ignored. Only M48-UnconfirmedResolved for the original instance retires the uncertainty-age clock. An unresolved E009 and other diagnostic reads never reset it. M48-ClosureFinalized retires matched attempt-level due clocks.
@@ -1172,7 +1144,7 @@ Each duration is an elapsed timer in its owning clock domain read at its origina
 
 ### Verification and formal bound
 
-Normalized Quire extraction gives 10 reachable states, eight nonterminal states with exits, and 40 transition bindings. T03, T06 and T12–T15 give the ordinary Closed path. T07 selects partial delivery, T16 the uncertain close, and T17 or T23 reconciliation. T23-LaterMerge and T23-ProveDelivery precede T25 for a confirmed early close. T05 and T24 reach Reopened for their distinct causes.
+Normalized Quire extraction gives 10 reachable states, eight nonterminal states with exits, and 39 transition bindings. T03, T06 and T12–T15 give the ordinary Closed path. T07 selects partial delivery, T16 the uncertain close, and T17 or T23 reconciliation. T23-LaterMerge and T23-ProveDelivery precede T25 for a confirmed early close. T05 and T24 reach Reopened for their distinct causes.
 
 The [closure model](m48-closure.fsl) checks `CannotCloseBeforeDeclaredDelivery` over 288 early-close combinations of two declared parts, an exact ticket, a current readback and acceptance, plus eight cases of authority and original-attempt recovery. It assumes source qualifications are already proved, serializes one closure attempt, and uses two representative required parts. Removing the delivery predicate or accepting a foreign ticket binding makes the model return false. [Run manifest](m48-closure.run.json)
 
