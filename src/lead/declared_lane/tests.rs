@@ -90,7 +90,8 @@ fn recorded_case_facts_without_the_protected_merge_do_not_authorize_close() {
             &Projection {
                 cases: vec![unverified],
                 missing_tickets: vec![],
-            }
+            },
+            |_| true,
         )
         .unwrap(),
         ["SWM-3"]

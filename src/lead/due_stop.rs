@@ -65,6 +65,7 @@ pub(super) fn response(
         DeclarationProblem::Role,
     );
     if matches!(problem, DeclarationProblem::MissingHalt(_))
+        && policy.verified_merge_trigger_facts().is_none()
         && scoped_work
             .and_then(|work| verify_scoped_work(target, work).ok())
             .is_some_and(|scope| {
@@ -276,9 +277,8 @@ fn record_verified_refusal(
         if !projection.missing_tickets.is_empty() {
             return Err("protected case revision is unavailable for the current scope");
         }
-        let mut due = declared_lane::due_stop_tickets(policy, &projection)
+        let due = declared_lane::due_stop_tickets(policy, &projection, |ticket| problem.covers(ticket))
             .map_err(|_| "protected case obligation cannot be evaluated")?;
-        due.retain(|ticket| !problem.covers(ticket));
         if due.is_empty() && matches!(problem, DeclarationProblem::MissingHalt(_)) {
             return Ok(None);
         }
@@ -309,7 +309,12 @@ fn record_verified_refusal(
                 return Err("selected due ticket has no protected case");
             }
             authority["ticket"] = json!(ticket);
-            declaration_reason(problem.reason(), ticket)
+            let failure = if problem.covers(ticket) {
+                "The declared HALT cannot discharge the current protected closure obligation."
+            } else {
+                problem.reason()
+            };
+            declaration_reason(failure, ticket)
         } else {
             format!("{} The local assignment and case cut is verified. Its protected case records identify no verified due obligation.", problem.reason())
         };

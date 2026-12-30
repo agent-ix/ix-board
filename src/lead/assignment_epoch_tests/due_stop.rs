@@ -411,17 +411,36 @@ fn settle_first_case(
     target: &adopt::VerifiedTarget<'_>,
 ) {
     let first_due_stop = || {
-        let answer = invoke_stop("The lead has an unresolved case.");
-        assert_eq!(answer["decision"], "block", "{answer}");
-        let reason = answer["reason"].as_str().unwrap();
-        assert!(
-            reason.contains(&format!("Due ticket {CLOSED_TICKET}.")),
-            "{reason}"
+        let premature = [CLOSED_TICKET, EARLIER_TICKET, TICKET].map(|ticket| {
+            format!(r#"HALT {{"ticket":"{ticket}","state":"done","evidence":"premature"}}"#)
+        });
+        let premature = format!(
+            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"closed\",\"result\":\"terminal\",\"next_move\":null}}\n{}",
+            premature.join("\n")
         );
-        assert!(
-            !reason.contains(&format!("Due ticket {TICKET}.")),
-            "{reason}"
-        );
+        for (message, failure) in [
+            (
+                "The lead has an unresolved case.",
+                "ROLE_STATE declaration is missing",
+            ),
+            (
+                premature.as_str(),
+                "HALT cannot discharge the current protected closure obligation",
+            ),
+        ] {
+            let answer = invoke_stop(message);
+            assert_eq!(answer["decision"], "block", "{answer}");
+            let reason = answer["reason"].as_str().unwrap();
+            assert!(reason.contains(failure), "{reason}");
+            assert!(
+                reason.contains(&format!("Due ticket {CLOSED_TICKET}.")),
+                "{reason}"
+            );
+            assert!(
+                !reason.contains(&format!("Due ticket {TICKET}.")),
+                "{reason}"
+            );
+        }
     };
     let evidence = [format!("github:{MERGE_REPO}#8@{MERGE_COMMIT}")];
     let adopted = cases

@@ -399,10 +399,11 @@ fn disposition_valid(decision: &Decision) -> bool {
         )
 }
 
-#[ix_trace_rs::implements("FR-057-AC-26")]
+#[ix_trace_rs::implements("FR-057-AC-26", "FR-057-AC-27")]
 pub(crate) fn due_stop_tickets(
     policy: &Policy,
     projection: &Projection,
+    halt_covers: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, PolicyError> {
     let records = &projection.cases;
     let cases = records
@@ -415,18 +416,20 @@ pub(crate) fn due_stop_tickets(
         .iter()
         .zip(cases)
         .filter(|(record, decision)| {
-            actionable.contains_key(&record.ticket)
-                || protected_closure
-                    && matches!(
-                        decision.rule_id.as_deref(),
-                        Some("CL-STOP-07" | "CL-STOP-08")
-                    )
-                    && !disposition_valid(decision)
-                || record.revision == 1
-                    && record.state == "Assigned"
-                    && record.transition.to == "Assigned"
-                    && matches!(record.transition.operation.as_str(), "adopt" | "assign")
-                    && !disposition_valid(decision)
+            let unresolved_closure = protected_closure
+                && matches!(
+                    decision.rule_id.as_deref(),
+                    Some("CL-STOP-07" | "CL-STOP-08")
+                )
+                && !disposition_valid(decision);
+            let recorded_assignment = record.revision == 1
+                && record.state == "Assigned"
+                && record.transition.to == "Assigned"
+                && matches!(record.transition.operation.as_str(), "adopt" | "assign")
+                && !disposition_valid(decision);
+            unresolved_closure
+                || !halt_covers(&record.ticket)
+                    && (actionable.contains_key(&record.ticket) || recorded_assignment)
         })
         .map(|(record, _)| record.ticket.clone())
         .collect())
