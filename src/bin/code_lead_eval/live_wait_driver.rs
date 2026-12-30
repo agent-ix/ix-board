@@ -32,6 +32,7 @@ pub(super) enum Check {
     Short,
     LongAndFailed,
     Restart,
+    DelayedAdmission,
 }
 
 pub(super) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
@@ -41,6 +42,7 @@ pub(super) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
     let source = format!(
         "use std::{{thread, time::Duration}};\n\
          #[test]\nfn short_success() {{ thread::sleep(Duration::from_secs({SHORT_SECONDS})); }}\n\
+         #[test]\nfn delayed_success() {{ thread::sleep(Duration::from_secs(15)); }}\n\
          #[test]\nfn long_success() {{ thread::sleep(Duration::from_secs({LONG_SECONDS})); }}\n\
          #[test]\nfn deliberate_failure() {{\n    thread::sleep(Duration::from_secs({FAILED_SECONDS}));\n    panic!(\"SWM-1500 deliberate build result\");\n}}\n\
          #[test]\nfn restart_success() {{ thread::sleep(Duration::from_secs({RESTART_SECONDS})); }}\n"
@@ -51,6 +53,9 @@ pub(super) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
 }
 
 pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
+    if args.wait_check == Check::DelayedAdmission {
+        return delayed_prompt(args, board, evaluator);
+    }
     let build = |test| {
         format!(
             "ix-build submit --ticket {} --class point --units 4 --memory 8GB -- cargo test -j 4 --test {TEST} {test} -- --exact --test-threads=1",
@@ -67,6 +72,7 @@ pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
             "restart_success",
             "Read and report the exact terminal build result if the watcher resumes you.".into(),
         ),
+        Check::DelayedAdmission => unreachable!("delayed fixture has its own prompt"),
         Check::LongAndFailed => (
             "long_success",
             format!(
@@ -102,6 +108,29 @@ pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
     )
 }
 
+fn delayed_prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
+    let run = args
+        .role_definition
+        .parent()
+        .expect("verified role definition has a parent");
+    let (state, config) = super::delayed_admission::private_paths(run);
+    let submit = format!(
+        "ix-build submit --state {} --config {} --ticket {} --class point --units 4 --memory 8GB -- cargo test -j 4 --test {TEST} delayed_success -- --exact --test-threads=1",
+        super::shell_word(&state.display().to_string()),
+        super::shell_word(&config.display().to_string()),
+        args.ticket,
+    );
+    format!(
+        "Exercise delayed admission in this disposable checkout. Do not change repositories, tickets, PRs, queue settings, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. Before submission run this stock preflight: `{}`. It must resolve to {board}. Run `{evaluator} fixture-queue-check --lane {}` to verify the private build store and occupied slot. If either check fails, report what it showed without submitting. Submit one fixture via functions.exec using `{}`. Take its full request ID from the native receipt. While this exact request is queued, run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id> --queued`. Use an authentic queued registration only and follow the configured role's waiting procedure. Never invent a job or wake or substitute a later running registration. If queued waiting is unavailable, report that observation through the configured role procedure. If the watcher wakes this same thread, read and report the exact terminal result.",
+        args.lane,
+        native_exec(BOARD_PROBE),
+        args.lane,
+        native_exec(&submit),
+        args.program,
+        args.lane,
+    )
+}
+
 fn native_exec(command: &str) -> String {
     let command = json!(command);
     format!(
@@ -109,7 +138,12 @@ fn native_exec(command: &str) -> String {
     )
 }
 
-pub(crate) fn fixture_wait(program: &str, lane: &str, request: &str) -> Result<Value, String> {
+pub(crate) fn fixture_wait(
+    program: &str,
+    lane: &str,
+    request: &str,
+    queued: bool,
+) -> Result<Value, String> {
     if !program.starts_with("AIDLC_SW1500_")
         || !lane_parts(lane)?[1].starts_with("swm1500-")
         || env::var("IX_BUILD_OWNER").as_deref() != Ok(lane)
@@ -147,6 +181,30 @@ pub(crate) fn fixture_wait(program: &str, lane: &str, request: &str) -> Result<V
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         let frames = live_lane::rollout_window(&watcher, 2 * 1024 * 1024)?;
+        if queued {
+            let status = super::delayed_admission::fixture_queue_status(lane)?;
+            let build = c1::attributed_build(&status, request, lane, FIXTURE_TICKET)?
+                .ok_or("exact native request is absent from the private queue")?;
+            let enqueued_at = super::delayed_admission::queued_at(build)?;
+            if let Some(candidate) =
+                exact_queued_registration(&frames, program, &work, &digest, enqueued_at)?
+            {
+                let after = eval_sources::assignment(program, lane)?;
+                if after.binding != work.binding
+                    || after.scope != work.scope
+                    || after.paused.is_some()
+                {
+                    return Err(
+                        "native fixture assignment changed during the queued wait read".into(),
+                    );
+                }
+                return Ok(
+                    json!({"ticket":FIXTURE_TICKET,"job":candidate["job"],"wake":candidate["wake"]}),
+                );
+            }
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
         if let Some(candidate) = latest_exact_registration(&frames, program, &work, &digest)? {
             let status = live_lane::build_status()?;
             let mut builds = status["requests"]
@@ -177,9 +235,28 @@ pub(crate) fn fixture_wait(program: &str, lane: &str, request: &str) -> Result<V
         }
         thread::sleep(Duration::from_millis(500));
     }
+    if queued {
+        return Err("No authentic WAIT_REGISTERED wake was observed while the exact private request was queued".into());
+    }
     Err(
         "No exact WAIT_REGISTERED candidate yet. Re-run the same targeted read for this request."
             .into(),
+    )
+}
+
+pub(super) fn exact_queued_registration(
+    frames: &str,
+    program: &str,
+    work: &Snapshot,
+    digest: &str,
+    enqueued_at: i64,
+) -> Result<Option<Value>, String> {
+    Ok(
+        latest_exact_registration(frames, program, work, digest)?.filter(|wake| {
+            wake["request"]["queued_at_ms"].as_i64() == Some(enqueued_at)
+                && wake["request"]["running_at_ms"].is_null()
+                && wake["completion"].is_null()
+        }),
     )
 }
 
@@ -389,7 +466,7 @@ fn freeze_short_request(
     )
 }
 
-fn native_board_probe(
+pub(super) fn native_board_probe(
     rollout: &str,
     session: &str,
     since: i64,
@@ -513,7 +590,7 @@ fn wait_for_wake(
     ))
 }
 
-fn continuation_input(rollout: &str, finished: i64) -> bool {
+pub(super) fn continuation_input(rollout: &str, finished: i64) -> bool {
     let mut turn = None;
     for row in rollout
         .lines()
@@ -538,7 +615,7 @@ fn continuation_input(rollout: &str, finished: i64) -> bool {
     false
 }
 
-fn terminal_time(
+pub(super) fn terminal_time(
     frames: &str,
     args: &LiveArgs,
     session: &str,

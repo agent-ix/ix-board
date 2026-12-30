@@ -50,6 +50,135 @@ pub(super) fn read(
     Ok(json!({"program": program, "halt_declarations": halts, "observations": observations}))
 }
 
+/// Read the original computed Stop named by an enforcing queued registration.
+/// The stream read is bounded to the closed native waiting turn.
+pub(super) fn read_queued_stop(
+    program: &str,
+    binding: &Binding,
+    scope_at: i64,
+    ticket: &str,
+    wake: &Value,
+    completed_rollout: &str,
+) -> Result<(Value, String, i64), String> {
+    let stop = &wake["accepted_stop"];
+    let stop_id = stop["stream_id"]
+        .as_str()
+        .ok_or("queued watcher has no original Stop stream ID")?;
+    let stop_at = stop["observed_at_ms"]
+        .as_i64()
+        .ok_or("queued watcher has no original Stop time")?;
+    let (ms, sequence) = stop_id
+        .split_once('-')
+        .ok_or("invalid queued Stop stream ID")?;
+    let ms = ms
+        .parse::<i64>()
+        .ok()
+        .filter(|ms| *ms > 0 && sequence.parse::<u64>().is_ok())
+        .ok_or("invalid queued Stop stream ID")?;
+    let window = native_window(completed_rollout, stop_at)?;
+    let (prefix, mut connection) = connect()?;
+    let rows = range(
+        &mut connection,
+        &format!(
+            "{prefix}board:halt:events:v1:{}",
+            program.to_ascii_lowercase()
+        ),
+        &window,
+        ms - stop_at,
+    )?;
+    let mut scoped = Vec::new();
+    for row in rows {
+        let data = record(&row)?;
+        if data["v"] == 1
+            && data["program"] == program
+            && data["lane"] == binding.address
+            && data["session"] == binding.session
+            && data.get("child") == Some(&Value::Null)
+            && data["observed_ms"]
+                .as_i64()
+                .is_some_and(|at| window.contains(&at))
+        {
+            scoped.push(json!({"id":row.id,"data":data}));
+        }
+    }
+    let exact = scoped
+        .iter()
+        .find(|row| row["id"] == stop_id)
+        .ok_or("original queued Stop is absent from the scoped Board journal")?;
+    let event = &exact["data"]["event"];
+    let attempt = exact["data"]["attempt"]
+        .as_str()
+        .filter(|attempt| !attempt.is_empty())
+        .ok_or("queued Stop has no exact attempt identity")?;
+    let assignment = &event["facts"]["assignment"];
+    let source = event["facts"]["source_evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            let evidence = &entry["source_evidence"];
+            let registry = &evidence["registry"];
+            let codex = &registry["codex"];
+            entry["ticket"] == ticket
+                && evidence["kind"] == "wake"
+                && evidence["verified"] == true
+                && evidence["job"]["id"] == wake["job"]
+                && registry["available"] == true
+                && registry["requested_id"] == wake["wake"]
+                && codex["matches"] == true
+                && codex["recipient"] == wake["recipient"]
+                && codex["attempt_sha256"] == wake["attempt_sha256"]
+                && codex["scope_set_at_ms"] == scope_at
+                && codex["queued_at_ms"] == wake["request"]["queued_at_ms"]
+                && codex["running_at_ms"].is_null()
+        });
+    if exact["data"]["observed_ms"] != stop_at
+        || event["decision_point"] != "stop_legitimacy"
+        || event["stage"] != "computed"
+        || event["answer"] != "allow"
+        || assignment["since_ms"] != scope_at
+        || !assignment["tickets"]
+            .as_object()
+            .is_some_and(|tickets| tickets.contains_key(ticket))
+        || !source
+    {
+        return Err(
+            "original Board Stop has no verified queued wake and assignment authority".into(),
+        );
+    }
+    let declarations = scoped
+        .iter()
+        .filter(|row| {
+            let data = &row["data"];
+            let event = &data["event"];
+            let declaration = &event["declaration"];
+            data["attempt"] == attempt
+                && event["outcome"] == "accepted"
+                && declaration["state"] == "waiting"
+                && declaration["ticket"] == ticket
+                && declaration["job"] == wake["job"]
+                && declaration["wake"] == wake["wake"]
+        })
+        .count();
+    let another_stop = scoped.iter().any(|row| {
+        let data = &row["data"];
+        let event = &data["event"];
+        row["id"] != stop_id
+            && event["decision_point"] == "stop_legitimacy"
+            && event["stage"] == "computed"
+            && (data["attempt"] == attempt || event["facts"]["assignment"]["since_ms"] == scope_at)
+    });
+    if declarations != 1 || another_stop {
+        return Err("queued native turn has missing or competing Stop declaration evidence".into());
+    }
+    let attempt = attempt.to_owned();
+    Ok((
+        json!({"program":program,"halt_declarations":scoped}),
+        attempt,
+        *window.end(),
+    ))
+}
+
 fn connect() -> Result<(String, redis::Connection), String> {
     let settings = load_core(CoreFlags::default())
         .map_err(|_| "historical Board journal configuration unavailable")?;

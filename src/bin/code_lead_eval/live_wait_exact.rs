@@ -214,6 +214,105 @@ pub(super) fn accepted_anchor(
     })
 }
 
+pub(super) fn queued_anchor(
+    watcher: &str,
+    program: &str,
+    binding: &Binding,
+    scope_at: i64,
+    completed: &CompletedWait<'_>,
+    digest: &str,
+    queued: i64,
+    closed: i64,
+) -> Result<Anchor, String> {
+    let recipient =
+        serde_json::to_value(binding).map_err(|_| "verified native recipient cannot be encoded")?;
+    let mut found: Option<Anchor> = None;
+    let mut offset = 0;
+    for line in watcher.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        if line.trim().is_empty() || line.trim_start().starts_with("ix-board:") {
+            continue;
+        }
+        let frame: Value =
+            serde_json::from_str(line).map_err(|_| "malformed enforcing watcher frame")?;
+        if frame["program"] != program || frame["complete"] != true {
+            continue;
+        }
+        let mut rows = frame["recovery"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row["lane"] == binding.address
+                    && row["ticket"] == completed.ticket
+                    && row["outcome"] == "WAIT_REGISTERED"
+                    && row["codex_wake"]["attempt_sha256"] == digest
+            });
+        let Some(row) = rows.next() else { continue };
+        if rows.next().is_some() {
+            return Err("competing watcher registrations for the exact queued request".into());
+        }
+        let wake = &row["codex_wake"];
+        let request = &wake["request"];
+        let stop = &wake["accepted_stop"];
+        if !request["running_at_ms"].is_null() || stop.is_null() {
+            continue;
+        }
+        let stop_at = stop["observed_at_ms"]
+            .as_i64()
+            .filter(|at| (queued..=closed).contains(at))
+            .ok_or("watcher accepted Stop is outside the exact queued native turn")?;
+        if wake["recipient"] != recipient
+            || wake["job"] != completed.job
+            || wake["wake"] != completed.wake
+            || !completed
+                .wake
+                .strip_prefix("codex-wake-v2:")
+                .is_some_and(|lease| {
+                    lease.len() == 64 && lease.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            || request["attempt_sha256"] != digest
+            || request["program"] != program
+            || request["lane"] != binding.address
+            || request["ticket"] != completed.ticket
+            || request["scope_set_at_ms"] != scope_at
+            || request["queued_at_ms"] != queued
+            || !request["program_revision"]
+                .as_u64()
+                .is_some_and(|revision| revision > 0)
+            || !request["ticket_epoch_ms"]
+                .as_i64()
+                .is_some_and(|epoch| (1..=scope_at).contains(&epoch))
+            || !wake["expires_at_ms"]
+                .as_i64()
+                .is_some_and(|expires| expires > stop_at)
+            || stop["stream_id"].as_str().is_none_or(str::is_empty)
+            || !wake["completion"].is_null()
+        {
+            return Err(
+                "enforcing watcher queued registration conflicts with the exact native assignment"
+                    .into(),
+            );
+        }
+        if let Some(previous) = &found {
+            if previous.wake["accepted_stop"] != *stop {
+                return Err(
+                    "watcher retained different accepted Stops for the queued request".into(),
+                );
+            }
+        } else {
+            found = Some(Anchor {
+                wake: wake.clone(),
+                offset: start,
+            });
+        }
+    }
+    found.ok_or_else(|| {
+        "no watcher registration and accepted Stop for this exact queued request".into()
+    })
+}
+
 pub(super) fn request_from_status<'a>(
     status: &'a Value,
     lane: &str,

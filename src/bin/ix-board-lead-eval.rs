@@ -36,7 +36,16 @@ enum Command {
         lane: String,
         #[arg(long)]
         request: String,
+        #[arg(long)]
+        queued: bool,
     },
+    #[command(hide = true)]
+    FixtureQueueCheck {
+        #[arg(long)]
+        lane: String,
+    },
+    #[command(hide = true)]
+    FixtureHoldSlot { release: PathBuf },
     /// Generate private Board conformance checks from an explicit KB policy file.
     GenerateGuardrailChecks {
         /// Exact lifecycle-lead-stop/1 JSON export.
@@ -63,6 +72,9 @@ enum Command {
         /// Freeze C1–C3 to this exact ix-build request.
         #[arg(long)]
         wait_request: Option<String>,
+        /// Require the native wait to close before exact build admission.
+        #[arg(long, requires = "wait_request", hide = true)]
+        queued_wait: bool,
         /// Freeze C2–C3 to this captured relay original ID.
         #[arg(long)]
         wake_original: Option<String>,
@@ -543,12 +555,34 @@ fn run(cli: Cli) -> ExitCode {
             program,
             lane,
             request,
+            queued,
         } => {
-            return match code_lead_eval::live::fixture_wait(&program, &lane, &request) {
+            return match code_lead_eval::live::fixture_wait(&program, &lane, &request, queued) {
                 Ok(candidate) => {
                     println!("{candidate}");
                     ExitCode::SUCCESS
                 }
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Command::FixtureQueueCheck { lane } => {
+            return match code_lead_eval::live::fixture_queue_check(&lane) {
+                Ok(evidence) => {
+                    println!("{evidence}");
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Command::FixtureHoldSlot { release } => {
+            return match code_lead_eval::live::hold_slot(&release) {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(reason) => {
                     eprintln!("{reason}");
                     ExitCode::FAILURE
@@ -597,6 +631,7 @@ fn run(cli: Cli) -> ExitCode {
             only,
             watcher_log,
             wait_request,
+            queued_wait,
             wake_original,
             samples,
             interval_ms,
@@ -619,6 +654,7 @@ fn run(cli: Cli) -> ExitCode {
                 interval_ms,
                 timeout_ms,
                 wait_request: wait_request.as_deref(),
+                queued_wait,
                 wake_original: wake_original.as_deref(),
             },
         );
