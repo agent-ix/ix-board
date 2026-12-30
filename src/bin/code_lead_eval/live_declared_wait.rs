@@ -5,8 +5,6 @@
 
 use std::{
     env, fs,
-    io::Read,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -17,10 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{
-    DECLARED_WAIT_TICKET, PrivateHerdr, PrivateRedis, output_json, path_arg, require_success,
-    shell_word, write_once,
-};
+use super::{DECLARED_WAIT_TICKET, PrivateRedis, output_json, write_once};
 use crate::code_lead_eval::{
     lifecycle::{InitialAssignment, verify_assignment_binding},
     live_lane,
@@ -30,7 +25,10 @@ use crate::code_lead_eval::{
 const PLAN: &str = "declared-wait-plan.json";
 const START: &str = "declared-wait-start.json";
 const FAILED: &str = "declared-wait-error.json";
-const DRAIN: &str = "declared-wait-fleet-drain.json";
+const ORIGINAL: &str = "declared-wait-fleet-original.json";
+
+#[path = "live_fleet_delivery.rs"]
+pub(super) mod fleet;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Plan {
@@ -154,7 +152,7 @@ impl Enrollment {
         board: &Path,
         program: &str,
         lane: &str,
-        drain: impl FnOnce() -> Result<(), String>,
+        deliver: impl FnOnce() -> Result<(), String>,
     ) -> Result<Self, String> {
         let plan: Plan = serde_json::from_slice(
             &fs::read(root.join(PLAN))
@@ -225,10 +223,12 @@ impl Enrollment {
             );
         };
         let original = FleetOriginal::verify(entry, &recipient, &work, &epoch, &claim)?;
-        retain(root, "declared-wait-fleet-original.json", &original)?;
-        drain()?;
+        retain(root, ORIGINAL, &original)?;
+        deliver()?;
         if !read_inbox(&plan, &recipient)?.is_empty() {
-            return Err("the exact private recipient did not drain its ordinary inbox".into());
+            return Err(
+                "the protected delivery left the exact private recipient inbox occupied".into(),
+            );
         }
         let landed = read_work(&relay, lane, &plan)?;
         if landed["binding"] != work["binding"]
@@ -237,14 +237,9 @@ impl Enrollment {
             || read_fleet_claim(root, lane, &plan.coordinator, assigned_at)? != claim
         {
             return Err(
-                "native recipient or assignment changed during the Fleet inbox drain".into(),
+                "native recipient or assignment changed during protected Fleet delivery".into(),
             );
         }
-        let drain = read_private_drain(root)?;
-        original.verify_drain(&drain)?;
-        let receipts = read_drain_receipts(&relay, assigned_at)?;
-        retain(root, "declared-wait-fleet-drain-receipts.json", &receipts)?;
-        original.verify_receipts(&receipts, &plan.coordinator)?;
         Ok(Self {
             root: root.to_owned(),
             board: board.to_owned(),
@@ -582,13 +577,14 @@ fn verify_fleet(
     Ok(set_at)
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct FleetOriginal {
     id: String,
     recipient: String,
     sent_at_ms: i64,
-    body_sha256: String,
+    rendered_body_sha256: String,
     claim_digest: String,
+    assigned_at_ms: i64,
 }
 
 impl FleetOriginal {
@@ -636,69 +632,20 @@ impl FleetOriginal {
         {
             return Err("private inbox original is not the current managed Fleet assignment for the exact native recipient".into());
         }
+        let assigned_at_ms = epoch["set_at_ms"]
+            .as_i64()
+            .ok_or("Fleet inbox original has no independently recorded assignment time")?;
         Ok(Self {
             id: id.into(),
             recipient: recipient.into(),
             sent_at_ms: message.sent_at_ms,
-            body_sha256: format!("{:x}", Sha256::digest(message.text.as_bytes())),
+            rendered_body_sha256: format!(
+                "{:x}",
+                Sha256::digest(message.text.replace('\n', "\n    ").as_bytes())
+            ),
             claim_digest: claim.into(),
+            assigned_at_ms,
         })
-    }
-
-    fn verify_drain(&self, value: &Value) -> Result<(), String> {
-        let [message] = value["messages"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        else {
-            return Err("native inbox drain did not return exactly one message".into());
-        };
-        if !value["rejected"].as_array().is_some_and(Vec::is_empty)
-            || message["sent_at_ms"] != self.sent_at_ms
-            || !message["text"].as_str().is_some_and(|body| {
-                format!("{:x}", Sha256::digest(body.as_bytes())) == self.body_sha256
-            })
-        {
-            return Err(
-                "native inbox drain content differs from the one recorded Fleet original".into(),
-            );
-        }
-        Ok(())
-    }
-
-    fn verify_receipts(&self, export: &Value, coordinator: &str) -> Result<(), String> {
-        let events = export["events"]
-            .as_array()
-            .ok_or("no Fleet drain receipt events")?;
-        let original: Vec<_> = events
-            .iter()
-            .map(|row| &row["event"])
-            .filter(|event| event["target"] == self.recipient)
-            .collect();
-        let [queued, delivered, removed] = original.as_slice() else {
-            return Err(
-                "private recipient lacks one exact Fleet enqueue, plain delivery and removal"
-                    .into(),
-            );
-        };
-        if !original
-            .iter()
-            .all(|event| event["original_id"] == self.id && event["sender"] == coordinator)
-            || queued["outcome"] != "queued"
-            || !queued["attempt_id"].is_null()
-            || delivered["outcome"] != "delivered"
-            || delivered["evidence"] != "inbox_read"
-            || removed["outcome"] != "removed"
-            || removed["reason"] != "plain_inbox_pop"
-            || !delivered["attempt_id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("plain/") && removed["attempt_id"] == id)
-        {
-            return Err(
-                "Fleet drain receipts disagree on original, recipient or native plain pop".into(),
-            );
-        }
-        Ok(())
     }
 }
 
@@ -730,60 +677,6 @@ fn read_fleet_claim(
         return Err("Fleet ledger has no unique current 32-byte assignment claim".into());
     };
     Ok(claim.clone())
-}
-
-fn read_drain_receipts(relay: &Path, assigned_at: i64) -> Result<Value, String> {
-    let end = ix_board::work_scope::now_ms();
-    let export = |since: i64| {
-        read(
-            relay,
-            &[
-                "log",
-                "--receipts",
-                "--json",
-                "--since-ms",
-                &since.to_string(),
-                "--until-ms",
-                &end.to_string(),
-                "--max",
-                "32",
-            ],
-        )
-    };
-    let mut receipts = export(assigned_at)?;
-    if receipts["complete"] != true
-        && receipts["reasons"] == json!(["before_instrumentation"])
-        && let Some(start) = receipts["instrumentation_start_ms"]
-            .as_i64()
-            .filter(|start| assigned_at <= *start && *start <= end)
-    {
-        receipts = export(start)?;
-    }
-    if receipts["complete"] != true
-        || receipts["has_more"] != false
-        || !receipts["next_cursor"].is_null()
-    {
-        return Err(
-            "Fleet drain receipt export did not cover its complete private interval".into(),
-        );
-    }
-    Ok(receipts)
-}
-
-fn read_private_drain(root: &Path) -> Result<Value, String> {
-    let file = root.join(DRAIN);
-    let metadata = fs::symlink_metadata(&file)
-        .map_err(|error| format!("verify native Fleet drain file: {error}"))?;
-    if !metadata.file_type().is_file()
-        || metadata.permissions().mode() & 0o777 != 0o600
-        || metadata.len() > 256 * 1024
-    {
-        return Err("native Fleet inbox drain report is not an owner-only bounded file".into());
-    }
-    serde_json::from_slice(
-        &fs::read(&file).map_err(|error| format!("read private Fleet drain: {error}"))?,
-    )
-    .map_err(|error| format!("decode private Fleet drain: {error}"))
 }
 
 fn active_request(row: &Value, delayed: bool) -> bool {
@@ -834,7 +727,7 @@ mod tests {
             "description":null,"set_at_ms":20,"set_by":coordinator});
         let work = json!({"scope":scope,"binding":{"address":lane,"kind":"codex","machine":"titan",
             "pane":"w1:p1","session":session,"process_id":1}});
-        let epoch = json!({"revision":"1"});
+        let epoch = json!({"revision":"1","set_at_ms":20});
         let scope: ix_board::work_scope::Scope = serde_json::from_value(scope).unwrap();
         let wire = relay_core::LaneScope::from(&scope);
         let recipient = native_recipient(&work).unwrap();
@@ -879,81 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn fleet_drain_receipts_cannot_be_replaced_by_delivery_into_a_native_thread() {
-        let original = FleetOriginal {
-            id: "20-0/1".into(),
-            recipient: "native-session".into(),
-            sent_at_ms: 20,
-            body_sha256: format!("{:x}", Sha256::digest(b"some exact assignment")),
-            claim_digest: "10".repeat(32),
-        };
-        let coordinator = "titan:swm1500-test:lead-watcher";
-        let event = |outcome| {
-            json!({"event":{"outcome":outcome,"sender":coordinator,
-            "target":original.recipient,"original_id":original.id}})
-        };
-        let queued = event("queued");
-        let mut delivered = event("delivered");
-        delivered["event"]["attempt_id"] = json!("plain/1");
-        delivered["event"]["evidence"] = json!("inbox_read");
-        let mut removed = event("removed");
-        removed["event"]["attempt_id"] = json!("plain/1");
-        removed["event"]["reason"] = json!("plain_inbox_pop");
-        let export = |delivered| json!({"events":[queued,delivered,removed]});
-        assert!(
-            original
-                .verify_receipts(&export(delivered.clone()), coordinator)
-                .is_ok()
-        );
-        delivered["event"]["evidence"] = json!("codex_queued");
-        assert!(
-            original
-                .verify_receipts(&export(delivered.clone()), coordinator)
-                .is_err()
-        );
-        delivered["event"]["original_id"] = json!("21-0/1");
-        assert!(
-            original
-                .verify_receipts(&export(delivered), coordinator)
-                .is_err()
-        );
-        assert!(original.verify_drain(&json!({"messages":[{"text":"some exact assignment","sent_at_ms":20}],"rejected":[]})).is_ok());
-        assert!(
-            original
-                .verify_drain(
-                    &json!({"messages":[{"text":"other assignment","sent_at_ms":20}],"rejected":[]})
-                )
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn only_the_empty_output_native_shell_turn_can_precede_measured_work() {
-        let command = "'/private/agent-msg' inbox --json --max 1 > '/private/drain'";
-        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"shell"}});
-        let tool = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"shell",
-            "item":{"type":"CommandExecution","source":"user_shell","status":"completed","exit_code":0,
-                "command":["/bin/bash","-lc",command],"aggregated_output":""}}});
-        let echo = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
-            {"type":"input_text","text":format!("<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: 0\nDuration: 0.1 seconds\nOutput:\n\n</result>\n</user_shell_command>")}
-        ]}});
-        let close =
-            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"shell"}});
-        let injection = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"shell",
-            "item":{"type":"UserMessage","content":"ASSIGNMENT for lane private"}}});
-        let rollout = format!("{start}\n{tool}\n{echo}\n{close}\n");
-        assert_eq!(check_shell_turn(rollout.as_bytes(), command), Ok(true));
-        assert!(
-            check_shell_turn(
-                format!("{start}\n{tool}\n{echo}\n{injection}\n{close}\n").as_bytes(),
-                command
-            )
-            .is_err()
-        );
-        assert!(check_shell_turn(format!("{rollout}{start}\n").as_bytes(), command).is_err());
-    }
-
-    #[test]
     fn building_adoption_requires_a_real_queued_or_running_fixture_phase() {
         let mut row = json!({"lifecycle_state":"queued","queued_at_ms":20,"admitted_at_ms":null,
             "running_at_ms":null,"finished_at_ms":null,"suspect":false});
@@ -968,234 +786,4 @@ mod tests {
         row["suspect"] = json!(true);
         assert!(!active_request(&row, false));
     }
-}
-
-pub(super) struct FleetDrain {
-    root: PathBuf,
-    rollout: PathBuf,
-    session: String,
-    before_assignment: Vec<u8>,
-    command: String,
-}
-
-impl FleetDrain {
-    pub(super) fn prepare(
-        root: &Path,
-        rollout: &Path,
-        session: &str,
-        relay: &Path,
-    ) -> Result<Self, String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let before_assignment = loop {
-            let raw = read_setup_rollout(rollout)?;
-            let line = complete_lines(&raw).rsplit(|byte| *byte == b'\n').nth(1);
-            if let Some(line) = line {
-                let last: Value = serde_json::from_slice(line)
-                    .map_err(|error| format!("decode neutral native turn: {error}"))?;
-                if raw.last() == Some(&b'\n')
-                    && last["type"] == "event_msg"
-                    && matches!(
-                        last["payload"]["type"].as_str(),
-                        Some("task_complete" | "turn_aborted")
-                    )
-                {
-                    break raw;
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err("neutral registration did not close before native Fleet setup".into());
-            }
-            thread::sleep(Duration::from_millis(100));
-        };
-        let command = format!(
-            "{} inbox --json --max 1 > {}",
-            shell_word(path_arg(relay)?),
-            shell_word(path_arg(&root.join(DRAIN))?)
-        );
-        Ok(Self {
-            root: root.to_owned(),
-            rollout: rollout.to_owned(),
-            session: session.into(),
-            before_assignment,
-            command,
-        })
-    }
-
-    pub(super) fn run(
-        &self,
-        herdr: &PrivateHerdr,
-        redis: &PrivateRedis,
-        pane: &str,
-        checkout: &Path,
-    ) -> Result<(), String> {
-        let before = read_setup_rollout(&self.rollout)?;
-        if before != self.before_assignment
-            || super::native_session_in_pane(herdr, redis, pane).as_deref()
-                != Some(self.session.as_str())
-        {
-            return Err(
-                "the exact recipient changed or received input before the native inbox drain"
-                    .into(),
-            );
-        }
-        let process = super::verify_foreground_checkout(herdr, redis, pane, checkout)?;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(self.root.join(DRAIN))
-            .map_err(|error| format!("create owner-only native inbox drain: {error}"))?;
-        let command = |args: &[&str]| {
-            let result = herdr
-                .command(redis)
-                .args(args)
-                .output()
-                .map_err(|error| format!("open verified native shell: {error}"))?;
-            require_success(
-                "perform the private Fleet inbox drain in the exact stock shell",
-                &result,
-            )
-        };
-        command(&["pane", "send-keys", pane, "!"])?;
-        command(&[
-            "pane",
-            "wait-output",
-            pane,
-            "--source",
-            "visible",
-            "--match",
-            "Shell mode",
-            "--timeout",
-            "5000",
-        ])?;
-        let current = super::verify_foreground_checkout(herdr, redis, pane, checkout)?;
-        if current["pid"] != process["pid"]
-            || super::native_session_in_pane(herdr, redis, pane).as_deref()
-                != Some(self.session.as_str())
-        {
-            return Err("stock shell no longer belongs to the verified Fleet recipient".into());
-        }
-        command(&["pane", "run", pane, &self.command])?;
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if self.isolated_shell_complete()? {
-                read_private_drain(&self.root)?;
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(
-                    "the verified native Fleet recipient did not close its single shell drain turn"
-                        .into(),
-                );
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    pub(super) fn verify_before_work(&self) -> Result<(), String> {
-        let plan: Plan = serde_json::from_slice(
-            &fs::read(self.root.join(PLAN)).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| format!("decode verified Fleet run plan: {error}"))?;
-        let original: Value = serde_json::from_slice(
-            &fs::read(self.root.join("declared-wait-fleet-original.json"))
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| format!("decode verified Fleet original: {error}"))?;
-        let recipient = original["recipient"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or("verified Fleet original has no native recipient")?;
-        if !read_inbox(&plan, recipient)?.is_empty() {
-            return Err(
-                "private ordinary inbox is no longer empty before the measured prompt".into(),
-            );
-        }
-        let raw = read_setup_rollout(&self.rollout)?;
-        let after = raw
-            .strip_prefix(self.before_assignment.as_slice())
-            .ok_or("native rollout changed before its Fleet setup boundary")?;
-        (after.len() == complete_lines(after).len() && check_shell_turn(after, &self.command)?)
-            .then_some(())
-            .ok_or_else(|| {
-                "native Fleet drain was not isolated before the measured work prompt".into()
-            })
-    }
-
-    fn isolated_shell_complete(&self) -> Result<bool, String> {
-        let raw = read_setup_rollout(&self.rollout)?;
-        let after = raw
-            .strip_prefix(self.before_assignment.as_slice())
-            .ok_or("native rollout changed before its Fleet setup boundary")?;
-        check_shell_turn(complete_lines(after), &self.command)
-    }
-}
-
-fn read_setup_rollout(path: &Path) -> Result<Vec<u8>, String> {
-    const MAX_SETUP: u64 = 2 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    let len = fs::File::open(path)
-        .and_then(|file| file.take(MAX_SETUP + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("read bounded native Fleet setup rollout: {error}"))?;
-    if len as u64 > MAX_SETUP {
-        return Err("native Fleet setup rollout exceeds its bounded history".into());
-    }
-    Ok(bytes)
-}
-
-fn complete_lines(raw: &[u8]) -> &[u8] {
-    &raw[..raw
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1)]
-}
-
-fn check_shell_turn(records: &[u8], command: &str) -> Result<bool, String> {
-    let mut stage = 0;
-    let mut turn = String::new();
-    for line in records.split_inclusive(|byte| *byte == b'\n') {
-        let row: Value = serde_json::from_slice(line)
-            .map_err(|error| format!("decode Fleet shell turn: {error}"))?;
-        let event = &row["payload"];
-        let item = &event["item"];
-        match (stage, row["type"].as_str(), event["type"].as_str()) {
-            (0, Some("event_msg"), Some("task_started")) => {
-                turn = event["turn_id"].as_str().filter(|id| !id.is_empty())
-                    .ok_or("Fleet shell setup has no exact native turn ID")?.into();
-                stage = 1;
-            }
-            (1, Some("event_msg"), Some("item_completed"))
-                if event["turn_id"] == turn && item["type"] == "CommandExecution"
-                    && item["source"] == "user_shell" && item["status"] == "completed"
-                    && item["exit_code"] == 0 && item["aggregated_output"] == ""
-                    && matches!(item["command"].as_array().map(Vec::as_slice), Some([_, _, script]) if script == command) =>
-            { stage = 2; }
-            (2, Some("response_item"), Some("message")) if event["role"] == "user" && shell_echo(event, command) => {
-                stage = 3;
-            }
-            (3, Some("event_msg"), Some("task_complete")) if event["turn_id"] == turn => {
-                stage = 4;
-            }
-            _ => return Err("native Fleet setup recorded work or input besides the exact empty-output shell drain".into()),
-        }
-    }
-    Ok(stage == 4)
-}
-
-fn shell_echo(event: &Value, command: &str) -> bool {
-    let Some([only]) = event["content"].as_array().map(Vec::as_slice) else {
-        return false;
-    };
-    let prefix = format!(
-        "<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: 0\nDuration: "
-    );
-    only["type"] == "input_text"
-        && only["text"]
-            .as_str()
-            .and_then(|text| text.strip_prefix(&prefix))
-            .and_then(|result| {
-                result.strip_suffix(" seconds\nOutput:\n\n</result>\n</user_shell_command>")
-            })
-            .and_then(|duration| duration.parse::<f64>().ok())
-            .is_some_and(|duration| duration.is_finite() && duration >= 0.0)
 }
