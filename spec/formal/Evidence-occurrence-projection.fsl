@@ -1,0 +1,55 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+// Symbolic original 10:00 and original observation 10:01 are distinct inputs.
+// These labels define no runtime clock profile or JsonObject encoding.
+enum Projection { Omitted, Original1000, Reception1001 }
+function projectOriginal using v(known:Boolean,qualified:Boolean):Projection pure {
+ if known and qualified then Projection::Original1000 else Projection::Omitted
+}
+function validView using v(known:Boolean,qualified:Boolean,unknownDeclared:Boolean,unknownCodec:Boolean,
+ candidate:Projection,originalObservationPreserved:Boolean,identityPreserved:Boolean,envelopePreserved:Boolean):Boolean pure {
+ qualified and originalObservationPreserved and identityPreserved and envelopePreserved
+ and (if known then candidate = Projection::Original1000
+      else unknownDeclared and unknownCodec and candidate = Projection::Omitted)
+}
+function checkAll using v():Boolean pure {
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
+ let candidates:Sequence<Projection>[3,3] = sequence[Projection::Omitted,Projection::Original1000,Projection::Reception1001] in
+ forall(known in flags: forall(qualified in flags: forall(declared in flags: forall(codec in flags:
+ forall(observed in flags: forall(idStable in flags: forall(envelope in flags:
+ forall(candidate in candidates:
+ not validView(known,qualified,declared,codec,candidate,observed,idStable,envelope)
+ or (qualified and observed and idStable and envelope
+     and (if known then candidate = Projection::Original1000
+          else declared and codec and candidate = Projection::Omitted))
+ ))))))))
+ and projectOriginal(true,true) = Projection::Original1000
+ and projectOriginal(false,true) = Projection::Omitted
+ and projectOriginal(true,false) = Projection::Omitted
+ and validView(true,true,false,false,projectOriginal(true,true),true,true,true)
+ and validView(false,true,true,true,projectOriginal(false,true),true,true,true)
+ and not validView(true,false,false,false,projectOriginal(true,false),true,true,true)
+ and not validView(false,true,false,true,Projection::Omitted,true,true,true)
+ and not validView(false,true,true,false,Projection::Omitted,true,true,true)
+}
+// Mutant replaces a known occurrence with reception, even though source is known.
+function receiptSubstitution using v(known:Boolean,qualified:Boolean):Projection pure {
+ if qualified then Projection::Reception1001 else projectOriginal(known,qualified)
+}
+// Mutant retains known occurrence but fabricates an unknown occurrence from reception.
+function receiptFallback using v(known:Boolean,qualified:Boolean):Projection pure {
+ if known then projectOriginal(known,qualified) else Projection::Reception1001
+}
+function negativeKnownSubstitution using v():Boolean pure {
+ validView(true,true,false,false,receiptSubstitution(true,true),true,true,true)
+}
+function negativeUnknownFallback using v():Boolean pure {
+ validView(false,true,true,true,receiptFallback(false,true),true,true,true)
+}
+function negativeUnsupportedUnknown using v():Boolean pure {
+ validView(false,true,true,false,Projection::Omitted,true,true,true)
+}
+function negativeChangedIdentity using v():Boolean pure {
+ validView(true,true,false,false,projectOriginal(true,true),true,false,true)
+}

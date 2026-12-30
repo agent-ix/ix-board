@@ -15,13 +15,14 @@ Board producer/consumer payload projection register for M50–M57, M63/M64/M66/M
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
-| occurred_at | Timestamp | 1..1 | |
+| occurred_at | Timestamp | 0..1 | |
+| observed_at | Timestamp | 1..1 | |
 | catalogue_kind | String | 1..1 | |
 | payload | JsonObject | 1..1 | |
 
 ## Invariants
 
-An exact catalogue kind selects exactly the corresponding payload below. Event timestamps and issuer-qualified references are immutable. A timestamp-free provider fact has an explicit unknown occurrence in the common envelope and cannot establish duration; the local wrapper's occurred_at timestamps the attributable receipt, not the missing provider fact. A numeric zero requires evidence; it is never substituted for missing capacity/sample counts. Optional means absent is permitted only for the named cases below.
+An exact catalogue kind selects exactly the corresponding payload below. Event timestamps and issuer-qualified references are immutable. occurred_at conditionally projects only the original producer occurrence, never observed_at or reception time. The separate observed_at preserves the original envelope observation. An unknown occurrence retains its original declared envelope representation and cannot establish duration; unsupported/undeclared unknown or an unresolved source projection is held/unqualified. No missing occurrence is filled from reception time. A numeric zero requires evidence; it is never substituted for missing capacity/sample counts. Optional means absent is permitted only for the named cases below.
 
 ## Payload variants
 
@@ -62,7 +63,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 
 | invalid_reason | String | 0..1 | |
 
-absent forbids observation metadata; fresh/expired/dirty require actual metadata; invalid requires invalid_reason and cannot imply current evidence. occurred_at is lookup receipt time, not collected_at.
+absent forbids cached observation metadata; fresh/expired/dirty require actual metadata; invalid requires invalid_reason and cannot imply current evidence. occurred_at is the original lookup-completed occurrence when its qualified projection exists; observed_at is separate original observation time, and collected_at is the cached observation's own collection time.
 
 ### E224
 
@@ -3050,7 +3051,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3064,6 +3065,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E222"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3071,7 +3076,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3085,6 +3090,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E223"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3092,7 +3101,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3106,6 +3115,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E224"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3113,7 +3126,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3127,6 +3140,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E225"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3134,7 +3151,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3148,6 +3165,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E226"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3155,7 +3176,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3169,6 +3190,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E227"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3176,7 +3201,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3190,6 +3215,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E228"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3197,7 +3226,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3211,6 +3240,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E229"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3218,7 +3251,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3232,6 +3265,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E230"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3239,7 +3276,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3253,6 +3290,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E231"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3260,7 +3301,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3274,6 +3315,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E232"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3281,7 +3326,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3295,6 +3340,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E233"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3302,7 +3351,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3316,6 +3365,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E234"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3323,7 +3376,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3337,6 +3390,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E235"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3344,7 +3401,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3358,6 +3415,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E236"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3365,7 +3426,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3379,6 +3440,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E237"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3386,7 +3451,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3400,6 +3465,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E238"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3407,7 +3476,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3421,6 +3490,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E239"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3428,7 +3501,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3442,6 +3515,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E240"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3449,7 +3526,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3463,6 +3540,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E241"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3470,7 +3551,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3484,6 +3565,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E242"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3491,7 +3576,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3505,6 +3590,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E243"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3512,7 +3601,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3526,6 +3615,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E244"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3533,7 +3626,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3547,6 +3640,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E245"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3554,7 +3651,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3568,6 +3665,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E246"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3575,7 +3676,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3589,6 +3690,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E247"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3596,7 +3701,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3610,6 +3715,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E248"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3617,7 +3726,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3631,6 +3740,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E257"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3638,7 +3751,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3652,6 +3765,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E258"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3659,7 +3776,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3673,6 +3790,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E259"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3680,7 +3801,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3694,6 +3815,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E260"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3701,7 +3826,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3715,6 +3840,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E261"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3722,7 +3851,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3736,6 +3865,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E262"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3743,7 +3876,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3757,6 +3890,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E267"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3764,7 +3901,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3778,6 +3915,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E268"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3785,7 +3926,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3799,6 +3940,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E269"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3806,7 +3951,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3820,6 +3965,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E270"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3827,7 +3976,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3841,6 +3990,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E271"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3848,7 +4001,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3862,6 +4015,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E272"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3869,7 +4026,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3883,6 +4040,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E273"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3890,7 +4051,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3904,6 +4065,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E274"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3911,7 +4076,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3925,6 +4090,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E275"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3932,7 +4101,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3946,6 +4115,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E276"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3953,7 +4126,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3967,6 +4140,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E440"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3974,7 +4151,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -3988,6 +4165,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E441"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -3995,7 +4176,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4009,6 +4190,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E442"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4016,7 +4201,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4030,6 +4215,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E443"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4037,7 +4226,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4051,6 +4240,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E444"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4058,7 +4251,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4072,6 +4265,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E445"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4079,7 +4276,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4093,6 +4290,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E446"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4100,7 +4301,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4114,6 +4315,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E447"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4121,7 +4326,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4135,6 +4340,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E460"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4142,7 +4351,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4156,6 +4365,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E461"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4163,7 +4376,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4177,6 +4390,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E462"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4184,7 +4401,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4198,6 +4415,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E480"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4205,7 +4426,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4219,6 +4440,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E481"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4226,7 +4451,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4240,6 +4465,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E482"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4247,7 +4476,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4261,6 +4490,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E483"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4268,7 +4501,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4282,6 +4515,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E484"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4289,7 +4526,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4303,6 +4540,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E488"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4310,7 +4551,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4324,6 +4565,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E491"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4331,7 +4576,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4345,6 +4590,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E492"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4352,7 +4601,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4366,6 +4615,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E493"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4373,7 +4626,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4387,6 +4640,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E494"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -4394,7 +4651,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "occurred_at",
+        "observed_at",
         "catalogue_kind",
         "payload"
       ],
@@ -4408,6 +4665,10 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "payload": {
           "$ref": "#/$defs/E495"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     }
@@ -4621,3 +4882,17 @@ These 20 artifacts are local codec projections and cannot satisfy a missing cano
 | E484 | E484-board-codec | ix://agent-ix/dev-team/E484 |
 | E491 | E491-board-codec | ix://agent-ix/dev-team/E491 |
 | E493 | E493-board-codec | ix://agent-ix/ix-runtime/E493 |
+
+## Original occurrence projection
+
+Published [FR-023](ix://agent-ix/spec-objects-business/FR-023), business0.12.0 at e8dc67c2fc852e5a40e6972e90e30474cb48d043, requires an envelope-bound event occurrence to project the original occurrence. This rule applies to all45 Board declarations,20 named codec projections,12 local controller inputs and this registry view. It changes neither the canonical wire schema version nor the original envelope.
+
+| Original source and codec evidence | occurred_at projection | observed_at and disposition |
+|---|---|---|
+| Known original occurrence with exact qualified source projection | Required; preserve that original instant exactly | Preserve original observation Timestamp separately; ordinary guards still need their own authority |
+| Catalogue-declared unknown occurrence, original unknown representation preserved by qualified codec | Omit the optional scalar projection | Preserve original observed_at and event identity; unknown occurrence cannot satisfy duration guards |
+| Unknown occurrence not declared for this kind, unsupported unknown codec, unresolved clock/type projection, or divergent candidate | No fabricated normalized occurrence | Hold/unqualify dependent interpretation; retain original source/envelope and observed_at as evidence |
+
+For an original occurrence at 10:00 observed at 10:01, occurred_at projects 10:00 and observed_at remains 10:01. If the original occurrence is unknown, occurred_at never becomes 10:01. A known but unrepresentable occurrence is also held; optionality is not permission to discard known source truth. The qualified codec must name the actual source path, clock domain and exact conversion/equality rule; this SPEC supplies no new clock profile, JsonObject layout or implicit coercion. The source JsonObject and Timestamp are not claimed literally equal. JSON Schema permits occurrence omission structurally, while the conditional presence and exact-value reader rules above remain mandatory.
+
+The complete immutable envelope carries the original clock-qualified occurrence (including only an actually declared unknown representation). observed_at is the original observation, not the time of the current retry/reception. Per-delivery or replay observation times belong in separately attributed delivery evidence. Neither reception nor replay changes original occurrence, observed_at, producer/issued event identity, causation or applicable coordinates. A local completion that forwards original_event preserves that event unchanged; a new causal controller fact needs its own attributable occurrence evidence and identity.

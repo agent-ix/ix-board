@@ -13,11 +13,12 @@ Board-owned event declaration for journal.event_appended. Producer: Factory jour
 
 ## Properties
 
-The local occurred_at Timestamp records the attributable receipt, corresponding to the envelope's observed_at only after an exact qualified decoder verifies that binding. The original envelope occurred_at is a separate clock-qualified JsonObject, including explicit unknown occurrence, and is preserved unchanged. This producer projection does not equate the two wire types or authorize coercion; unresolved timestamp/inner-value mapping blocks dependent interpretation.
+The optional occurred_at Timestamp projects only the original producer occurrence through the exact qualified clock/type codec required by [FR-023](ix://agent-ix/spec-objects-business/FR-023). When that occurrence is known and representable, the projection is required and preserves its instant; it never uses receipt, observed_at, replay or delivery time. observed_at separately preserves the original envelope observation Timestamp. The original clock-qualified JsonObject envelope remains unchanged; no literal equality between that object and a Timestamp is asserted. A catalogue-declared unknown occurrence omits the scalar projection only through a qualified codec that preserves the original declared unknown representation. An unsupported unknown, undeclared unknown, unresolved source projection or divergent value is held/unqualified for dependent interpretation; reception time never fills the gap. See [the common projection rule](../EVIDENCE-EVENTS.md#original-occurrence-projection).
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
-| occurred_at | Timestamp | 1..1 |  |
+| occurred_at | Timestamp | 0..1 | |
+| observed_at | Timestamp | 1..1 | |
 | appended_event | String | 1..1 |  |
 | sequence | Integer | 1..1 | min: 0 |
 | model_revision | String | 1..1 |  |
@@ -25,7 +26,7 @@ The local occurred_at Timestamp records the attributable receipt, corresponding 
 
 ## Invariants
 
-The event is immutable and deduplicated by its original issuer-qualified runtime event_id; this declaration is not an identity issuer. Payload fields above are specific to this kind. Missing mandatory values block dependent transitions and are not converted to zero, false, empty history or a receipt. All per-kind enum, conditional, nested-type and temporal rules in [EVIDENCE-EVENTS](../EVIDENCE-EVENTS.md#payload-variants) apply. The catalogue_kind discriminator is E240; another kind's payload is rejected. A provider occurrence with explicit unknown time is retained as attributable evidence under the shared envelope, without duration authority; occurred_at here identifies this local attributable receipt.
+The event is immutable and deduplicated by its original issuer-qualified runtime event_id; this declaration is not an identity issuer. Payload fields above are specific to this kind. Missing mandatory values block dependent transitions and are not converted to zero, false, empty history or a receipt. All per-kind enum, conditional, nested-type and temporal rules in [EVIDENCE-EVENTS](../EVIDENCE-EVENTS.md#payload-variants) apply. The catalogue_kind discriminator is E240; another kind's payload is rejected. Original occurrence, original observed_at and issuer-qualified event identity are immutable through retry, delivery and replay. Missing/unknown occurrence cannot establish duration and cannot be replaced by observation or reception time. The 0..1 occurrence field is a conditional normalized projection, not permission to omit a known supported occurrence or to invent an unknown wire encoding.
 
 ## Schema
 
@@ -36,7 +37,7 @@ Derived human-facing payload schema; the Properties table and per-kind normative
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "occurred_at",
+    "observed_at",
     "appended_event",
     "sequence",
     "model_revision",
@@ -62,6 +63,10 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "source_stream": {
       "type": "string",
       "minLength": 1
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -71,7 +76,7 @@ Derived human-facing payload schema; the Properties table and per-kind normative
 
 ## Qualification
 
-This Board declaration or distinctly identified codec projection uses the published spec-objects-business0.12.0 envelope vocabulary. Its local receipt Timestamp is not the original clock-qualified envelope occurred_at JsonObject. Preserve the complete original envelope and qualify the explicit local receipt/observed_at mapping before dependent interpretation. Canonical ownership and schema version follow merged FR-1546; type validation alone proves neither codec compatibility nor source authority. No implementation or provider conformance is claimed.
+This Board declaration or distinctly identified codec projection uses the published event/envelope vocabulary and original-occurrence rule. Structural validation does not qualify the JsonObject-to-Timestamp source projection, inner codec or source authority. Preserve the complete original envelope; any unsupported occurrence projection remains unqualified rather than becoming a reception timestamp. No implementation or provider conformance is claimed.
 
 ## Shared catalogue codec agreement
 
