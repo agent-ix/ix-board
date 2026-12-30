@@ -363,16 +363,6 @@ pub(crate) struct NativeChildHookCaller {
 }
 
 impl NativeChildHookCaller {
-    pub(crate) fn working_directory(&self) -> Result<PathBuf, &'static str> {
-        self.check_current()?;
-        let directory = self
-            .process
-            .working_directory()
-            .ok_or("native Codex working directory is unavailable")?;
-        self.check_current()?;
-        Ok(directory)
-    }
-
     pub(crate) fn generation(&self) -> u64 {
         self.start_ticks
     }

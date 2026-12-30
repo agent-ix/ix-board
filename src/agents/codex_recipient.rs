@@ -40,10 +40,6 @@ impl CodexProcess {
             .ok()
     }
 
-    pub(super) fn working_directory(&self) -> Option<PathBuf> {
-        fs::read_link(format!("/proc/self/fd/{}/cwd", self.directory.as_raw_fd())).ok()
-    }
-
     /// Require the current hook to descend from this held process incarnation.
     #[implements("FR-057-AC-24")]
     pub(super) fn owns_callback(&self, start_ticks: u64) -> bool {

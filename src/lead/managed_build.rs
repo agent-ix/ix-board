@@ -8,8 +8,8 @@ mod provider;
 use std::{
     fs,
     os::unix::fs::MetadataExt,
-    path::PathBuf,
-    process::ExitCode,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
     time::{Duration, Instant},
 };
 
@@ -119,10 +119,7 @@ fn start(args: StartArgs) -> Result<Value, String> {
         .map_err(|_| UNKNOWN)?
         .canonicalize()
         .map_err(|_| UNKNOWN)?;
-    let metadata = fs::metadata(&checkout).map_err(|_| UNKNOWN)?;
-    if !metadata.is_dir() || metadata.uid() != rustix::process::geteuid().as_raw() {
-        return Err(CONFLICT.into());
-    }
+    let worktree = managed_worktree(&checkout, &program, case)?;
     let check_authority = || -> Result<(), String> {
         caller.check_current().map_err(|_| CONFLICT)?;
         let current =
@@ -138,8 +135,12 @@ fn start(args: StartArgs) -> Result<Value, String> {
         if current.revision() != program.revision() {
             return Err(CONFLICT.into());
         }
-        let now = relay.relay_now_ms().map_err(|_| UNKNOWN)?;
-        let registrations = relay.agents().map_err(|_| UNKNOWN)?;
+        let settings = relay_core::config::load_core(Default::default()).map_err(|_| UNKNOWN)?;
+        let mut directory = relay_core::Relay::connect(&settings.url.value, TIMEOUT)
+            .map_err(|_| UNKNOWN)?
+            .with_prefix(settings.prefix.value);
+        let now = directory.relay_now_ms().map_err(|_| UNKNOWN)?;
+        let registrations = directory.agents().map_err(|_| UNKNOWN)?;
         if !super::declared_execution::native_registration_matches(
             &registrations.registrations,
             &work.binding,
@@ -147,32 +148,16 @@ fn start(args: StartArgs) -> Result<Value, String> {
         ) {
             return Err(CONFLICT.into());
         }
-        let registration = crate::relay_identity::verified_registration(
-            &registrations.registrations,
-            &work.binding.address,
-            now,
-        )
-        .ok_or(UNKNOWN)?;
-        let worktree = match registration.cwd.as_deref() {
-            Some(directory) => PathBuf::from(directory),
-            None => caller.working_directory().map_err(|_| UNKNOWN)?,
-        };
-        let directory = fs::metadata(&checkout).map_err(|_| UNKNOWN)?;
-        if !worktree.is_absolute()
-            || worktree.canonicalize().map_err(|_| UNKNOWN)? != checkout
-            || (directory.dev(), directory.ino()) != (metadata.dev(), metadata.ino())
-        {
-            return Err(format!(
-                "{CONFLICT}: native managed worktree changed or differs from the checkout"
-            ));
+        if managed_worktree(&checkout, &current, case)? != worktree {
+            return Err(format!("{CONFLICT}: native managed worktree changed"));
         }
         Ok(())
     };
     check_authority()?;
     let tool = BuildTool::configured(settings.as_ref());
     let tool = || tool.as_ref().map_err(Clone::clone);
-    let command =
-        serde_json::to_vec(&(&checkout, &args.class, &args.command)).map_err(|_| UNKNOWN)?;
+    let command = serde_json::to_vec(&(&worktree, &checkout, &args.class, &args.command))
+        .map_err(|_| UNKNOWN)?;
     let command_sha256 = format!("{:x}", Sha256::digest(command));
     let next = store.start_managed_build(
         policy,
@@ -198,6 +183,82 @@ fn start(args: StartArgs) -> Result<Value, String> {
     )
 }
 
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+struct ManagedWorktree {
+    root: PathBuf,
+    repository: String,
+    device: u64,
+    inode: u64,
+}
+
+fn managed_worktree(
+    checkout: &Path,
+    program: &ProgramDefinition,
+    case: &CaseRecord,
+) -> Result<ManagedWorktree, String> {
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command
+            .current_dir(checkout)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_CONFIG")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS");
+        crate::agents::run_with_output_limit(&mut command, None, TIMEOUT, 4096).map_err(|_| UNKNOWN)
+    };
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let root = Path::new(top.trim_end_matches('\n'))
+        .canonicalize()
+        .map_err(|_| UNKNOWN)?;
+    let urls = git(&["config", "--local", "--get-all", "remote.origin.url"])?;
+    let mut urls = urls.lines();
+    let origin = urls.next().ok_or(UNKNOWN)?;
+    if urls.next().is_some() {
+        return Err(AMBIGUOUS.into());
+    }
+    let repository = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .into_iter()
+    .find_map(|prefix| origin.strip_prefix(prefix))
+    .ok_or(UNKNOWN)?;
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    let metadata = fs::metadata(&root).map_err(|_| UNKNOWN)?;
+    let repositories = program.repositories();
+    let plan_repositories = program
+        .scope()
+        .plan
+        .change(&case.ticket)
+        .map(|change| change.repositories());
+    if !checkout.starts_with(&root)
+        || !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || !repositories
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(repository))
+        || plan_repositories.is_some_and(|allowed| {
+            !allowed
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(repository))
+        })
+    {
+        return Err(format!(
+            "{CONFLICT}: checkout is outside the registered case repository"
+        ));
+    }
+    Ok(ManagedWorktree {
+        root,
+        repository: repository.to_ascii_lowercase(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
 fn verify_handoff(program: &ProgramDefinition, case: &CaseRecord) -> Result<(), String> {
     use crate::plan::{
         handoff,
@@ -209,12 +270,14 @@ fn verify_handoff(program: &ProgramDefinition, case: &CaseRecord) -> Result<(), 
             && operation.change == case.ticket
             && operation.operation == "start_build"
     };
-    let mut operations = plan
+    let operations = plan
         .handoffs
         .path(&case.ticket)
         .into_iter()
         .flat_map(handoff::ForwardPath::all_operations)
-        .filter(|operation| exact_start(operation));
+        .filter(|operation| exact_start(operation))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut operations = operations.into_iter();
     let Some(operation) = operations.next() else {
         if plan
             .handoffs
