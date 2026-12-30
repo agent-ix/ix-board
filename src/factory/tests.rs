@@ -494,10 +494,11 @@ fn forecast_after(
 
 /// Ten tickets took twice the time that they were given.
 #[test]
-#[trace("FR-103-AC-1", "FR-103-AC-4", "FR-103-AC-6")]
+#[trace("FR-103-AC-1", "FR-103-AC-4", "FR-103-AC-6", "FR-103-AC-8")]
 fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     use super::forecast::{Finish, Issued};
 
+    const SIDE: i64 = 20;
     let (mut fixture, mut facts) = open_tickets(3, None);
     let done: Vec<_> = (1..=11).map(|n| format!("D-{n}")).collect();
     for ticket in &done {
@@ -539,7 +540,7 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     let voided = super::event::ForecastVoided {
         item: ItemId::new("D-11").unwrap(),
     };
-    let first = earlier_forecast("first", 1, names(), [8, 9, 11]);
+    let first = earlier_forecast("first", 1, names(), [8, 9, 10]);
     let voided = Payload::FactoryForecastVoided(voided);
     facts.push(event(
         "void",
@@ -564,6 +565,12 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     };
     let before = forecast_after(&input, &facts, secs(20), &[]);
     let after = forecast_after(&input, &facts, secs(20), &earlier);
+    // The slow tickets are among the samples since.
+    let mut slower = earlier.clone();
+    slower[2].pace_ms = before.pace_ms.map(|pace| pace / 2);
+    let learned = forecast_after(&input, &facts, secs(20), &slower);
+    assert_eq!(learned.track[0].items, 11);
+    assert_eq!(learned.track[0].shift_basis_points, 10_000);
     assert!(before.uncorrected.is_empty());
     assert_eq!((before.track[0].items, before.track[0].needed), (0, 10));
     let track = after.track[0];
@@ -587,14 +594,26 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
         assert_eq!(start(&after), twice(start(&before)), "{item}");
     }
     let goal = |of: &Issued| median(&of.goals[0].finish);
-    assert_eq!(goal(&after), twice(goal(&before)));
+    // A range narrower than a tenth of its lead time is spread to that, so the later of two tickets is
+    // a little later.
+    let near = |ms: i64, other: i64| (0..=(other - 20_000) / SIDE).contains(&(ms - other));
+    assert!(
+        near(goal(&after), twice(goal(&before))),
+        "{:?}",
+        after.goals
+    );
     let chance = |of: &Issued, target: usize| of.targets[target].chance_basis_points.unwrap();
     assert!(
         chance(&before, 0) > 0 && chance(&before, 0) < 10_000,
         "{:?}",
         before.targets
     );
-    assert_eq!(chance(&after, 1), chance(&before, 0));
+    assert!(chance(&after, 0) < chance(&before, 0));
+    assert!(
+        chance(&after, 1) > 0 && chance(&after, 1) < 10_000,
+        "{:?}",
+        after.targets
+    );
 
     // A comparison moves the plan as it is, and every other, in the same way.
     let question =
@@ -615,7 +634,7 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     };
     let (plain, moved) = (ask(&[]), ask(&earlier));
     for (plain, moved) in plain.plans.iter().zip(&moved.plans) {
-        assert_eq!(median_of(moved), twice(median_of(plain)));
+        assert!(near(median_of(moved), twice(median_of(plain))), "{moved:?}");
     }
 }
 

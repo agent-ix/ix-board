@@ -182,6 +182,17 @@ impl<'a> History<'a> {
         }
     }
 
+    /// The median time of the finished work.
+    #[implements("FR-103-AC-8")]
+    pub(super) fn pace(&self) -> Option<i64> {
+        let journeys = self.journeys.values();
+        let mut all: Vec<i64> = journeys
+            .map(|path| path.iter().map(|stage| stage.ms).sum())
+            .collect();
+        all.sort_unstable();
+        all.get(all.len().checked_sub(1)? / 2).copied()
+    }
+
     pub(super) fn operation_samples(
         &self,
         op: &crate::factory::model::handoff::Operation,

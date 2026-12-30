@@ -237,6 +237,7 @@ mod tests {
             chain: vec![],
             operations: vec![],
             uncorrected: Default::default(),
+            pace_ms: None,
             track: Vec::new(),
             starts: Default::default(),
             workers: None,

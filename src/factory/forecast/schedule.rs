@@ -432,7 +432,7 @@ pub(super) struct End {
     pub at: i64,
     pub chain: Chain,
     /// The placement of the first stage.
-    placed: Option<i64>,
+    pub placed: Option<i64>,
     /// The start of the first stage that is not a queue.
     begun: Option<i64>,
 }
@@ -939,22 +939,10 @@ fn correct(
         let Some(mut ends) = finishes.remove(&job.id) else {
             continue;
         };
-        if let Some(range) = times(ends.iter().map(|end| end.at))
-            && job.window.is_none()
-        {
-            before.insert(job.id.clone(), range);
-            let moved = correction.around(range.median_ms);
-            for end in &mut ends {
-                end.at = moved(end.at);
-                end.placed = end.placed.map(&moved);
-                end.begun = end.begun.map(&moved);
-            }
-            let after = job.after.iter().map(|(on, _)| on).chain(&job.landing_after);
-            for prior in after.filter_map(|on| done.get(on.as_str())) {
-                for (end, prior) in ends.iter_mut().zip(prior) {
-                    end.at = end.at.max(prior.at);
-                }
-            }
+        if job.window.is_none() {
+            before
+                .extend(times(ends.iter().map(|end| end.at)).map(|range| (job.id.clone(), range)));
+            move_ends(job, &mut ends, &done, correction);
         }
         done.insert(job.id.as_str(), ends);
     }
@@ -964,6 +952,42 @@ fn correct(
         }
     }
     before
+}
+
+fn move_ends(job: &Job, ends: &mut [End], done: &BTreeMap<&str, Vec<End>>, by: &Correction) {
+    let latest = |on: &mut dyn Iterator<Item = &String>, run: usize| {
+        on.filter_map(|on| Some(done.get(on.as_str())?.get(run)?.at))
+            .max()
+    };
+    let raw: Vec<_> = ends.iter().map(|end| end.at).collect();
+    let moved = by.ends(&raw);
+    let median = |all: &mut dyn Iterator<Item = i64>| times(all).map_or(0, |all| all.median_ms);
+    let finish = median(&mut raw.iter().copied());
+    let placed = by.start(
+        median(&mut ends.iter().filter_map(|end| end.placed)),
+        finish,
+    );
+    let begun = by.start(median(&mut ends.iter().filter_map(|end| end.begun)), finish);
+    // An item without work of its own is there with the last that it waits for.
+    let idle = job.paths.iter().flatten().all(Vec::is_empty);
+    for (run, end) in ends.iter_mut().enumerate() {
+        let mut after = job.after.iter().map(|(on, _)| on);
+        let ready = latest(&mut after.clone(), run);
+        let last = latest(&mut after.by_ref().chain(&job.landing_after), run);
+        end.at = match last {
+            Some(last) if idle => last,
+            last => moved[run].max(last.unwrap_or(i64::MIN)),
+        };
+        let from = ready.unwrap_or(i64::MIN);
+        end.placed = end.placed.map(|at| placed(at).max(from).min(end.at));
+        let first = job
+            .members
+            .iter()
+            .filter_map(|part| done.get(part.as_str())?.get(run)?.begun);
+        end.begun = first
+            .min()
+            .or(end.begun.map(|at| begun(at).max(from).min(end.at)));
+    }
 }
 
 /// The result of all replays.
@@ -1006,7 +1030,7 @@ pub(super) fn simulate_reserved(
     mut seed: u64,
     runs: u32,
     draws: Draws,
-    correction: Correction,
+    mut correction: Correction,
 ) -> Simulated {
     let mut finishes = BTreeMap::<ItemId, Vec<End>>::new();
     let mut failures = BTreeMap::new();
@@ -1062,6 +1086,10 @@ pub(super) fn simulate_reserved(
             done.insert(job.id.as_str(), result);
         }
     }
+    let windows = jobs.iter().filter(|job| job.window.is_some());
+    let windows = windows.map(|job| &job.id);
+    let owners = reserved.iter().map(|booking| &booking.owner);
+    correction.booked = windows.chain(owners).cloned().collect();
     finishes.retain(|id, _| !failures.contains_key(id));
     let uncorrected = correct(jobs, &mut finishes, &correction);
     let mut last: Vec<_> = (0..runs as usize)

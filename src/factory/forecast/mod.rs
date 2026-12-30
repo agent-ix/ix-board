@@ -173,6 +173,9 @@ pub struct Issued {
     /// The ranges of the items before the correction, when there is one (FR-103).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uncorrected: BTreeMap<ItemId, Span>,
+    /// The median time of the finished work that the durations are drawn from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<i64>,
     /// How earlier forecasts held for each lead time, and the correction that follows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub track: Vec<Track>,
@@ -424,7 +427,7 @@ impl<'a> Base<'a> {
 
     /// What the error of the earlier forecasts of the same kind says.
     #[implements("FR-103-AC-4")]
-    fn correction(&self, operations: bool) -> correct::Correction {
+    fn correction(&self, operations: bool, pace: Option<i64>) -> correct::Correction {
         let format = ArchiveVersion::requested(operations).format();
         let same: Vec<_> = self
             .earlier
@@ -435,7 +438,7 @@ impl<'a> Base<'a> {
                     && forecast.model_version == model_version(operations)
             })
             .collect();
-        correct::Correction::learn(&same, self.as_of, |forecast, item| {
+        correct::Correction::learn(&same, self.as_of, pace, |forecast, item| {
             if self.voided.contains(&(forecast.id.clone(), item.clone())) {
                 return Outcome::Untold;
             }
@@ -531,7 +534,7 @@ impl<'a> Base<'a> {
             schedule::Draws::InTurn
         };
         let unlimited = added.is_some_and(|added| added.unlimited);
-        let correction = self.correction(operation_model);
+        let correction = self.correction(operation_model, history.pace());
         let jobs = schedule::jobs(remaining, &history, &mut resources, order, as_of.millis())?;
         let change = input.rules.of(FoldKind::Change);
         let projection = Graph::new(
@@ -608,6 +611,9 @@ impl<'a> Base<'a> {
             let left = crate::plan::delivery::report(&seen, change, Some(as_of.millis()));
             goals::forecast(&left, &simulated.replays, &goals::owners(&operations))
         };
+        // An operation has its times in its own row.
+        let mut uncorrected = simulated.uncorrected;
+        uncorrected.retain(|id, _| simulated.items.contains_key(id));
         let mut record = Issued {
             format: if !operation_model {
                 FORMAT
@@ -632,7 +638,8 @@ impl<'a> Base<'a> {
             build_times: history.builds.told(remaining),
             order,
             items: simulated.items,
-            uncorrected: simulated.uncorrected,
+            uncorrected,
+            pace_ms: history.pace(),
             track: simulated.replays.correction.track.clone(),
             starts: simulated.begins,
             chain: simulated.chain,

@@ -1032,7 +1032,12 @@ fn a_corrected_item_never_ends_before_one_that_it_waits_for() {
     second.after = vec![("A".into(), Constraint::Dependency)];
     let mut booked = varied("C", &[10], &[vec![]]);
     booked.window = Some((50, 90));
-    let jobs = [first, second, booked];
+    // It has no work but the booked one.
+    let mut whole = varied("D", &[], &[]);
+    whole.paths = Ok(Vec::new());
+    whole.after = vec![("C".into(), Constraint::Dependency)];
+    whole.members = vec!["C".into()];
+    let jobs = [first, second, booked, whole];
     let correction = super::correct::Correction::of_all(0, 10_000, 50_000);
     let run = |correction| {
         super::schedule::simulate_reserved(
@@ -1055,9 +1060,13 @@ fn a_corrected_item_never_ends_before_one_that_it_waits_for() {
     assert_eq!((a.low_ms, a.median_ms, a.high_ms), (0, 100, 1600));
     assert_eq!((b.low_ms, b.median_ms, b.high_ms), (0, 101, 1601));
     for run in 0..1000 {
-        let end = |name| wide.replays.of(name).unwrap().ends[run].at;
-        assert!(end("A") <= end("B"));
+        let end = |name| &wide.replays.of(name).unwrap().ends[run];
+        let start = end("B").placed.unwrap();
+        assert!(end("A").at <= start && start <= end("B").at);
     }
-    assert_eq!(wide.items[&id("C")], plain.items[&id("C")]);
+    for name in ["C", "D"] {
+        assert_eq!(wide.items[&id(name)], plain.items[&id(name)]);
+        assert_eq!(wide.begins[&id(name)], plain.begins[&id(name)]);
+    }
     assert!(!wide.uncorrected.contains_key(&id("C")));
 }

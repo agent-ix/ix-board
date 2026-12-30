@@ -826,8 +826,15 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
         archive_store::default_path()
     };
     let store_error = |err: archive_store::ForecastError| FactoryError::store(err.to_string());
-    let archive = archive.map_err(store_error)?;
-    let earlier = archive_store::issued(&archive).map_err(store_error)?;
+    let read = archive.and_then(|path| Ok((archive_store::issued(&path)?, path)));
+    let (earlier, archive) = match read.map_err(store_error) {
+        Ok((earlier, path)) => (earlier, Some(path)),
+        Err(error) if args.issue => return Err(error.into()),
+        Err(error) => {
+            eprintln!("not corrected by earlier forecasts: {}", error.message);
+            (Vec::new(), None)
+        }
+    };
     if let Some(path) = &args.compare {
         let comparison = super::forecast::compare(
             &input,
@@ -879,8 +886,8 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
             },
             &earlier,
         )?;
-        if args.issue {
-            issue(&mut log, &archive, &record, now)?;
+        if let Some(archive) = archive.as_ref().filter(|_| args.issue) {
+            issue(&mut log, archive, &record, now)?;
         }
         records.push(record);
     }
@@ -1027,6 +1034,7 @@ mod operation_view_tests {
             chain: vec![],
             operations: vec![],
             uncorrected: Default::default(),
+            pace_ms: None,
             track: Vec::new(),
             starts: Default::default(),
             workers: None,
@@ -1250,6 +1258,7 @@ mod operation_view_tests {
             items: Default::default(),
             chain: vec![],
             uncorrected: Default::default(),
+            pace_ms: None,
             track: Vec::new(),
             starts: Default::default(),
             workers: None,
