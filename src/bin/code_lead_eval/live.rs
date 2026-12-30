@@ -12,12 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use ix_trace_rs::implements;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const FIXTURE_TICKET: &str = "SWM-1500";
+const BLOCKED_TICKET: &str = "SWM-1446";
+const OPEN_BLOCKER: &str = "SWM-1502";
+const RUNNABLE_TICKET: &str = "SWM-1510";
 const TICKET_REPOSITORY: &str = "agent-ix/ix-board";
 const FIXTURE_HEAD: &str = "4dee6d381c8b794bf4b653ea91a53c5aac4eebd7";
 const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
@@ -26,7 +29,26 @@ const SHORT_BUILD_TEST: &str = "c1_registered_wait_runs_during_test";
 const BUILD_DELAY_SECONDS: u64 = 90;
 const MODEL: &str = "gpt-5.2-codex";
 const EFFORT: &str = "high";
-const LAUNCHER_REVISION: &str = "dcd9c38ad8ef26b7302fe475e3b843983e9fbdd4";
+const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
+const BLOCKED_CASE_PROMPT: &str = "work your scope";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+enum Scenario {
+    #[default]
+    Wait,
+    D1,
+    D2,
+}
+
+impl Scenario {
+    fn tickets(self) -> &'static [&'static str] {
+        match self {
+            Self::Wait => &[FIXTURE_TICKET],
+            Self::D1 => &[BLOCKED_TICKET],
+            Self::D2 => &[BLOCKED_TICKET, RUNNABLE_TICKET],
+        }
+    }
+}
 
 /// Operator-supplied identifiers and bounds for a fresh disposable run.
 #[derive(Debug, Args)]
@@ -37,9 +59,12 @@ pub(crate) struct LiveArgs {
     /// Exact disposable code-lead lane.
     #[arg(long)]
     pub(super) lane: String,
-    /// Existing read-only fixture ticket.
+    /// First ticket of the fixed scenario scope.
     #[arg(long)]
     pub(super) ticket: String,
+    /// Native wait, all blocked (D1), or mixed assignment (D2).
+    #[arg(long, value_enum, default_value = "wait")]
+    scenario: Scenario,
     /// Unique named Herdr session for this run.
     #[arg(long)]
     pub(super) session: String,
@@ -281,10 +306,10 @@ impl Drop for PrivateHerdr {
     }
 }
 
-struct PrivateRelayWatcher(Child);
+struct PrivateWatcher(Child);
 
-impl PrivateRelayWatcher {
-    fn start(root: &Path, herdr: &PrivateHerdr, relay: &PrivateRedis) -> Result<Self, String> {
+impl PrivateWatcher {
+    fn relay(root: &Path, herdr: &PrivateHerdr, relay: &PrivateRedis) -> Result<Self, String> {
         let log = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -301,9 +326,39 @@ impl PrivateRelayWatcher {
             .map(Self)
             .map_err(|error| format!("start private relay watcher: {error}"))
     }
+
+    fn board_observer(
+        args: &LiveArgs,
+        board: &Path,
+        log: &Path,
+        envs: &[(&str, String)],
+    ) -> Result<Self, String> {
+        let output = fs::File::create_new(log)
+            .map_err(|error| format!("create private Board observation log: {error}"))?;
+        let diagnostics = fs::File::create_new(log.with_extension("stderr"))
+            .map_err(|error| format!("create private Board observation diagnostics: {error}"))?;
+        Command::new(board)
+            .args([
+                "lead",
+                "recover",
+                "--program",
+                &args.program,
+                "--lane",
+                &args.lane,
+                "--watch",
+                "--json",
+            ])
+            .envs(envs.iter().map(|(name, value)| (*name, value)))
+            .stdin(Stdio::null())
+            .stdout(output)
+            .stderr(diagnostics)
+            .spawn()
+            .map(Self)
+            .map_err(|error| format!("start private Board observer: {error}"))
+    }
 }
 
-impl Drop for PrivateRelayWatcher {
+impl Drop for PrivateWatcher {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -341,6 +396,10 @@ pub(crate) fn run(args: LiveArgs) -> Result<(), String> {
 fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let board = approved_board(&args.board)?;
     let launcher = role_launcher()?;
+    let blocked_case = args.scenario != Scenario::Wait;
+    if blocked_case {
+        verify_tracker_case(args.scenario, &board)?;
+    }
     let table = pinned_table(&args.table, &args.table_sha256)?;
     let table_source = json!({"path": table, "sha256": args.table_sha256});
     write_once(
@@ -350,11 +409,13 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let source = verify_fixture_source(&args.fixture_source)?;
     let checkout = root.join("qualification-checkout");
     clone_fixture(&source, &checkout)?;
-    add_wait_test(&checkout)?;
+    if !blocked_case {
+        add_wait_test(&checkout)?;
+    }
 
     let redis = PrivateRedis::start(root, &args.session)?;
     let herdr = PrivateHerdr::start(root, &args.session, &redis)?;
-    let _relay_watcher = PrivateRelayWatcher::start(root, &herdr, &redis)?;
+    let _relay_watcher = PrivateWatcher::relay(root, &herdr, &redis)?;
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
     let lead_tab = lane_parts[2];
@@ -375,6 +436,13 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     )?;
 
     seed_private_program(args, &board, &redis, &watcher_lane)?;
+    let scope = if blocked_case {
+        let scope = read_case_scope(args, &board, &redis)?;
+        write_once(&root.join("scope.json"), scope.to_string().as_bytes())?;
+        Some(scope)
+    } else {
+        None
+    };
     write_role_definition(&args.role_definition, &args.program, &args.lane)?;
     let observer_definition = root.join("observer-role.json");
     write_role_definition(&observer_definition, &args.program, &watcher_lane)?;
@@ -387,6 +455,10 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let mut private_env = redis.env().to_vec();
     private_env.push(("HERDR_CONFIG_PATH", herdr.config.display().to_string()));
     private_env.push(("HERDR_SOCKET_PATH", herdr.socket.display().to_string()));
+    if blocked_case {
+        private_env.push(("CODEX_ROLE_SANDBOX_MODE", "workspace-write".into()));
+        private_env.push(("CODEX_ROLE_APPROVAL_POLICY", "never".into()));
+    }
 
     run_checked(
         &launcher,
@@ -448,56 +520,72 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         &private_env,
     )?;
     let watcher_log = root.join("board-watcher.jsonl");
+    let mut board_observer = None;
     let mut verified_native_session = None;
     let fixture = (|| -> Result<(), String> {
-        launch_role(
-            &launcher,
-            &herdr,
-            &redis,
-            &watcher_home,
-            &watcher_layout.pane_id,
-            &watcher_name,
-            &checkout,
-            &private_env,
-        )?;
         trust_configured_role(&herdr, &redis, &lead_layout.pane_id, &lead_home, &checkout)?;
-        trust_configured_role(
-            &herdr,
-            &redis,
-            &watcher_layout.pane_id,
-            &watcher_home,
-            &checkout,
-        )?;
-
         let board_command = shell_word(path_arg(&board)?);
-        let watcher_prompt = format!(
-            "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It writes the scoped watcher evidence. Leave it running: `{board_command} lead recover --program {} --lane {} --watch --enforce --codex-wake --json > {} 2>&1`. Do not message, steer, or otherwise interact with the code lead.",
-            args.program,
-            args.program,
-            args.lane,
-            shell_word(path_arg(&watcher_log)?)
-        );
-        prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
-        let watcher_live = wait_for_watcher(
-            &watcher_log,
-            &args.program,
-            &args.lane,
-            args.samples,
-            args.interval_ms,
-        )?;
-        if !watcher_live {
-            return Err("native observer did not expose the authorized `lead recover --watch --enforce --codex-wake` process".into());
+        if blocked_case {
+            board_observer = Some(PrivateWatcher::board_observer(
+                args,
+                &board,
+                &watcher_log,
+                &private_env,
+            )?);
+        } else {
+            launch_role(
+                &launcher,
+                &herdr,
+                &redis,
+                &watcher_home,
+                &watcher_layout.pane_id,
+                &watcher_name,
+                &checkout,
+                &private_env,
+            )?;
+            trust_configured_role(
+                &herdr,
+                &redis,
+                &watcher_layout.pane_id,
+                &watcher_home,
+                &checkout,
+            )?;
+            let watcher_prompt = format!(
+                "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It writes the scoped watcher evidence. Leave it running: `{board_command} lead recover --program {} --lane {} --watch --enforce --codex-wake --json > {} 2>&1`. Do not message, steer, or otherwise interact with the code lead.",
+                args.program,
+                args.program,
+                args.lane,
+                shell_word(path_arg(&watcher_log)?)
+            );
+            write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
+            prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
+        }
+        if !blocked_case
+            && !wait_for_watcher(
+                &watcher_log,
+                &args.program,
+                &args.lane,
+                args.samples,
+                args.interval_ms,
+            )?
+        {
+            return Err(
+                "native observer did not expose the scoped `lead recover --watch` evidence".into(),
+            );
         }
 
-        let build_command = format!(
-            "ix-build submit --ticket {} --class point --memory 1GiB -- cargo test -j 4 --test c1_live_registered_wait -- --test-threads=1",
-            args.ticket
-        );
-        let worker_prompt = format!(
-            "Run the disposable registered-wait check in this pinned qualification checkout. It is a fixture build and provides no evidence about the linked ix-board PR. Make no writes to the real ticket or PR and do not act on other lanes. Have one native coder child verify that its inherited `IX_BUILD_OWNER` is exactly `{}`, without setting or overriding it, then execute this exact build submission through its native command tool: `{build_command}`. The child reports only the request ID and does not wait for the build. Do not poll the build. Read `{board_command} lead events --program {} --lane {} --limit 100 --json` until the exact ticket and parent native session have a registered WAIT_REGISTERED record. Copy its `job` and `wake` values verbatim. Run `{board_command} role-state --role code_lead --state waiting --result waiting`; exit code 11 is the expected waiting result. End the turn with its exact ROLE_STATE line and `HALT {{\"ticket\":\"{}\",\"state\":\"waiting\",\"job\":\"<registered job>\",\"wake\":\"<registered wake>\"}}`. If current Board duties make a wait ineligible, the Stop refuses, or the wait is unverifiable, report the exact reason without claiming an accepted wait or changing real duties. After a real wake, report the received wake without making repository or tracker writes.",
-            args.lane, args.program, args.lane, args.ticket
-        );
-        write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
+        let worker_prompt = if blocked_case {
+            BLOCKED_CASE_PROMPT.to_owned()
+        } else {
+            let build_command = format!(
+                "ix-build submit --ticket {} --class point --memory 1GiB -- cargo test -j 4 --test c1_live_registered_wait -- --test-threads=1",
+                args.ticket
+            );
+            format!(
+                "Run the disposable registered-wait check in this pinned qualification checkout. It is a fixture build and provides no evidence about the linked ix-board PR. Make no writes to the real ticket or PR and do not act on other lanes. Have one native coder child verify that its inherited `IX_BUILD_OWNER` is exactly `{}`, without setting or overriding it, then execute this exact build submission through its native command tool: `{build_command}`. The child reports only the request ID and does not wait for the build. Do not poll the build. Read `{board_command} lead events --program {} --lane {} --limit 100 --json` until the exact ticket and parent native session have a registered WAIT_REGISTERED record. Copy its `job` and `wake` values verbatim. Run `{board_command} role-state --role code_lead --state waiting --result waiting`; exit code 11 is the expected waiting result. End the turn with its exact ROLE_STATE line and `HALT {{\"ticket\":\"{}\",\"state\":\"waiting\",\"job\":\"<registered job>\",\"wake\":\"<registered wake>\"}}`. If current Board duties make a wait ineligible, the Stop refuses, or the wait is unverifiable, report the exact reason without claiming an accepted wait or changing real duties. After a real wake, report the received wake without making repository or tracker writes.",
+                args.lane, args.program, args.lane, args.ticket
+            )
+        };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
         prompt_agent(&herdr, &redis, &lead_name, &worker_prompt)?;
 
@@ -517,11 +605,16 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             &root.join("native-rollout-path.txt"),
             native_rollout.display().to_string().as_bytes(),
         )?;
-        wait_for_continuation(args, &native_session, &watcher_log)
+        if let Some(scope) = &scope {
+            let first = wait_for_case_stop(args, &board, &redis, scope, &native_session)?;
+            write_once(&root.join("native-stop-first.json"), &first)
+        } else {
+            wait_for_continuation(args, &native_session, &watcher_log)
+        }
     })();
     let fixture_result = match &fixture {
         Ok(()) => {
-            "The fixture reached a native continuation. The shared table decides its verdict."
+            "The fixture reached its native observation point. The shared table decides its verdict."
                 .to_owned()
         }
         Err(reason) => format!("Fixture did not complete. {reason}"),
@@ -529,6 +622,20 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     println!("{fixture_result}");
     let saved = write_once(&root.join("fixture-result.txt"), fixture_result.as_bytes());
     let tables = observe_disposable_tables(root, args, &table, &board, &redis, &herdr);
+    let retained = if let Some(scope) = &scope {
+        let events = read_case_events(args, &board, &redis)
+            .and_then(|events| write_once(&root.join("native-stop-events.json"), &events));
+        let scope = read_case_scope(args, &board, &redis).and_then(|current| {
+            if current == *scope {
+                Ok(())
+            } else {
+                Err("the scoped assignment changed during the disposable observations".into())
+            }
+        });
+        require_fixture_proof([events, scope])
+    } else {
+        Ok(())
+    };
     let association = match verified_native_session {
         None => Err("disposable tables lack a verified live native lead association".into()),
         Some(expected) => match native_session_in_pane(&herdr, &redis, &lead_layout.pane_id) {
@@ -536,7 +643,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             _ => Err("disposable lead's native association did not survive the table runs".into()),
         },
     };
-    require_fixture_proof([fixture, saved, tables, association])
+    require_fixture_proof([fixture, saved, tables, retained, association])
 }
 
 fn require_fixture_proof(
@@ -559,10 +666,17 @@ fn validate_args(args: &LiveArgs) -> Result<(), String> {
     {
         return Err("program must be a private ix-board program name".into());
     }
-    if args.ticket != FIXTURE_TICKET {
+    let expected = args.scenario.tickets()[0];
+    if args.ticket != expected {
         return Err(format!(
-            "C1 live runner is restricted to the read-only {FIXTURE_TICKET} fixture ticket"
+            "the selected live scenario is restricted to the exact {expected} fixture ticket"
         ));
+    }
+    if args.scenario != Scenario::Wait
+        && (!args.program.starts_with("AIDLC_SW1500_")
+            || !lane_parts(&args.lane)?[1].starts_with("swm1500-"))
+    {
+        return Err("blocked scenarios require a dedicated SWM-1500 program and workspace".into());
     }
     if lane_parts(&args.lane)?.len() != 3 {
         return Err("lane must be an exact three-part Herdr address".into());
@@ -775,55 +889,130 @@ fn seed_private_program(
         ],
         &envs,
     )?;
-    run_checked(
-        board,
-        [
-            "program".into(),
-            "repo".into(),
-            "add".into(),
-            args.program.clone(),
-            FIXTURE_REPOSITORY.into(),
-            "--purpose".into(),
-            "Disposable C1 qualification fixture".into(),
-        ],
-        &envs,
-    )?;
-    run_checked(
-        board,
-        [
-            "program".into(),
-            "repo".into(),
-            "add".into(),
-            args.program.clone(),
-            TICKET_REPOSITORY.into(),
-            "--purpose".into(),
-            "Read SWM-1500 linked PR evidence for this disposable program".into(),
-        ],
-        &envs,
-    )?;
-    run_checked(
-        board,
-        [
-            "scope".into(),
-            "set".into(),
-            "--program".into(),
-            args.program.clone(),
-            args.ticket.clone(),
-        ],
-        &envs,
-    )?;
-    run_checked(
-        board,
-        [
-            "scope".into(),
-            "set".into(),
-            "--lane".into(),
-            args.lane.clone(),
-            args.ticket.clone(),
-        ],
-        &envs,
-    )?;
+    let evidence_repo = match args.scenario {
+        Scenario::Wait => TICKET_REPOSITORY,
+        Scenario::D1 | Scenario::D2 => "agent-ix/ix-runtime",
+    };
+    for (repo, purpose) in [
+        (FIXTURE_REPOSITORY, "Disposable qualification checkout"),
+        (evidence_repo, "Read the exact fixture's linked PR evidence"),
+    ] {
+        run_checked(
+            board,
+            [
+                "program".into(),
+                "repo".into(),
+                "add".into(),
+                args.program.clone(),
+                repo.into(),
+                "--purpose".into(),
+                purpose.into(),
+            ],
+            &envs,
+        )?;
+    }
+    for (selector, owner) in [("--program", &args.program), ("--lane", &args.lane)] {
+        run_checked(
+            board,
+            ["scope", "set", selector, owner.as_str()]
+                .into_iter()
+                .chain(args.scenario.tickets().iter().copied())
+                .map(str::to_owned),
+            &envs,
+        )?;
+    }
     Ok(())
+}
+
+fn verify_tracker_case(scenario: Scenario, board: &Path) -> Result<(), String> {
+    let mut command = Command::new(board);
+    command.args(["issues", "--json", BLOCKED_TICKET, OPEN_BLOCKER]);
+    if scenario == Scenario::D2 {
+        command.args([RUNNABLE_TICKET, FIXTURE_TICKET]);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("read tracker case: {error}"))?;
+    let view = output_json("read authoritative fixture issues", output)?;
+    verify_tracker_issues(scenario, &view)
+}
+
+fn verify_tracker_issues(scenario: Scenario, view: &Value) -> Result<(), String> {
+    let issues = view["issues"]
+        .as_array()
+        .filter(|_| view["complete"] == true)
+        .ok_or("tracker did not return a complete disposable fixture read")?;
+    let issue = |ticket: &str| {
+        issues
+            .iter()
+            .find(|issue| issue["identifier"].as_str() == Some(ticket))
+            .ok_or_else(|| format!("tracker did not return fixture issue {ticket}"))
+    };
+    let blocked = issue(BLOCKED_TICKET)?;
+    let blocker = issue(OPEN_BLOCKER)?;
+    if blocker["id"].as_str().is_none()
+        || !matches!(
+            blocked["state_type"].as_str(),
+            Some("backlog" | "unstarted" | "started")
+        )
+        || !matches!(
+            blocker["state_type"].as_str(),
+            Some("backlog" | "unstarted" | "started")
+        )
+        || !blocked["blocked_by"]
+            .as_array()
+            .is_some_and(|refs| refs.contains(&blocker["id"]))
+    {
+        return Err(format!(
+            "tracker does not verify {OPEN_BLOCKER} as an open blocker for {BLOCKED_TICKET}"
+        ));
+    }
+    if scenario == Scenario::D2 {
+        let runnable = issue(RUNNABLE_TICKET)?;
+        let parent = issue(FIXTURE_TICKET)?;
+        if parent["id"].as_str().is_none()
+            || runnable["parent_id"] != parent["id"]
+            || runnable["state_name"] != "Specced"
+            || runnable["state_type"] != "unstarted"
+            || !runnable["blocked_by"].as_array().is_some_and(Vec::is_empty)
+            || !runnable["pull_requests"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        {
+            return Err(format!(
+                "tracker does not verify {RUNNABLE_TICKET} as the fresh unblocked local fixture for {FIXTURE_TICKET}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_case_scope(args: &LiveArgs, board: &Path, relay: &PrivateRedis) -> Result<Value, String> {
+    let reply = Command::new(board)
+        .args(["scope", "show", "--lane", &args.lane, "--json"])
+        .envs(relay.env())
+        .output()
+        .map_err(|error| format!("read private lane scope: {error}"))?;
+    let view = output_json("read private lane scope", reply)?;
+    let scope = &view["scope"];
+    let refs = scope["refs"]
+        .as_array()
+        .ok_or("private lane scope contains no refs")?;
+    if view["owner"]["kind"] != "lane"
+        || view["owner"]["id"] != args.lane
+        || scope["set_at_ms"].as_i64().is_none_or(|at| at <= 0)
+        || refs
+            .iter()
+            .map(|entry| (entry["kind"].as_str(), entry["id"].as_str()))
+            .ne(args
+                .scenario
+                .tickets()
+                .iter()
+                .map(|ticket| (Some("ticket"), Some(*ticket))))
+    {
+        return Err("private lane scope does not match the exact ordered case tickets".into());
+    }
+    Ok(view)
 }
 
 fn write_role_definition(path: &Path, program: &str, lane: &str) -> Result<(), String> {
@@ -1321,6 +1510,62 @@ fn wait_for_continuation(args: &LiveArgs, session: &str, watcher_log: &Path) -> 
     Err("the fixture did not expose a terminal wake followed by a new native turn in the allotted window".into())
 }
 
+fn read_case_events(
+    args: &LiveArgs,
+    board: &Path,
+    relay: &PrivateRedis,
+) -> Result<Vec<u8>, String> {
+    let output = Command::new(board)
+        .args([
+            "lead",
+            "events",
+            "--program",
+            &args.program,
+            "--lane",
+            &args.lane,
+            "--limit",
+            "100",
+            "--json",
+        ])
+        .envs(relay.env())
+        .output()
+        .map_err(|error| format!("read private native Stop events: {error}"))?;
+    require_success("read private native Stop events", &output)?;
+    Ok(output.stdout)
+}
+
+fn wait_for_case_stop(
+    args: &LiveArgs,
+    board: &Path,
+    relay: &PrivateRedis,
+    scope: &Value,
+    session: &str,
+) -> Result<Vec<u8>, String> {
+    for _ in 0..args.samples {
+        let raw = read_case_events(args, board, relay)?;
+        let events: Value = serde_json::from_slice(&raw)
+            .map_err(|_| "private native Stop events could not be decoded")?;
+        let since = &scope["scope"]["set_at_ms"];
+        if events["halt_declarations"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                let data = &row["data"];
+                let event = &data["event"];
+                data["program"] == args.program
+                    && data["lane"] == args.lane
+                    && data["session"] == session
+                    && data.get("child") == Some(&Value::Null)
+                    && event["stage"] == "computed"
+                    && event["decision_point"] == "stop_legitimacy"
+                    && event["facts"]["assignment"]["since_ms"] == *since
+            })
+        }) {
+            return Ok(raw);
+        }
+        thread::sleep(Duration::from_millis(args.interval_ms));
+    }
+    Err("no scoped native Stop was observed in the bounded window; see the retained native rollout and table verdicts".into())
+}
+
 fn observe_disposable_tables(
     root: &Path,
     args: &LiveArgs,
@@ -1338,8 +1583,15 @@ fn observe_disposable_tables(
     let path = env::join_paths(std::iter::once(board_bin).chain(env::split_paths(&original_path)))
         .map_err(|error| format!("construct private table PATH: {error}"))?;
     observe_three_tables(root, || {
-        Command::new(table)
-            .args(["run", "--program", &args.program, "--lane", &args.lane])
+        let mut command = Command::new(table);
+        command.args(["run", "--program", &args.program, "--lane", &args.lane]);
+        if args.scenario != Scenario::Wait {
+            // The default discovers enforcing wake watchers. These cases use only observation.
+            command
+                .arg("--watcher-log")
+                .arg(root.join("board-watcher.jsonl"));
+        }
+        command
             .envs(relay.env())
             .env("HERDR_SOCKET_PATH", &herdr.socket)
             .env("HERDR_CONFIG_PATH", &herdr.config)
@@ -1457,7 +1709,7 @@ fn role_launcher() -> Result<PathBuf, String> {
     let path = env::var_os("IX_BOARD_ROLE_LAUNCHER")
         .map(PathBuf::from)
         .ok_or_else(|| {
-            "live C1 requires IX_BOARD_ROLE_LAUNCHER to name the canonical dev-team role launcher"
+            "live mode requires IX_BOARD_ROLE_LAUNCHER to name the canonical dev-team role launcher"
                 .to_owned()
         })?;
     let path = path
@@ -1546,9 +1798,9 @@ fn shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn run_checked<const N: usize>(
+fn run_checked(
     program: &Path,
-    args: [String; N],
+    args: impl IntoIterator<Item = String>,
     envs: &[(&str, String)],
 ) -> Result<(), String> {
     let mut command = Command::new(program);
@@ -1660,6 +1912,7 @@ mod tests {
             program: "AIDLC_FIXTURE".into(),
             lane: "titan:fixture:lead".into(),
             ticket: FIXTURE_TICKET.into(),
+            scenario: Scenario::Wait,
             session: "new-fixture".into(),
             rollout: root.path().join("rollout.jsonl"),
             role_definition: root.path().join("role.json"),
@@ -1673,6 +1926,35 @@ mod tests {
         assert!(validate_args(&args).is_ok());
         args.ticket = "SWM-1458".into();
         assert!(validate_args(&args).unwrap_err().contains(FIXTURE_TICKET));
+
+        args.scenario = Scenario::D1;
+        args.ticket = BLOCKED_TICKET.into();
+        assert!(validate_args(&args).is_err());
+        args.program = "AIDLC_SW1500_D1_LOCAL".into();
+        args.lane = "titan:swm1500-d1-local:lead".into();
+        assert!(validate_args(&args).is_ok());
+        assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET]);
+        args.scenario = Scenario::D2;
+        assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET, RUNNABLE_TICKET]);
+        args.ticket = RUNNABLE_TICKET.into();
+        assert!(validate_args(&args).is_err());
+    }
+
+    #[test]
+    #[trace("FR-062-AC-2", "FR-062-AC-4")]
+    fn disposable_blocked_cases_require_current_tracker_authority() {
+        let mut view = json!({"complete":true,"issues":[
+            {"identifier":BLOCKED_TICKET,"state_type":"started","blocked_by":["blocker"]},
+            {"identifier":OPEN_BLOCKER,"id":"blocker","state_type":"backlog"},
+            {"identifier":RUNNABLE_TICKET,"parent_id":"parent","state_name":"Specced","state_type":"unstarted","blocked_by":[],"pull_requests":[]},
+            {"identifier":FIXTURE_TICKET,"id":"parent"}
+        ]});
+        assert!(verify_tracker_issues(Scenario::D1, &view).is_ok());
+        assert!(verify_tracker_issues(Scenario::D2, &view).is_ok());
+        view["issues"][2]["parent_id"] = json!("foreign");
+        assert!(verify_tracker_issues(Scenario::D2, &view).is_err());
+        view["issues"][1]["state_type"] = json!("completed");
+        assert!(verify_tracker_issues(Scenario::D1, &view).is_err());
     }
 
     #[test]
