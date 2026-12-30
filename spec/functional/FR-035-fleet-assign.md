@@ -9,6 +9,8 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-037"
     type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-072"
+    type: depends_on
 ---
 # FR-035: Assign an ordered ticket list to a lane through relay work data
 
@@ -68,8 +70,8 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 14. When exact text exceeds 4096 bytes, send one compact message with ordered
     reference keys and instructions to verify the stored scope and read full
     tickets before acting. Refuse unsafe text even when the message would be compact.
-16. For an explicit ticket-only scope, the relay assignment transaction SHALL also
-    write the exact verified assignment revision, scope commit time and per-ticket
+16. When an explicit ticket-only scope is assigned, the relay SHALL also write the
+    exact verified assignment revision, scope commit time and per-ticket
     assignment epochs. A successful assignment SHALL provide the generation consumed
     by declared case adoption and lead check without a later repair or inferred epoch.
     Replaying the current assignment preserves its original generation.
