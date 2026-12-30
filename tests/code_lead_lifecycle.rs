@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use lifecycle::{
-    Continuity, HookInventory, HookPaths, Launch, Progress, RestartSample, Wake, evaluate_handoff,
-    evaluate_hooks, evaluate_launch, evaluate_restart, evaluate_run,
+    Continuity, HookInventory, HookPaths, Launch, Native, Progress, RestartSample, Wake,
+    evaluate_handoff, evaluate_hooks, evaluate_launch, evaluate_recorded_handoffs,
+    evaluate_restart, evaluate_run, evaluate_run_native, recorded_permission_profile,
 };
 
 const PROGRAM: &str = "AIDLC";
@@ -157,6 +158,7 @@ fn configured_resume_requires_effective_native_permissions_and_exact_foreground_
         settings(210, "disabled"),
     ]);
     assert_eq!(evaluate_launch(&lead.launch(&valid)), Ok(()));
+    assert_eq!(recorded_permission_profile(&valid, SESSION), Ok(Some(true)));
     let restricted = rollout(vec![
         task("task_started", "first", 200),
         settings(210, "managed"),
@@ -165,6 +167,14 @@ fn configured_resume_requires_effective_native_permissions_and_exact_foreground_
         evaluate_launch(&lead.launch(&restricted))
             .unwrap_err()
             .contains("applied full access")
+    );
+    assert_eq!(
+        recorded_permission_profile(&restricted, SESSION),
+        Ok(Some(false))
+    );
+    assert_eq!(
+        recorded_permission_profile(&rollout(vec![task("task_started", "first", 200)]), SESSION),
+        Ok(None)
     );
     let mut foreign = Lead::new();
     foreign.process["result"]["process_info"]["foreground_processes"][0]["pid"] = json!(13);
@@ -470,6 +480,45 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         run(&correct, Path::new(WORKTREE), &result, &receipts),
         Ok(())
     );
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), format!("{correct}\n")).unwrap();
+    let recorded = Native::read_file(source.path(), SESSION, 0).unwrap();
+    let work: Vec<_> = recorded.work_items().collect();
+    assert_eq!(
+        work.len(),
+        3,
+        "streaming must retain both provenance commands and the patch"
+    );
+    assert_eq!(
+        work.iter()
+            .filter(|(_, item)| item["type"] == "FileChange")
+            .count(),
+        1
+    );
+    assert!(Native::read_file(source.path(), "another-session", 0).is_err());
+    let historical = Continuity {
+        program: PROGRAM,
+        binding: &binding,
+        rollout: &correct,
+        board: &result,
+        receipts: &receipts,
+        wakes: &wakes,
+    };
+    let candidates = [
+        Progress {
+            next_worktree: Path::new("/fixture/swm-999"),
+            ..progress
+        },
+        Progress { ..progress },
+    ];
+    assert_eq!(
+        evaluate_recorded_handoffs(&historical, &candidates, &recorded),
+        Ok(1)
+    );
+    assert!(
+        evaluate_recorded_handoffs(&historical, std::slice::from_ref(&candidates[0]), &recorded,)
+            .is_err()
+    );
     let mut competing = result.clone();
     let mut refused = stop(
         "371-0",
@@ -596,31 +645,35 @@ fn four_hour_run_credits_only_an_authenticated_wait_and_a_complete_idle_window()
         message: &message,
         terminal_frame: frame,
     };
-    let verify = |wakes: &[Wake<'_>]| {
-        evaluate_run(
-            &Continuity {
-                program: PROGRAM,
-                binding: &bind,
-                rollout: &native,
-                board: &source,
-                receipts: &receipts,
-                wakes,
-            },
-            start,
-            through,
-        )
+    let parsed = Native::read(&native, SESSION).unwrap();
+    let verify = |wakes: &[Wake<'_>], prepared: bool| {
+        let evidence = Continuity {
+            program: PROGRAM,
+            binding: &bind,
+            rollout: &native,
+            board: &source,
+            receipts: &receipts,
+            wakes,
+        };
+        if prepared {
+            evaluate_run_native(&evidence, start, through, &parsed)
+        } else {
+            evaluate_run(&evidence, start, through)
+        }
     };
-    assert_eq!(verify(&[wake(Some(&terminal))]), Ok(()));
-    assert!(
-        verify(&[wake(None)])
-            .unwrap_err()
-            .contains("unexplained idle gap")
-    );
-    assert!(
-        verify(&[])
-            .unwrap_err()
-            .contains("operator input or unverified recovery")
-    );
+    for prepared in [false, true] {
+        assert_eq!(verify(&[wake(Some(&terminal))], prepared), Ok(()));
+        assert!(
+            verify(&[wake(None)], prepared)
+                .unwrap_err()
+                .contains("unexplained idle gap")
+        );
+        assert!(
+            verify(&[], prepared)
+                .unwrap_err()
+                .contains("operator input or unverified recovery")
+        );
+    }
 }
 
 #[test]
