@@ -9,15 +9,21 @@ pub(super) fn completed_tickets<'a>(command: &Value, output: &'a str) -> Vec<&'a
     let Some(commands) = commands(command) else {
         return Vec::new();
     };
+    let Some(last) = commands.last() else {
+        return Vec::new();
+    };
     let updates = commands
         .iter()
-        .map(|command| update(command))
+        .map(|command| {
+            update(&command.words).map(|update| update.map(|update| (command.list, update)))
+        })
         .collect::<Result<Vec<_>, _>>();
     let Ok(updates) = updates else {
         return Vec::new();
     };
-    // The success message provides the identifier and URL, but does not name
-    // the updated field. Attribute it only to a single explicit mutation.
+    // The success message names the issue, but does not identify the command
+    // that emitted it. A zero outer exit status proves all commands in the
+    // final && list succeeded. An earlier list may have stopped at a failure.
     let mut lines = output.lines().peekable();
     let mut completed = Vec::new();
     while let Some(line) = lines.next() {
@@ -32,9 +38,11 @@ pub(super) fn completed_tickets<'a>(command: &Value, output: &'a str) -> Vec<&'a
         let mut matching = updates
             .iter()
             .flatten()
-            .filter(|update| update.ticket.eq_ignore_ascii_case(ticket));
+            .filter(|(_, update)| update.ticket.eq_ignore_ascii_case(ticket));
         if url_ticket == Some(ticket)
-            && matching.next().is_some_and(|update| update.terminal)
+            && matching
+                .next()
+                .is_some_and(|(list, update)| *list == last.list && update.terminal)
             && matching.next().is_none()
         {
             completed.push(ticket);
@@ -60,45 +68,55 @@ fn url_issue(value: &str) -> Option<&str> {
 
 fn update(words: &[String]) -> Result<Option<Update<'_>>, ()> {
     let mut words = words.iter().map(String::as_str).peekable();
-    let Some(executable) = words.next().and_then(|word| word.rsplit('/').next()) else {
+    let Some(command) = words.next() else {
         return Ok(None);
     };
-    if matches!(
-        executable,
-        "if" | "then"
-            | "elif"
-            | "else"
-            | "fi"
-            | "for"
-            | "select"
-            | "case"
-            | "esac"
-            | "while"
-            | "until"
-            | "do"
-            | "done"
-            | "function"
-            | "!"
-            | "source"
-            | "."
-            | "bash"
-            | "sh"
-            | "zsh"
-            | "env"
-            | "command"
-            | "exec"
-            | "sudo"
-            | "eval"
-            | "exit"
-            | "return"
-            | "alias"
-            | "unalias"
-            | "hash"
-            | "export"
-            | "enable"
-            | "unset"
-            | "trap"
-    ) {
+    let executable = command.rsplit('/').next().unwrap_or(command);
+    if command
+        .split_once('=')
+        .is_some_and(|(name, _)| !name.contains('/'))
+        || matches!(
+            executable,
+            "if" | "then"
+                | "elif"
+                | "else"
+                | "fi"
+                | "for"
+                | "select"
+                | "case"
+                | "esac"
+                | "while"
+                | "until"
+                | "do"
+                | "done"
+                | "function"
+                | "!"
+                | "source"
+                | "."
+                | "bash"
+                | "sh"
+                | "zsh"
+                | "env"
+                | "command"
+                | "exec"
+                | "sudo"
+                | "eval"
+                | "exit"
+                | "return"
+                | "alias"
+                | "unalias"
+                | "hash"
+                | "export"
+                | "declare"
+                | "typeset"
+                | "readonly"
+                | "enable"
+                | "set"
+                | "shopt"
+                | "unset"
+                | "trap"
+        )
+    {
         return Err(());
     }
     if executable != "linear" {
@@ -161,7 +179,12 @@ fn update(words: &[String]) -> Result<Option<Update<'_>>, ()> {
     }))
 }
 
-fn commands(command: &Value) -> Option<Vec<Vec<String>>> {
+struct Segment {
+    words: Vec<String>,
+    list: usize,
+}
+
+fn commands(command: &Value) -> Option<Vec<Segment>> {
     let argv: Vec<_> = command
         .as_array()?
         .iter()
@@ -173,13 +196,18 @@ fn commands(command: &Value) -> Option<Vec<Vec<String>>> {
         {
             literal_segments(script)
         }
-        _ => Some(vec![argv.into_iter().map(str::to_owned).collect()]),
+        _ => Some(vec![Segment {
+            words: argv.into_iter().map(str::to_owned).collect(),
+            list: 0,
+        }]),
     }
 }
 
-fn literal_segments(script: &str) -> Option<Vec<Vec<String>>> {
+fn literal_segments(script: &str) -> Option<Vec<Segment>> {
     let mut segments = Vec::new();
     let mut segment = Vec::new();
+    let mut list = 0;
+    let mut expecting_right_operand = false;
     let mut word = None::<String>;
     let mut quote = None;
     let mut chars = script.chars();
@@ -197,8 +225,20 @@ fn literal_segments(script: &str) -> Option<Vec<Vec<String>>> {
                     return None;
                 }
                 segment.extend(word.take());
-                if !segment.is_empty() {
-                    segments.push(std::mem::take(&mut segment));
+                if segment.is_empty() {
+                    // A newline immediately after && continues the same list.
+                    if character != '\n' {
+                        return None;
+                    }
+                    continue;
+                }
+                segments.push(Segment {
+                    words: std::mem::take(&mut segment),
+                    list,
+                });
+                expecting_right_operand = character == '&';
+                if !expecting_right_operand {
+                    list += 1;
                 }
             }
             (None, '|' | '<' | '>' | '(' | ')' | '{' | '}' | '#' | '*' | '?' | '[' | ']' | '~') => {
@@ -212,6 +252,48 @@ fn literal_segments(script: &str) -> Option<Vec<Vec<String>>> {
         return None;
     }
     segment.extend(word);
-    segments.push(segment);
+    if segment.is_empty() {
+        if expecting_right_operand {
+            return None;
+        }
+    } else {
+        segments.push(Segment {
+            words: segment,
+            list,
+        });
+    }
     Some(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completed_tickets;
+    use serde_json::json;
+
+    const RECEIPT: &str =
+        "✓ Updated issue SWM-1520: Fixture\nhttps://linear.app/test/issue/SWM-1520/fixture\n";
+
+    #[test]
+    fn tracker_update_must_be_in_the_successful_shell_list() {
+        let parsed = |script| completed_tickets(&json!(["/bin/bash", "-c", script]), RECEIPT);
+        assert!(
+            parsed("false && linear issue update SWM-1520 --state Done; cat receipt").is_empty()
+        );
+        assert!(
+            parsed("false &&\nlinear issue update SWM-1520 --state Done\ncat receipt").is_empty()
+        );
+        assert!(parsed("linear issue update SWM-1520 --state Done &&").is_empty());
+        assert!(
+            parsed("cat receipt; set -n; linear issue update SWM-1520 --state Done").is_empty()
+        );
+        assert!(parsed("PATH=/tmp; linear issue update SWM-1520 --state Done").is_empty());
+        assert_eq!(
+            parsed("git status; linear issue update SWM-1520 --state Done &&\ngit status;\n"),
+            ["SWM-1520"]
+        );
+        assert_eq!(
+            parsed("false && git status; linear issue update SWM-1520 --state Done\n"),
+            ["SWM-1520"]
+        );
+    }
 }

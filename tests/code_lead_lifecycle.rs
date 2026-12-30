@@ -678,8 +678,11 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     };
     let observed = json!({"program":PROGRAM,"observations":[snapshot(380,"completed"),snapshot(310,"started")]});
     let mut same_turn = initial();
+    let batch = format!(
+        "git status --porcelain; linear issue update {FIRST} --state=\"Done\" && git status --short"
+    );
     same_turn.push(item("first", 340, json!({"type":"CommandExecution","source":"unified_exec_startup",
-        "status":"completed","exit_code":0,"command":["/bin/bash","-c",format!("git status --porcelain; linear issue update {FIRST} --state=\"Done\" && git status --short")],
+        "status":"completed","exit_code":0,"command":["/bin/bash","-c",batch],
         "aggregated_output":format!("provider context\n✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\nother output")})));
     same_turn.extend(work_rows("first", WORKTREE, "swm-101-next"));
     let same_turn = rollout(same_turn);
@@ -688,20 +691,30 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         "covered_until_ms":500,"events":[]}),
         &assigned,
     );
-    assert_eq!(
+    let evaluate_batched = |rollout: &str| {
         evaluate_handoff(
             &Continuity {
                 program: PROGRAM,
                 binding: &binding,
-                rollout: &same_turn,
+                rollout,
                 board: &observed,
                 receipts: &coverage,
-                wakes: &[]
+                wakes: &[],
             },
             &progress,
-            &fleet
-        ),
-        Ok(())
+            &fleet,
+        )
+    };
+    assert_eq!(evaluate_batched(&same_turn), Ok(()));
+    let skipped = format!(
+        "false && linear issue update {FIRST} --state Done; printf '%s\\n' '✓ Updated issue {FIRST}: Fixture' 'https://linear.app/workspace/issue/{FIRST}/fixture'"
+    );
+    let skipped = same_turn.replace(&json!(batch).to_string(), &json!(skipped).to_string());
+    assert_ne!(skipped, same_turn);
+    assert!(
+        evaluate_batched(&skipped)
+            .unwrap_err()
+            .contains("no recorded completion")
     );
 
     let start = json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","native_complete":true,
@@ -797,20 +810,9 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     );
     assert_ne!(ambiguous, same_turn);
     assert!(
-        evaluate_handoff(
-            &Continuity {
-                program: PROGRAM,
-                binding: &binding,
-                rollout: &ambiguous,
-                board: &observed,
-                receipts: &coverage,
-                wakes: &[],
-            },
-            &progress,
-            &fleet
-        )
-        .unwrap_err()
-        .contains("no recorded completion")
+        evaluate_batched(&ambiguous)
+            .unwrap_err()
+            .contains("no recorded completion")
     );
     assert!(
         evaluate_start(

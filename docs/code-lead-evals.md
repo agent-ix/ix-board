@@ -258,7 +258,9 @@ binds that order to the lane's assignment snapshot and refuses a later
 coordinator message or unattributed native input. Completion comes from an
 accepted native done Stop, or a successful native update that explicitly
 sets the exact issue to a terminal state, paired with Board's
-started-to-completed tracker readback.
+started-to-completed tracker readback. For batched shell commands, the
+update must be in the final command or `&&` list covered by the recorded
+successful exit status.
 
 Record the next duty and its exact subject after completion. For `START`, a
 successful, ticket-bound native delivery dispatch proves progression. Existing
