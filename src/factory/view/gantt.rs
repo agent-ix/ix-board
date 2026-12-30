@@ -80,6 +80,9 @@ pub struct Details {
     pub tracker_unavailable: Option<String>,
     /// Details keyed by batch ID.
     pub batches: BTreeMap<String, BatchDetails>,
+    /// How many batches each lane of the program works on at once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lanes: BTreeMap<String, u32>,
 }
 
 fn shared<'a, T: PartialEq>(
@@ -211,13 +214,40 @@ pub(crate) fn details(
         tracker_at: snapshot.ok().map(|snapshot| snapshot.fetched_at),
         tracker_unavailable: snapshot.err().map(str::to_owned),
         batches,
+        lanes: BTreeMap::new(),
     }
+}
+
+/// The slots of each lane that takes work of any kind.
+pub(crate) fn slots(lanes: &[crate::program_review::LaneRef]) -> BTreeMap<String, u32> {
+    lanes
+        .iter()
+        .filter(|lane| lane.binding.is_none())
+        .map(|lane| (lane.address.clone(), lane.slots.unwrap_or(1)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ix_trace_rs::trace("FR-090-AC-17")]
+    fn each_general_lane_gives_its_slots() {
+        let lanes: Vec<crate::program_review::LaneRef> = serde_json::from_value(json!([
+            {"address": "h:w:one"},
+            {"address": "h:w:four", "slots": 4},
+            {"address": "h:w:review", "slots": 2, "binding": {"role": "reviewer", "domain": "o/r"}}
+        ]))
+        .unwrap();
+        assert_eq!(
+            slots(&lanes),
+            BTreeMap::from([("h:w:four".into(), 4), ("h:w:one".into(), 1)])
+        );
+        let details = super::details(&Plan::default(), &[], None, Err("none"));
+        assert!(!serde_json::to_string(&details).unwrap().contains("lanes"));
+    }
 
     #[test]
     fn projects_only_recorded_activity_kinds_and_leaves_unknown_times_empty() {
