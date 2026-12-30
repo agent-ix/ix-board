@@ -174,11 +174,11 @@ impl PrivateQueue {
                 });
             }
             if Instant::now() >= deadline {
-                return super::require_fixture_proof([
-                    Err("private ix-build command exceeded its evidence deadline".into()),
-                    super::runtime::stop_child(&mut child),
-                ])
-                .map(|()| unreachable!());
+                let reason = "private ix-build command exceeded its evidence deadline";
+                return Err(match super::runtime::stop_child(&mut child) {
+                    Ok(()) => reason.into(),
+                    Err(cleanup) => format!("{reason}. {cleanup}"),
+                });
             }
             thread::sleep(Duration::from_millis(25));
         }

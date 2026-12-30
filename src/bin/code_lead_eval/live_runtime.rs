@@ -5,7 +5,7 @@
 
 use std::{
     env, fs, io,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command},
     time::{Duration, Instant},
@@ -37,6 +37,9 @@ fn verify_state(path: &Path) -> Result<(), String> {
         Some(state) => PathBuf::from(state),
         None => super::home_path(".local/state")?,
     };
+    if !state.is_absolute() {
+        return Err("user state directory must be absolute".into());
+    }
     let state = state
         .canonicalize()
         .map_err(|error| format!("resolve user state: {error}"))?;
@@ -50,22 +53,20 @@ fn verify_state(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn supervise(root: &Path) -> Result<(), String> {
+pub(super) fn supervise(root: &Path, board: &Path) -> Result<(), String> {
     let runtime = root.join(RUNTIME);
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&runtime)
         .map_err(|error| format!("create fixture runtime: {error}"))?;
-    fs::create_dir(runtime.join("scratch"))
-        .map_err(|error| format!("create fixture scratch: {error}"))?;
-    // /proc/self/exe opens the executing inode even if a concurrent build replaced its path.
-    let evaluator = stage_executable(
-        Path::new("/proc/self/exe"),
-        &runtime.join("ix-board-lead-eval"),
-        None,
-        "running evaluator",
-    )?;
-    let outcome = retire_after(&runtime, run_worker(&evaluator, &runtime));
+    let evaluator = match stage_intake(root, &runtime, board) {
+        Ok(evaluator) => evaluator,
+        Err(reason) => return require_fixture_proof([Err(reason), retire(&runtime)]),
+    };
+    let outcome = match run_worker(&evaluator, &runtime) {
+        Worker::NeverStarted(reason) => require_fixture_proof([Err(reason), retire(&runtime)]),
+        Worker::Started(exited) => retire_after(&runtime, exited),
+    };
     let fixture = match fs::read_to_string(root.join("fixture-worker-error.txt")) {
         Ok(reason) => Err(reason),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -74,23 +75,73 @@ pub(super) fn supervise(root: &Path) -> Result<(), String> {
     require_fixture_proof([fixture, outcome])
 }
 
+enum Worker {
+    NeverStarted(String),
+    Started(Result<(), String>),
+}
+
+fn stage_intake(root: &Path, runtime: &Path, board: &Path) -> Result<PathBuf, String> {
+    fs::create_dir(runtime.join("scratch"))
+        .map_err(|error| format!("create fixture scratch: {error}"))?;
+    let selected = stage_executable(board, &runtime.join("ix-board"), None, "approved Board")?;
+    let pin = digest(&selected)?;
+    write_once(&runtime.join("board.sha256"), pin.as_bytes())?;
+    write_once(
+        &root.join("board-source.json"),
+        serde_json::json!({"source": board, "sha256": pin})
+            .to_string()
+            .as_bytes(),
+    )?;
+    // /proc/self/exe opens the executing inode even if a concurrent build replaced its path.
+    stage_executable(
+        Path::new("/proc/self/exe"),
+        &runtime.join("ix-board-lead-eval"),
+        None,
+        "running evaluator",
+    )
+}
+
+pub(super) fn board(runtime: &Path) -> Result<PathBuf, String> {
+    let pin = fs::read_to_string(runtime.join("board.sha256"))
+        .map_err(|error| format!("read selected Board SHA-256: {error}"))?;
+    pinned_executable(&runtime.join("ix-board"), &pin, "selected Board")
+}
+
 #[cfg(target_os = "linux")]
-fn run_worker(evaluator: &Path, runtime: &Path) -> Result<(), String> {
+fn run_worker(evaluator: &Path, runtime: &Path) -> Worker {
     use rustix::process::{Pid, child_subreaper, set_child_subreaper};
 
-    let original =
-        child_subreaper().map_err(|error| format!("inspect fixture subreaper: {error}"))?;
-    set_child_subreaper(Some(Pid::INIT))
-        .map_err(|error| format!("own fixture descendants: {error}"))?;
+    let original = match child_subreaper() {
+        Ok(original) => original,
+        Err(error) => return Worker::NeverStarted(format!("inspect fixture subreaper: {error}")),
+    };
+    if let Err(error) = set_child_subreaper(Some(Pid::INIT)) {
+        return Worker::NeverStarted(format!("own fixture descendants: {error}"));
+    }
     // This CLI process has no other work or live children. Adoption covers native tools
     // that detached from Herdr or created a new process group during the run.
-    let result = (|| {
-        let status = Command::new(evaluator)
-            .arg("fixture-live-worker")
-            .args(env::args_os().skip(2))
-            .env("TMPDIR", runtime.join("scratch"))
-            .status()
-            .map_err(|error| format!("wait for owned fixture worker: {error}"))?;
+    let worker = Command::new(evaluator)
+        .arg("fixture-live-worker")
+        .args(env::args_os().skip(2))
+        .env("TMPDIR", runtime.join("scratch"))
+        .spawn();
+    let combine_restore = |result| {
+        let restored = set_child_subreaper(original)
+            .map_err(|error| format!("restore fixture subreaper: {error}"));
+        require_fixture_proof([result, restored])
+    };
+    let mut worker = match worker {
+        Ok(worker) => worker,
+        Err(error) => {
+            return Worker::NeverStarted(
+                combine_restore(Err(format!("start owned fixture worker: {error}"))).unwrap_err(),
+            );
+        }
+    };
+    let status = worker
+        .wait()
+        .map_err(|error| format!("wait for owned fixture worker: {error}"));
+    let result = status.and_then(|status| {
         require_fixture_proof([
             if matches!(status.code(), Some(0 | 1)) {
                 Ok(())
@@ -106,15 +157,15 @@ fn run_worker(evaluator: &Path, runtime: &Path) -> Result<(), String> {
                 Ok(())
             },
         ])
-    })();
-    let restored = set_child_subreaper(original)
-        .map_err(|error| format!("restore fixture subreaper: {error}"));
-    require_fixture_proof([result, restored])
+    });
+    Worker::Started(combine_restore(result))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_worker(_: &Path, _: &Path) -> Result<(), String> {
-    Err("private fixture runtime retirement requires Linux process ownership verification".into())
+fn run_worker(_: &Path, _: &Path) -> Worker {
+    Worker::NeverStarted(
+        "private fixture runtime retirement requires Linux process ownership verification".into(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -219,10 +270,16 @@ pub(super) fn stage_executable(
     expected: Option<&str>,
     label: &str,
 ) -> Result<PathBuf, String> {
-    if !source.is_absolute() || !super::is_executable(source) {
+    if !source.is_absolute() {
         return Err(format!("{label} must be an absolute executable"));
     }
     let mut opened = fs::File::open(source).map_err(|error| format!("open {label}: {error}"))?;
+    let before = opened
+        .metadata()
+        .map_err(|error| format!("inspect {label}: {error}"))?;
+    if !before.is_file() || before.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{label} must be an absolute executable"));
+    }
     let mut staged = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -230,6 +287,12 @@ pub(super) fn stage_executable(
         .open(destination)
         .map_err(|error| format!("stage {label}: {error}"))?;
     io::copy(&mut opened, &mut staged).map_err(|error| format!("copy {label}: {error}"))?;
+    let after = opened
+        .metadata()
+        .map_err(|error| format!("reinspect {label}: {error}"))?;
+    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+        return Err(format!("{label} changed while staging"));
+    }
     drop(staged);
     if let Some(expected) = expected {
         pinned_executable(destination, expected, label)?;
@@ -339,19 +402,28 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    const RELEASE_SOCKET: &str = "IX_BOARD_TEST_RUNTIME_RELEASE_SOCKET";
+
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "run in an isolated process by the subreaper regression"]
     fn child_reaper_fixture() {
         use rustix::process::{Pid, set_child_subreaper};
+        use std::os::unix::net::UnixListener;
         set_child_subreaper(Some(Pid::INIT)).unwrap();
         let test = std::env::current_exe().unwrap();
         let module = module_path!().split_once("::").unwrap().1;
+        let rendezvous = tempfile::tempdir().unwrap();
+        let socket = rendezvous.path().join("ready.sock");
+        let release = UnixListener::bind(&socket).unwrap();
+        release.set_nonblocking(true).unwrap();
         let status = Command::new(test)
             .args([
                 "--exact",
                 &format!("{module}::exit_before_child"),
                 "--ignored",
             ])
+            .env(RELEASE_SOCKET, socket)
             .status()
             .unwrap();
         assert!(status.success());
@@ -361,6 +433,21 @@ mod tests {
             retire_after(root.path(), wait_for_descendants(Duration::from_millis(30))).is_err()
         );
         assert!(root.path().exists());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match release.accept() {
+                Ok((connection, _)) => {
+                    drop(connection);
+                    break;
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => panic!("detached descendant did not reach its exit barrier: {error}"),
+            }
+        }
         retire_after(root.path(), wait_for_descendants(Duration::from_secs(5))).unwrap();
         assert!(!root.path().exists());
     }
@@ -370,7 +457,26 @@ mod tests {
     #[ignore = "run as the isolated fixture leader subprocess"]
     #[allow(clippy::zombie_processes)] // The owning subreaper verifies and reaps the descendant.
     fn exit_before_child() {
-        Command::new("/bin/sleep").arg("0.5").spawn().unwrap();
+        use std::os::unix::process::CommandExt;
+        let module = module_path!().split_once("::").unwrap().1;
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::wait_for_owner"), "--ignored"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run as the isolated fixture descendant subprocess"]
+    fn wait_for_owner() {
+        use std::{io::Read, os::unix::net::UnixStream};
+        let socket = std::env::var_os(RELEASE_SOCKET).unwrap();
+        let mut connection = UnixStream::connect(socket).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(connection.read(&mut [0]).unwrap(), 0);
     }
 
     #[cfg(target_os = "linux")]
