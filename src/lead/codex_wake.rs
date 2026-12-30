@@ -290,6 +290,17 @@ impl Watch {
             Ok(authority) => authority,
             Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
         };
+        match has_assigned_build(row, crate::work_scope::now_ms()) {
+            Ok(false) => {
+                return recovery::RecoveryRow::state(
+                    lane,
+                    "SKIPPED",
+                    Some("no attributed running build"),
+                );
+            }
+            Ok(true) => {}
+            Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+        }
         let Some(snapshot) = recovery::codex_tracker_snapshot(&[row]) else {
             return recovery::RecoveryRow::state(
                 lane,
@@ -417,6 +428,44 @@ impl Watch {
         result.codex_wake = Some(RegisteredWake::new(lease, stop, None));
         Ok(result)
     }
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-2")]
+fn has_assigned_build(row: &LaneRow, now: i64) -> Result<bool, &'static str> {
+    let activity = row
+        .activity
+        .as_ref()
+        .ok_or("attributed build inventory unavailable")?;
+    let source_time = activity
+        .sources
+        .builds_observed_at_ms
+        .ok_or("ix-build status observation time unavailable")?;
+    if !fresh_ms(now, source_time, SOURCE_AGE_MS) {
+        return Err("ix-build status observation is stale or future");
+    }
+    let builds = activity
+        .sources
+        .builds
+        .value
+        .as_ref()
+        .filter(|_| activity.sources.builds.unknown.is_none())
+        .ok_or("attributed build inventory unavailable")?;
+    let scope = row
+        .scope
+        .as_ref()
+        .ok_or("current ticket assignment unavailable")?;
+    let assigned = scope
+        .tickets()
+        .into_iter()
+        .map(|ticket| ticket.to_ascii_uppercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    if assigned.is_empty() {
+        return Err("current ticket assignment unavailable");
+    }
+    Ok(builds
+        .tickets
+        .iter()
+        .any(|build| assigned.contains(&build.ticket)))
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-3")]

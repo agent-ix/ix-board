@@ -466,20 +466,23 @@ fn decide_with_workers(
         report.status = "PAUSED";
         return Ok(report);
     }
+    // Keep exact ix-build evidence visible even when active native children cannot
+    // be attributed to this assignment. The report remains UNKNOWN below, and
+    // the worker guard still prevents a duty or wake from being authorized.
+    if let Some(builds) = native
+        .filter(|_| report.native_complete)
+        .and_then(|n| n.builds.as_deref())
+    {
+        report.builds = Some(sources::scoped(builds, &report, now));
+    }
     // A worker outside this assignment cannot be isolated to a known slot.
     // In-scope conflicts still allow a proven duty on a different ticket.
     if reconciled.unbound || !executing.is_subset(&ids) {
         report.status = "UNKNOWN";
         return Ok(report);
     }
-    if let Some(builds) = native
-        .filter(|_| report.native_complete)
-        .and_then(|n| n.builds.as_deref())
-    {
-        report.builds = Some(sources::scoped(builds, &report, now));
-        if entry.binding.is_none() {
-            sources::protect(&report, &mut executing, &mut active);
-        }
+    if entry.binding.is_none() && report.native_complete && report.builds.is_some() {
+        sources::protect(&report, &mut executing, &mut active);
     }
     report.codex_delivery_known =
         report.native_complete && !reconciled.uncertain && report.binding.kind == "codex";

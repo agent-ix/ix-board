@@ -490,11 +490,12 @@ fn read_build_clients(read: &HostRead<'_>) -> Result<BTreeMap<String, u32>, Stri
 
 /// Adds the lane's process-attributed build clients to its owner-attributed builds. Process
 /// evidence alone establishes a known build fact when the status read failed.
-#[implements("FR-034-AC-44")]
+#[implements("FR-034-AC-44", "FR-058-AC-2", "FR-062-AC-2")]
 fn with_build_clients(
     builds: Result<Builds, String>,
     clients: &Result<BTreeMap<String, u32>, String>,
     tab_id: &str,
+    exact_lane: bool,
 ) -> Result<Builds, String> {
     let count = clients
         .as_ref()
@@ -506,7 +507,7 @@ fn with_build_clients(
             builds.processes = count;
             Ok(builds)
         }
-        Err(_) if count > 0 => Ok(Builds {
+        Err(_) if count > 0 && !exact_lane => Ok(Builds {
             processes: count,
             ..Builds::default()
         }),
@@ -1211,6 +1212,7 @@ fn collect_for(
                                 observed_builds(&status, &lane, policy, now, exact_lane.is_some()),
                             &clients,
                             &agent.tab_id,
+                            exact_lane.is_some(),
                         )),
                             builds_observed_at_ms: status.as_ref().ok().and_then(|sample| sample.observed_at_ms),
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
@@ -1562,10 +1564,10 @@ mod tests {
             Ok(BTreeMap::from([("w1F:t29".to_owned(), 1)]));
         // Owner `qsl-3542` matches no lane, so owner attribution finds nothing.
         let by_owner = Ok(Builds::default());
-        let builds = with_build_clients(by_owner, &clients, "w1F:t29").unwrap();
+        let builds = with_build_clients(by_owner, &clients, "w1F:t29", false).unwrap();
         assert_eq!(builds.processes, 1);
         assert_eq!(
-            with_build_clients(Ok(Builds::default()), &clients, "w1F:t2A")
+            with_build_clients(Ok(Builds::default()), &clients, "w1F:t2A", false)
                 .unwrap()
                 .processes,
             0
@@ -1573,12 +1575,13 @@ mod tests {
         // An unreadable `ix-build status` is still a known build when a client is live.
         let unreadable = Err("ssh_timeout".to_owned());
         assert_eq!(
-            with_build_clients(unreadable.clone(), &clients, "w1F:t29")
+            with_build_clients(unreadable.clone(), &clients, "w1F:t29", false)
                 .unwrap()
                 .processes,
             1
         );
-        assert!(with_build_clients(unreadable, &clients, "w1F:t2A").is_err());
+        assert!(with_build_clients(unreadable, &clients, "w1F:t29", true).is_err());
+        assert!(with_build_clients(Err("ssh_timeout".into()), &clients, "w1F:t2A", true).is_err());
         // An unreadable process list leaves owner attribution unchanged.
         let failed: Result<BTreeMap<String, u32>, String> = Err("ps failed".to_owned());
         let owned = Builds {
@@ -1586,7 +1589,7 @@ mod tests {
             ..Builds::default()
         };
         assert_eq!(
-            with_build_clients(Ok(owned.clone()), &failed, "w1F:t29").unwrap(),
+            with_build_clients(Ok(owned.clone()), &failed, "w1F:t29", false).unwrap(),
             owned
         );
     }
