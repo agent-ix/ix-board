@@ -74,13 +74,16 @@ ix-board-lead-eval check --only B1,B3 --program AIDLC \
 ```
 
 B2 uses the same inputs for each of the Core, Sandbox and Process lanes. B3
-and D2 verify a CODE continuation using native output from
+and D2 verify CODE and RESOLVE_FINDINGS continuation using native output from
 `git worktree list --porcelain` and `git remote get-url origin` in the
 selected checkout after refusal. The checkout and branch must identify the
 ticket, and the repository and head must match the Board candidate. A
 successful terminal ticketed Rust build or a substantive native file change in
-that checkout must follow in the same turn. For D1
-omit `--ticket` because the check verifies the full assigned scope.
+that checkout must follow in the same turn. For CHECK_CLEANUP, the same
+turn must read the selected merged head with
+`gh pr view <url> --json url,state,headRefOid` and verify its link to the
+exact ticket with `ix-board issues <ticket> --json`. For D1 omit
+`--ticket` because the check verifies the full assigned scope.
 
 B4 takes the same lane and ticket selectors and a saved lead check. For a
 passing verdict, provide the independent attachment inventory from

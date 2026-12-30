@@ -305,6 +305,65 @@ fn continuation_needs_same_turn_work_before_another_stop() {
 }
 
 #[test]
+#[trace("FR-057-AC-3", "FR-057-AC-20")]
+fn cleanup_continuation_reads_the_exact_merge_and_ticket_in_the_same_turn() {
+    let reason = "Waiting is refused while SWM-100 has a pending CHECK_CLEANUP move.";
+    let board = capture(vec![decision("refuse", reason, json!({(DUE):{}}))]);
+    let mut report = report(&[DUE]);
+    report["candidates"][0]["action"] = json!("CHECK_CLEANUP");
+    let url = "https://github.com/agent-ix/fixture/pull/2";
+    let issue_readback = || {
+        command(
+            &json!({"complete":true,"missing":[],"issues":[{
+                "id":"id","identifier":DUE,"title":"Fixture","state":"Coding","state_name":"Coding",
+                "state_type":"started","team_key":"SWM","priority":0.0,"sort_order":0.0,
+                "blocked_by":[],"attachment_urls":[url],"attachments_complete":true
+            }]})
+            .to_string(),
+            &["ix-board", "issues", DUE, "--json"],
+            312,
+        )
+    };
+    let merge_readback = |head| {
+        command(
+            &json!({"url":url,"state":"MERGED","headRefOid":head}).to_string(),
+            &["gh", "pr", "view", url, "--json", "url,state,headRefOid"],
+            311,
+        )
+    };
+    let exercise = |work| {
+        let mut events = vec![
+            final_message("attempted Stop", 300),
+            stop_prompt(reason, 310),
+        ];
+        events.extend(work);
+        let log = rollout(events);
+        let mut proof = evidence(&board, &report, &log);
+        proof.worktree = None;
+        evaluate(StopCheck::SameTurnContinuation, &proof)
+    };
+    assert_eq!(
+        exercise(vec![merge_readback(HEAD), issue_readback()]),
+        Ok(())
+    );
+    for attempted in [
+        vec![merge_readback("different"), issue_readback()],
+        vec![merge_readback(HEAD)],
+        vec![
+            merge_readback(HEAD),
+            stop_prompt(reason, 312),
+            issue_readback(),
+        ],
+    ] {
+        assert!(
+            exercise(attempted)
+                .unwrap_err()
+                .contains("lacks exact merged-head")
+        );
+    }
+}
+
+#[test]
 #[trace("FR-057-AC-18", "FR-057-AC-20")]
 fn blocked_acceptance_requires_exact_current_dependency_and_native_completion() {
     for (halt, blocker, reference, expected) in [

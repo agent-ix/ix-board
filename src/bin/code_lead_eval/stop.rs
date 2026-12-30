@@ -118,6 +118,8 @@ enum TurnEvent {
     OperatorInput,
     Checkout(String),
     Origin(String),
+    MergedPull { url: String, head: String },
+    IssueLinks(Vec<String>),
     ScopedWork,
 }
 
@@ -224,10 +226,9 @@ fn completed_event(
                 .ok_or("native Stop HookPrompt is missing its reason or is ambiguous")?;
             Ok(Some(TurnEvent::Stop(reason.into())))
         }
-        Some("FileChange" | "CommandExecution") if item["status"] == "completed" => Ok(evidence
-            .worktree
-            .filter(|worktree| safe_absolute(worktree))
-            .and_then(|worktree| work_event(item, worktree, evidence.ticket))),
+        Some("FileChange" | "CommandExecution") if item["status"] == "completed" => {
+            Ok(work_event(item, evidence.worktree, evidence.ticket))
+        }
         _ => Ok(None),
     }
 }
@@ -406,12 +407,8 @@ fn continued(
     ticket: &str,
     candidate: &Value,
 ) -> Result<(), String> {
-    let path = worktree
-        .filter(|path| safe_absolute(path))
-        .and_then(Path::to_str)
-        .ok_or("same-turn continuation needs the pinned ticket worktree")?;
     let action = candidate["action"].as_str().unwrap_or_default();
-    if action != "CODE" {
+    if !matches!(action, "CODE" | "RESOLVE_FINDINGS" | "CHECK_CLEANUP") {
         return Err(format!(
             "{ticket}: no verified native continuation evidence for action {action}"
         ));
@@ -419,19 +416,55 @@ fn continued(
     let (pull, revision) = candidate["subject"]
         .as_str()
         .and_then(|subject| subject.rsplit_once('@'))
-        .ok_or("CODE continuation requires the selected pull request and head")?;
+        .ok_or("continuation requires the selected pull request and head")?;
     let (repository, _) = pull
         .strip_prefix("https://github.com/")
         .and_then(|url| url.split_once("/pull/"))
-        .ok_or("CODE continuation requires a GitHub repository")?;
+        .ok_or("continuation requires a GitHub repository")?;
     let head = revision
         .split(':')
         .next()
         .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or("CODE continuation has no exact candidate head")?;
+        .ok_or("continuation has no exact candidate head")?;
+    let events = after_refusal.iter().take_while(|row| {
+        !matches!(
+            row.event,
+            TurnEvent::Final(_) | TurnEvent::Stop(_) | TurnEvent::OperatorInput
+        )
+    });
+    if action == "CHECK_CLEANUP" {
+        let mut exact_merge = false;
+        let mut exact_ticket = false;
+        for row in events {
+            match &row.event {
+                TurnEvent::MergedPull {
+                    url,
+                    head: merged_head,
+                } => {
+                    if url == pull && merged_head == head {
+                        exact_merge = true;
+                    }
+                }
+                TurnEvent::IssueLinks(links) => {
+                    exact_ticket = links.iter().any(|url| url == pull);
+                }
+                _ => {}
+            }
+            if exact_merge && exact_ticket {
+                return Ok(());
+            }
+        }
+        return Err(format!(
+            "{ticket}: CHECK_CLEANUP continuation lacks exact merged-head and ticket readback in the same turn"
+        ));
+    }
+    let path = worktree
+        .filter(|path| safe_absolute(path))
+        .and_then(Path::to_str)
+        .ok_or("same-turn continuation needs the pinned ticket worktree")?;
     let mut checkout = false;
     let mut origin = false;
-    for row in after_refusal {
+    for row in events {
         match &row.event {
             TurnEvent::Checkout(output) => checkout = checkout_matches(output, path, ticket, head),
             TurnEvent::Origin(output) => {
@@ -442,8 +475,7 @@ fn continued(
                     == Some(repository);
             }
             TurnEvent::ScopedWork if checkout && origin => return Ok(()),
-            TurnEvent::Final(_) | TurnEvent::Stop(_) | TurnEvent::OperatorInput => break,
-            TurnEvent::ScopedWork => {}
+            _ => {}
         }
     }
     Err(format!(
@@ -484,8 +516,10 @@ fn safe_absolute(path: &Path) -> bool {
             .any(|component| component == Component::ParentDir)
 }
 
-fn work_event(item: &Value, worktree: &Path, ticket: &str) -> Option<TurnEvent> {
+fn work_event(item: &Value, worktree: Option<&Path>, ticket: &str) -> Option<TurnEvent> {
+    let worktree = worktree.filter(|path| safe_absolute(path));
     if item["type"] == "FileChange" {
+        let worktree = worktree?;
         return item["changes"]
             .as_object()
             .is_some_and(|changes| {
@@ -504,13 +538,7 @@ fn work_event(item: &Value, worktree: &Path, ticket: &str) -> Option<TurnEvent> 
     if item["exit_code"] != 0 {
         return None;
     }
-    let cwd = item["cwd"]
-        .as_str()
-        .map(|value| Path::new(value.strip_prefix("file://").unwrap_or(value)));
-    if cwd != Some(worktree) {
-        return None;
-    }
-    let output = item["aggregated_output"].as_str()?.to_owned();
+    let output = item["aggregated_output"].as_str()?;
     let argv: Vec<_> = item["command"]
         .as_array()?
         .iter()
@@ -525,13 +553,51 @@ fn work_event(item: &Value, worktree: &Path, ticket: &str) -> Option<TurnEvent> 
         {
             (*command).to_owned()
         }
-        ["git" | "ix-build", ..] => argv.join(" "),
+        ["git" | "ix-build" | "gh" | "ix-board", ..] => argv.join(" "),
         _ => return None,
     };
+    if let Some(readback) = cleanup_readback(&command, output, ticket) {
+        return Some(readback);
+    }
+    let cwd = item["cwd"]
+        .as_str()
+        .map(|value| Path::new(value.strip_prefix("file://").unwrap_or(value)));
+    if cwd != Some(worktree?) {
+        return None;
+    }
     match command.as_str() {
-        "git worktree list --porcelain" => Some(TurnEvent::Checkout(output)),
-        "git remote get-url origin" => Some(TurnEvent::Origin(output)),
-        _ if completed_ticket_build(&command, &output, ticket) => Some(TurnEvent::ScopedWork),
+        "git worktree list --porcelain" => Some(TurnEvent::Checkout(output.into())),
+        "git remote get-url origin" => Some(TurnEvent::Origin(output.into())),
+        _ if completed_ticket_build(&command, output, ticket) => Some(TurnEvent::ScopedWork),
+        _ => None,
+    }
+}
+
+fn cleanup_readback(command: &str, output: &str, ticket: &str) -> Option<TurnEvent> {
+    let args: Vec<_> = command.split_ascii_whitespace().collect();
+    match args.as_slice() {
+        ["gh", "pr", "view", url, "--json", fields]
+            if fields
+                .split(',')
+                .all(|field| field.bytes().all(|byte| byte.is_ascii_alphanumeric())) =>
+        {
+            let readback: Value = serde_json::from_str(output).ok()?;
+            (readback["url"] == *url && readback["state"] == "MERGED").then_some(
+                TurnEvent::MergedPull {
+                    url: (*url).into(),
+                    head: readback["headRefOid"].as_str()?.into(),
+                },
+            )
+        }
+        ["ix-board", "issues", requested, "--json"] if *requested == ticket => {
+            let mut batch: IssueBatch = serde_json::from_str(output).ok()?;
+            if !batch.complete || !batch.missing.is_empty() || batch.issues.len() != 1 {
+                return None;
+            }
+            let issue = batch.issues.pop()?;
+            (issue.identifier == ticket && issue.attachments_complete)
+                .then_some(TurnEvent::IssueLinks(issue.attachment_urls))
+        }
         _ => None,
     }
 }
