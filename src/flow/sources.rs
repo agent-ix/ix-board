@@ -428,6 +428,8 @@ pub(super) fn live(
     checked_at: i64,
     merged_within: i64,
     cached_tracker_only: bool,
+    linear_source: Option<&crate::LinearGraphQlSource>,
+    tracker_cache_path: Option<&std::path::Path>,
     unavailable: &mut Vec<Unavailable>,
 ) -> Result<Evidence, FlowError> {
     let pull_requests = pull_requests(
@@ -436,12 +438,26 @@ pub(super) fn live(
         checked_at.saturating_sub(merged_within),
         unavailable,
     )?;
-    let reviews = of_tickets(&pull_requests, review_records);
+    let linear = linear_source.cloned().map(Ok).unwrap_or_else(|| {
+        crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())
+    });
+    let prs = pull_requests
+        .iter()
+        .map(|read| read.pr.clone())
+        .collect::<Vec<_>>();
+    let reviews = read(
+        linear
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|linear| review_records(linear, &prs)),
+    );
     Ok(of_changes(
         pull_requests,
         reviews,
         checked_at,
         cached_tracker_only,
+        linear,
+        tracker_cache_path,
         unavailable,
     ))
 }
@@ -475,11 +491,16 @@ pub(super) fn of_changes(
     reviews: Read<BTreeMap<String, Records>>,
     checked_at: i64,
     cached_tracker_only: bool,
+    linear: Result<crate::LinearGraphQlSource, String>,
+    tracker_cache_path: Option<&std::path::Path>,
     unavailable: &mut Vec<Unavailable>,
 ) -> Evidence {
-    let linear = LinearGraphQlSource::from_env().map_err(|error| error.to_string());
     let snapshot = linear.clone().and_then(|linear| {
-        ReadService::open_default(linear)
+        let service = match tracker_cache_path {
+            Some(path) => ReadService::open(linear, path),
+            None => ReadService::open_default(linear),
+        };
+        service
             .map_err(|error| error.to_string())
             .and_then(|service| {
                 if cached_tracker_only {

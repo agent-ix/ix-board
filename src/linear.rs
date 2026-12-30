@@ -3483,8 +3483,6 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-29")]
     fn controller_request_total_drops_from_paginated_refresh_to_review_reads() {
-        use crate::fleet::github::ChangePullRequest;
-
         let workspace_pages = |project_page_count: usize| {
             let project_page = |has_next: bool, cursor: Option<String>| {
                 serde_json::json!({
@@ -3514,30 +3512,6 @@ mod tests {
                 }}
             })
         };
-        let initiative_response = || {
-            serde_json::json!({
-                "data": { "initiatives": {
-                    "nodes": [],
-                    "pageInfo": { "hasNextPage": false, "endCursor": null }
-                }}
-            })
-        };
-        let pull_request = ChangePullRequest {
-            repository: "example-org/example-repo".into(),
-            number: 42,
-            url: "https://github.com/example-org/example-repo/pull/42".into(),
-            title: "fixture pull request".into(),
-            body: String::new(),
-            head_ref: "fixture".into(),
-            head: "head-42".into(),
-            head_repository: Some("example-org/example-repo".into()),
-            draft: false,
-            conflicting: Some(false),
-            created_at: 1_767_225_600,
-            merged_at: None,
-            draft_change: None,
-            updated_at: 1_767_225_600,
-        };
         let stale_by = crate::cache::ordinary_ttl().unwrap() + 1;
         let make_source = |responses: Vec<Value>| {
             let (endpoint, server) = mock_linear(responses);
@@ -3547,12 +3521,49 @@ mod tests {
             )
         };
 
-        // Seed one shared cache page set, then measure a stale-cache controller run. The full
-        // refresh contributes 62 actual HTTP requests, and the review search contributes one.
+        let pull_json = serde_json::json!({
+            "data": { "repository": { "pullRequests": {
+                "nodes": [{
+                    "number": 42,
+                    "url": "https://github.com/example-org/example-repo/pull/42",
+                    "title": "fixture pull request",
+                    "body": "",
+                    "headRefName": "fixture",
+                    "headRefOid": "head-42",
+                    "isDraft": false,
+                    "mergeable": "MERGEABLE",
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "mergedAt": null,
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                    "headRepository": { "nameWithOwner": "example-org/example-repo" },
+                    "timelineItems": { "nodes": [] }
+                }],
+                "pageInfo": { "hasNextPage": false, "endCursor": null }
+            }}}
+        })
+        .to_string();
+        let github_reads = || {
+            let (address, server) = crate::fleet::github::fixture::serve(vec![
+                pull_json.clone(),
+                pull_json.clone(),
+                "[]".to_owned(),
+            ]);
+            (
+                crate::fleet::github::PullRequestReads::new(
+                    &format!("http://{address}/graphql"),
+                    Some("fixture-token".to_owned()),
+                    std::time::Duration::from_secs(10),
+                ),
+                server,
+            )
+        };
+
+        // Seed one shared cache page set, then measure a stale-cache controller run through
+        // Live::observed. The full refresh contributes 62 actual HTTP requests plus the
+        // required review search.
         let mut before_responses = workspace_pages(0);
-        before_responses.extend(workspace_pages(60));
-        before_responses.push(initiative_response());
         before_responses.push(review_response());
+        before_responses.extend(workspace_pages(60));
         let (before_source, before_server) = make_source(before_responses);
         let before_clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_767_225_600)));
         let before_dir = tempfile::tempdir().unwrap();
@@ -3565,15 +3576,42 @@ mod tests {
         before_clock
             .0
             .fetch_add(stale_by, std::sync::atomic::Ordering::Relaxed);
-        let mut baseline =
-            ReadService::with_clock(before_source.clone(), &before_path, before_clock.clone())
-                .unwrap();
-        crate::flow::sources::current_snapshot(&mut baseline).unwrap();
-        crate::flow::sources::review_records(&before_source, std::slice::from_ref(&pull_request))
-            .unwrap();
+        let before_request_start = before_source.metrics_start();
+        let (before_github, before_github_server) = github_reads();
+        let baseline = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            vec!["example-org/example-repo".to_owned()],
+            Some(
+                crate::flow::pack::Pack::load(std::path::Path::new(
+                    "tests/fixtures/plan-packs/change",
+                ))
+                .unwrap(),
+            ),
+            crate::plan::document::Plan::default(),
+            i64::MAX,
+        )
+        .with_linear_source(before_source.clone())
+        .with_tracker_cache_path(before_path.clone())
+        .with_github_reads(before_github);
+        let baseline_result = baseline.observed();
+        assert!(
+            baseline_result.is_ok(),
+            "baseline controller observation failed: {:?}",
+            baseline_result.as_ref().err()
+        );
+        let baseline_controller_requests = before_source
+            .metrics
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(before_request_start.0);
+        before_github_server.join().unwrap();
         let before_requests = before_server.join().unwrap();
-        let baseline_controller_requests = before_requests.len() - 2;
-        assert_eq!(baseline_controller_requests, 64);
+        assert_eq!(baseline_controller_requests, 63);
+        assert_eq!(
+            before_requests.len(),
+            65,
+            "two cache seed requests plus 63 controller requests"
+        );
 
         // The fixed controller reads the same stale cache without sending a refresh; its required
         // review search remains a real, counted tracker request.
@@ -3591,14 +3629,38 @@ mod tests {
         after_clock
             .0
             .fetch_add(stale_by, std::sync::atomic::Ordering::Relaxed);
-        let controller =
-            ReadService::with_clock(after_source.clone(), &after_path, after_clock).unwrap();
-        assert!(crate::flow::sources::cached_current_snapshot(&controller).is_err());
-        crate::flow::sources::review_records(&after_source, std::slice::from_ref(&pull_request))
-            .unwrap();
+        let after_request_start = after_source.metrics_start();
+        let (after_github, after_github_server) = github_reads();
+        let controller = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            vec!["example-org/example-repo".to_owned()],
+            Some(
+                crate::flow::pack::Pack::load(std::path::Path::new(
+                    "tests/fixtures/plan-packs/change",
+                ))
+                .unwrap(),
+            ),
+            crate::plan::document::Plan::default(),
+            i64::MAX,
+        )
+        .for_controller()
+        .with_linear_source(after_source.clone())
+        .with_tracker_cache_path(after_path.clone())
+        .with_github_reads(after_github);
+        assert!(controller.observed().is_ok());
+        let cached_controller_requests = after_source
+            .metrics
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(after_request_start.0);
+        after_github_server.join().unwrap();
         let after_requests = after_server.join().unwrap();
-        let cached_controller_requests = after_requests.len() - 2;
         assert_eq!(cached_controller_requests, 1);
+        assert_eq!(
+            after_requests.len(),
+            3,
+            "two cache seed requests plus the review search"
+        );
     }
 
     /// Trace: FR-008-AC-14, FR-008-AC-15

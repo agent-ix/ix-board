@@ -353,6 +353,8 @@ fn live_report(
         observed_at,
         window,
         false,
+        None,
+        None,
         &mut unavailable,
     )?;
     let required = crate::review::ready::declared(pack);
@@ -410,7 +412,17 @@ pub fn observe_changes(
     merged_within: i64,
 ) -> Result<ObservedChanges, FlowError> {
     let github = sources::github();
-    observe_changes_with_events(pack, plan, &[], repositories, merged_within, &github, false)
+    observe_changes_with_events(
+        pack,
+        plan,
+        &[],
+        repositories,
+        merged_within,
+        &github,
+        false,
+        None,
+        None,
+    )
 }
 
 /// Observes changes while supplying plan facts from the factory event log.
@@ -422,6 +434,8 @@ pub(crate) fn observe_changes_with_events(
     merged_within: i64,
     github: &crate::fleet::github::PullRequestReads,
     cached_tracker_only: bool,
+    linear_source: Option<&crate::LinearGraphQlSource>,
+    tracker_cache_path: Option<&std::path::Path>,
 ) -> Result<ObservedChanges, FlowError> {
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let mut unavailable = Vec::new();
@@ -431,6 +445,8 @@ pub(crate) fn observe_changes_with_events(
         observed_at,
         merged_within,
         cached_tracker_only,
+        linear_source,
+        tracker_cache_path,
         &mut unavailable,
     )?;
     let github_failures = unavailable

@@ -85,7 +85,7 @@ fn safe_label(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
 }
 
-fn command_label(args: &[String]) -> String {
+pub(crate) fn command_label(args: &[String]) -> String {
     let roots = [
         "lead",
         "coordinator",
@@ -118,44 +118,29 @@ fn command_label(args: &[String]) -> String {
         "roadmap",
         "logjam",
         "skills",
+        "agents",
     ];
     let Some(index) = args.iter().position(|arg| roots.contains(&arg.as_str())) else {
         return "other".to_owned();
     };
     let root = &args[index];
-    let subcommand = if root == "plan" {
-        args.iter()
-            .skip(index + 1)
-            .filter(|arg| {
-                [
-                    "show",
-                    "restore-history",
-                    "build-state",
-                    "queue",
-                    "next",
-                    "add",
-                    "batch",
-                    "landing",
-                    "order",
-                    "assign",
-                    "move",
-                    "reconcile",
-                    "reconcile-many",
-                    "hold",
-                    "release",
-                    "controller",
-                    "eject",
-                    "radius",
-                ]
-                .contains(&arg.as_str())
-            })
-            .next_back()
-            .map(String::as_str)
-    } else {
-        args.get(index + 1)
-            .filter(|arg| !arg.starts_with('-'))
-            .map(String::as_str)
-    };
+    let subcommand = command_subcommands(root).and_then(|allowed| {
+        let mut skip_value = false;
+        args.iter().skip(index + 1).find_map(|arg| {
+            if skip_value {
+                skip_value = false;
+                return None;
+            }
+            if command_option_takes_value(arg) {
+                skip_value = true;
+                return None;
+            }
+            if arg.starts_with('-') {
+                return None;
+            }
+            allowed.contains(&arg.as_str()).then_some(arg.as_str())
+        })
+    });
     if root == "coordinator"
         && subcommand == Some("hook")
         && args.iter().any(|arg| arg == "--refresh")
@@ -173,6 +158,67 @@ fn command_label(args: &[String]) -> String {
     match subcommand {
         Some(subcommand) => format!("{root}.{subcommand}"),
         None => root.clone(),
+    }
+}
+
+fn command_option_takes_value(arg: &str) -> bool {
+    !arg.contains('=')
+        && matches!(
+            arg,
+            "--program"
+                | "--lane"
+                | "--revision"
+                | "--change-pack"
+                | "--batch-pack"
+                | "--landing-pack"
+                | "--merged-within"
+                | "--fsl"
+                | "--diagnostics-format"
+                | "--color"
+        )
+}
+
+fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
+    match root {
+        "lead" => Some(&["list", "check", "recover", "events", "stop"]),
+        "review" => Some(&["record", "check", "merge-ready", "post"]),
+        "flow" => Some(&["check", "replay", "round"]),
+        "schedule" => Some(&["due"]),
+        "plan" => Some(&[
+            "show",
+            "restore-history",
+            "build-state",
+            "queue",
+            "next",
+            "add",
+            "batch",
+            "landing",
+            "order",
+            "assign",
+            "move",
+            "reconcile",
+            "reconcile-many",
+            "hold",
+            "release",
+            "controller",
+            "eject",
+            "radius",
+        ]),
+        "factory" => Some(&["ingest", "log", "replay", "advance", "view", "forecast"]),
+        "coordinator" => Some(&["check", "hook"]),
+        "cache" => Some(&["status"]),
+        "auth" => Some(&["login", "status", "logout"]),
+        "fleet" => Some(&["tick", "assign", "cycle"]),
+        "cadence" => Some(&["due", "run"]),
+        "hygiene" => Some(&["check", "clean"]),
+        "host" => Some(&["check"]),
+        "build" => Some(&["status"]),
+        "retro" => Some(&["snapshot", "delta"]),
+        "project" => Some(&["status", "priority"]),
+        "scope" => Some(&["show", "set", "report"]),
+        "program" => Some(&["list", "show", "create", "edit", "delete", "check"]),
+        "skills" => Some(&["check"]),
+        _ => None,
     }
 }
 
@@ -1570,6 +1616,17 @@ mod tests {
             ]),
             "plan.controller"
         );
+        assert_eq!(
+            command_label(&[
+                "plan".into(),
+                "controller".into(),
+                "--fsl".into(),
+                "show".into(),
+            ]),
+            "plan.controller"
+        );
+        assert_eq!(command_label(&["search".into(), "flow".into()]), "search");
+        assert_eq!(command_label(&["agents".into(), "FPC".into()]), "agents");
         assert_eq!(
             command_label(&[
                 "retro".into(),

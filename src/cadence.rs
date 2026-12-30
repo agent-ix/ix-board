@@ -593,9 +593,12 @@ fn execute(job: &Job, manifest_path: &Path) -> Result<std::process::ExitStatus, 
 
 fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Command {
     let mut command = Command::new(executable);
-    command
-        .args(args)
-        .env("IX_BOARD_REQUEST_CALLER", cadence_caller_label(job_id));
+    let caller = if crate::quota::command_label(args) == "plan.controller" {
+        "plan.controller".to_owned()
+    } else {
+        cadence_caller_label(job_id)
+    };
+    command.args(args).env("IX_BOARD_REQUEST_CALLER", caller);
     command
 }
 
@@ -911,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-049-AC-7")]
+    #[trace("FR-049-AC-7", "FR-076-AC-29")]
     fn cadence_job_and_after_success_children_receive_job_attribution() {
         let executable = std::path::Path::new("ix-board-test");
         let args = vec!["retro".to_owned(), "snapshot".to_owned()];
@@ -936,6 +939,20 @@ mod tests {
                 .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
                 .and_then(|(_, value)| value),
             Some(std::ffi::OsStr::new("cadence.run.weekly-audit"))
+        );
+        let controller = vec![
+            "plan".to_owned(),
+            "--program".to_owned(),
+            "FPC".to_owned(),
+            "controller".to_owned(),
+        ];
+        let child = super::attributed_command(executable, &controller, "fpc-controller");
+        assert_eq!(
+            child
+                .get_envs()
+                .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("plan.controller"))
         );
     }
 
