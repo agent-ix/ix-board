@@ -688,13 +688,13 @@ fn reopened_ticket_continues_after_its_only_merged_pr() {
     let mut foreign = program.clone();
     foreign.repos.clear();
     let report = decide(LANE, &foreign, &work, &data, NOW, &evidence::Pulls::new()).unwrap();
-    assert_eq!(report.action, Some("START"));
+    assert!(report.action.is_none());
     assert!(report.gaps[0].contains("outside the registered repositories"));
 
     let mut missing = data.clone();
     missing.issues[1].attachment_urls.clear();
     let report = decide(LANE, &program, &work, &missing, NOW, &pulls).unwrap();
-    assert_eq!(report.action, Some("START"));
+    assert!(report.action.is_none());
     assert!(report.gaps[0].contains("missing or conflicting merged PR attachments"));
 
     pulls.get_mut(url).unwrap().state = "OPEN".into();

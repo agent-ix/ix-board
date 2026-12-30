@@ -118,9 +118,16 @@ enum TurnEvent {
     OperatorInput,
     Checkout(String),
     Origin(String),
-    MergedPull { url: String, head: String },
-    IssueLinks(Vec<String>),
+    MergedPull {
+        url: String,
+        head: String,
+    },
+    IssueReadback {
+        links: Vec<String>,
+        merged_repositories: Option<BTreeSet<String>>,
+    },
     ScopedWork,
+    TicketBuild,
 }
 
 fn read_turn(evidence: &StopEvidence<'_>) -> Result<NativeTurn, String> {
@@ -424,6 +431,20 @@ fn continued(
     candidate: &Value,
 ) -> Result<i64, String> {
     let action = candidate["action"].as_str().unwrap_or_default();
+    let events = after_refusal.iter().take_while(|row| {
+        !matches!(
+            row.event,
+            TurnEvent::Final(_) | TurnEvent::Stop(_) | TurnEvent::OperatorInput
+        )
+    });
+    if action == "CONTINUE_TICKET" {
+        if candidate["subject"] != format!("linear:{ticket}") {
+            return Err(format!(
+                "{ticket}: continuation is missing the exact ticket-only subject"
+            ));
+        }
+        return continued_ticket(events, worktree, ticket);
+    }
     if !matches!(action, "CODE" | "RESOLVE_FINDINGS" | "CHECK_CLEANUP") {
         return Err(format!(
             "{ticket}: no verified native continuation evidence for action {action}"
@@ -442,12 +463,6 @@ fn continued(
         .next()
         .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or("continuation has no exact candidate head")?;
-    let events = after_refusal.iter().take_while(|row| {
-        !matches!(
-            row.event,
-            TurnEvent::Final(_) | TurnEvent::Stop(_) | TurnEvent::OperatorInput
-        )
-    });
     if action == "CHECK_CLEANUP" {
         let mut exact_merge = false;
         let mut exact_ticket = false;
@@ -461,7 +476,7 @@ fn continued(
                         exact_merge = true;
                     }
                 }
-                TurnEvent::IssueLinks(links) => {
+                TurnEvent::IssueReadback { links, .. } => {
                     exact_ticket = links.iter().any(|url| url == pull);
                 }
                 _ => {}
@@ -482,15 +497,13 @@ fn continued(
     let mut origin = false;
     for row in events {
         match &row.event {
-            TurnEvent::Checkout(output) => checkout = checkout_matches(output, path, ticket, head),
-            TurnEvent::Origin(output) => {
-                let remote = output.trim().trim_end_matches(".git");
-                origin = remote
-                    .strip_prefix("https://github.com/")
-                    .or_else(|| remote.strip_prefix("git@github.com:"))
-                    == Some(repository);
+            TurnEvent::Checkout(output) => {
+                checkout = checkout_matches(output, path, ticket, Some(head))
             }
-            TurnEvent::ScopedWork if checkout && origin => return Ok(row.at_ms),
+            TurnEvent::Origin(output) => origin = github_remote(output) == Some(repository),
+            TurnEvent::ScopedWork | TurnEvent::TicketBuild if checkout && origin => {
+                return Ok(row.at_ms);
+            }
             _ => {}
         }
     }
@@ -499,7 +512,50 @@ fn continued(
     ))
 }
 
-fn checkout_matches(output: &str, path: &str, ticket: &str, head: &str) -> bool {
+fn continued_ticket<'a>(
+    events: impl Iterator<Item = &'a TimedEvent>,
+    worktree: Option<&Path>,
+    ticket: &str,
+) -> Result<i64, String> {
+    let path = worktree
+        .filter(|path| safe_absolute(path))
+        .and_then(Path::to_str)
+        .ok_or("ticket continuation needs the pinned checkout")?;
+    let mut repositories: Option<&BTreeSet<String>> = None;
+    let mut origin = None;
+    let mut checkout = false;
+    for row in events {
+        match &row.event {
+            TurnEvent::IssueReadback {
+                merged_repositories,
+                ..
+            } => repositories = merged_repositories.as_ref(),
+            TurnEvent::Checkout(output) => checkout = checkout_matches(output, path, ticket, None),
+            TurnEvent::Origin(output) => origin = github_remote(output),
+            TurnEvent::ScopedWork | TurnEvent::TicketBuild
+                if (checkout || matches!(row.event, TurnEvent::TicketBuild))
+                    && repositories
+                        .zip(origin)
+                        .is_some_and(|(repos, origin)| repos.contains(origin)) =>
+            {
+                return Ok(row.at_ms);
+            }
+            _ => {}
+        }
+    }
+    Err(format!(
+        "{ticket}: no native ticket-scoped work after the exact started all-merged ticket readback in the same turn"
+    ))
+}
+
+fn github_remote(output: &str) -> Option<&str> {
+    let remote = output.trim().trim_end_matches(".git");
+    remote
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+}
+
+fn checkout_matches(output: &str, path: &str, ticket: &str, head: Option<&str>) -> bool {
     let mut entries = output.split("\n\n").filter(|entry| {
         entry
             .lines()
@@ -513,7 +569,8 @@ fn checkout_matches(output: &str, path: &str, ticket: &str, head: &str) -> bool 
     entries.next().is_none()
         && entry
             .lines()
-            .any(|line| line.strip_prefix("HEAD ") == Some(head))
+            .filter_map(|line| line.strip_prefix("HEAD "))
+            .any(|actual| head.map_or_else(|| valid_head(actual), |head| actual == head))
         && entry
             .lines()
             .filter_map(|line| line.strip_prefix("branch refs/heads/"))
@@ -584,7 +641,7 @@ fn work_event(item: &Value, worktree: Option<&Path>, ticket: &str) -> Option<Tur
     match command.as_str() {
         "git worktree list --porcelain" => Some(TurnEvent::Checkout(output.into())),
         "git remote get-url origin" => Some(TurnEvent::Origin(output.into())),
-        _ if completed_ticket_build(&command, output, ticket) => Some(TurnEvent::ScopedWork),
+        _ if completed_ticket_build(&command, output, ticket) => Some(TurnEvent::TicketBuild),
         _ => None,
     }
 }
@@ -611,8 +668,16 @@ fn cleanup_readback(command: &str, output: &str, ticket: &str) -> Option<TurnEve
                 return None;
             }
             let issue = batch.issues.pop()?;
-            (issue.identifier == ticket && issue.attachments_complete)
-                .then_some(TurnEvent::IssueLinks(issue.attachment_urls))
+            if issue.identifier != ticket || !issue.attachments_complete {
+                return None;
+            }
+            let merged_repositories = merged_repositories(&issue)
+                .ok()
+                .map(|repos| repos.into_iter().map(str::to_owned).collect());
+            Some(TurnEvent::IssueReadback {
+                links: issue.attachment_urls,
+                merged_repositories,
+            })
         }
         _ => None,
     }
@@ -1010,28 +1075,13 @@ fn evaluate_ticket_continuation(
         issues.ok_or("ticket attachment inventory is unavailable")?,
         ticket,
     )?;
-    let mut attached = pull_attachments(issue)?;
-    if attached.is_empty()
-        || attached.len() != issue.pull_requests.len()
-        || !issue.pull_requests.iter().all(|pull| {
-            exact_pull_identity(pull)
-                && attached.remove(&pull.url.to_ascii_lowercase())
-                && pull.status == PullRequestStatus::Merged
-                && !pull.draft
-        })
-    {
-        return Err(format!(
-            "{ticket}: expected a complete set of exact merged pull-request attachments"
-        ));
-    }
+    merged_repositories(issue).map_err(|reason| format!("{ticket}: {reason}"))?;
     if let Some(capture) = github {
         let pull = &capture["pull_request"];
         if evidence_time(&capture["observed_at_ms"], now_ms).is_none()
             || pull["state"] != "MERGED"
             || pull["isDraft"] != false
-            || !pull["headRefOid"].as_str().is_some_and(|head| {
-                head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
+            || !pull["headRefOid"].as_str().is_some_and(valid_head)
             || !issue
                 .pull_requests
                 .iter()
@@ -1043,6 +1093,39 @@ fn evaluate_ticket_continuation(
         }
     }
     Ok(())
+}
+
+fn merged_repositories(issue: &Issue) -> Result<BTreeSet<&str>, &'static str> {
+    let mut attached = pull_attachments(issue)?;
+    let invalid = "expected a complete set of exact merged pull-request attachments";
+    if issue.state_type != WorkflowStateType::Started
+        || !issue.attachments_complete
+        || attached.is_empty()
+        || attached.len() != issue.pull_requests.len()
+    {
+        return Err(invalid);
+    }
+    issue
+        .pull_requests
+        .iter()
+        .map(|pull| {
+            if !exact_pull_identity(pull)
+                || !attached.remove(&pull.url.to_ascii_lowercase())
+                || pull.status != PullRequestStatus::Merged
+                || pull.draft
+            {
+                return Err(invalid);
+            }
+            pull.url
+                .strip_prefix("https://github.com/")
+                .and_then(|url| url.split_once("/pull/").map(|(repo, _)| repo))
+                .ok_or(invalid)
+        })
+        .collect()
+}
+
+fn valid_head(head: &str) -> bool {
+    head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn evidence_time(value: &Value, now_ms: i64) -> Option<i64> {
@@ -1071,9 +1154,10 @@ fn pull_attachments(issue: &Issue) -> Result<BTreeSet<String>, &'static str> {
     for url in issue
         .attachment_urls
         .iter()
+        .map(|url| url.to_ascii_lowercase())
         .filter(|url| url.starts_with("https://github.com/") && url.contains("/pull/"))
     {
-        if !attached.insert(url.to_ascii_lowercase()) {
+        if !attached.insert(url) {
             return Err("duplicate pull-request attachment");
         }
     }
