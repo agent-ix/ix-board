@@ -1,6 +1,10 @@
 language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 
+// Finite slot-profile transcription, not a workflow-role allowlist.
+// The legacy actor integer is a profile index; allowed checks row/profile/event joins only.
+// Runtime role/task definitions are open data qualified by Evidence-declared-bindings.fsl.
+
 // 1: Board command
 // 2: Source layer
 // 3: Budget controller

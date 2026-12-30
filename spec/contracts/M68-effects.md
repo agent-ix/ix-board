@@ -18,14 +18,14 @@ object: value_object
 
 ## Effect scope
 
-A reference to this contract is qualified by the exact operating transition_binding and original Mnn-Tnn decision row below. It permits only that row's effects for its current subject/revision after its full guard and authority are established; it grants no sibling effects. No effect is enabled by this artifact's presence or by a named interface alone. M31 alone executes protected external provider effects.
+A reference to this contract is qualified by the exact operating transition_binding and original Mnn-Tnn decision row below. It permits only that row's effects for its current subject/revision after its full guard and authority are established; it grants no sibling effects. No effect is enabled by this artifact's presence or by a named interface alone. M31 alone executes protected external provider effects. authority_receipt resolves the exact phase-qualified EVIDENCE-AUTHORITY binding and selected local capability/issuer slot. New actions need current declared-role/task-kind/case grant evidence where applicable; an autonomous native operation needs positive owning no-assignment proof. Recorded-fact handling keeps original issuer/cut/decision pins under current native handler authority and permits only original receipt/reconciliation/checkpoint recovery, never a new workflow/provider effect. A later grant or role name cannot reinterpret an old fact. Owner-profile-required epoch/adoption/custody evidence remains independent; delivery or acknowledgement is not a universal grant.
 
 | Row | Exact effect boundary |
 |---|---|
 | M68-T01 | Create the next instance of the duty |
-| M68-T02 | Refuse the declaration (unknown role, both an interval and clock times, no artifact named) |
+| M68-T02 | Refuse the declaration (unqualified role/task-kind/case binding, both an interval and clock times, no artifact named) |
 | M68-T03 | Mark the instance due with its deadline |
-| M68-T04 | Bind the instance to the session that holds the role; show it in that role's obligations (M11, M07) |
+| M68-T04 | Bind the instance to the qualified current role/task-kind/case principal under its exact governing declaration and applicable assignment; show it in that declared role's obligations (M11, M07) |
 | M68-T05 | No move; record that the role is unstaffed. The clock continues |
 | M68-T06 | Record the start |
 | M68-T07 | Record the wait id |

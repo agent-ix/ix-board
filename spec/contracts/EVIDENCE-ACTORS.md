@@ -1,23 +1,23 @@
 ---
 id: EVIDENCE-ACTORS
-title: "Audited evidence actor alternatives"
+title: "Evidence capability and issuer slots"
 type: value_object
 object: value_object
 ---
-# Audited evidence actor alternatives
+# Evidence capability and issuer slots
 
-All12 original Actor columns were inspected as whole phrases. This is the explicit qualification for every source row, not a punctuation-based splitter. The authorized owner of a rule or arrangement is one complete role; Service owner and Program owner are complete alternatives. Mutation timing, run end, repair cadence, start-up and recovery timing belong to guards of the named adapter/controller/clock. Same cells inherit only their named prior row. Authentication, exact subject scope/generation and captured authority remain required; this table grants no authority.
+All12 Actor columns name stable capability/issuer requirement profiles, not the universe of workflow role identities. Whole phrases are retained: the owner of a rule or arrangement is one profile; Service owner and Program owner are separate profiles. Timing belongs to guards. Each local actor_N is a stable slot whose actual authenticated binding is checked by [EVIDENCE-AUTHORITY](ix://agent-ix/ix-board/EVIDENCE-AUTHORITY). Independently declared workflow roles and task kinds are open data; a new compatible definition/grant can fill an existing slot without another machine transition. Neither these display labels nor this table issue a grant. Native producer exclusivity, current subject/scope/generation, actual owner profile and independent evidence remain mandatory.
 
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | source_row | String | 1..1 | |
-| qualified_roles | String | 1..* | |
+| slot_profiles | String | 1..* | |
 
 ## Row authority declarations
 
-| Source row | Complete Actor cell | Qualified roles |
+| Source row | Complete Actor profile cell | Slot profiles |
 |---|---|---|
 | M50-T01 | Board command | Board command |
 | M50-T02 | Board command | Board command |
@@ -162,7 +162,7 @@ All12 original Actor columns were inspected as whole phrases. This is the explic
 | M55-T25 | Ingestion supervisor or replay supervisor | Ingestion supervisor; Replay supervisor |
 | M55-T26 | Journal | Journal |
 | M55-T27 | Journal receipt consumer | Journal receipt consumer |
-| M56-T01 | Coordinator, Stop hook or Board cadence scheduler | Coordinator; Stop hook; Board cadence scheduler |
+| M56-T01 | Observation-request capability profile, authenticated Stop hook or Board cadence scheduler | Coordinator; Stop hook; Board cadence scheduler |
 | M56-T02 | same | Coordinator; Stop hook; Board cadence scheduler |
 | M56-T03 | Board collector | Board collector |
 | M56-T04 | Source layer | Source layer |
@@ -316,6 +316,31 @@ All12 original Actor columns were inspected as whole phrases. This is the explic
 
 M64 T04/T05/T06 use Exporter for E260, Host metrics producer for E080, Probe worker for E254 and Cache publisher for E256; they are not a Cartesian permission set. T07/T08 use Measurement producer for E482 and Capacity controller for E083. T20 uses the actual canonical producer roles: Capacity controller for E081/E082, ix-build probe controller for E253, Build worker for E255 and Scheduler for E244/E245. M56 T06 uses Journal for E240 and Cache for E230. Every role remains bound to the actual series/source scope and captured authority.
 
+## Classification of the 74 selector profiles
+
+Numbers identify the stable finite profiles in Evidence-actor-bindings.fsl; machine-local actor_N IDs remain local slots. These numbers are not runtime role IDs. Existing source labels are examples of checked profiles, not permitted values of role_definition.
+
+| Profile | Class | Required checked capability or authority |
+|---|---|---|
+| 28 Operator | workflow alias | Authenticated manual invocation grant for the exact declared replay/observation operation; operator quota context is independently authenticated. |
+| 30 Program owner | workflow alias | Actual program-owner grant for the row's retention/policy/duty change at its captured revision. |
+| 35 Coordinator | workflow alias | Scoped observation-request or measured-intervention-proposal capability, as the exact row requires. |
+| 42 Job owner | workflow alias | Declare/control the exact scheduled job under its owning service/program policy. |
+| 51 Service owner | workflow alias | Declare the exact owned schedule/series/duty under the service's current authority. |
+| 61 Assessment owner | workflow alias | Propose, withdraw, judge or submit for the exact assessment/intervention as the row requires; independent review/disposition ownership stays required. |
+| 62 Authorized owner of the changed rule or arrangement | workflow alias | Apply that exact rule/arrangement change under its owner's current grant or original M23 decision. |
+| 65 Authorized owner | workflow alias | Exact owner-controlled waiver/change authority for the row's subject, independently evidenced. |
+| 68 Duty owner | workflow alias | Start, submit or cancel the exact bound duty under its declared role/task-kind and case authority. |
+| 69 Duty owner through Runtime | workflow alias | Same duty capability plus the actual Runtime-owned registered wait/settlement evidence; the role grant cannot issue Runtime proof. |
+| 71 Authorized receiver (Who accepts) | workflow alias | Exact declared acceptance/return capability for this duty and original artifact; no self-certification shortcut. |
+| 72 Authorized receiver | workflow alias | Same receiver requirement at the row's scope and current definition revision. |
+| 13 Claim owner | contextual predicate | Exact live claim identity/generation and owner readback; a role name cannot establish claim ownership. |
+| 41 Authenticated original event producer | contextual predicate | Authenticate the original fact's actual issuer on only its documented duplicate/late/refusal rows. No new external effect or move authority. |
+
+The remaining **60 native profiles** are exactly 1–12, 14–27, 29, 31–34, 36–40, 43–50, 52–60, 63–64, 66–67, 70 and 73–74 in the finite model. They name the actual command/source/cache/quota/budget adapters, clocks, recovery, journal/fold/reconciliation, qualification harness, hooks/schedulers/collector/evaluator/store, forecast controller/observer, scheduled workers, capacity/exporter/metrics/probe/cache/measurement/publisher producers, Board analysis, Runtime and build producers in the row table. Each must prove the actual system's current registered principal, owning capability and exact event/source/subject scope under its owner contract. A workflow grant cannot impersonate any of them. An autonomous action additionally needs positive owner-issued no-assignment proof; an absent assignment is not proof. Native issuance can be invoked through a checked workflow request only where that owner's protocol permits it; issuance remains native.
+
+For assignment-driven work resolve actual [Assignment](ix://agent-ix/ix-board/Assignment) and [AssignmentCaseBinding](ix://agent-ix/ix-board/AssignmentCaseBinding), preserving all six immutable role/task-kind/case pins and applicable epoch/adoption under the actual owner profile. Delivery/acknowledgement/native-seat receipts are conditional owning-profile evidence, not universal assignment authority. Source row and event still select the required capability and independent issuer checks. A new role definition cannot widen an event kind or effect capability by changing its display name.
+
 ## Declarative conformance projection
 
-Evidence-actor-bindings.fsl records all 774 current operating bindings as row/qualified-role/event tuples. Its separate allowed predicate is the complete-cell audit above with these event joins. checkAll requires every tuple allowed and each source row represented. The negative mutations insert the former arrangement, before-a-mutation and bare-Service pseudo-principals, or apply a Probe worker to E260. This finite check does not authenticate runtime identities or prove implementation equivalence.
+Evidence-actor-bindings.fsl records all 774 current operating bindings as row/slot-profile/event tuples. The legacy field name actor and predicate allowed denote finite slot-profile transcription only; they never authorize a runtime role identity. checkAll requires every current profile tuple represented and preserves exact native event joins. Its historical fragment/cross-producer mutations still fail profile transcription. Evidence-declared-bindings.fsl separately checks fresh opaque role/task-kind definitions and a non-ticket case through the same slots, current assignment versus positively proved autonomous context, independent native issuer evidence and grant/pin/revision failures. The models do not authenticate real identities or prove implementation equivalence. Any string, including a former parsing fragment, would need a genuine independently approved definition and scoped grant; unsupported text alone remains unqualified.

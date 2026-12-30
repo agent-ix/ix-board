@@ -11,7 +11,7 @@ relationships:
 ---
 # E257-board-codec · Board decoded projection
 
-Expanded Board decoded projection of [E257](ix://agent-ix/ix-board/E257). This is not the canonical logical payload declaration. Local representation for forecast.issued. Producer: Board forecast controller. Consumers: M63, M64, M66. Logical envelope subject: `forecast`; required coordinate notation: — as defined in the shared catalogue. Authority is the authenticated producer fulfilling that named role for the exact subject, ownership generation and approved model revision; a caller-supplied label supplies no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Local decoded payload revision is 1. The canonical wire schema version is the string `1` under FR-1546; dependent moves still require an exact qualified decoder for the local expanded fields, references, envelope and inner values.
+Expanded Board decoded projection of [E257](ix://agent-ix/ix-board/E257). This is not the canonical logical payload declaration. Local representation for forecast.issued. Producer: Board forecast controller. Consumers: M63, M64, M66. Logical envelope subject: `forecast`; required coordinate notation: — as defined in the shared catalogue. Original fact authority is the authenticated issuer satisfying the exact owning capability/issuer profile for this subject, generation and model revision at its original cut. Workflow names are profile aliases, not role-definition values. Current handler permission is checked separately through EVIDENCE-AUTHORITY: a revoked old workflow grant cannot erase a retained fact or prevent native idempotent receipt/reconciliation, and native handling cannot authorize a new workflow action. A title or caller-supplied label grants no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Local decoded payload revision is 1. The canonical wire schema version is the string `1` under FR-1546; dependent moves still require an exact qualified decoder for the local expanded fields, references, envelope and inner values.
 
 ## Properties
 
@@ -21,9 +21,10 @@ The optional occurred_at Timestamp projects only the original producer occurrenc
 |---|---|---|---|
 | occurred_at | Timestamp | 0..1 | |
 | observed_at | Timestamp | 1..1 | |
+| population_binding | JsonObject | 1..1 | |
 | forecast | String | 1..1 |  |
 | forecast_kind | String | 1..1 |  |
-| plan_revision | Integer | 1..1 | min: 0 |
+| plan_revision | Integer | 0..1 | min: 0 |
 | population | String | 0..* |  |
 | horizon_at | Timestamp | 1..1 |  |
 | prediction | JsonObject | 1..1 |  |
@@ -45,11 +46,11 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "observed_at",
     "forecast",
     "forecast_kind",
-    "plan_revision",
     "population",
     "horizon_at",
     "prediction",
-    "baseline"
+    "baseline",
+    "population_binding"
   ],
   "properties": {
     "occurred_at": {
@@ -89,6 +90,10 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "observed_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "population_binding": {
+      "type": "object",
+      "description": "Immutable declared population/source/task-kind/case/lifecycle-evidence profile reference under its actual owner; plan revision is required only by a plan-backed profile."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -109,3 +114,7 @@ The local Properties table expands operational evidence needed by this batch. It
 ## Canonical interface boundary
 
 The canonical declaration is [E257](ix://agent-ix/ix-board/E257). A qualified decoder must bind every canonical required field, original event/envelope identity, logical type, issuer and conditional presence before this expanded local view supplies guard evidence. A local string/reference, extra field or missing value is not an alternative wire definition and cannot satisfy a canonical field by coercion. Preserve actual conditional/choice arms; unsupported local/legacy input stays unqualified. Machines consume the canonical kind.
+
+## Declared binding projection
+
+population_binding is required for the exact immutable source/task-kind/case/lifecycle-evidence profile and issuer scope. plan_revision is present exactly for a plan-backed profile; no plan or ticket is fabricated for a compatible non-ticket kind. M06/M43 are initial owner profiles, not exhaustive terminal authorities. These are local decoder outputs with actual source-owner qualification, not additional canonical event fields.

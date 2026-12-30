@@ -1,0 +1,212 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+// Opaque owner-qualified references model actual M12 pins, not their wire codecs.
+// Authentication, owner readback and atomic compare are independent input assumptions.
+enum Context { Assignment, Autonomous }
+enum Phase { NewAction, RecordedFact }
+enum SlotClass { Workflow, Contextual, Native }
+enum PinFault { RoleIdentity, RoleRevision, KindIdentity, KindRevision, CaseIdentity, CaseRevision, ScopeIdentity, MissingPins }
+enum Defect { None, Undeclared, Incompatible, SelfGrant, StaleGrant, RevokedGrant,
+  WrongCapability, WrongSlot, WrongGrantRole, WrongPrincipal, WrongGeneration, WrongScope,
+  MissingAssignment, MissingAutonomy, MissingNoAssignment, AssignmentRequired,
+  MissingEpoch, MissingAdoption, NativeImpersonation, NoHandler, NotOriginal,
+  WrongOriginal, UnqualifiedOriginal, FreshAsHistorical, NewHistoricalEffect }
+
+record Pins {
+  roleDefinition:String; roleRevision:String; taskKindDefinition:String;
+  taskRevision:String; caseReference:String; caseRevision:String; subjectScope:String;
+}
+function pins using v(roleId:String,kindId:String,caseId:String):Pins pure {
+  Pins { roleDefinition:roleId,roleRevision:"role-revision",taskKindDefinition:kindId,
+    taskRevision:"kind-revision",caseReference:caseId,caseRevision:"case-revision",subjectScope:"program-a" }
+}
+function complete using v(p:Pins):Boolean pure {
+  p.roleDefinition != "" and p.roleRevision != "" and p.taskKindDefinition != ""
+  and p.taskRevision != "" and p.caseReference != "" and p.caseRevision != "" and p.subjectScope != ""
+}
+function exactPins using v(a:Pins,b:Pins):Boolean pure {
+  complete(a) and complete(b) and a.roleDefinition = b.roleDefinition and a.roleRevision = b.roleRevision
+  and a.taskKindDefinition = b.taskKindDefinition and a.taskRevision = b.taskRevision
+  and a.caseReference = b.caseReference and a.caseRevision = b.caseRevision and a.subjectScope = b.subjectScope
+}
+function variedPins using v(p:Pins,fault:PinFault):Pins pure {
+  Pins { roleDefinition:if fault = PinFault::MissingPins then "" else if fault = PinFault::RoleIdentity then "foreign-role" else p.roleDefinition,
+    roleRevision:if fault = PinFault::RoleRevision then "foreign-role-revision" else p.roleRevision,
+    taskKindDefinition:if fault = PinFault::KindIdentity then "foreign-kind" else p.taskKindDefinition,
+    taskRevision:if fault = PinFault::KindRevision then "foreign-kind-revision" else p.taskRevision,
+    caseReference:if fault = PinFault::CaseIdentity then "foreign-case" else p.caseReference,
+    caseRevision:if fault = PinFault::CaseRevision then "foreign-case-revision" else p.caseRevision,
+    subjectScope:if fault = PinFault::ScopeIdentity then "foreign-program" else p.subjectScope }
+}
+function classOf using v(slot:Int[1,74]):SlotClass pure {
+  if slot = 28 or slot = 30 or slot = 35 or slot = 42 or slot = 51 or slot = 61
+    or slot = 62 or slot = 65 or slot = 68 or slot = 69 or slot = 71 or slot = 72
+  then SlotClass::Workflow
+  else if slot = 13 or slot = 41 then SlotClass::Contextual else SlotClass::Native
+}
+
+record Proof {
+  pinned:Pins; observed:Pins; grantRole:String; grantRoleRevision:String;
+  context:Context; phase:Phase; requiredSlot:Int[1,74]; selectedSlot:Int[1,74];
+  declared:Boolean; compatible:Boolean; independentGrant:Boolean; currentGrant:Boolean;
+  revokedGrant:Boolean; capabilityMatch:Boolean; principalAuthentic:Boolean;
+  generationMatch:Boolean; scopeMatch:Boolean; assignmentReadback:Boolean;
+  autonomousDeclared:Boolean; noAssignmentProof:Boolean; assignmentRequired:Boolean;
+  epochRequired:Boolean; epochMatches:Boolean; adoptionRequired:Boolean; adoptionMatches:Boolean;
+  nativeIssuerAuthentic:Boolean; currentNativeHandler:Boolean;
+  originalRecorded:Boolean; originalIdentityMatches:Boolean; originalAuthorityQualified:Boolean;
+  freshRequest:Boolean; handlingOnly:Boolean;
+}
+function proof using v(pinned:Pins,observed:Pins,context:Context,phase:Phase,slot:Int[1,74],
+  receiptRequired:Boolean,defect:Defect):Proof pure {
+  Proof { pinned:pinned,observed:observed,
+    grantRole:if defect = Defect::WrongGrantRole then "foreign-role" else pinned.roleDefinition,
+    grantRoleRevision:pinned.roleRevision,context:context,phase:phase,requiredSlot:slot,selectedSlot:if defect = Defect::WrongSlot then 35 else slot,
+    declared:defect != Defect::Undeclared,compatible:defect != Defect::Incompatible,
+    independentGrant:defect != Defect::SelfGrant,currentGrant:defect != Defect::StaleGrant,
+    revokedGrant:defect = Defect::RevokedGrant,capabilityMatch:defect != Defect::WrongCapability,
+    principalAuthentic:defect != Defect::WrongPrincipal,generationMatch:defect != Defect::WrongGeneration,
+    scopeMatch:defect != Defect::WrongScope,assignmentReadback:defect != Defect::MissingAssignment,
+    autonomousDeclared:defect != Defect::MissingAutonomy,noAssignmentProof:defect != Defect::MissingNoAssignment,
+    assignmentRequired:defect = Defect::AssignmentRequired,epochRequired:receiptRequired,
+    epochMatches:defect != Defect::MissingEpoch,adoptionRequired:receiptRequired,
+    adoptionMatches:defect != Defect::MissingAdoption,nativeIssuerAuthentic:defect != Defect::NativeImpersonation,
+    currentNativeHandler:defect != Defect::NoHandler,originalRecorded:defect != Defect::NotOriginal,
+    originalIdentityMatches:defect != Defect::WrongOriginal,
+    originalAuthorityQualified:defect != Defect::UnqualifiedOriginal,
+    freshRequest:defect = Defect::FreshAsHistorical,handlingOnly:defect != Defect::NewHistoricalEffect }
+}
+function contextQualified using v(p:Proof):Boolean pure {
+  (if p.context = Context::Assignment then p.assignmentReadback
+    and (not p.epochRequired or p.epochMatches) and (not p.adoptionRequired or p.adoptionMatches)
+   else p.autonomousDeclared and p.noAssignmentProof and not p.assignmentRequired)
+}
+function qualified using v(p:Proof):Boolean pure {
+  p.selectedSlot = p.requiredSlot and p.principalAuthentic and p.generationMatch and p.scopeMatch and p.capabilityMatch
+  and contextQualified(p) and (classOf(p.requiredSlot) = SlotClass::Workflow or p.nativeIssuerAuthentic)
+  and (if p.phase = Phase::NewAction then
+    p.declared and p.compatible and p.independentGrant and p.currentGrant and not p.revokedGrant
+    and (classOf(p.requiredSlot) != SlotClass::Workflow or (exactPins(p.pinned,p.observed)
+      and p.grantRole = p.pinned.roleDefinition and p.grantRoleRevision = p.pinned.roleRevision))
+   else p.currentNativeHandler and p.originalRecorded and p.originalIdentityMatches
+    and p.originalAuthorityQualified and not p.freshRequest and p.handlingOnly)
+}
+function permitsNewEffect using v(p:Proof):Boolean pure { qualified(p) and p.phase = Phase::NewAction }
+
+function checkOpenBindings using v():Boolean pure {
+  let roles:Sequence<String>[2,2] = sequence["existing-coordinator-definition","fresh-audit-definition"] in
+  let kinds:Sequence<String>[2,2] = sequence["existing-change-kind","fresh-non-ticket-kind"] in
+  let cases:Sequence<String>[2,2] = sequence["tracker-backed-case","non-ticket-case"] in
+  let contexts:Sequence<Context>[2,2] = sequence[Context::Assignment,Context::Autonomous] in
+  let phases:Sequence<Phase>[2,2] = sequence[Phase::NewAction,Phase::RecordedFact] in
+  forall(roleId in roles: forall(kindId in kinds: forall(caseId in cases: forall(context in contexts:
+    forall(phase in phases:
+      let binding:Pins = pins(roleId,kindId,caseId) in
+      qualified(proof(binding,binding,context,phase,35,false,Defect::None))
+      and permitsNewEffect(proof(binding,binding,context,phase,35,false,Defect::None))
+        = (phase = Phase::NewAction)
+    )))))
+}
+function checkRejectedNewActions using v():Boolean pure {
+  let defects:Sequence<Defect>[11,11] = sequence[Defect::Undeclared,Defect::Incompatible,Defect::SelfGrant,
+    Defect::StaleGrant,Defect::RevokedGrant,Defect::WrongCapability,Defect::WrongGrantRole,
+    Defect::WrongPrincipal,Defect::WrongGeneration,Defect::WrongScope,Defect::MissingAssignment] in
+  let binding:Pins = pins("fresh-audit-definition","fresh-non-ticket-kind","non-ticket-case") in
+  let faults:Sequence<PinFault>[8,8] = sequence[PinFault::RoleIdentity,PinFault::RoleRevision,
+    PinFault::KindIdentity,PinFault::KindRevision,PinFault::CaseIdentity,PinFault::CaseRevision,
+    PinFault::ScopeIdentity,PinFault::MissingPins] in
+  forall(defect in defects: not qualified(proof(binding,binding,Context::Assignment,Phase::NewAction,35,false,defect)))
+  and forall(fault in faults: not qualified(proof(binding,variedPins(binding,fault),Context::Assignment,Phase::NewAction,35,false,Defect::None)))
+  and not qualified(proof(binding,pins("other-role","fresh-non-ticket-kind","non-ticket-case"),Context::Assignment,Phase::NewAction,35,false,Defect::None))
+  and not qualified(proof(binding,pins("fresh-audit-definition","other-kind","non-ticket-case"),Context::Assignment,Phase::NewAction,35,false,Defect::None))
+  and not qualified(proof(binding,pins("fresh-audit-definition","fresh-non-ticket-kind","other-case"),Context::Assignment,Phase::NewAction,35,false,Defect::None))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::NewAction,35,true,Defect::MissingEpoch))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::NewAction,35,true,Defect::MissingAdoption))
+  and qualified(proof(binding,binding,Context::Assignment,Phase::NewAction,35,false,Defect::MissingAdoption))
+}
+function checkAutonomousAndHistory using v():Boolean pure {
+  let binding:Pins = pins("fresh-audit-definition","fresh-non-ticket-kind","non-ticket-case") in
+  let empty:Pins = pins("","","") in
+  qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,24,false,Defect::None))
+  and not qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,24,false,Defect::NativeImpersonation))
+  and not qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,24,false,Defect::MissingNoAssignment))
+  and not qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,24,false,Defect::MissingAutonomy))
+  and not qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,24,false,Defect::AssignmentRequired))
+  and qualified(proof(binding,pins("replacement-role","replacement-kind","later-case"),Context::Assignment,Phase::RecordedFact,35,false,Defect::RevokedGrant))
+  and qualified(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::StaleGrant))
+  and not permitsNewEffect(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::RevokedGrant))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::FreshAsHistorical))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::WrongOriginal))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::UnqualifiedOriginal))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::NoHandler))
+  and not qualified(proof(binding,binding,Context::Assignment,Phase::RecordedFact,35,false,Defect::NewHistoricalEffect))
+}
+function checkClasses using v():Boolean pure {
+  let workflowProfiles:Sequence<Int[1,74]>[12,12] = sequence[28,30,35,42,51,61,62,65,68,69,71,72] in
+  let contextualProfiles:Sequence<Int[1,74]>[2,2] = sequence[13,41] in
+  let nativeProfiles:Sequence<Int[1,74]>[60,60] = sequence[1,2,3,4,5,6,7,8,9,10,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,29,31,32,33,34,36,37,38,39,40,43,44,45,46,47,48,49,50,52,53,54,55,56,57,58,59,60,63,64,66,67,70,73,74] in
+  forall(slot in workflowProfiles: classOf(slot) = SlotClass::Workflow)
+  and forall(slot in contextualProfiles: classOf(slot) = SlotClass::Contextual)
+  and forall(slot in nativeProfiles: classOf(slot) = SlotClass::Native)
+  and forall(slot in nativeProfiles:
+    let empty:Pins = pins("","","") in
+    qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,slot,false,Defect::None))
+    and not qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,slot,false,Defect::NativeImpersonation))
+    and not qualified(proof(empty,empty,Context::Autonomous,Phase::NewAction,slot,false,Defect::WrongSlot)))
+}
+function checkAll using v():Boolean pure {
+  checkOpenBindings() and checkRejectedNewActions() and checkAutonomousAndHistory() and checkClasses()
+}
+
+// Each mutant substitutes a plausible weakened rule and disagrees with the real guard.
+function negativeNameGrant using v():Boolean pure {
+  let p:Pins = pins("approved-title","new-kind","case") in
+  let q:Proof = proof(p,p,Context::Assignment,Phase::NewAction,35,false,Defect::SelfGrant) in
+  let nameOnly:Boolean = q.grantRole = p.roleDefinition in nameOnly = qualified(q)
+}
+function negativeKindCaseSubstitution using v():Boolean pure {
+  let p:Pins = pins("new-role","new-kind","case-a") in
+  let q:Proof = proof(p,pins("new-role","other-kind","case-b"),Context::Assignment,Phase::NewAction,35,false,Defect::None) in
+  let sameDisplayRole:Boolean = q.pinned.roleDefinition = q.observed.roleDefinition in sameDisplayRole = qualified(q)
+}
+function negativeRevokedAction using v():Boolean pure {
+  let p:Pins = pins("new-role","new-kind","case") in
+  let q:Proof = proof(p,p,Context::Assignment,Phase::NewAction,35,false,Defect::RevokedGrant) in
+  let ignoresRevocation:Boolean = q.declared and q.currentGrant in ignoresRevocation = qualified(q)
+}
+function negativeNativeImpersonation using v():Boolean pure {
+  let p:Pins = pins("new-role","new-kind","case") in
+  let q:Proof = proof(p,p,Context::Autonomous,Phase::NewAction,24,false,Defect::NativeImpersonation) in
+  let roleHasCapability:Boolean = q.capabilityMatch and q.principalAuthentic in roleHasCapability = qualified(q)
+}
+function negativeAbsentAssignmentFallback using v():Boolean pure {
+  let p:Pins = pins("","","") in
+  let q:Proof = proof(p,p,Context::Autonomous,Phase::NewAction,24,false,Defect::MissingNoAssignment) in
+  let assumesAutonomous:Boolean = q.autonomousDeclared in assumesAutonomous = qualified(q)
+}
+function negativeUniversalAdoption using v():Boolean pure {
+  let p:Pins = pins("new-role","new-kind","case") in
+  let q:Proof = proof(p,p,Context::Assignment,Phase::NewAction,35,false,Defect::MissingAdoption) in
+  let guessedUniversalReceipt:Boolean = q.adoptionMatches in guessedUniversalReceipt = qualified(q)
+}
+function negativeFreshHistorical using v():Boolean pure {
+  let p:Pins = pins("new-role","new-kind","case") in
+  let q:Proof = proof(p,p,Context::Assignment,Phase::RecordedFact,35,false,Defect::FreshAsHistorical) in
+  let historicalLabel:Boolean = q.originalRecorded and q.originalIdentityMatches in historicalLabel = qualified(q)
+}
+function negativeRevocationErasesFact using v():Boolean pure {
+  let p:Pins = pins("old-role","old-kind","case") in
+  let q:Proof = proof(p,p,Context::Assignment,Phase::RecordedFact,35,false,Defect::RevokedGrant) in
+  let incorrectlyRequireLiveWorkflowGrant:Boolean = qualified(q) and not q.revokedGrant in incorrectlyRequireLiveWorkflowGrant = qualified(q)
+}
+function negativeHistoricalEffect using v():Boolean pure {
+  let p:Pins = pins("old-role","old-kind","case") in
+  let retain:Boolean = qualified(proof(p,p,Context::Assignment,Phase::RecordedFact,35,false,Defect::None)) in
+  retain = permitsNewEffect(proof(p,p,Context::Assignment,Phase::RecordedFact,35,false,Defect::None))
+}
+function negativeLaterGrant using v():Boolean pure {
+  let p:Pins = pins("new-role","new-kind","case") in
+  let q:Proof = proof(p,p,Context::Assignment,Phase::RecordedFact,35,false,Defect::UnqualifiedOriginal) in
+  let currentGrant:Boolean = q.currentGrant and q.declared in currentGrant = qualified(q)
+}

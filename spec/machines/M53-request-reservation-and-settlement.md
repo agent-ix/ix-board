@@ -755,6 +755,13 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | evidence_cut | Timestamp | 1..1 | |
 | model_revision | String | 1..1 | |
 | authority_reference | String | 1..1 | |
+| authority_binding | JsonObject | 1..1 | |
+| selected_authority_slot | String | 1..1 | |
+| authority_context | String | 1..1 | |
+| authority_phase | String | 1..1 | |
+| authority_binding_current | Boolean | 1..1 | |
+| assignment_binding_current | Boolean | 1..1 | |
+| autonomous_authority_current | Boolean | 1..1 | |
 | source_run | String | 0..1 |  |
 | attempt_sequence | Integer | 0..1 | min: 0 |
 | page | Integer | 0..1 | min: 0 |
@@ -788,7 +795,7 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 
 ## Context requirements
 
-These optional storage fields become mandatory exactly on the rows that read them; absent is unknown and blocks that row. Optionality represents pre-creation or not-yet-observed phases, never zero, a fabricated timestamp or a guessed key. Collections carried as JsonObject retain exact keyed member identities and their owning nested contract; String collections above are references to immutable collection records, not comma-separated identities. Guard evidence must cite the exact source record, issuer and revision at evidence_cut.
+These optional storage fields become mandatory exactly on the rows that read them; absent is unknown and blocks that row. Optionality represents pre-creation or not-yet-observed phases, never zero, a fabricated timestamp or a guessed key. Collections carried as JsonObject retain exact keyed member identities and their owning nested contract; String collections above are references to immutable collection records, not comma-separated identities. Guard evidence must cite the exact source record, issuer and revision at evidence_cut. authority_binding is the captured EVIDENCE-AUTHORITY value, not a loose permission token. selected_authority_slot compares the existing local actor slot, while the role definition is open data. The current/assignment/autonomous projections are true only after that contract's exact independent authority, declaration/grant, scope and case comparisons. The qualified context arms are exclusive; unrecognized or unsupported context and missing no-assignment proof remain unknown. These fields cannot be set from a caller Boolean or a later grant during replay. authority_phase separates new_action current acting authority from recorded_fact original issuer/decision pins plus current native handling authority; authentic old facts survive later workflow revocation without authorizing new effects.
 
 ## Invariants
 
@@ -797,7 +804,7 @@ These optional storage fields become mandatory exactly on the rows that read the
 Binding M53_T01_E222_actor_1_0 additionally requires the exact authenticated actor/event and source row M53_T01. eligible_M53_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T01 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_1" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T01 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T02_E232_actor_2_1
@@ -805,7 +812,7 @@ self.eligible_M53_T01 = true and self.current_state = "Proposed" and self.resolv
 Binding M53_T02_E232_actor_2_1 additionally requires the exact authenticated actor/event and source row M53_T02. eligible_M53_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T02 = true and self.current_state = "Proposed" and self.resolved_target = "Reserved" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T02 = true and self.current_state = "Proposed" and self.resolved_target = "Reserved" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T03_E233_actor_2_2
@@ -813,7 +820,7 @@ self.eligible_M53_T02 = true and self.current_state = "Proposed" and self.resolv
 Binding M53_T03_E233_actor_2_2 additionally requires the exact authenticated actor/event and source row M53_T03. eligible_M53_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T03 = true and self.current_state = "Proposed" and self.resolved_target = "Refused" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T03 = true and self.current_state = "Proposed" and self.resolved_target = "Refused" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T04_E229_actor_3_3
@@ -821,7 +828,7 @@ self.eligible_M53_T03 = true and self.current_state = "Proposed" and self.resolv
 Binding M53_T04_E229_actor_3_3 additionally requires the exact authenticated actor/event and source row M53_T04. eligible_M53_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T04 = true and self.current_state = "Proposed" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_3" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T04 = true and self.current_state = "Proposed" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T05_E229_actor_2_4
@@ -829,7 +836,7 @@ self.eligible_M53_T04 = true and self.current_state = "Proposed" and self.resolv
 Binding M53_T05_E229_actor_2_4 additionally requires the exact authenticated actor/event and source row M53_T05. eligible_M53_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T05 = true and self.current_state = "Proposed" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T05 = true and self.current_state = "Proposed" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T06_E224_actor_4_5
@@ -837,7 +844,7 @@ self.eligible_M53_T05 = true and self.current_state = "Proposed" and self.resolv
 Binding M53_T06_E224_actor_4_5 additionally requires the exact authenticated actor/event and source row M53_T06. eligible_M53_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T06 = true and self.current_state = "Reserved" and self.resolved_target = "Dispatched" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T06 = true and self.current_state = "Reserved" and self.resolved_target = "Dispatched" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T07_E442_actor_5_6
@@ -845,7 +852,7 @@ self.eligible_M53_T06 = true and self.current_state = "Reserved" and self.resolv
 Binding M53_T07_E442_actor_5_6 additionally requires the exact authenticated actor/event and source row M53_T07. eligible_M53_T07 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T07 = true and self.current_state = "Reserved" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_5" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T07 = true and self.current_state = "Reserved" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T08_E225_actor_7_8
@@ -853,7 +860,7 @@ self.eligible_M53_T07 = true and self.current_state = "Reserved" and self.resolv
 Binding M53_T08_E225_actor_7_8 additionally requires the exact authenticated actor/event and source row M53_T08. eligible_M53_T08 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T08 = true and self.current_state = "Dispatched" and self.resolved_target = "Answered" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_7" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T08 = true and self.current_state = "Dispatched" and self.resolved_target = "Answered" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T09_E228_actor_7_9
@@ -861,7 +868,7 @@ self.eligible_M53_T08 = true and self.current_state = "Dispatched" and self.reso
 Binding M53_T09_E228_actor_7_9 additionally requires the exact authenticated actor/event and source row M53_T09. eligible_M53_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T09 = true and self.current_state = "Dispatched" and self.resolved_target = "Answered" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_7" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T09 = true and self.current_state = "Dispatched" and self.resolved_target = "Answered" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T10_E228_actor_4_10
@@ -869,7 +876,7 @@ self.eligible_M53_T09 = true and self.current_state = "Dispatched" and self.reso
 Binding M53_T10_E228_actor_4_10 additionally requires the exact authenticated actor/event and source row M53_T10. eligible_M53_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T10 = true and self.current_state = "Dispatched" and self.resolved_target = "Uncertain" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T10 = true and self.current_state = "Dispatched" and self.resolved_target = "Uncertain" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T11_E234_actor_2_11
@@ -877,7 +884,7 @@ self.eligible_M53_T10 = true and self.current_state = "Dispatched" and self.reso
 Binding M53_T11_E234_actor_2_11 additionally requires the exact authenticated actor/event and source row M53_T11. eligible_M53_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T11 = true and self.current_state = "Answered" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T11 = true and self.current_state = "Answered" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T12_E234_actor_2_12
@@ -885,7 +892,7 @@ self.eligible_M53_T11 = true and self.current_state = "Answered" and self.resolv
 Binding M53_T12_E234_actor_2_12 additionally requires the exact authenticated actor/event and source row M53_T12. eligible_M53_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T12 = true and self.current_state = "Uncertain" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T12 = true and self.current_state = "Uncertain" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T13_E236_actor_8_13
@@ -893,7 +900,7 @@ self.eligible_M53_T12 = true and self.current_state = "Uncertain" and self.resol
 Binding M53_T13_E236_actor_8_13 additionally requires the exact authenticated actor/event and source row M53_T13. eligible_M53_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T13 = true and self.current_state = "Uncertain" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_8" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T13 = true and self.current_state = "Uncertain" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T14_E224_actor_4_14
@@ -901,7 +908,7 @@ self.eligible_M53_T13 = true and self.current_state = "Uncertain" and self.resol
 Binding M53_T14_E224_actor_4_14 additionally requires the exact authenticated actor/event and source row M53_T14. eligible_M53_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T14 = true and self.current_state = "Reserved" and self.resolved_target = "Reserved" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T14 = true and self.current_state = "Reserved" and self.resolved_target = "Reserved" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T14_E224_actor_4_15
@@ -909,7 +916,7 @@ self.eligible_M53_T14 = true and self.current_state = "Reserved" and self.resolv
 Binding M53_T14_E224_actor_4_15 additionally requires the exact authenticated actor/event and source row M53_T14. eligible_M53_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T14 = true and self.current_state = "Dispatched" and self.resolved_target = "Dispatched" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_4" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T14 = true and self.current_state = "Dispatched" and self.resolved_target = "Dispatched" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T15_M53_internal_actor_9_16
@@ -917,7 +924,7 @@ self.eligible_M53_T14 = true and self.current_state = "Dispatched" and self.reso
 Binding M53_T15_M53_internal_actor_9_16 additionally requires the exact authenticated actor/event and source row M53_T15. eligible_M53_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T15 = true and self.current_state = "Reserved" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_9" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T15 = true and self.current_state = "Reserved" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T16_M53_internal_actor_9_17
@@ -925,7 +932,7 @@ self.eligible_M53_T15 = true and self.current_state = "Reserved" and self.resolv
 Binding M53_T16_M53_internal_actor_9_17 additionally requires the exact authenticated actor/event and source row M53_T16. eligible_M53_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T16 = true and self.current_state = "Dispatched" and self.resolved_target = "Uncertain" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_9" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T16 = true and self.current_state = "Dispatched" and self.resolved_target = "Uncertain" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T17_E229_actor_2_18
@@ -933,7 +940,7 @@ self.eligible_M53_T16 = true and self.current_state = "Dispatched" and self.reso
 Binding M53_T17_E229_actor_2_18 additionally requires the exact authenticated actor/event and source row M53_T17. eligible_M53_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T17 = true and self.current_state = "Proposed" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T17 = true and self.current_state = "Proposed" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T18_E234_actor_2_19
@@ -941,7 +948,7 @@ self.eligible_M53_T17 = true and self.current_state = "Proposed" and self.resolv
 Binding M53_T18_E234_actor_2_19 additionally requires the exact authenticated actor/event and source row M53_T18. eligible_M53_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T18 = true and self.current_state = "Refused" and self.resolved_target = "Refused" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T18 = true and self.current_state = "Refused" and self.resolved_target = "Refused" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T18_E234_actor_2_20
@@ -949,7 +956,7 @@ self.eligible_M53_T18 = true and self.current_state = "Refused" and self.resolve
 Binding M53_T18_E234_actor_2_20 additionally requires the exact authenticated actor/event and source row M53_T18. eligible_M53_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T18 = true and self.current_state = "Deferred" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T18 = true and self.current_state = "Deferred" and self.resolved_target = "Deferred" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T18_E234_actor_2_21
@@ -957,7 +964,7 @@ self.eligible_M53_T18 = true and self.current_state = "Deferred" and self.resolv
 Binding M53_T18_E234_actor_2_21 additionally requires the exact authenticated actor/event and source row M53_T18. eligible_M53_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T18 = true and self.current_state = "Expired" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T18 = true and self.current_state = "Expired" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M53_T18_E234_actor_2_22
@@ -965,7 +972,7 @@ self.eligible_M53_T18 = true and self.current_state = "Expired" and self.resolve
 Binding M53_T18_E234_actor_2_22 additionally requires the exact authenticated actor/event and source row M53_T18. eligible_M53_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M53_T18 = true and self.current_state = "Settled" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
+self.selected_authority_slot = "actor_2" and (self.authority_phase = "new_action" or self.authority_phase = "recorded_fact") and self.authority_binding_current = true and ((self.authority_context = "assignment" and self.assignment_binding_current = true) or (self.authority_context = "autonomous" and self.autonomous_authority_current = true)) and self.eligible_M53_T18 = true and self.current_state = "Settled" and self.resolved_target = "Settled" and self.expected_revision = self.subject_revision
 ```
 
 ## Operations
@@ -1157,16 +1164,16 @@ Authored 18 source decision rows, 9 states and 23 exact event/actor operating ro
 
 ## Actor names and authority resolution
 
-- actor_1: Source layer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_2: Quota gate; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_3: Budget controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_4: Source adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_5: Reservation clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_7: Provider adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_8: Quota clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_9: Quota gate recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_1: slot profile Source layer; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_2: slot profile Quota gate; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_3: slot profile Budget controller; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_4: slot profile Source adapter; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_5: slot profile Reservation clock; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_7: slot profile Provider adapter; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_8: slot profile Quota clock; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
+- actor_9: slot profile Quota gate recovery; the label is descriptive. Require the exact current capability/issuer binding for this local slot from EVIDENCE-AUTHORITY and the row/event profile in EVIDENCE-ACTORS.
 
-Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.
+These are stable capability/issuer slots, not an enumeration of workflow role definitions. Resolve the actual current [EVIDENCE-AUTHORITY](ix://agent-ix/ix-board/EVIDENCE-AUTHORITY) binding at the original cut. A new independently approved role/task-kind definition and compatible grant can satisfy the existing slot without editing this machine. Workflow labels are declared profiles; native journal/provider/clock/Runtime producers retain their exact independent issuer and custody proof. For assignment context resolve the actual [Assignment](ix://agent-ix/ix-board/Assignment) and [AssignmentCaseBinding](ix://agent-ix/ix-board/AssignmentCaseBinding), compare all six definition/case pins, applicable epoch/adoption and current scope/generation. Autonomous context requires positive owning declaration and no-assignment proof; a missing assignment never selects that arm. No title, alias, caller Boolean or grant self-assertion authorizes a move. Unknown/stale/revoked/wrong-case/kind/scope evidence cannot qualify a new action. Recorded facts retain their exact original authority pins under current native handler permission; no renewed old workflow grant is required for retention/idempotent receipt/reconciliation. Original event producer applies only to the documented duplicate/late/refusal rows and grants no new effect authority.
 
 ## Canonical event and local predicate boundary
 

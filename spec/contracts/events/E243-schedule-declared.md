@@ -11,7 +11,7 @@ relationships:
 ---
 # E243-board-codec · Board decoded projection
 
-Local Board producer/consumer codec projection of [E243](ix://agent-ix/dev-team/E243), whose sole canonical declaration is owned by dev-team. This artifact neither declares that shared kind again nor changes its producer authority. Local decoded shape for schedule.declared. Producer: Service or program owner. Consumers: M57, M58, M64, M67, M68. Logical envelope subject: `scheduled_job`; required coordinate notation: — as defined in the shared catalogue. Authority is the authenticated producer fulfilling that named role for the exact subject, ownership generation and approved model revision; a caller-supplied label supplies no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Local decoded payload revision is 1. The canonical wire schema version is the string `1` under FR-1546; dependent moves still require an exact qualified decoder for the local expanded fields, references, envelope and inner values.
+Local Board producer/consumer codec projection of [E243](ix://agent-ix/dev-team/E243), whose sole canonical declaration is owned by dev-team. This artifact neither declares that shared kind again nor changes its producer authority. Local decoded shape for schedule.declared. Producer: Service or program owner. Consumers: M57, M58, M64, M67, M68. Logical envelope subject: `scheduled_job`; required coordinate notation: — as defined in the shared catalogue. Original fact authority is the authenticated issuer satisfying the exact owning capability/issuer profile for this subject, generation and model revision at its original cut. Workflow names are profile aliases, not role-definition values. Current handler permission is checked separately through EVIDENCE-AUTHORITY: a revoked old workflow grant cannot erase a retained fact or prevent native idempotent receipt/reconciliation, and native handling cannot authorize a new workflow action. A title or caller-supplied label grants no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Local decoded payload revision is 1. The canonical wire schema version is the string `1` under FR-1546; dependent moves still require an exact qualified decoder for the local expanded fields, references, envelope and inner values.
 
 ## Properties
 
@@ -21,8 +21,9 @@ The optional occurred_at Timestamp projects only the original producer occurrenc
 |---|---|---|---|
 | occurred_at | Timestamp | 0..1 | |
 | observed_at | Timestamp | 1..1 | |
+| owner_authority_binding | JsonObject | 1..1 | |
 | job | String | 1..1 |  |
-| owner_role | String | 1..1 |  |
+| owner_role | String | 0..1 |  |
 | host_set | String | 0..* |  |
 | schedule_revision | Integer | 1..1 | min: 0 |
 | interval_seconds | Integer | 0..1 | min: 0 |
@@ -50,7 +51,6 @@ Derived human-facing payload schema; the Properties table and per-kind normative
   "required": [
     "observed_at",
     "job",
-    "owner_role",
     "host_set",
     "schedule_revision",
     "clock_times",
@@ -59,7 +59,8 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "claim_start_bound_seconds",
     "receipt_kind",
     "retries",
-    "backfill"
+    "backfill",
+    "owner_authority_binding"
   ],
   "properties": {
     "occurred_at": {
@@ -126,6 +127,10 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "observed_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "owner_authority_binding": {
+      "type": "object",
+      "description": "Qualified EVIDENCE-AUTHORITY reference resolving the original Principal and exact declared owner/grant; no nested wire format is invented."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -142,3 +147,7 @@ This Board declaration or distinctly identified codec projection uses the publis
 Published FR-1546 canonical logical fields: `job:ScheduledJob`, `owner:Principal`, `schedule:ScheduleRef`, `limits:PolicyRef`.
 
 The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The producer and consumer owners must qualify the exact versioned decoder from these canonical logical fields to the local expanded representation, including renamed/reference/nested fields and conditional presence. An absent normative inner codec is a design dependency; conformance evidence for an already defined decoder is a future implementation qualification. Only interpretations depending on an unresolved mapping are rejected; source-independent facts retain their original evidence. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. The shared codec agreement remains separate from successful module shape validation.
+
+## Declared binding projection
+
+owner_role is an optional display alias. owner_authority_binding resolves the actual original Principal and current or original-cut phase basis under EVIDENCE-AUTHORITY. A native service owner uses its real declaration and positive no-assignment proof; a workflow owner uses its exact independent role definition/revision and scoped grant. These are local decoder outputs with actual source-owner qualification, not additional canonical event fields.
