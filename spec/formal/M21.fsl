@@ -1,0 +1,39 @@
+// M21. One offered handoff, intended versus other recipient, current
+// scope/epoch/generation and exact proof. The Board commit is serialized.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Agent { Intended, Other, Unknown }
+enum Evidence { Missing, Delivered, Read, Acted }
+enum Phase { Offered, Accepted, Adopted, Ended }
+
+function verifiedAcceptance using v(actor: Agent, proof: Evidence, exactHandoff: Boolean,
+                                    exactGeneration: Boolean, readVerified: Boolean): Boolean pure {
+  actor = Agent::Intended and proof = Evidence::Acted and exactHandoff and exactGeneration and readVerified
+}
+
+function adopt using v(phase: Phase, actor: Agent, proof: Evidence, exactHandoff: Boolean,
+                        exactGeneration: Boolean, readVerified: Boolean, currentCase: Boolean,
+                        currentEpoch: Boolean, authorized: Boolean): Phase pure {
+  if phase = Phase::Accepted and currentCase and currentEpoch and authorized
+    and verifiedAcceptance(actor, proof, exactHandoff, exactGeneration, readVerified)
+  then Phase::Adopted else phase
+}
+
+function checkHandoff using v(): Boolean pure {
+  let actors: Sequence<Agent>[3, 3] = sequence[Agent::Intended, Agent::Other, Agent::Unknown] in
+  let proofs: Sequence<Evidence>[4, 4] = sequence[Evidence::Missing, Evidence::Delivered, Evidence::Read, Evidence::Acted] in
+  let phases: Sequence<Phase>[4, 4] = sequence[Phase::Offered, Phase::Accepted, Phase::Adopted, Phase::Ended] in
+  let values: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  (forall(phase in phases: forall(actor in actors: forall(proof in proofs:
+    forall(handoff in values: forall(generation in values: forall(readback in values:
+      forall(currentCase in values: forall(epoch in values: forall(auth in values:
+        let adoptionOutcome: Phase = adopt(phase, actor, proof, handoff, generation, readback, currentCase, epoch, auth) in
+        (phase = Phase::Adopted or adoptionOutcome != Phase::Adopted
+         or (phase = Phase::Accepted and actor = Agent::Intended and proof = Evidence::Acted
+          and handoff and generation and readback and currentCase and epoch and auth))
+        and (phase != Phase::Ended or adoptionOutcome = Phase::Ended)
+      ))))))))))
+  and adopt(Phase::Accepted, Agent::Intended, Evidence::Acted, true, true, true, true, true, true) = Phase::Adopted
+  and adopt(Phase::Accepted, Agent::Other, Evidence::Acted, true, true, true, true, true, true) = Phase::Accepted
+}
