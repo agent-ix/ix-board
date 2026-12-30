@@ -12,7 +12,7 @@ use super::{
         Owner, Policy, PolicyError, RequestBuildIdentity, Resolution,
     },
 };
-use crate::fleet::ledger::declared_cases::{CaseRecord, Projection};
+use crate::fleet::ledger::declared_cases::{CaseRecord, Projection, adopt};
 use crate::role_state::TurnResult;
 
 pub(crate) struct LaneEvidence<'a> {
@@ -290,8 +290,7 @@ pub(crate) fn evaluate_case(
     if record.state == "Merged"
         && let Some(required) = policy.verified_merge_trigger_facts()
     {
-        let answered = crate::fleet::ledger::declared_cases::adopt::verified_merge_for_case(record)
-            .is_some()
+        let answered = adopt::verified_merge_for_case(record).is_some()
             && triggers.get("close") != Some(&Some(false))
             && required
                 .iter()
@@ -300,6 +299,12 @@ pub(crate) fn evaluate_case(
         for fact in required {
             facts.insert(fact.clone(), answered.then_some(true));
         }
+    }
+    if record.state == "Closed"
+        && policy.verified_merge_trigger_facts().is_some()
+        && !adopt::verified_close_for_case(record)
+    {
+        facts.insert("close_evidence_verified".into(), None);
     }
     if policy
         .fact_sources("dispatch_verified")
@@ -405,11 +410,18 @@ pub(crate) fn due_stop_tickets(
         .map(|record| evaluate_case(policy, record, None))
         .collect::<Result<Vec<_>, _>>()?;
     let (actionable, _) = move_evidence(policy, records, &cases);
+    let protected_closure = policy.verified_merge_trigger_facts().is_some();
     Ok(records
         .iter()
         .zip(cases)
         .filter(|(record, decision)| {
             actionable.contains_key(&record.ticket)
+                || protected_closure
+                    && matches!(
+                        decision.rule_id.as_deref(),
+                        Some("CL-STOP-07" | "CL-STOP-08")
+                    )
+                    && !disposition_valid(decision)
                 || record.revision == 1
                     && record.state == "Assigned"
                     && record.transition.to == "Assigned"

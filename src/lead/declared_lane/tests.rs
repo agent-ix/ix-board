@@ -84,7 +84,7 @@ fn recorded_case_facts_without_the_protected_merge_do_not_authorize_close() {
         decision.missing_fact.as_deref(),
         Some("recorded_case_triggers")
     );
-    assert!(
+    assert_eq!(
         due_stop_tickets(
             policy,
             &Projection {
@@ -92,8 +92,35 @@ fn recorded_case_facts_without_the_protected_merge_do_not_authorize_close() {
                 missing_tickets: vec![],
             }
         )
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+        ["SWM-3"]
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-27")]
+fn naked_closed_facts_do_not_settle_a_case_under_the_protected_close_policy() {
+    let policy = embedded().unwrap();
+    if policy.verified_merge_trigger_facts().is_none() {
+        return;
+    }
+    let mut case = verified_merged_record("SWM-3");
+    case.state = "Closed".into();
+    case.revision = 3;
+    case.transition.operation = "close".into();
+    case.transition.from = "Merged".into();
+    case.transition.to = "Closed".into();
+    case.facts
+        .insert("close_evidence_verified".into(), Some(true));
+    case.facts
+        .insert("registered_resume_settled".into(), Some(true));
+    let decision = evaluate_case(policy, &case, None).unwrap();
+    assert_eq!(decision.rule_id.as_deref(), Some("CL-STOP-08"));
+    assert_eq!(decision.effect.result, EffectResult::Hold);
+    let legacy = crate::lead::declared_policy::embedded_legacy().unwrap();
+    assert_eq!(
+        evaluate_case(legacy, &case, None).unwrap().effect.result,
+        EffectResult::Settled
     );
 }
 
@@ -277,8 +304,9 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
             record("SWM-1", "Building", json!({}), json!({})),
             record(
                 "SWM-2",
-                "Closed",
-                json!({"close_evidence_verified":true,"registered_resume_settled":true}),
+                "Blocked",
+                json!({"resume_state_matches":true,"blocker_verified":true,
+                    "named_owner_verified":true,"resume_registered":true}),
                 json!({}),
             ),
         ],

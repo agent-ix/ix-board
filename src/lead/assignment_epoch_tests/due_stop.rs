@@ -282,12 +282,12 @@ fn native_parent_fixture() {
     };
     adopt(EARLIER_TICKET, "Building");
     let case = adopt(TICKET, "Assigned");
-    if has_close {
-        settle_first_case(&mut cases, policy, &program, &target);
-    }
     let work_path = std::env::current_dir().unwrap().join("work");
     protected_file(&work_path, &serde_json::to_string(&work).unwrap());
     assert!(!crate::agents::lead_eval::child_dispatch_enabled(PROGRAM, &work.binding).unwrap());
+    if has_close {
+        settle_first_case(&mut cases, policy, &program, &target);
+    }
 
     let mut connection = redis::Client::open(url.as_str())
         .unwrap()
@@ -410,6 +410,19 @@ fn settle_first_case(
     program: &crate::program_registry::ProgramDefinition,
     target: &adopt::VerifiedTarget<'_>,
 ) {
+    let first_due_stop = || {
+        let answer = invoke_stop("The lead has an unresolved case.");
+        assert_eq!(answer["decision"], "block", "{answer}");
+        let reason = answer["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&format!("Due ticket {CLOSED_TICKET}.")),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains(&format!("Due ticket {TICKET}.")),
+            "{reason}"
+        );
+    };
     let evidence = [format!("github:{MERGE_REPO}#8@{MERGE_COMMIT}")];
     let adopted = cases
         .adopt_case(
@@ -425,6 +438,7 @@ fn settle_first_case(
             target,
         )
         .unwrap();
+    first_due_stop();
     protected_file(
         Path::new("merge"),
         &json!({"repository":MERGE_REPO, "number":8, "merged":true,
@@ -435,6 +449,7 @@ fn settle_first_case(
         .corroborate_recorded_merge(program, &adopted, target.now_ms, || Ok(()))
         .unwrap()
         .unwrap();
+    first_due_stop();
     let completed = Cell::new(None);
     let closed = cases
         .close_exact_case(
@@ -450,9 +465,13 @@ fn settle_first_case(
                         completed_at_ms: completed.get(),
                     })
                 },
-                complete_tracker: |_: &str, _| {
+                complete_tracker: |issue_id: &str, _| {
                     completed.set(Some(target.now_ms));
-                    Ok(target.now_ms)
+                    Ok(crate::tracker::ExactCloseAcknowledgment {
+                        issue_id: issue_id.into(),
+                        ticket: CLOSED_TICKET.into(),
+                        completed_at_ms: target.now_ms,
+                    })
                 },
                 now_ms: || target.now_ms,
             },
