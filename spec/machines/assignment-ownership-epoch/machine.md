@@ -37,11 +37,15 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/M12-MemberActivationQualified
   - type: consumes
-    target: ix://agent-ix/ix-board/E049
+    target: ix://agent-ix/ix-board/M12-MemberSettlementQualified
   - type: consumes
     target: ix://agent-ix/ix-board/M12-TransferSettlement
   - type: consumes
-    target: ix://agent-ix/ix-board/E208
+    target: ix://agent-ix/ix-board/M12-ReleaseQualified
+  - type: consumes
+    target: ix://agent-ix/ix-board/M12-ReservationCommitted
+  - type: consumes
+    target: ix://agent-ix/ix-board/M12-ReservationSettled
   - type: consumes
     target: ix://agent-ix/ix-relay/E116
   - type: consumes
@@ -110,6 +114,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E072]
+    - id: M12-T02-NoProjection
+      operation: m12_t02_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-ReservationRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T03
       operation: m12_t03
       guard_mode: clause
@@ -124,6 +135,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E073]
+    - id: M12-T05-NoProjection
+      operation: m12_t05_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-CommitRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T06
       operation: m12_t06
       guard_mode: clause
@@ -239,7 +257,7 @@ operating_contract:
     - id: M12-T22
       operation: m12_t22
       guard_mode: clause
-      event: ix://agent-ix/ix-board/E049
+      event: ix://agent-ix/ix-board/M12-MemberSettlementQualified
       actor: case_owner
       permitted_effects: []
       emitted_events: []
@@ -250,6 +268,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
+    - id: M12-T25-NoProjection
+      operation: m12_t25_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-TransferSettlement
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T30
       operation: m12_t30
       guard_mode: clause
@@ -260,7 +285,7 @@ operating_contract:
     - id: M12-T32
       operation: m12_t32
       guard_mode: clause
-      event: ix://agent-ix/ix-board/E208
+      event: ix://agent-ix/ix-board/M12-ReleaseQualified
       actor: release_owner
       permitted_effects: []
       emitted_events: []
@@ -285,6 +310,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E074]
+    - id: M12-T19C-NoProjection
+      operation: m12_t19c_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AppendRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T23C
       operation: m12_t23c
       guard_mode: clause
@@ -299,6 +331,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
+    - id: M12-T24C-NoProjection
+      operation: m12_t24c_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-TransferSettlement
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T27C
       operation: m12_t27c
       guard_mode: clause
@@ -327,6 +366,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E074]
+    - id: M12-T19P-NoProjection
+      operation: m12_t19p_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AppendRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T23P
       operation: m12_t23p
       guard_mode: clause
@@ -341,6 +387,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
+    - id: M12-T24P-NoProjection
+      operation: m12_t24p_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-TransferSettlement
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T27P
       operation: m12_t27p
       guard_mode: clause
@@ -369,6 +422,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E074]
+    - id: M12-T19D-NoProjection
+      operation: m12_t19d_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AppendRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T23D
       operation: m12_t23d
       guard_mode: clause
@@ -383,6 +443,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
+    - id: M12-T24D-NoProjection
+      operation: m12_t24d_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-TransferSettlement
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T27D
       operation: m12_t27d
       guard_mode: clause
@@ -411,6 +478,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E074]
+    - id: M12-T19A-NoProjection
+      operation: m12_t19a_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AppendRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T23A
       operation: m12_t23a
       guard_mode: clause
@@ -425,6 +499,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
+    - id: M12-T24A-NoProjection
+      operation: m12_t24a_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-TransferSettlement
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T27A
       operation: m12_t27a
       guard_mode: clause
@@ -446,6 +527,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E074]
+    - id: M12-T19V-NoProjection
+      operation: m12_t19v_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-AppendRequested
+      actor: board
+      permitted_effects: []
+      emitted_events: []
     - id: M12-T23V
       operation: m12_t23v
       guard_mode: clause
@@ -460,6 +548,13 @@ operating_contract:
       actor: board
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E077, ix://agent-ix/ix-board/E073]
+    - id: M12-T24V-NoProjection
+      operation: m12_t24v_no_projection
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M12-TransferSettlement
+      actor: board
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E077]
     - id: M12-T27V
       operation: m12_t27v
       guard_mode: clause
@@ -468,7 +563,14 @@ operating_contract:
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E341]
   guards:
-    - clause: ReservationAdmitted
+    - clause: ReservationAdmittedWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: ReservationAdmittedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -480,7 +582,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: ReservationCommitAuthorized
+    - clause: ReservationCommitAuthorizedWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: ReservationCommitAuthorizedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -548,10 +657,19 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: ReturnedMemberClose
       evidence:
+        - fact: ix://agent-ix/ix-board/M12-MemberSettlementQualified
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: TransferWhole
+    - clause: TransferWholeWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: TransferWholeWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -565,6 +683,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: ReleaseCurrent
       evidence:
+        - fact: ix://agent-ix/ix-board/M12-ReleaseQualified
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -573,7 +693,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: AppendAdmitted
+    - clause: AppendAdmittedWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: AppendAdmittedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -587,7 +714,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: TransferPartialCommitted
+    - clause: TransferPartialCommittedWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: TransferPartialCommittedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -604,7 +738,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: TransferPartialDispatchPending
+    - clause: TransferPartialDispatchPendingWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: TransferPartialDispatchPendingWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -616,7 +757,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: TransferPartialDelivered
+    - clause: TransferPartialDeliveredWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: TransferPartialDeliveredWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -628,7 +776,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: TransferPartialAdopted
+    - clause: TransferPartialAdoptedWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: TransferPartialAdoptedWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -640,7 +795,14 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
-    - clause: TransferPartialActive
+    - clause: TransferPartialActiveWithProjection
+      evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+      on_unknown: wait-for-evidence
+    - clause: TransferPartialActiveWithoutProjection
       evidence:
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
@@ -655,10 +817,10 @@ operating_contract:
   clocks:
     - id: reservation_hold
       authority: ix://agent-ix/ix-board/FR-1572
-      starts_on: ix://agent-ix/ix-board/E072
+      starts_on: ix://agent-ix/ix-board/M12-ReservationCommitted
       expires_as: ix://agent-ix/ix-board/M12-ReservationElapsed
       duration_rule: ix://agent-ix/ix-board/FR-1572
-      cancel_on: [ix://agent-ix/ix-board/E073, ix://agent-ix/ix-board/E078]
+      cancel_on: [ix://agent-ix/ix-board/M12-ReservationSettled]
 ---
 # [M12-AssignmentOwnershipEpoch] M12 Assignment and ownership epoch
 
@@ -713,7 +875,7 @@ stateDiagram-v2
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | declaredbindingcurrent_established | Boolean | 1..1 | |
-| catalogueprojectionapplicable_established | Boolean | 1..1 | |
+| catalogueprojectionapplicable_established | Boolean | 0..1 | |
 | catalogueprojectionrecorded_established | Boolean | 1..1 | |
 | reservationadmitted_established | Boolean | 1..1 | |
 | reservationdefinitivelydenied_established | Boolean | 1..1 | |
@@ -751,7 +913,7 @@ stateDiagram-v2
 
 ## Invariants
 
-Listed outgoing events are the applicable catalogue projections of a committed result. E073 and E074 require actual ordered tracker ticket bindings that match their payloads. A standalone non-ticket case has a durable commit available by original lookup and no ticket-order publication. E075 resolves the Assignment reference and bound case independently of E073 or E074 publication. No message can substitute for the active Board adoption receipt.
+Each typed transition lists exactly its outgoing events. E072, E073 and E074 each have mutually exclusive verified-applicable and verified-inapplicable arms on the original operation. An unknown comparison leaves the operation held before claims, grant spend or epoch change. The inapplicable arm still commits the authoritative result. Transfer emits E077 in both arms. E073 and E074 require actual ordered tracker ticket bindings that match their payloads. A standalone non-ticket case has a durable commit available by original lookup without a ticket-order publication. E075 resolves the Assignment reference and bound case independently of E073 or E074 publication. No message can substitute for the active Board adoption receipt.
 
 The properties are projections of positively qualified guards at one recorded revision. An unknown input remains unknown in the owning selector. The Boolean clause never converts it into a verified false or a permitted move.
 
@@ -759,18 +921,26 @@ The declared-binding predicate resolves each participating [Assignment](assignme
 
 ### CatalogueOutboxExact
 
-The Board verifies whether the row's reservation or ticket-order projection is applicable from the exact committed references and its unchanged catalogue shape. Record one stable outbox identity in the protected transaction exactly when that projection is applicable. When the projection is inapplicable, persist the full authoritative Assignment or reservation result without a projection entry. An unresolved applicability comparison cannot prove the postcondition. E077 is the separate transfer disposition.
+Before choosing an arm, verify whether its catalogue projection is applicable from the exact inputs and unchanged payload definition. Compare those pins again in the owning protected write. Record one stable outbox identity exactly when its matching arm authorizes the projection. On inapplicability, persist the full authoritative result with that projection absent. An unresolved comparison cannot authorize either arm or prove this postcondition. Replay reads the original operation and publication decisions. E077 is the mandatory separate transfer disposition in both transfer arms.
 
 ```filament
 self.catalogueprojectionrecorded_established = self.catalogueprojectionapplicable_established
 ```
 
-### ReservationAdmitted
+### ReservationAdmittedWithProjection
 
-All applicable reservation guards are true for the original proposal. The exact case bindings, approvals and provider custody are compared before any claim.
+All applicable reservation guards are true for the original proposal. The exact case bindings, approvals and provider custody are compared before any claim. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.reservationadmitted_established = true and self.declaredbindingcurrent_established = true
+self.reservationadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### ReservationAdmittedWithoutProjection
+
+All applicable reservation guards are true for the original proposal. The exact case bindings, approvals and provider custody are compared before any claim. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.reservationadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### ReservationDefinitivelyDenied
@@ -781,12 +951,20 @@ An applicable false guard and no potentially applicable unknown guard authorize 
 self.reservationdefinitivelydenied_established = true
 ```
 
-### ReservationCommitAuthorized
+### ReservationCommitAuthorizedWithProjection
 
-The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it.
+The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true
+self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### ReservationCommitAuthorizedWithoutProjection
+
+The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### ReservationCommitProved
@@ -887,18 +1065,26 @@ self.memberactivationcurrent_established = true and self.declaredbindingcurrent_
 
 ### ReturnedMemberClose
 
-Verified returned case disposition and resource/custody review for the named member.
+Exact M12-MemberSettlementQualified reads the declared case owner's independently recorded disposition at the matching declaration and case revisions, assignment, order and current member epoch. Verify M49's original custody and effect dispositions. An attributable Change E049 may be cited as additional projection evidence for that kind; all kinds use the same exact settlement rule.
 
 ```filament
-self.returnedmemberclose_established = true
+self.returnedmemberclose_established = true and self.declaredbindingcurrent_established = true
 ```
 
-### TransferWhole
+### TransferWholeWithProjection
 
-Transfer custody is complete, exact successor was verified, and no old member remains.
+Transfer custody is complete, exact successor was verified, and no old member remains. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferwhole_established = true and self.declaredbindingcurrent_established = true
+self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### TransferWholeWithoutProjection
+
+Transfer custody is complete, exact successor was verified, and no old member remains. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.transferwhole_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### WithdrawalCustody
@@ -911,7 +1097,7 @@ self.withdrawalcustody_established = true
 
 ### ReleaseCurrent
 
-All member epochs and M49 custody are discharged for this assignment.
+Exact M12-ReleaseQualified matches the original authoritative M49 release for this assignment, order revision and complete set of closed member epochs. Capacity observation E208 cannot provide this proof.
 
 ```filament
 self.releasecurrent_established = true
@@ -925,12 +1111,20 @@ Authoritative generation changed. Newly observed generation does not have inheri
 self.newsessionverified_established = true
 ```
 
-### AppendAdmitted
+### AppendAdmittedWithProjection
 
-All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs.
+All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.appendadmitted_established = true and self.declaredbindingcurrent_established = true
+self.appendadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### AppendAdmittedWithoutProjection
+
+All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.appendadmitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### TransferFenced
@@ -941,12 +1135,20 @@ Verified current scoped transfer request and old authority fence have been recor
 self.transferfenced_established = true and self.declaredbindingcurrent_established = true
 ```
 
-### TransferPartialCommitted
+### TransferPartialCommittedWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true
+self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### TransferPartialCommittedWithoutProjection
+
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### RestoreCommitted
@@ -965,12 +1167,20 @@ Newer authoritative assignment covers all old members and both Relay order super
 self.wholesupersession_established = true
 ```
 
-### TransferPartialDispatchPending
+### TransferPartialDispatchPendingWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true
+self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### TransferPartialDispatchPendingWithoutProjection
+
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### RestoreDispatchPending
@@ -981,12 +1191,20 @@ No successor can apply or has applied, the original transfer fence is eligible f
 self.restoredispatchpending_established = true
 ```
 
-### TransferPartialDelivered
+### TransferPartialDeliveredWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true
+self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### TransferPartialDeliveredWithoutProjection
+
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### RestoreDelivered
@@ -997,12 +1215,20 @@ No successor can apply or has applied, the original transfer fence is eligible f
 self.restoredelivered_established = true
 ```
 
-### TransferPartialAdopted
+### TransferPartialAdoptedWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true
+self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### TransferPartialAdoptedWithoutProjection
+
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### RestoreAdopted
@@ -1013,12 +1239,20 @@ No successor can apply or has applied, the original transfer fence is eligible f
 self.restoreadopted_established = true
 ```
 
-### TransferPartialActive
+### TransferPartialActiveWithProjection
 
-Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active.
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. This branch requires verified applicability of the catalogue projection on the same qualified evidence cut.
 
 ```filament
-self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true
+self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = true
+```
+
+### TransferPartialActiveWithoutProjection
+
+Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active. This branch requires verified inapplicability of the catalogue projection on the same qualified evidence cut.
+
+```filament
+self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true and self.catalogueprojectionapplicable_established = false
 ```
 
 ### RestoreActive
@@ -1035,7 +1269,15 @@ self.restoreactive_established = true
 
 M12-T02 records the exact durable reservation of the bound cases. Record E072 in the outbox only for an exact reservation and grant that meet the catalogue declaration.
 
-Pre: ReservationAdmitted
+Pre: ReservationAdmittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t02_no_projection
+
+Use the same original authoritative operation and lookup as m12_t02. Persist the complete result and any mandatory E077; omit E072 because exact catalogue inapplicability was verified.
+
+Pre: ReservationAdmittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1049,9 +1291,17 @@ Pre: ReservationDefinitivelyDenied
 
 M12-T05 compares and commits the M12 reservation and M05 preparations in one authoritative Board transaction for the original lookup. The case bindings, epochs, required grant spends and publication records that match their existing catalogue shapes become durable together. Qualify presentation and publication from exact commit readback. An uncertain write stays Reserved and reconciles by the original lookup.
 
-Pre: ReservationCommitAuthorized
+Pre: ReservationCommitAuthorizedWithProjection
 
-Post: ReservationCommitProved
+Post: CatalogueOutboxExact
+
+### m12_t05_no_projection
+
+Use the same original authoritative operation and lookup as m12_t05. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: ReservationCommitAuthorizedWithoutProjection
+
+Post: CatalogueOutboxExact
 
 ### m12_t06
 
@@ -1151,7 +1401,7 @@ Pre: MemberActivationCurrent
 
 ### m12_t22
 
-M12-T22 records the qualified E049 boundary for Active to Active.  See the owning specification for input and effect details.
+Read the exact M12-MemberSettlementQualified receipt and close just the matching member epoch. Preserve other members and all original disposition evidence.
 
 Pre: ReturnedMemberClose
 
@@ -1159,7 +1409,15 @@ Pre: ReturnedMemberClose
 
 M12-T25 records the qualified M12-TransferSettlement boundary for TransferPending to Superseded.  See the owning specification for input and effect details.
 
-Pre: TransferWhole
+Pre: TransferWholeWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t25_no_projection
+
+Use the same original authoritative operation and lookup as m12_t25. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: TransferWholeWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1171,7 +1429,7 @@ Pre: WithdrawalCustody
 
 ### m12_t32
 
-M12-T32 records the qualified E208 boundary for Active to Released.  See the owning specification for input and effect details.
+Project the original M49 release after verifying the full closed member epoch set. No capacity fact, new claim or provider effect follows from this projection.
 
 Pre: ReleaseCurrent
 
@@ -1191,7 +1449,15 @@ Pre: NewSessionVerified
 
 M12-T19C records the qualified M12-AppendRequested boundary for Committed to Committed.  See the owning specification for input and effect details.
 
-Pre: AppendAdmitted
+Pre: AppendAdmittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t19c_no_projection
+
+Use the same original authoritative operation and lookup as m12_t19c. Persist the complete result and any mandatory E077; omit E074 because exact catalogue inapplicability was verified.
+
+Pre: AppendAdmittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1205,7 +1471,15 @@ Pre: TransferFenced
 
 M12-T24C records the qualified M12-TransferSettlement boundary for TransferPending to Committed.  See the owning specification for input and effect details.
 
-Pre: TransferPartialCommitted
+Pre: TransferPartialCommittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t24c_no_projection
+
+Use the same original authoritative operation and lookup as m12_t24c. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: TransferPartialCommittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1231,7 +1505,15 @@ Pre: WithdrawalCustody
 
 M12-T19P records the qualified M12-AppendRequested boundary for DispatchPending to DispatchPending.  See the owning specification for input and effect details.
 
-Pre: AppendAdmitted
+Pre: AppendAdmittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t19p_no_projection
+
+Use the same original authoritative operation and lookup as m12_t19p. Persist the complete result and any mandatory E077; omit E074 because exact catalogue inapplicability was verified.
+
+Pre: AppendAdmittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1245,7 +1527,15 @@ Pre: TransferFenced
 
 M12-T24P records the qualified M12-TransferSettlement boundary for TransferPending to DispatchPending.  See the owning specification for input and effect details.
 
-Pre: TransferPartialDispatchPending
+Pre: TransferPartialDispatchPendingWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t24p_no_projection
+
+Use the same original authoritative operation and lookup as m12_t24p. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: TransferPartialDispatchPendingWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1271,7 +1561,15 @@ Pre: WithdrawalCustody
 
 M12-T19D records the qualified M12-AppendRequested boundary for Delivered to Delivered.  See the owning specification for input and effect details.
 
-Pre: AppendAdmitted
+Pre: AppendAdmittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t19d_no_projection
+
+Use the same original authoritative operation and lookup as m12_t19d. Persist the complete result and any mandatory E077; omit E074 because exact catalogue inapplicability was verified.
+
+Pre: AppendAdmittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1285,7 +1583,15 @@ Pre: TransferFenced
 
 M12-T24D records the qualified M12-TransferSettlement boundary for TransferPending to Delivered.  See the owning specification for input and effect details.
 
-Pre: TransferPartialDelivered
+Pre: TransferPartialDeliveredWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t24d_no_projection
+
+Use the same original authoritative operation and lookup as m12_t24d. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: TransferPartialDeliveredWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1311,7 +1617,15 @@ Pre: WithdrawalCustody
 
 M12-T19A records the qualified M12-AppendRequested boundary for Adopted to Adopted.  See the owning specification for input and effect details.
 
-Pre: AppendAdmitted
+Pre: AppendAdmittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t19a_no_projection
+
+Use the same original authoritative operation and lookup as m12_t19a. Persist the complete result and any mandatory E077; omit E074 because exact catalogue inapplicability was verified.
+
+Pre: AppendAdmittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1325,7 +1639,15 @@ Pre: TransferFenced
 
 M12-T24A records the qualified M12-TransferSettlement boundary for TransferPending to Adopted.  See the owning specification for input and effect details.
 
-Pre: TransferPartialAdopted
+Pre: TransferPartialAdoptedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t24a_no_projection
+
+Use the same original authoritative operation and lookup as m12_t24a. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: TransferPartialAdoptedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1345,7 +1667,15 @@ Pre: WithdrawalCustody
 
 M12-T19V records the qualified M12-AppendRequested boundary for Active to Active.  See the owning specification for input and effect details.
 
-Pre: AppendAdmitted
+Pre: AppendAdmittedWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t19v_no_projection
+
+Use the same original authoritative operation and lookup as m12_t19v. Persist the complete result and any mandatory E077; omit E074 because exact catalogue inapplicability was verified.
+
+Pre: AppendAdmittedWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1359,7 +1689,15 @@ Pre: TransferFenced
 
 M12-T24V records the qualified M12-TransferSettlement boundary for TransferPending to Active.  See the owning specification for input and effect details.
 
-Pre: TransferPartialActive
+Pre: TransferPartialActiveWithProjection
+
+Post: CatalogueOutboxExact
+
+### m12_t24v_no_projection
+
+Use the same original authoritative operation and lookup as m12_t24v. Persist the complete result and any mandatory E077; omit E073 because exact catalogue inapplicability was verified.
+
+Pre: TransferPartialActiveWithoutProjection
 
 Post: CatalogueOutboxExact
 
@@ -1390,9 +1728,11 @@ Pre: RestoreActive
 
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
-| Proposed | Reserved | m12_t02 | ReservationAdmitted | |
+| Proposed | Reserved | m12_t02 | ReservationAdmittedWithProjection | |
+| Proposed | Reserved | m12_t02_no_projection | ReservationAdmittedWithoutProjection | |
 | Proposed | Refused | m12_t03 | ReservationDefinitivelyDenied | |
-| Reserved | Committed | m12_t05 | ReservationCommitAuthorized | |
+| Reserved | Committed | m12_t05 | ReservationCommitAuthorizedWithProjection | |
+| Reserved | Committed | m12_t05_no_projection | ReservationCommitAuthorizedWithoutProjection | |
 | Reserved | Reserved | m12_t06 | OriginalUncertain | |
 | Reserved | Cancelled | m12_t07 | OriginalUnused | |
 | Reserved | Cancelled | m12_t07e | OriginalUnused | |
@@ -1410,35 +1750,46 @@ Pre: RestoreActive
 | Adopted | Active | m12_t17 | MemberActivationCurrent | |
 | Active | Active | m12_t21 | MemberActivationCurrent | |
 | Active | Active | m12_t22 | ReturnedMemberClose | |
-| TransferPending | Superseded | m12_t25 | TransferWhole | |
+| TransferPending | Superseded | m12_t25 | TransferWholeWithProjection | |
+| TransferPending | Superseded | m12_t25_no_projection | TransferWholeWithoutProjection | |
 | Active | Cancelled | m12_t30 | WithdrawalCustody | |
 | Active | Released | m12_t32 | ReleaseCurrent | |
 | Adopted | Adopted | m12_t34a | NewSessionVerified | |
 | Active | Active | m12_t34c | NewSessionVerified | |
-| Committed | Committed | m12_t19c | AppendAdmitted | |
+| Committed | Committed | m12_t19c | AppendAdmittedWithProjection | |
+| Committed | Committed | m12_t19c_no_projection | AppendAdmittedWithoutProjection | |
 | Committed | TransferPending | m12_t23c | TransferFenced | |
-| TransferPending | Committed | m12_t24c | TransferPartialCommitted | |
+| TransferPending | Committed | m12_t24c | TransferPartialCommittedWithProjection | |
+| TransferPending | Committed | m12_t24c_no_projection | TransferPartialCommittedWithoutProjection | |
 | TransferPending | Committed | m12_t27c | RestoreCommitted | |
 | Committed | Superseded | m12_t28c | WholeSupersession | |
 | Committed | Cancelled | m12_t29c | WithdrawalCustody | |
-| DispatchPending | DispatchPending | m12_t19p | AppendAdmitted | |
+| DispatchPending | DispatchPending | m12_t19p | AppendAdmittedWithProjection | |
+| DispatchPending | DispatchPending | m12_t19p_no_projection | AppendAdmittedWithoutProjection | |
 | DispatchPending | TransferPending | m12_t23p | TransferFenced | |
-| TransferPending | DispatchPending | m12_t24p | TransferPartialDispatchPending | |
+| TransferPending | DispatchPending | m12_t24p | TransferPartialDispatchPendingWithProjection | |
+| TransferPending | DispatchPending | m12_t24p_no_projection | TransferPartialDispatchPendingWithoutProjection | |
 | TransferPending | DispatchPending | m12_t27p | RestoreDispatchPending | |
 | DispatchPending | Superseded | m12_t28p | WholeSupersession | |
 | DispatchPending | Cancelled | m12_t29p | WithdrawalCustody | |
-| Delivered | Delivered | m12_t19d | AppendAdmitted | |
+| Delivered | Delivered | m12_t19d | AppendAdmittedWithProjection | |
+| Delivered | Delivered | m12_t19d_no_projection | AppendAdmittedWithoutProjection | |
 | Delivered | TransferPending | m12_t23d | TransferFenced | |
-| TransferPending | Delivered | m12_t24d | TransferPartialDelivered | |
+| TransferPending | Delivered | m12_t24d | TransferPartialDeliveredWithProjection | |
+| TransferPending | Delivered | m12_t24d_no_projection | TransferPartialDeliveredWithoutProjection | |
 | TransferPending | Delivered | m12_t27d | RestoreDelivered | |
 | Delivered | Superseded | m12_t28d | WholeSupersession | |
 | Delivered | Cancelled | m12_t29d | WithdrawalCustody | |
-| Adopted | Adopted | m12_t19a | AppendAdmitted | |
+| Adopted | Adopted | m12_t19a | AppendAdmittedWithProjection | |
+| Adopted | Adopted | m12_t19a_no_projection | AppendAdmittedWithoutProjection | |
 | Adopted | TransferPending | m12_t23a | TransferFenced | |
-| TransferPending | Adopted | m12_t24a | TransferPartialAdopted | |
+| TransferPending | Adopted | m12_t24a | TransferPartialAdoptedWithProjection | |
+| TransferPending | Adopted | m12_t24a_no_projection | TransferPartialAdoptedWithoutProjection | |
 | TransferPending | Adopted | m12_t27a | RestoreAdopted | |
 | Adopted | Cancelled | m12_t29a | WithdrawalCustody | |
-| Active | Active | m12_t19v | AppendAdmitted | |
+| Active | Active | m12_t19v | AppendAdmittedWithProjection | |
+| Active | Active | m12_t19v_no_projection | AppendAdmittedWithoutProjection | |
 | Active | TransferPending | m12_t23v | TransferFenced | |
-| TransferPending | Active | m12_t24v | TransferPartialActive | |
+| TransferPending | Active | m12_t24v | TransferPartialActiveWithProjection | |
+| TransferPending | Active | m12_t24v_no_projection | TransferPartialActiveWithoutProjection | |
 | TransferPending | Active | m12_t27v | RestoreActive | |
