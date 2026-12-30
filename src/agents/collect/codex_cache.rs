@@ -12,9 +12,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const CACHE_NAME: &str = ".ix-board-codex-terminal-cache-v2.json";
+const CACHE_NAME: &str = ".ix-board-codex-terminal-cache-v3.json";
 const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
-const CACHE_VERSION: u8 = 2;
+const CACHE_VERSION: u8 = 3;
+const MAX_TICKET_BINDINGS: usize = 4096;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct FileStamp {
@@ -162,6 +163,7 @@ struct WriteDocument<'a> {
     version: u8,
     lane: &'a str,
     entries: &'a BTreeMap<String, Entry>,
+    ticket_bindings: &'a BTreeMap<String, TicketBinding>,
 }
 
 struct BoundedWriter<'a, W> {
@@ -209,6 +211,31 @@ struct Document {
     version: u8,
     lane: String,
     entries: BTreeMap<String, Entry>,
+    #[serde(default)]
+    ticket_bindings: BTreeMap<String, TicketBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TicketBinding {
+    parent: String,
+    child: String,
+    ticket: String,
+    verified_at: u64,
+}
+
+impl TicketBinding {
+    fn valid(&self) -> bool {
+        !self.parent.is_empty()
+            && self.parent.len() <= 512
+            && !self.parent.chars().any(char::is_control)
+            && !self.child.is_empty()
+            && self.child.len() <= 512
+            && !self.child.chars().any(char::is_control)
+            && self.ticket.len() <= 64
+            && crate::work_scope::is_ticket_identifier(&self.ticket)
+            && self.verified_at > 0
+    }
 }
 
 /// An optional cache. Any unavailable or invalid cache is treated as a miss.
@@ -217,6 +244,7 @@ pub(super) struct CodexTerminalCache {
     lane: String,
     roots: Vec<PathBuf>,
     entries: BTreeMap<String, Entry>,
+    ticket_bindings: BTreeMap<String, TicketBinding>,
     dirty: bool,
 }
 
@@ -241,6 +269,7 @@ impl CodexTerminalCache {
         }
         let path = role_home.join(CACHE_NAME);
         let mut entries = BTreeMap::new();
+        let mut ticket_bindings = BTreeMap::new();
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if !private_file(&meta, home.uid()) || meta.len() > CACHE_LIMIT {
                 return None;
@@ -260,13 +289,24 @@ impl CodexTerminalCache {
             if doc.version != CACHE_VERSION || !doc.lane.eq_ignore_ascii_case(lane) {
                 return None;
             }
+            if doc.ticket_bindings.len() > MAX_TICKET_BINDINGS {
+                return None;
+            }
             entries = doc.entries;
+            ticket_bindings = doc
+                .ticket_bindings
+                .into_iter()
+                .filter(|(key, binding)| {
+                    binding.valid() && *key == ticket_binding_key(&binding.parent, &binding.child)
+                })
+                .collect();
         }
         Some(Self {
             path,
             lane: lane.to_ascii_lowercase(),
             roots,
             entries,
+            ticket_bindings,
             dirty: false,
         })
     }
@@ -304,6 +344,58 @@ impl CodexTerminalCache {
         self.dirty |= self.entries.len() != before;
     }
 
+    pub(super) fn ticket_binding(&self, parent: &str, child: &str) -> Option<(String, u64)> {
+        let binding = self
+            .ticket_bindings
+            .get(&ticket_binding_key(parent, child))?;
+        (binding.parent == parent && binding.child == child && binding.valid())
+            .then(|| (binding.ticket.clone(), binding.verified_at))
+    }
+
+    pub(super) fn remember_ticket_binding(
+        &mut self,
+        parent: &str,
+        child: &str,
+        ticket: &str,
+        verified_at: u64,
+    ) {
+        let binding = TicketBinding {
+            parent: parent.to_owned(),
+            child: child.to_owned(),
+            ticket: ticket.to_ascii_uppercase(),
+            verified_at,
+        };
+        if !binding.valid() {
+            return;
+        }
+        let key = ticket_binding_key(parent, child);
+        if let Some(previous) = self.ticket_bindings.get(&key) {
+            if previous.verified_at > binding.verified_at
+                || (previous.verified_at == binding.verified_at
+                    && previous.ticket == binding.ticket)
+            {
+                return;
+            }
+        }
+        if !self.ticket_bindings.contains_key(&key)
+            && self.ticket_bindings.len() >= MAX_TICKET_BINDINGS
+        {
+            return;
+        }
+        self.ticket_bindings.insert(key, binding);
+        self.dirty = true;
+    }
+
+    pub(super) fn forget_ticket_binding(&mut self, parent: &str, child: &str) {
+        if self
+            .ticket_bindings
+            .remove(&ticket_binding_key(parent, child))
+            .is_some()
+        {
+            self.dirty = true;
+        }
+    }
+
     /// Remember a clean terminal projection only when the source stayed at one generation.
     pub(super) fn insert(
         &mut self,
@@ -338,6 +430,7 @@ impl CodexTerminalCache {
             version: CACHE_VERSION,
             lane: &self.lane,
             entries: &self.entries,
+            ticket_bindings: &self.ticket_bindings,
         };
         let parent = match self.path.parent() {
             Some(parent) => parent,
@@ -361,6 +454,14 @@ impl CodexTerminalCache {
     fn in_scope(&self, path: &Path) -> bool {
         self.roots.iter().any(|root| path.starts_with(root))
     }
+}
+
+fn ticket_binding_key(parent: &str, child: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(parent.as_bytes());
+    hasher.update([0]);
+    hasher.update(child.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 fn path_key(path: &Path) -> String {
@@ -499,6 +600,63 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-12")]
+    fn ticket_binding_cache_is_parent_child_scoped_and_terminal_clearable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner = tempdir().unwrap();
+        let role_home = owner.path().join("role");
+        let sessions = role_home.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::set_permissions(&role_home, fs::Permissions::from_mode(0o700)).unwrap();
+        let lane = "host:dev:lead";
+        let mut cache = CodexTerminalCache::open(
+            &role_home,
+            lane,
+            vec![sessions.clone()],
+            owner.path(),
+            &mut budget(1024 * 1024),
+        )
+        .unwrap();
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", 1_800_000_000);
+        cache.save(&mut budget(1024 * 1024));
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1300", 1_799_999_000);
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", 1_800_000_000);
+        assert!(
+            !cache.dirty,
+            "same or older evidence does not rewrite the cache"
+        );
+        let cache_path = role_home.join(CACHE_NAME);
+        let bytes = fs::read(&cache_path).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains(owner.path().to_str().unwrap()));
+
+        let mut reloaded = CodexTerminalCache::open(
+            &role_home,
+            lane,
+            vec![sessions.clone()],
+            owner.path(),
+            &mut budget(1024 * 1024),
+        )
+        .unwrap();
+        assert_eq!(
+            reloaded.ticket_binding("parent-1", "child-1"),
+            Some(("SWM-1388".into(), 1_800_000_000))
+        );
+        assert_eq!(reloaded.ticket_binding("parent-2", "child-1"), None);
+        reloaded.forget_ticket_binding("parent-1", "child-1");
+        reloaded.save(&mut budget(1024 * 1024));
+        let cleared = CodexTerminalCache::open(
+            &role_home,
+            lane,
+            vec![sessions],
+            owner.path(),
+            &mut budget(1024 * 1024),
+        )
+        .unwrap();
+        assert_eq!(cleared.ticket_binding("parent-1", "child-1"), None);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12")]
     fn legacy_cache_schema_is_ignored_without_modifying_it() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -541,6 +699,10 @@ mod tests {
         .unwrap();
         fs::write(&legacy_path, &legacy).unwrap();
         fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let previous_path = role_home.join(".ix-board-codex-terminal-cache-v2.json");
+        let previous = br#"{"version":2,"lane":"host:dev:lead","entries":{}}"#;
+        fs::write(&previous_path, previous).unwrap();
+        fs::set_permissions(&previous_path, fs::Permissions::from_mode(0o600)).unwrap();
 
         let cache = CodexTerminalCache::open(
             &role_home,
@@ -554,6 +716,7 @@ mod tests {
         assert!(cache.entries.is_empty());
         assert_eq!(cache.path, role_home.join(CACHE_NAME));
         assert_eq!(fs::read(&legacy_path).unwrap(), legacy);
+        assert_eq!(fs::read(&previous_path).unwrap(), previous);
     }
 
     #[test]

@@ -3,7 +3,10 @@
 
 //! Streaming harness adapters. Only bounded lifecycle facts survive a record.
 
-use super::lifecycle::{AgentId, EvidenceSource, Lifecycle, PendingCall, WorkerRole, WorkerState};
+use super::lifecycle::{
+    AgentId, EvidenceSource, Lifecycle, PendingCall, ToolDirectoryGeneration, WorkerRole,
+    WorkerState,
+};
 use ix_trace_rs::implements;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -76,7 +79,7 @@ fn activity(state: &mut Lifecycle, at: Option<u64>) {
 }
 
 #[implements("FR-057-AC-12")]
-fn tool_directory(state: &mut Lifecycle, value: &Value) {
+fn tool_directory(state: &mut Lifecycle, value: &Value, at: Option<u64>) {
     let Some(cwd) = value.as_str().filter(|_| state.tool_directories.len() <= 4) else {
         return;
     };
@@ -99,6 +102,28 @@ fn tool_directory(state: &mut Lifecycle, value: &Value) {
     };
     // A malformed location makes attribution fail closed for this generation.
     state.tool_directories.insert(path.unwrap_or_default());
+    state.tool_directory_observed_at = state.tool_directory_observed_at.into_iter().chain(at).max();
+}
+
+const MAX_TOOL_DIRECTORY_GENERATIONS: usize = 128;
+
+fn begin_codex_generation(state: &mut Lifecycle, at: Option<u64>) {
+    if !state.tool_directories.is_empty() {
+        if state.tool_directory_history.len() < MAX_TOOL_DIRECTORY_GENERATIONS {
+            state.tool_directory_history.push(ToolDirectoryGeneration {
+                observed_at: state
+                    .tool_directory_observed_at
+                    .or(state.execution_started_at),
+                directories: std::mem::take(&mut state.tool_directories),
+            });
+        } else {
+            state.tool_directory_history.clear();
+            state.tool_directory_history_overflowed = true;
+        }
+    }
+    state.tool_directories.clear();
+    state.tool_directory_observed_at = None;
+    state.execution_started_at = at;
 }
 
 #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-053-AC-6")]
@@ -207,6 +232,7 @@ impl Harness for Claude {
                     state.pending_execution_started_at = None;
                     if claude_assignment(record) {
                         state.tool_directories.clear();
+                        state.tool_directory_observed_at = None;
                         state.assignment_starts = state.assignment_starts.saturating_add(1);
                     }
                     state.execution_started_at = at;
@@ -255,7 +281,7 @@ impl Harness for Claude {
                     .flatten()
                 {
                     if block["type"] == "tool_use" {
-                        tool_directory(state, &record["cwd"]);
+                        tool_directory(state, &record["cwd"], at);
                         clear_assistant(state);
                         if let (Some(id), Some(name)) =
                             (block["id"].as_str(), block["name"].as_str())
@@ -333,7 +359,7 @@ impl Harness for Codex {
             }
             (Some("event_msg"), Some("task_started" | "turn_started")) => {
                 state.awaiting_own_start = false;
-                state.tool_directories.clear();
+                begin_codex_generation(state, at);
                 if matches!(state.state, WorkerState::Completed | WorkerState::Stopped)
                     && state
                         .generation
@@ -346,7 +372,6 @@ impl Harness for Codex {
                 }
                 clear_assistant(state);
                 activity(state, at);
-                state.execution_started_at = at;
                 let generation = bounded_string(&p["turn_id"]);
                 if generation != state.generation {
                     state.calls.clear();
@@ -390,7 +415,7 @@ impl Harness for Codex {
                         .as_str()
                         .is_none_or(|id| state.generation.as_deref() == Some(id)) =>
             {
-                tool_directory(state, &p["cwd"]);
+                tool_directory(state, &p["cwd"], at);
             }
             (Some("event_msg"), Some("collab_waiting_begin")) => {
                 activity(state, at);
@@ -418,7 +443,7 @@ impl Harness for Codex {
                         .as_str()
                         .is_none_or(|id| state.generation.as_deref() == Some(id))
                 {
-                    tool_directory(state, &item["cwd"]);
+                    tool_directory(state, &item["cwd"], at);
                 }
                 if item["type"] == "SubAgentActivity"
                     && item["kind"] == "interacted"
@@ -546,7 +571,7 @@ fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
             .as_str()
             .is_none_or(|id| state.generation.as_deref() == Some(id))
     {
-        tool_directory(state, &args["workdir"]);
+        tool_directory(state, &args["workdir"], at);
     }
     let target = bounded_string(&args["target"]);
     state.calls.insert(
@@ -673,5 +698,79 @@ fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn codex_keeps_structured_worktree_evidence_across_later_root_only_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join("swm-1388-supervised-readiness");
+        let mut life = Lifecycle::default();
+        let adapter = adapter_for("codex").unwrap();
+        let records = [
+            serde_json::json!({
+                "type":"session_meta",
+                "payload":{"id":"child","parent_thread_id":"parent"}
+            }),
+            serde_json::json!({
+                "timestamp":"2026-12-29T01:15:00Z",
+                "type":"event_msg",
+                "payload":{"type":"turn_started","turn_id":"ticket-turn"}
+            }),
+            serde_json::json!({
+                "timestamp":"2026-12-29T01:16:05Z",
+                "type":"event_msg",
+                "payload":{
+                    "type":"item_completed",
+                    "turn_id":"ticket-turn",
+                    "item":{"type":"CommandExecution","cwd":worktree.to_string_lossy().into_owned()}
+                }
+            }),
+            serde_json::json!({
+                "timestamp":"2026-12-29T01:16:06Z",
+                "type":"event_msg",
+                "payload":{"type":"turn_complete","turn_id":"ticket-turn"}
+            }),
+            serde_json::json!({
+                "timestamp":"2026-12-29T02:28:00Z",
+                "type":"event_msg",
+                "payload":{"type":"turn_started","turn_id":"lab-turn"}
+            }),
+            serde_json::json!({
+                "timestamp":"2026-12-29T02:28:01Z",
+                "type":"event_msg",
+                "payload":{
+                    "type":"item_completed",
+                    "turn_id":"lab-turn",
+                    "item":{"type":"CommandExecution","cwd":"/home/peter/dev"}
+                }
+            }),
+        ];
+        for record in &records {
+            adapter.observe_record(record, &mut life);
+        }
+
+        assert_eq!(life.identity.as_ref().unwrap().0.0, "child");
+        assert_eq!(life.generation.as_deref(), Some("lab-turn"));
+        assert_eq!(life.tool_directory_history.len(), 1);
+        assert_eq!(
+            life.tool_directory_history[0].directories,
+            std::collections::BTreeSet::from([worktree.to_string_lossy().into_owned()])
+        );
+        assert_eq!(
+            life.tool_directory_history[0].observed_at,
+            crate::fleet::contract::unix_seconds("2026-12-29T01:16:05Z")
+        );
+        assert_eq!(life.tool_directories.len(), 1);
+        assert_eq!(
+            life.tool_directory_observed_at,
+            crate::fleet::contract::unix_seconds("2026-12-29T02:28:01Z")
+        );
     }
 }

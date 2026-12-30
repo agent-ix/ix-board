@@ -93,7 +93,7 @@ pub struct WorkerObservation {
     pub observed_at: u64,
     /// Provenance of these facts.
     pub source: EvidenceSource,
-    /// Bounded source locators, without transcript content.
+    /// Bounded source evidence and verified attribution values, without transcript content or local paths.
     pub provenance: Vec<String>,
     /// Whether this transcript's references to further children were fully read.
     pub descendants_complete: bool,
@@ -319,6 +319,27 @@ pub struct Lifecycle {
     /// Bounded current-generation tool directories for local git verification only.
     #[serde(skip)]
     pub tool_directories: BTreeSet<String>,
+    /// Earlier Codex turn work directories retained only while replaying this local transcript.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tool_directory_history: Vec<ToolDirectoryGeneration>,
+    /// Last timestamped structured command that supplied a current-generation work directory.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tool_directory_observed_at: Option<u64>,
+    /// Whether the local, transient generation history exceeded its bounded capacity.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tool_directory_history_overflowed: bool,
+}
+
+/// One local Codex turn's structured working-directory evidence. Never serialized.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ToolDirectoryGeneration {
+    /// Timestamp of the latest structured command in the turn.
+    pub observed_at: Option<u64>,
+    /// CWDs from structured command records in this turn.
+    pub directories: BTreeSet<String>,
 }
 
 /// Bounded correlation metadata for one lifecycle tool call.
