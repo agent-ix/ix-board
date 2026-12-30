@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 
 #[path = "c1_tool.rs"]
 mod tool;
+#[path = "c1_wire.rs"]
+pub(super) mod wire;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +33,7 @@ struct Registered {
     job: String,
     attempt: String,
     running_at_ms: i64,
+    request_witness: Option<Value>,
 }
 
 /// Join read-only Board, native-turn and attributed-build evidence for C1.
@@ -62,6 +65,34 @@ pub(crate) struct WaitProof {
 }
 
 impl WaitProof {
+    pub(crate) fn uses_request_v2(&self) -> bool {
+        self.job == self.request_id && wire::full_request_id(&self.request_id)
+    }
+
+    pub(crate) fn stopped_while_queued(
+        &self,
+        board: &Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+        ticket: &str,
+    ) -> Result<bool, String> {
+        if !self.uses_request_v2() {
+            return Ok(false);
+        }
+        let exact = self.accepted_stop_row(board, program, lane, session)?;
+        let stop = wire::stop_v2(
+            &exact["data"]["event"],
+            ticket,
+            lane,
+            session,
+            &self.job,
+            &self.wake,
+            self.stop_at_ms,
+        )?;
+        Ok(stop["observation"]["phase"] == "queued")
+    }
+
     /// Identify the unique original Board journal row for the accepted root Stop.
     pub(crate) fn stop_stream_id<'a>(
         &self,
@@ -182,7 +213,42 @@ pub(crate) fn wait_proof_with_sources(
             .map(|start| start..=native.completed_at_ms),
     )?);
     let request_id = attributed_request(candidates, status, lane, ticket)?;
-    prove_registered_wait(program, lane, ticket, session, board, native, request_id)
+    let started = attributed_build(status, &request_id, lane, ticket)?
+        .and_then(|build| build["running_at_ms"].as_i64());
+    let mut proof =
+        prove_registered_wait(program, lane, ticket, session, board, native, request_id)?;
+    if proof.uses_request_v2() {
+        let exact = proof.accepted_stop_row(board, program, lane, session)?;
+        let protected = wire::stop_v2(
+            &exact["data"]["event"],
+            ticket,
+            lane,
+            session,
+            &proof.job,
+            &proof.wake,
+            proof.stop_at_ms,
+        )?;
+        let request = &protected["lease"]["request"];
+        let observed = &protected["observation"];
+        let row = attributed_build(status, &proof.request_id, lane, ticket)?
+            .ok_or("independent ix-build status lacks the protected v2 request")?;
+        if status["host"] != request["provider"]["host"]
+            || status["store_id"] != request["provider"]["store_id"]
+            || row["queued_at_ms"] != request["queued_at_ms"]
+            || row["suspect"] != false
+            || ["admitted_at_ms", "running_at_ms"]
+                .into_iter()
+                .any(|key| !observed[key].is_null() && observed[key] != row[key])
+        {
+            return Err(
+                "protected v2 Stop disagrees with exact independent ix-build status".into(),
+            );
+        }
+        if let Some(started) = started {
+            proof.request_started_at_ms = started;
+        }
+    }
+    Ok(proof)
 }
 
 /// Check a disposable wait after its one request was selected by the build producer.
@@ -220,7 +286,7 @@ fn prove_registered_wait(
     request_id: String,
 ) -> Result<WaitProof, String> {
     let registered = registered(program, lane, ticket, board, &native, &request_id)?;
-    let (stop_attempt, stop_at) = accepted_stop(
+    let (stop_attempt, stop_at, request_started_at_ms) = accepted_stop(
         program,
         lane,
         ticket,
@@ -231,7 +297,7 @@ fn prove_registered_wait(
         native.completed_at_ms,
     )?;
     let digest = format!("{:x}", Sha256::digest(request_id.as_bytes()));
-    if digest != registered.attempt {
+    if registered.request_witness.is_none() && digest != registered.attempt {
         return Err(
             "native ix-build submit receipt does not match the attributed Board attempt".into(),
         );
@@ -242,7 +308,7 @@ fn prove_registered_wait(
     Ok(WaitProof {
         turn_id: native.turn_id,
         request_id,
-        request_started_at_ms: registered.running_at_ms,
+        request_started_at_ms,
         job: registered.job,
         wake: registered.wake,
         stop_attempt,
@@ -288,17 +354,38 @@ fn registered(
             continue;
         }
         let w = &data["codex_wake"];
+        let wake = w["wake"].as_str().ok_or("WAIT_REGISTERED has no wake ID")?;
+        let job = w["job"].as_str().ok_or("WAIT_REGISTERED has no job ID")?;
+        if native.job.as_deref() != Some(job) || native.wake.as_deref() != Some(wake) {
+            continue;
+        }
+        if wire::v2(w) {
+            let request = wire::verify_v2_request(w)?;
+            wire::admission(w)?;
+            if request.request_id != request_id
+                || !wake.strip_prefix("codex-wake-v2:").is_some_and(valid_sha)
+                || request.program != program
+                || request.lane != lane
+                || request.ticket != ticket
+                || request.queued_at_ms > native.final_at_ms
+            {
+                return Err("WAIT_REGISTERED v2 conflicts with the exact native request".into());
+            }
+            found.push(Registered {
+                wake: wake.into(),
+                job: job.into(),
+                attempt: expected_attempt.clone(),
+                running_at_ms: request.queued_at_ms,
+                request_witness: Some(w.clone()),
+            });
+            continue;
+        }
         let request: CodexWakeRequest = serde_json::from_value(w["request"].clone())
             .map_err(|_| "WAIT_REGISTERED has invalid Codex request".to_owned())?;
-        let wake = w["wake"].as_str().ok_or("WAIT_REGISTERED has no wake ID")?;
         let attempt = w["attempt_sha256"]
             .as_str()
             .ok_or("WAIT_REGISTERED has no attempt digest")?;
-        let job = w["job"].as_str().ok_or("WAIT_REGISTERED has no job ID")?;
-        if attempt != expected_attempt
-            || native.job.as_deref() != Some(job)
-            || native.wake.as_deref() != Some(wake)
-        {
+        if attempt != expected_attempt {
             continue;
         }
         if !wake.strip_prefix("codex-wake-v2:").is_some_and(valid_sha)
@@ -336,6 +423,7 @@ fn registered(
             job: job.into(),
             attempt: attempt.into(),
             running_at_ms: request.running_at_ms,
+            request_witness: None,
         });
     }
     if found.is_empty() {
@@ -345,10 +433,24 @@ fn registered(
         );
     }
     let first = found.remove(0);
-    if found
-        .iter()
-        .all(|row| row.wake == first.wake && row.attempt == first.attempt && row.job == first.job)
-    {
+    if found.iter().all(|row| {
+        row.wake == first.wake
+            && row.attempt == first.attempt
+            && row.job == first.job
+            && match (&row.request_witness, &first.request_witness) {
+                (None, None) => true,
+                (Some(left), Some(right)) => {
+                    wire::same_request(left, right)
+                        && left["recipient"] == right["recipient"]
+                        && left["watcher"] == right["watcher"]
+                        && left["scope_revision"] == right["scope_revision"]
+                        && (left["admission"].is_null()
+                            || right["admission"].is_null()
+                            || left["admission"] == right["admission"])
+                }
+                _ => false,
+            }
+    }) {
         Ok(first)
     } else {
         Err("Board has multiple WAIT_REGISTERED build attempts for the requested ticket".into())
@@ -364,7 +466,7 @@ fn accepted_stop(
     board: &Value,
     final_at_ms: i64,
     completed_at_ms: i64,
-) -> Result<(String, i64), String> {
+) -> Result<(String, i64, i64), String> {
     let rows = board["halt_declarations"]
         .as_array()
         .ok_or("Board has no halt stream")?;
@@ -433,6 +535,33 @@ fn accepted_stop(
                 "latest Stop allow has no accepted waiting declaration for its attempt".into(),
             );
         }
+        if let Some(witness) = &registered.request_witness {
+            let stop_at = d["observed_ms"].as_i64().unwrap();
+            let proof = wire::stop_v2(
+                e,
+                ticket,
+                lane,
+                session,
+                &registered.job,
+                &registered.wake,
+                stop_at,
+            )?;
+            // The registration may precede admission. The protected accepted
+            // Stop freezes the phase, with exact running evidence when present.
+            let mut at_stop = witness.clone();
+            at_stop["admission"] = proof["lease"]["admission"].clone();
+            if !wire::stop_matches_wake(proof, &at_stop)
+                || witness["request"]["observed_at_ms"]
+                    .as_i64()
+                    .is_none_or(|at| at > stop_at)
+            {
+                return Err("accepted v2 Stop conflicts with its exact wait registration".into());
+            }
+            let running = proof["observation"]["running_at_ms"]
+                .as_i64()
+                .unwrap_or(registered.running_at_ms);
+            return Ok((attempt.into(), stop_at, running));
+        }
         let verified = e["facts"]["source_evidence"]
             .as_array()
             .is_some_and(|items| {
@@ -454,7 +583,11 @@ fn accepted_stop(
                 })
             });
         if verified {
-            return Ok((attempt.into(), d["observed_ms"].as_i64().unwrap()));
+            return Ok((
+                attempt.into(),
+                d["observed_ms"].as_i64().unwrap(),
+                registered.running_at_ms,
+            ));
         }
         return Err("latest Stop allow lacks verified live wake and recipient evidence".into());
     }
@@ -542,16 +675,38 @@ pub(crate) fn completed_wait_for_job<'a>(
     since: i64,
     job: &str,
 ) -> Result<(Option<CompletedWait<'a>>, bool), String> {
-    if job.len() != 16
-        || !job
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    if !wire::full_request_id(job)
+        && (job.len() != 16
+            || !job
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     {
         return Err(
-            "exact native wait job must be a 16-digit lowercase hexadecimal identity".into(),
+            "exact native wait job must be a 16-digit lowercase digest or full ix-build request ID"
+                .into(),
         );
     }
     completed_wait(rollout, session, since, |halt| halt.job == job, true)
+}
+
+/// A fixed ix-build request can have one v1 digest job or one v2 full-id job.
+pub(crate) fn completed_wait_for_request<'a>(
+    rollout: &'a str,
+    session: &str,
+    since: i64,
+    request: &str,
+) -> Result<(Option<CompletedWait<'a>>, bool), String> {
+    if !wire::full_request_id(request) {
+        return Err("exact native wait requires a full ix-build request ID".into());
+    }
+    let digest = wire::digest(request);
+    completed_wait(
+        rollout,
+        session,
+        since,
+        |halt| halt.job == request || halt.job == digest[..16],
+        true,
+    )
 }
 
 fn completed_wait<'a>(
@@ -1182,6 +1337,78 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[trace("FR-057-AC-18")]
+    fn queued_v2_wait_requires_the_original_request_and_case_in_the_accepted_stop() {
+        let id = "store:r781";
+        let lease = "a".repeat(64);
+        let wake = format!("codex-wake-v2:{lease}");
+        let lane = "titan:swm1500-v2:lead";
+        let ticket = "SWM-1510";
+        let recipient = json!({"address":lane,"machine":"titan","pane":"w1:p1","session":"thread",
+            "process_id":123,"kind":"codex"});
+        let request = json!({"version":2,"program":"TEST","program_revision":7,"lane":lane,
+            "scope_set_at_ms":100,"ticket":ticket,"ticket_epoch_ms":100,"case_id":"case-exact",
+            "request_id":id,"provider":{"host":"titan","store_id":"store"},
+            "queued_at_ms":200,"observed_at_ms":220});
+        let registration = json!({"job":id,"wake":wake,"request":request,"recipient":recipient,
+            "watcher":recipient,"scope_revision":3,"expires_at_ms":500});
+        let protected = json!({
+            "lease":{"id":lease,"request":request,"recipient":recipient,"watcher":recipient,
+                "scope_revision":3,"retained_tickets":[ticket],"observed_at_ms":220,
+                "expires_at_ms":500,"admission":null,"claim":"test-claim"},
+            "observation":{"phase":"queued","host":"titan","store_id":"store","owner":lane,
+                "ticket":ticket,"request_id":id,"observed_at_ms":275,"next_event_sequence":4,
+                "queued_at_ms":200,"admitted_at_ms":null,"running_at_ms":null},
+            "assignment":{"revision":"3","set_at_ms":100,"tickets":{ticket:100}},
+            "policy_sha256":"test-policy","case_state":"Building"
+        });
+        let source = json!({"ticket":ticket,"source_evidence":{"kind":"wake","job":{"id":id,"live":true},
+            "verified":true,"registry":{"available":true,"requested_id":wake,"codex_request":protected}}});
+        let stop = |event: Value| {
+            json!({"program":"TEST","lane":lane,"session":"thread","child":null,
+            "observed_ms":350,"attempt":"exact-stop","event":event})
+        };
+        let mut board = json!({"program":"TEST",
+            "observations":[{"lane":lane,"data":{"outcome":"WAIT_REGISTERED","next":ticket,"codex_wake":registration}}],
+            "halt_declarations":[
+                {"id":"350-1","data":stop(json!({"decision_point":"stop_legitimacy","stage":"computed",
+                    "answer":"allow","facts":{"assignment":{"since_ms":100},"source_evidence":[source]}}))},
+                {"id":"350-0","data":stop(json!({"outcome":"accepted","declaration":{
+                    "ticket":ticket,"state":"waiting","job":id,"wake":wake}}))}
+            ]
+        });
+        let rollout = [
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            json!({"timestamp":"1970-01-01T00:00:00.120Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}),
+            json!({"timestamp":"1970-01-01T00:00:00.320Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":format!(
+                "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\"}}\nHALT {{\"ticket\":\"{ticket}\",\"state\":\"waiting\",\"job\":\"{id}\",\"wake\":\"{wake}\"}}"
+            )}]}}),
+            json!({"timestamp":"1970-01-01T00:00:00.400Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}),
+        ].into_iter().map(|row| row.to_string()).collect::<Vec<_>>().join("\n");
+        let completed = completed_wait_for_request(&rollout, "thread", 100, id)
+            .unwrap()
+            .0
+            .unwrap();
+        let proof =
+            wait_proof_for_fixture("TEST", lane, "thread", &board, &completed, id, 200).unwrap();
+        assert_eq!(
+            proof.stop_stream_id(&board, "TEST", lane, "thread"),
+            Ok(Some("350-1"))
+        );
+        assert_eq!(
+            proof.stopped_while_queued(&board, "TEST", lane, "thread", ticket),
+            Ok(true)
+        );
+        assert!(proof.uses_request_v2());
+
+        board["halt_declarations"][0]["data"]["event"]["facts"]["source_evidence"][0]["source_evidence"]
+            ["registry"]["codex_request"]["lease"]["request"]["case_id"] = json!("case-other");
+        assert!(
+            wait_proof_for_fixture("TEST", lane, "thread", &board, &completed, id, 200).is_err()
+        );
+    }
+
+    #[test]
     fn fixture_enqueue_binds_to_the_native_turn_and_wait_without_tool_receipts() {
         let job = "f1bba4e92b8bc212";
         let source = [
@@ -1423,6 +1650,7 @@ mod tests {
             job: "b".repeat(16),
             attempt: "b".repeat(64),
             running_at_ms: 1,
+            request_witness: None,
         };
         let board = json!({"halt_declarations":[
             {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},

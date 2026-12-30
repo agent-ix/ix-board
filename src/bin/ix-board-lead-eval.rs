@@ -855,7 +855,7 @@ fn run(cli: Cli) -> ExitCode {
     }
     if selected("C2") || selected("C3") {
         let report_lane = lane.clone();
-        let result = (|| -> Result<(String, String, code_lead_eval::c1::WaitProof, Option<String>), String> {
+        let result = (|| -> Result<(String, String, code_lead_eval::c1::WaitProof, Option<String>, &'static str), String> {
             let (
                 Some(lane),
                 Some(ticket),
@@ -925,8 +925,14 @@ fn run(cli: Cli) -> ExitCode {
                 scope_capture.as_deref(),
             )?;
             let original_id = code_lead_eval::c2::recovery_original_id(&receipts)?;
-            let wake_message = code_lead_eval::c2::read_wake_message(&program, original_id)?;
-            let proof = code_lead_eval::c2::evaluate_with_wait(
+            let wake_message =
+                code_lead_eval::c2::read_wake_message_at(&program, original_id, wait.uses_request_v2())?;
+            let phase = if wait.stopped_while_queued(&board, &program, &lane, &session, &ticket)? {
+                code_lead_eval::c2::RegistrationPhase::Queued
+            } else {
+                code_lead_eval::c2::RegistrationPhase::Running
+            };
+            let (proof, method) = code_lead_eval::c2::evaluate_with_wait(
                 &program,
                 &lane,
                 &ticket,
@@ -937,7 +943,8 @@ fn run(cli: Cli) -> ExitCode {
                 &receipts,
                 &wake_message,
                 wait,
-                code_lead_eval::c2::RegistrationPhase::Running,
+                phase,
+                Some(&status),
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");
@@ -955,14 +962,16 @@ fn run(cli: Cli) -> ExitCode {
             } else {
                 None
             };
-            Ok((lane, session, proof, c3_result))
+            Ok((lane, session, proof, c3_result, method))
         })();
         match result {
-            Ok((lane, session, proof, c3_error)) => {
+            Ok((lane, session, proof, c3_error, method)) => {
                 verified_wake = true;
                 verified_wait = Some(proof);
                 if selected("C2") {
-                    println!("PASS C2 program={program} lane={lane} session={session}");
+                    println!(
+                        "PASS C2 program={program} lane={lane} session={session} matched by {method}"
+                    );
                 }
                 if selected("C3") {
                     if let Some(reason) = c3_error {

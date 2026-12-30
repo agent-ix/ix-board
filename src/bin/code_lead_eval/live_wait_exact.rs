@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     super::{
-        c1::{self, CompletedWait},
+        c1::{self, CompletedWait, wire},
         c2::{self, RegistrationPhase},
         live_lane,
     },
@@ -186,10 +186,10 @@ pub(super) fn verify_fixture_request<'a>(
         .scope
         .as_ref()
         .ok_or("verified fixture has no assignment")?;
-    if !private_fixture(program, lane, scope) || window.started_at_ms < scope.set_at_ms {
-        return Err("independent fixture build selection requires the current private single-ticket assignment".into());
-    }
-    let selected = fixture_build(status, lane, FIXTURE_TICKET, window.started_at_ms)?
+    let ticket = fixture_ticket(program, lane, scope)
+        .filter(|_| window.started_at_ms >= scope.set_at_ms)
+        .ok_or("independent fixture build selection requires the current private single-ticket assignment")?;
+    let selected = fixture_build(status, lane, ticket, window.started_at_ms)?
         .ok_or("the fixture run contains no lane-owned exact-ticket ix-build request")?;
     if !expected.is_some_and(|request| selected.matches(request, window.queued_at_ms)) {
         return Err(
@@ -199,14 +199,28 @@ pub(super) fn verify_fixture_request<'a>(
     Ok(selected)
 }
 
-fn private_fixture(program: &str, lane: &str, scope: &LaneScope) -> bool {
-    program.starts_with("AIDLC_SW1500_")
-        && lane
+pub(super) fn fixture_ticket<'a>(
+    program: &str,
+    lane: &str,
+    scope: &'a LaneScope,
+) -> Option<&'a str> {
+    if !program.starts_with("AIDLC_SW1500_")
+        || !lane
             .split(':')
             .nth(1)
             .is_some_and(|workspace| workspace.starts_with("swm1500-"))
-        && scope.refs.len() == 1
-        && assigned(scope, FIXTURE_TICKET)
+    {
+        return None;
+    }
+    let [reference] = scope.refs.as_slice() else {
+        return None;
+    };
+    matches!(
+        reference.id.as_str(),
+        FIXTURE_TICKET | super::super::live::DECLARED_WAIT_TICKET
+    )
+    .then_some(reference.id.as_str())
+    .filter(|ticket| assigned(scope, ticket))
 }
 
 pub(super) struct Anchor {
@@ -220,7 +234,7 @@ pub(super) fn accepted_anchor(
     binding: &Binding,
     scope_at: i64,
     wait: &CompletedWait<'_>,
-    expected_digest: Option<&str>,
+    expected_request: Option<&str>,
 ) -> Result<Anchor, String> {
     let recipient =
         serde_json::to_value(binding).map_err(|_| "verified native recipient cannot be encoded")?;
@@ -254,18 +268,28 @@ pub(super) fn accepted_anchor(
         }
         let wake = &row["codex_wake"];
         let request = &wake["request"];
-        let digest = wake["attempt_sha256"]
-            .as_str()
-            .ok_or("watcher wait has no full attempt digest")?;
         let queued = request["queued_at_ms"]
             .as_i64()
             .ok_or("watcher wait has no queue time")?;
+        let exact_identity = if wire::v2(wake) {
+            let protected = wire::verify_v2_request(wake)?;
+            wire::admission(wake)?;
+            protected.request_id == wait.job
+                && expected_request.is_none_or(|expected| expected == protected.request_id)
+        } else {
+            wake["attempt_sha256"].as_str().is_some_and(|digest| {
+                digest.len() == 64
+                    && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && digest.get(..16) == Some(wait.job.as_str())
+                    && request["attempt_sha256"] == digest
+                    && expected_request.is_none_or(|expected| wire::matches_request(wake, expected))
+                    && request["running_at_ms"]
+                        .as_i64()
+                        .is_some_and(|running| queued <= running)
+            })
+        };
         if wake["recipient"] != recipient
-            || digest.len() != 64
-            || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || digest.get(..16) != Some(wait.job.as_str())
-            || expected_digest.is_some_and(|expected| digest != expected)
-            || request["attempt_sha256"] != digest
+            || !exact_identity
             || request["program"] != program
             || request["lane"] != binding.address
             || request["ticket"] != wait.ticket
@@ -277,9 +301,6 @@ pub(super) fn accepted_anchor(
                 .as_i64()
                 .is_some_and(|epoch| (1..=scope_at).contains(&epoch))
             || queued < scope_at
-            || !request["running_at_ms"]
-                .as_i64()
-                .is_some_and(|running| queued <= running)
         {
             return Err(
                 "watcher wait conflicts with the exact request or native assignment".into(),
@@ -295,7 +316,7 @@ pub(super) fn accepted_anchor(
         }
         if let Some(earlier) = &anchor {
             if earlier["accepted_stop"] != wake["accepted_stop"]
-                || earlier["attempt_sha256"] != digest
+                || !wire::same_request(earlier, wake)
                 || ![
                     "ticket_epoch_ms",
                     "program_revision",
@@ -326,7 +347,7 @@ pub(super) fn queued_anchor(
     binding: &Binding,
     scope_at: i64,
     completed: &CompletedWait<'_>,
-    digest: &str,
+    expected_request: &str,
     queued: i64,
     closed: i64,
 ) -> Result<Anchor, String> {
@@ -353,7 +374,7 @@ pub(super) fn queued_anchor(
                 row["lane"] == binding.address
                     && row["ticket"] == completed.ticket
                     && row["outcome"] == "WAIT_REGISTERED"
-                    && row["codex_wake"]["attempt_sha256"] == digest
+                    && wire::matches_request(&row["codex_wake"], expected_request)
             });
         let Some(row) = rows.next() else { continue };
         if rows.next().is_some() {
@@ -362,7 +383,13 @@ pub(super) fn queued_anchor(
         let wake = &row["codex_wake"];
         let request = &wake["request"];
         let stop = &wake["accepted_stop"];
-        if !request["running_at_ms"].is_null() || stop.is_null() {
+        let no_admission = if wire::v2(wake) {
+            wire::verify_v2_request(wake)?;
+            wire::admission(wake)?.is_none()
+        } else {
+            request["running_at_ms"].is_null()
+        };
+        if !no_admission || stop.is_null() {
             continue;
         }
         let stop_at = stop["observed_at_ms"]
@@ -378,7 +405,6 @@ pub(super) fn queued_anchor(
                 .is_some_and(|lease| {
                     lease.len() == 64 && lease.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
-            || request["attempt_sha256"] != digest
             || request["program"] != program
             || request["lane"] != binding.address
             || request["ticket"] != completed.ticket
@@ -402,7 +428,8 @@ pub(super) fn queued_anchor(
             );
         }
         if let Some(previous) = &found {
-            if previous.wake["accepted_stop"] != *stop {
+            if previous.wake["accepted_stop"] != *stop || !wire::same_request(&previous.wake, wake)
+            {
                 return Err(
                     "watcher retained different accepted Stops for the queued request".into(),
                 );
@@ -426,9 +453,6 @@ pub(super) fn request_from_status<'a>(
     expected_request: Option<&str>,
     wake: &Value,
 ) -> Result<&'a Value, String> {
-    let digest = wake["attempt_sha256"]
-        .as_str()
-        .ok_or("wait registration has no attempt digest")?;
     let mut builds = status["requests"]
         .as_array()
         .ok_or("host status has no build requests")?
@@ -436,7 +460,7 @@ pub(super) fn request_from_status<'a>(
         .filter(|row| {
             row["request_id"].as_str().is_some_and(|id| {
                 expected_request.is_none_or(|expected| id == expected)
-                    && request_digest(id).is_ok_and(|actual| actual == digest)
+                    && wire::matches_request(wake, id)
             })
         });
     let build = builds
@@ -449,14 +473,24 @@ pub(super) fn request_from_status<'a>(
         .as_i64()
         .filter(|time| *time > 0);
     let running = wake["request"]["running_at_ms"].as_i64();
+    let timing_matches = if wire::v2(wake) {
+        let request = wire::verify_v2_request(wake)?;
+        status["host"] == request.provider.host
+            && status["store_id"] == request.provider.store_id
+            && wire::admission(wake)?
+                .as_ref()
+                .is_none_or(|admission| wire::admission_matches(admission, build))
+    } else {
+        queued
+            .zip(running)
+            .is_some_and(|(queued, running)| queued <= running)
+            && build["running_at_ms"].as_i64() == running
+    };
     if build["owner"] != lane
         || build["ticket"] != ticket
         || build["suspect"] != false
-        || !queued
-            .zip(running)
-            .is_some_and(|(queued, running)| queued <= running)
+        || !timing_matches
         || build["queued_at_ms"].as_i64() != queued
-        || build["running_at_ms"].as_i64() != running
     {
         return Err(
             "frozen ix-build request disagrees with the watcher ownership or timestamps".into(),
@@ -479,7 +513,8 @@ pub(super) fn verify_terminal_build(
         .ok_or("terminal build did not finish after the native wait closed")?;
     if build["queued_at_ms"] != request["queued_at_ms"]
         || !build["running_at_ms"].as_i64().is_some_and(|running| {
-            running <= finished && c2::registration_start_matches(request, running, phase)
+            running <= finished
+                && (wire::v2(wake) || c2::registration_start_matches(request, running, phase))
         })
         || build["finished_at_ms"].as_i64() != Some(finished)
         || build["lifecycle_state"] != completion["terminal_state"]
@@ -503,9 +538,9 @@ pub(super) fn terminal_in_submission_turn(
         .scope
         .as_ref()
         .ok_or("verified lane scope is unavailable")?;
-    if !private_fixture(program, lane, scope) {
+    let Some(ticket) = fixture_ticket(program, lane, scope) else {
         return Ok(None);
-    }
+    };
     let current;
     let status = if let Some(status) = fixture_status {
         status
@@ -513,7 +548,7 @@ pub(super) fn terminal_in_submission_turn(
         current = live_lane::build_status()?;
         &current
     };
-    let Some(build) = c1::attributed_build(status, request, lane, FIXTURE_TICKET)? else {
+    let Some(build) = c1::attributed_build(status, request, lane, ticket)? else {
         return Ok(None);
     };
     let Some(terminal) = build["lifecycle_state"]
@@ -576,7 +611,7 @@ pub(super) fn terminal_in_submission_turn(
         .iter()
         .filter(|other| other.turn_id == run.turn_id && other.request_id != request)
     {
-        if c1::attributed_build(status, &other.request_id, lane, FIXTURE_TICKET)?.is_some() {
+        if c1::attributed_build(status, &other.request_id, lane, ticket)?.is_some() {
             return Err(
                 "native submission turn contains competing exact-ticket request IDs".into(),
             );
@@ -590,7 +625,7 @@ pub(super) fn terminal_in_submission_turn(
     }
     let observed = run.completed_at_ms.unwrap_or(run.observed_through_ms);
     if build["owner"] != lane
-        || build["ticket"] != FIXTURE_TICKET
+        || build["ticket"] != ticket
         || build["suspect"] != false
         || scope.set_at_ms > run.started_at_ms
         || run.started_at_ms > queued
