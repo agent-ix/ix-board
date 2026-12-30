@@ -41,7 +41,7 @@ measured, set or unknown.
 A sample keeps three times for each stay: the time in which a build of the item ran, the time in which
 its builds only waited for a machine, and the rest. A build has its machine from its admission, or its
 start where no admission is recorded, until it ends. Builds that overlap count as one run.
-A batch has the builds of its landing group too. The machine time of a cancelled build is a run.
+A batch has the builds of its landing group too, when it was in the group as the build was requested. The machine time of a cancelled build is a run.
 
 The schedule places the waits for a worker and for a build machine itself. So that these are not
 counted twice, a sample SHALL leave out:
@@ -50,7 +50,7 @@ counted twice, a sample SHALL leave out:
   same journey needs a worker whose capacity is known. For a ticket with named steps this holds for the
   step that takes the worker;
 - the time in which the builds of a stay only waited, when the stage needs a build machine whose
-  capacity is known.
+  capacity is known, or is a queue state before such a stage.
 
 Where that capacity is unknown the schedule places no such wait, and the sample keeps the time.
 

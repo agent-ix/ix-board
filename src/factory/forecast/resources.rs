@@ -330,12 +330,10 @@ impl Resources {
         lane: Option<&str>,
         repo: &str,
     ) -> Choices {
+        let checks = is_check(state);
         let state = state.to_ascii_lowercase();
-        let landing = state.contains("landing")
-            || state.contains("mergetest")
-            || state.contains("merge_test");
-        if landing
-            || state.contains("test")
+        let landing = is_landing(&state);
+        if checks
             || state.contains("build") && batch.is_some_and(|b| targets_of(b).next().is_some())
         {
             let mut choices = self.build(batch);
@@ -350,7 +348,7 @@ impl Resources {
                 for demands in &mut choices {
                     demands.extend_from_slice(&slot);
                 }
-            } else if !state.contains("test") {
+            } else if !checks {
                 // A worker builds in the course of the work.
                 let workers = self.worker(lane);
                 choices = workers
@@ -392,6 +390,9 @@ impl Resources {
 
     fn worker(&mut self, lane: Option<&str>) -> Choices {
         if let Some(name) = lane {
+            let mut known = self.lanes.keys();
+            let known = known.find(|known| known.eq_ignore_ascii_case(name));
+            let name = &known.cloned().unwrap_or_else(|| name.to_owned());
             return vec![self.demand(
                 Resource::Lane,
                 name,
@@ -411,4 +412,16 @@ impl Resources {
             })
             .collect()
     }
+}
+
+fn is_landing(state: &str) -> bool {
+    ["landing", "mergetest", "merge_test"]
+        .iter()
+        .any(|word| state.contains(word))
+}
+
+/// A state in which a machine works and no worker.
+pub(super) fn is_check(state: &str) -> bool {
+    let state = state.to_ascii_lowercase();
+    is_landing(&state) || state.contains("test")
 }

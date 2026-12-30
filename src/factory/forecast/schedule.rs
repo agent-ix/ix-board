@@ -18,7 +18,7 @@ use super::{
     durations::{History, Stage, missing},
     invalid,
     measured::Measures,
-    resources::{Choices, Demand, Resources},
+    resources::{Choices, Demand, Resources, is_check},
 };
 use crate::{
     factory::{
@@ -102,6 +102,9 @@ pub(super) fn steps(path: Vec<(Stage, Arc<Choices>)>, measures: &Measures) -> Ve
     let last = path
         .iter()
         .rposition(|(_, choices)| needs(choices, Constraint::Lane));
+    let machine = path
+        .iter()
+        .rposition(|(_, choices)| needs(choices, Constraint::Host));
     path.into_iter()
         .enumerate()
         .map(|(index, (stage, mut choices))| {
@@ -109,10 +112,12 @@ pub(super) fn steps(path: Vec<(Stage, Arc<Choices>)>, measures: &Measures) -> Ve
             let (mut ms, mut runs) = (stage.ms, Vec::new());
             if queue && last.is_some_and(|last| index <= last) {
                 ms = 0;
+            } else if queue && machine.is_some_and(|machine| index < machine) {
+                ms -= stage.builds.waited;
             } else if needs(&choices, Constraint::Host) {
                 ms -= stage.builds.waited;
                 if stage.builds.runs.is_empty() {
-                    if needs(&choices, Constraint::Lane) {
+                    if !is_check(&stage.name) {
                         // The work of a worker, in which no build is known.
                         choices = Arc::new(without_machine(&choices));
                     }
@@ -646,6 +651,46 @@ fn first_fit<'c, 'a>(
     })
 }
 
+/// The choice that can start first, and of equal ones the first.
+///
+/// A worker beside a machine gives a choice for each pair. No pair starts before either of the two
+/// could alone, which leaves few pairs to search.
+fn first<'d>(
+    calendar: &Calendar<'_>,
+    item: &ItemId,
+    ready: &End,
+    hold: Length,
+    choices: &'d Choices,
+) -> Option<(End, &'d Vec<Demand>)> {
+    let mut alone = BTreeMap::<(usize, u64), Option<i64>>::new();
+    let mut best: Option<(End, &Vec<Demand>)> = None;
+    for choice in choices.iter() {
+        if let Some((best, _)) = &best {
+            if best.at <= ready.at {
+                break;
+            }
+            let late = choice.len() > 1
+                && choice.iter().any(|demand| {
+                    alone
+                        .entry((demand.index, demand.amount))
+                        .or_insert_with(|| {
+                            let one = std::slice::from_ref(demand);
+                            earliest(calendar, item, ready, hold, one).map(|start| start.at)
+                        })
+                        .is_none_or(|at| at >= best.at)
+                });
+            if late {
+                continue;
+            }
+        }
+        let start = earliest(calendar, item, ready, hold, choice);
+        if let Some(start) = start.filter(|s| best.as_ref().is_none_or(|(b, _)| s.at < b.at)) {
+            best = Some((start, choice));
+        }
+    }
+    best
+}
+
 // Usage can increase only at the requested start or at another reservation's start.
 // On a violation, advance to the first release and recheck every simultaneous demand.
 fn earliest(
@@ -758,13 +803,7 @@ fn place<'a>(
         {
             depend(&mut end, &job.id, on, Constraint::Dependency, done)?;
         }
-        let (mut start, demands) = stage
-            .choices
-            .iter()
-            .filter_map(|choice| {
-                earliest(calendar, &job.id, &end, hold, choice).map(|start| (start, choice))
-            })
-            .min_by_key(|(start, _)| start.at)
+        let (mut start, demands) = first(calendar, &job.id, &end, hold, &stage.choices)
             .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
         let at = start.at;
         start.placed = Some(end.placed.unwrap_or(at));
@@ -1144,5 +1183,65 @@ mod tests {
         };
         let long = (0..300_000).fold(Chain::default(), |chain, _| chain.then(link.clone()));
         assert_eq!(long.back().count(), 300_000);
+    }
+
+    #[test]
+    #[trace("FR-091-AC-3", "FR-102-AC-2")]
+    fn the_first_pair_of_a_worker_and_a_machine_is_that_of_a_full_search() {
+        let mut seed = 9;
+        let mut number = |high: usize| i64::try_from(draw(&mut seed, high + 1)).unwrap();
+        let item = ItemId::new("item").unwrap();
+        let other = ItemId::new("other").unwrap();
+        for _ in 0..3_000 {
+            let mut calendar = Calendar::new();
+            for resource in 0..7 {
+                let mut free = 0;
+                for _ in 0..number(5) {
+                    let start = free + number(3);
+                    free = start + number(9);
+                    calendar.entry(resource).or_default().book(Booking {
+                        start,
+                        end: End {
+                            at: free,
+                            ..End::default()
+                        },
+                        owner: &other,
+                        amount: 1,
+                        turn: 0,
+                    });
+                }
+            }
+            let need = |index: usize, kind| Demand {
+                index,
+                amount: 1,
+                capacity: 1,
+                kind,
+                name: index.to_string(),
+            };
+            let choices: Choices = (0..4)
+                .flat_map(|worker| (4..7).map(move |machine| (worker, machine)))
+                .map(|(worker, machine)| {
+                    vec![
+                        need(worker, Constraint::Lane),
+                        need(machine, Constraint::Host),
+                    ]
+                })
+                .collect();
+            let machine = number(5);
+            let hold = Length {
+                whole: machine + number(5),
+                machine,
+            };
+            let ready = End {
+                at: number(20),
+                ..End::default()
+            };
+            let all = choices.iter().filter_map(|choice| {
+                earliest(&calendar, &item, &ready, hold, choice).map(|start| (start.at, choice))
+            });
+            let full = all.min_by_key(|(at, _)| *at);
+            let found = first(&calendar, &item, &ready, hold, &choices);
+            assert_eq!(found.map(|(start, choice)| (start.at, choice)), full);
+        }
     }
 }

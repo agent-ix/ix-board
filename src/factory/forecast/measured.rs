@@ -15,10 +15,10 @@ use super::Basis;
 use crate::{
     factory::{
         event::{BuildOutcome, BuildSubjectKind, Event, Payload},
-        fold::FoldKind,
+        fold::{FoldKind, sort_key},
         model::{Source, Subject, TimeQuality},
     },
-    plan::document::{Batch, LandingGroup, Plan},
+    plan::document::{Batch, Plan},
     program_review::LaneRef,
 };
 
@@ -62,27 +62,35 @@ pub struct Workers {
 struct Build {
     /// The tickets and batches that it served.
     subjects: BTreeSet<(FoldKind, String)>,
+    /// The landing groups that it tested.
+    groups: BTreeSet<String>,
     /// What the batch built for, and its targets.
     purpose: Option<String>,
     targets: BTreeSet<String>,
     queued: Option<i64>,
-    admitted: Option<i64>,
+    /// Without an exact time it is known and has none.
+    admitted: Option<Option<i64>>,
     started: Option<i64>,
     ended: Option<i64>,
     ran: bool,
 }
 
 impl Build {
+    /// When it got its machine.
+    fn from(&self) -> Option<i64> {
+        self.admitted.unwrap_or(self.started)
+    }
+
     /// From the moment that it has its machine until it ends.
     fn held(&self) -> Option<(i64, i64)> {
-        let from = self.admitted.or(self.started)?;
+        let from = self.from()?;
         self.ended.filter(|end| from <= *end).map(|end| (from, end))
     }
 
     fn wait(&self) -> Option<(i64, i64)> {
         // A build that ran had a machine, though the log may not say since when.
         let never = self.ended.filter(|_| !self.ran);
-        let until = self.admitted.or(self.started).or(never)?;
+        let until = self.from().or(never)?;
         self.queued
             .filter(|from| *from <= until)
             .map(|from| (from, until))
@@ -139,10 +147,41 @@ impl Measures {
     }
 }
 
-/// The batches of a landing group.
-fn landed(group: &LandingGroup) -> impl Iterator<Item = (FoldKind, String)> {
-    let batches = group.members.iter();
-    batches.map(|member| (FoldKind::Batch, member.batch.clone()))
+fn time(event: &Event) -> i64 {
+    event.event_time.unwrap_or(event.observed_time).millis()
+}
+
+/// The batches of each landing group over time. A batch can leave a group, or join it after a test.
+struct Groups<'a> {
+    plan: &'a Plan,
+    orders: BTreeMap<&'a str, Vec<(i64, Vec<String>)>>,
+}
+
+impl<'a> Groups<'a> {
+    fn new(plan: &'a Plan, events: &[&'a Event]) -> Self {
+        let mut orders = BTreeMap::<_, Vec<_>>::new();
+        for event in events {
+            if let Payload::PlanOrderSet(set) = &event.payload {
+                let batches = set.order.iter().map(ToString::to_string).collect();
+                let of = orders.entry(set.item.as_str()).or_default();
+                of.push((time(event), batches));
+            }
+        }
+        Self { plan, orders }
+    }
+
+    fn batches(&self, group: &str, at: i64) -> Vec<String> {
+        let orders = self.orders.get(group).into_iter().flatten().rev();
+        if let Some((_, batches)) = { orders }.find(|(since, _)| *since <= at) {
+            return batches.clone();
+        }
+        let group = self.plan.landing_groups.iter().find(|g| g.name == group);
+        let members = group.into_iter().flat_map(|group| &group.members);
+        members
+            .filter(|member| member.joined_ms <= at)
+            .map(|member| member.batch.clone())
+            .collect()
+    }
 }
 
 /// The parts of the spans within the bounds, joined where they touch.
@@ -172,10 +211,10 @@ fn median(mut all: Vec<i64>) -> Option<i64> {
 }
 
 /// When the build source gave nothing.
-fn gaps(events: &[Event]) -> Vec<(i64, i64)> {
+fn gaps(events: &[&Event]) -> Vec<(i64, i64)> {
     let mut gaps = Vec::<(i64, i64)>::new();
     for event in events {
-        let at = event.event_time.unwrap_or(event.observed_time).millis();
+        let at = time(event);
         let open = gaps.last_mut().filter(|gap| gap.1 == i64::MAX);
         match &event.payload {
             Payload::LogSourceGap(gap) if gap.source == Source::Build && open.is_none() => {
@@ -195,8 +234,12 @@ fn gaps(events: &[Event]) -> Vec<(i64, i64)> {
 impl Builds {
     #[implements("FR-102-AC-3")]
     pub(super) fn new(plan: &Plan, events: &[Event], minimum: usize) -> Self {
+        // A slower host can add an event that happened before the last one.
+        let mut events: Vec<_> = events.iter().collect();
+        events.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+        let groups = Groups::new(plan, &events);
         let mut builds = BTreeMap::<_, Build>::new();
-        for event in events {
+        for event in &events {
             let Subject::Build(request) = &event.subject else {
                 continue;
             };
@@ -213,10 +256,7 @@ impl Builds {
                         build.subjects.insert((FoldKind::Batch, id));
                     }
                     BuildSubjectKind::LandingGroup => {
-                        let groups = plan.landing_groups.iter();
-                        build
-                            .subjects
-                            .extend(groups.filter(|group| group.name == id).flat_map(landed));
+                        build.groups.insert(id);
                     }
                 }
             }
@@ -226,7 +266,7 @@ impl Builds {
                 .map(crate::factory::model::Timestamp::millis);
             match &event.payload {
                 Payload::BuildQueued(_) => build.queued = at,
-                Payload::BuildAdmitted(_) => build.admitted = at,
+                Payload::BuildAdmitted(_) => build.admitted = Some(at),
                 Payload::BuildStarted(_) => build.started = at,
                 Payload::BuildEnded(ended) => {
                     build.ended = at;
@@ -235,7 +275,7 @@ impl Builds {
                 _ => {}
             }
         }
-        let gaps = gaps(events);
+        let gaps = gaps(&events);
         let whole = |span: &(i64, i64)| !gaps.iter().any(|gap| gap.0 < span.1 && span.0 < gap.1);
         let (mut runs, mut waits) = (BTreeMap::new(), BTreeMap::new());
         for ((request, _), build) in &mut builds {
@@ -250,8 +290,17 @@ impl Builds {
             }
             for group in &plan.landing_groups {
                 if group.submitted.as_deref() == Some(*request) {
-                    build.subjects.extend(landed(group));
+                    build.groups.insert(group.name.clone());
                 }
+            }
+            let known = [build.queued, build.from(), build.ended];
+            if let Some(at) = known.into_iter().flatten().next() {
+                let batches = build
+                    .groups
+                    .iter()
+                    .flat_map(|name| groups.batches(name, at));
+                let batches: Vec<_> = batches.map(|name| (FoldKind::Batch, name)).collect();
+                build.subjects.extend(batches);
             }
             if !build.targets.is_empty()
                 && build.ran
@@ -376,12 +425,9 @@ pub(super) fn workers(
 ) -> Seen {
     let seen: BTreeSet<_> = events
         .iter()
-        .filter(|event| {
-            let at = event.event_time.unwrap_or(event.observed_time).millis();
-            at.saturating_add(THERE_MS) >= as_of
-        })
+        .filter(|event| time(event).saturating_add(THERE_MS) >= as_of)
         .filter_map(|event| match &event.subject {
-            Subject::Lane(lane) => Some(lane.as_str()),
+            Subject::Lane(lane) => Some(lane.as_str().to_ascii_lowercase()),
             _ => None,
         })
         .collect();
@@ -396,8 +442,13 @@ pub(super) fn workers(
                 .filter(|batch| !batch.status.ended)
                 .filter_map(|batch| Some(batch.dispatch.as_ref()?.lane.as_str())),
         )
+        .map(str::to_ascii_lowercase)
         .collect();
-    let server = |lane: &str| lane.split(':').next().unwrap_or_default().to_owned();
+    let server = |lane: &str| {
+        let server = lane.split(':').next().unwrap_or_default();
+        server.to_ascii_lowercase()
+    };
+    let is_seen = |lane: &str| seen.contains(&lane.to_ascii_lowercase());
     let general: Vec<_> = lanes
         .iter()
         .filter(|lane| lane.binding.is_none())
@@ -405,20 +456,20 @@ pub(super) fn workers(
         .collect();
     let servers: BTreeSet<_> = general
         .iter()
-        .filter(|lane| seen.contains(*lane))
+        .filter(|lane| is_seen(lane))
         .map(|lane| server(lane))
         .collect();
     let there: BTreeSet<_> = general
         .iter()
-        .filter(|lane| seen.contains(*lane))
+        .filter(|lane| is_seen(lane))
         .map(ToString::to_string)
         .collect();
     let left_out = general
         .iter()
         .filter(|lane| {
-            !seen.contains(*lane)
+            !is_seen(lane)
                 && servers.contains(&server(lane))
-                && !assigned.contains(*lane)
+                && !assigned.contains(&lane.to_ascii_lowercase())
                 && !named.contains_key(**lane)
         })
         .map(ToString::to_string)
@@ -443,7 +494,8 @@ mod tests {
     use super::*;
     use crate::factory::{
         event::{
-            Admitted, Empty, Ended, NewEvent, Queued, SourceGap, SourceResumed, build_subject,
+            Admitted, Empty, Ended, NewEvent, OrderSet, Queued, SourceGap, SourceResumed, Started,
+            build_subject,
         },
         forecast::{
             Constraint, Finish,
@@ -586,6 +638,16 @@ mod tests {
             [30]
         );
         assert_eq!(finishes(&[work(vec![vec![]])]), [90]);
+
+        // The wait of a build in a queue is the wait for a machine too.
+        let path = vec![
+            (stage("Queued", 60, &[], 45), vec![vec![]]),
+            (
+                stage("Testing", 30, &[], 0),
+                vec![vec![need(0, Constraint::Host)]],
+            ),
+        ];
+        assert_eq!(finishes(&[job("a", path, &Measures::default())]), [45]);
     }
 
     #[test]
@@ -617,6 +679,11 @@ mod tests {
             [40, 80]
         );
         assert_eq!(two("Building", &[worker, machine.clone()], &[]), [40, 80]);
+        // The same work when nobody knows the workers.
+        assert_eq!(
+            two("Building", std::slice::from_ref(&machine), &[]),
+            [40, 40]
+        );
         let slot = need(1, Constraint::MergeSlot);
         assert_eq!(two("Landing", &[machine.clone(), slot], &[10]), [40, 80]);
     }
@@ -684,6 +751,31 @@ mod tests {
         assert_eq!(split(100, 125), (vec![(10, false)], 10));
         assert_eq!(split(125, 160), (vec![], 0));
         assert_eq!(split(190, 230), (vec![(10, false)], 10));
+
+        // The builds of a group are those of the batches that it had when they were asked for.
+        let of_group = |plan: &Plan, events: &[Event]| {
+            let builds = Builds::new(plan, events, 3);
+            let split = builds.split(FoldKind::Batch, "of-r1", 190 * MINUTE, 230 * MINUTE);
+            split.runs.len()
+        };
+        let mut later = plan.clone();
+        later.landing_groups[0].members[0].joined_ms = 205 * MINUTE;
+        assert_eq!(of_group(&later, &events), 0);
+        for (minutes, order) in [(195, vec!["of-r1"]), (240, vec![])] {
+            let order = OrderSet {
+                revision: 1,
+                item: ItemId::new("g").unwrap(),
+                order: order
+                    .into_iter()
+                    .map(|id| ItemId::new(id).unwrap())
+                    .collect(),
+            };
+            let program = Subject::Program(ProgramId::new("p").unwrap());
+            let id = format!("order:{minutes}");
+            events.push(fact(&id, minutes, program, Payload::PlanOrderSet(order)));
+        }
+        later.landing_groups[0].members.clear();
+        assert_eq!(of_group(&later, &events), 1);
         let other = builds.split(FoldKind::Change, "of-r1", 0, 60 * MINUTE);
         assert_eq!(other, Split::default());
     }
@@ -691,7 +783,7 @@ mod tests {
     #[test]
     #[trace("FR-102-AC-3", "FR-102-AC-4")]
     fn only_builds_that_ran_between_exact_times_are_run_times() {
-        let requests = ["r1", "r2", "r3", "stored", "vague", "gap"];
+        let requests = ["r1", "r2", "r3", "stored", "vague", "gap", "late"];
         let plan = plan(&requests);
         let mut events = Vec::new();
         for (request, minutes) in [("r1", 4), ("r2", 6), ("r3", 11), ("vague", 50)] {
@@ -714,6 +806,30 @@ mod tests {
             140,
             program(),
             Payload::LogSourceResumed(back),
+        ));
+        // The next gap opens while an older resume is still on its way to the log.
+        events.extend(build("late", [310, 310, 350], true));
+        for (id, minutes, back) in [("gap2", 300, false), ("back2", 290, true)] {
+            let source = Source::Build;
+            let payload = if back {
+                Payload::LogSourceResumed(SourceResumed { source })
+            } else {
+                Payload::LogSourceGap(SourceGap {
+                    source,
+                    since: at(minutes),
+                    code: crate::factory::error::FactoryErrorCode::Store,
+                })
+            };
+            events.push(fact(id, minutes, program(), payload));
+        }
+        let started = Payload::BuildStarted(Started {
+            subjects: Vec::new(),
+        });
+        events.push(fact(
+            "vague:s",
+            3,
+            build_subject("s", "vague").unwrap(),
+            started,
         ));
         for event in &mut events {
             if event.id.to_string().contains("vague:a") {
@@ -758,7 +874,7 @@ mod tests {
         ]))
         .unwrap();
         let mut plan = plan(&[]);
-        plan.batches[0].status.lane = Some("a:w:3".into());
+        plan.batches[0].status.lane = Some("A:w:3".into());
         let day = 24 * 60;
         let sign = |lane: &str, day_of: i64| {
             let lane_name = Subject::Lane(LaneName::new(lane).unwrap());
