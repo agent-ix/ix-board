@@ -581,7 +581,6 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let mut verified_native_session = None;
     let mut verified_native_profile = false;
     let fixture = (|| -> Result<(), String> {
-        trust_configured_role(&herdr, &redis, &lead_layout.pane_id, &lead_home, &checkout)?;
         let board_command = shell_word(path_arg(&board)?);
         let process = verify_foreground_checkout(
             &herdr,
@@ -618,13 +617,6 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 model,
                 &private_env,
                 None,
-            )?;
-            trust_configured_role(
-                &herdr,
-                &redis,
-                &watcher_layout.pane_id,
-                &watcher_home,
-                &checkout,
             )?;
             let watcher_prompt = format!(
                 "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It writes the scoped watcher evidence. Leave it running: `{board_command} lead recover --program {} --lane {} --watch --enforce --codex-wake --json > {} 2>&1`. Do not message, steer, or otherwise interact with the code lead.",
@@ -1488,12 +1480,27 @@ fn launch_role(
     if let Some(thread) = thread {
         command.arg(thread);
     }
-    require_success(
-        "launch configured native role",
-        &command
-            .output()
-            .map_err(|error| format!("launch configured role: {error}"))?,
-    )
+    let mut launch = move || {
+        require_success(
+            "launch configured native role",
+            &command
+                .output()
+                .map_err(|error| format!("launch configured role: {error}"))?,
+        )
+    };
+    if thread.is_some() {
+        return launch();
+    }
+    // The launcher verifies the shell from inside Codex before returning.
+    // The exact generated hooks must already be trusted for that probe.
+    thread::scope(|scope| {
+        let launching = scope.spawn(launch);
+        let trusted = trust_configured_role(herdr, relay, pane, home, cwd);
+        launching
+            .join()
+            .map_err(|_| "disposable launcher task panicked")??;
+        trusted
+    })
 }
 
 fn native_model_unavailable(
@@ -1607,12 +1614,19 @@ fn trust_configured_role(
     while Instant::now() < deadline {
         let mut get = herdr.command(relay);
         get.args(["agent", "get", pane]);
-        let state = output_json(
+        let Ok(state) = output_json(
             "inspect disposable role before native trust",
             get.output()
                 .map_err(|e| format!("read native agent: {e}"))?,
-        )?;
+        ) else {
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        };
         let agent = &state["result"]["agent"];
+        if agent.is_null() {
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
         if agent["agent"] != "codex" || agent["pane_id"].as_str() != Some(pane) {
             return Err("disposable trust target is not the launched Codex pane".into());
         }
