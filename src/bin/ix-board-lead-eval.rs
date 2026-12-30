@@ -29,6 +29,8 @@ enum Command {
     /// Drive a named scenario on a disposable configured Herdr code lead.
     Live(code_lead_eval::live::LiveArgs),
     #[command(hide = true)]
+    FixtureLiveWorker(code_lead_eval::live::LiveArgs),
+    #[command(hide = true)]
     FixtureWait {
         #[arg(long)]
         program: String,
@@ -563,6 +565,15 @@ fn run(cli: Cli) -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Disposable live run incomplete: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Command::FixtureLiveWorker(args) => {
+            return match code_lead_eval::live::run_worker(args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Disposable fixture worker: {error}");
                     ExitCode::FAILURE
                 }
             };

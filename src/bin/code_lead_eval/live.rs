@@ -29,11 +29,14 @@ mod native_plan;
 mod native_watcher;
 #[path = "live_restart_driver.rs"]
 mod restart_driver;
+#[path = "live_runtime.rs"]
+mod runtime;
 #[path = "live_wait_driver.rs"]
 mod wait_driver;
 pub(super) use delayed_admission::verify_private_build_queue;
 pub(crate) use delayed_admission::{fixture_queue_check, hold_slot};
 pub(crate) use native_watcher::run as run_native_watcher;
+pub(crate) use runtime::worker as run_worker;
 pub(crate) use wait_driver::fixture_wait;
 
 const FIXTURE_TICKET: &str = "SWM-1500";
@@ -196,8 +199,7 @@ impl PrivateRedis {
 
 impl Drop for PrivateRedis {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = runtime::stop_child(&mut self.child);
     }
 }
 
@@ -206,15 +208,20 @@ struct PrivateHerdr {
     session: String,
     socket: PathBuf,
     config: PathBuf,
+    config_home: PathBuf,
 }
 
 impl PrivateHerdr {
     fn start(
         root: &Path,
+        socket_dir: &Path,
         session: &str,
         relay: &PrivateRedis,
         build_env: &[(&str, String)],
     ) -> Result<Self, String> {
+        let config_home = socket_dir.join("xdg");
+        fs::create_dir(&config_home)
+            .map_err(|error| format!("create private Herdr state: {error}"))?;
         let config = root.join("herdr.toml");
         write_once(
             &config,
@@ -223,6 +230,7 @@ impl PrivateHerdr {
         let existing = Command::new("herdr")
             .args(["--session", session, "status", "server", "--json"])
             .env("HERDR_CONFIG_PATH", &config)
+            .env("XDG_CONFIG_HOME", &config_home)
             .env_remove("HERDR_SOCKET_PATH")
             .output()
             .map_err(|error| format!("check disposable Herdr session name: {error}"))?;
@@ -233,12 +241,21 @@ impl PrivateHerdr {
         let expected_socket = existing["socket"]
             .as_str()
             .ok_or("no named Herdr socket path")?;
+        if Path::new(expected_socket)
+            != config_home
+                .join("herdr/sessions")
+                .join(session)
+                .join("herdr.sock")
+        {
+            return Err("named Herdr socket is outside the fixture's exact private state".into());
+        }
         let mut command = Command::new("herdr");
         command
             .arg("--session")
             .arg(session)
             .arg("server")
             .env("HERDR_CONFIG_PATH", &config)
+            .env("XDG_CONFIG_HOME", &config_home)
             .env_remove("HERDR_SOCKET_PATH")
             .envs(relay.env())
             .envs(build_env.iter().map(|(key, value)| (*key, value)))
@@ -252,6 +269,7 @@ impl PrivateHerdr {
             session: session.to_owned(),
             socket: PathBuf::new(),
             config,
+            config_home,
         };
         herdr.socket = herdr.wait_for_server(relay, expected_socket)?;
         Ok(herdr)
@@ -304,6 +322,7 @@ impl PrivateHerdr {
             .arg(&self.session)
             .args(args)
             .env("HERDR_CONFIG_PATH", &self.config)
+            .env("XDG_CONFIG_HOME", &self.config_home)
             .env_remove("HERDR_SOCKET_PATH")
             .envs(relay.env());
         let output = command
@@ -326,6 +345,7 @@ impl Drop for PrivateHerdr {
                 .args(["--session", self.session.as_str(), "server", "stop"])
                 .env("HERDR_SOCKET_PATH", &self.socket)
                 .env("HERDR_CONFIG_PATH", &self.config)
+                .env("XDG_CONFIG_HOME", &self.config_home)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -337,11 +357,9 @@ impl Drop for PrivateHerdr {
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            let _ = stop.kill();
-            let _ = stop.wait();
+            let _ = runtime::stop_child(&mut stop);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = runtime::stop_child(&mut self.child);
     }
 }
 
@@ -349,6 +367,7 @@ struct PrivateWatcher(Child);
 
 impl PrivateWatcher {
     fn relay(
+        executable: &Path,
         root: &Path,
         herdr: &PrivateHerdr,
         relay: &PrivateRedis,
@@ -359,7 +378,7 @@ impl PrivateWatcher {
             .create_new(true)
             .open(root.join("relay-watcher.log"))
             .map_err(|error| format!("create private relay watcher log: {error}"))?;
-        Command::new(find_executable("relay-watcher")?)
+        Command::new(executable)
             .args(["--url", &relay.url, "--prefix", &relay.prefix])
             .envs(relay.env())
             .envs(envs.iter().map(|(name, value)| (*name, value)))
@@ -405,8 +424,7 @@ impl PrivateWatcher {
 
 impl Drop for PrivateWatcher {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = runtime::stop_child(&mut self.0);
     }
 }
 
@@ -424,13 +442,8 @@ pub(crate) fn run(args: LiveArgs) -> Result<(), String> {
         .role_definition
         .parent()
         .ok_or_else(|| "role definition output needs a parent directory".to_owned())?;
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(root)
-        .map_err(|error| format!("create unused private live run directory: {error}"))?;
-
-    let result = run_fixture(&args, root);
+    let root = runtime::create_run(root)?;
+    let result = runtime::supervise(&root, &args.board);
     if let Err(reason) = &result {
         write_once(&root.join("driver-error.txt"), reason.as_bytes())
             .map_err(|error| format!("{reason}. Could not retain driver error: {error}"))?;
@@ -438,28 +451,66 @@ pub(crate) fn run(args: LiveArgs) -> Result<(), String> {
     result
 }
 
-fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
+fn run_fixture(args: &LiveArgs, root: &Path, runtime_dir: &Path) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let sockets = fs::File::open(runtime_dir.join("scratch"))
+        .map_err(|error| format!("open private socket directory: {error}"))?;
+    // A short pathname to this exact directory keeps Unix sockets below sun_path's limit.
+    let socket_dir = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        sockets.as_raw_fd()
+    ));
     let mut native_watcher = (args.scenario == Scenario::Wait)
-        .then(native_watcher::NativeWatcher::prepare)
+        .then(|| native_watcher::NativeWatcher::bind_socket(socket_dir.join("watch.sock")))
         .transpose()?;
-    let result = run_fixture_providers(args, root, native_watcher.as_mut());
-    // The providers and all of their handles have shut down before closing TMPDIR.
+    let result = run_fixture_providers(
+        args,
+        root,
+        runtime_dir,
+        &socket_dir,
+        native_watcher.as_mut(),
+    );
     let cleanup = native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::close);
-    require_fixture_proof([result, cleanup])
+    let private_queue = root.join("private-ix-build");
+    let queue_verified =
+        !private_queue.exists() || private_queue.join("cleanup-status.json").is_file();
+    let retirement = if cleanup.is_ok() && queue_verified {
+        runtime::providers_stopped(runtime_dir)
+    } else {
+        Err("fixture provider teardown is unverified".into())
+    };
+    require_fixture_proof([result, cleanup, retirement])
 }
 
 fn run_fixture_providers(
     args: &LiveArgs,
     root: &Path,
+    runtime_dir: &Path,
+    socket_dir: &Path,
     mut owned_native_watcher: Option<&mut native_watcher::NativeWatcher>,
 ) -> Result<(), String> {
-    let board = approved_board(&args.board, args.scenario != Scenario::DeclaredPlan)?;
+    let board = runtime::board(runtime_dir)?;
+    let board = approved_board(&board, args.scenario != Scenario::DeclaredPlan)?;
     if args.scenario == Scenario::DeclaredPlan {
-        return native_plan::provision(args, &board, root);
+        return native_plan::provision(args, &board, root, runtime_dir, socket_dir);
     }
     let model = args.model.as_deref().ok_or("live scenario has no model")?;
     let rollout_wait = is_rollout_wait(args);
-    let launcher = role_launcher(rollout_wait)?;
+    let (launcher_source, launcher_pin) = role_launcher(rollout_wait)?;
+    let launcher = runtime::stage_launcher(&launcher_source, &launcher_pin, runtime_dir)?;
+    let relay_tool = runtime::stage_executable(
+        &find_executable("agent-msg")?,
+        &runtime_dir.join("agent-msg"),
+        None,
+        "Relay hook",
+    )?;
+    let relay_watcher = runtime::stage_executable(
+        &find_executable("relay-watcher")?,
+        &runtime_dir.join("relay-watcher"),
+        None,
+        "Relay watcher",
+    )?;
     let blocked_case = args.scenario != Scenario::Wait;
     if blocked_case {
         verify_tracker_case(args.scenario, &board)?;
@@ -472,8 +523,13 @@ fn run_fixture_providers(
         .table_sha256
         .as_deref()
         .ok_or("live scenario has no table pin")?;
-    let table = pinned_executable(table_path, table_sha256, "named-lane evaluator")?;
-    let table_source = json!({"path": table, "sha256": table_sha256});
+    let table = runtime::stage_executable(
+        table_path,
+        &runtime_dir.join("named-lane-evaluator"),
+        Some(table_sha256),
+        "named-lane evaluator",
+    )?;
+    let table_source = json!({"path": table_path, "staged_path": table, "sha256": table_sha256});
     write_once(
         &root.join("table-source.json"),
         table_source.to_string().as_bytes(),
@@ -486,18 +542,16 @@ fn run_fixture_providers(
     }
 
     let mut build_queue = (args.wait_check == wait_driver::Check::DelayedAdmission)
-        .then(|| delayed_admission::PrivateQueue::new(root, &args.lane))
+        .then(|| delayed_admission::PrivateQueue::new(root, runtime_dir, &args.lane))
         .transpose()?;
     let mut build_env = Vec::new();
     if let Some(queue) = &build_queue {
         build_env.extend(queue.env());
     }
-    if let Some(watcher) = &owned_native_watcher {
-        build_env.push(("TMPDIR", path_arg(watcher.scratch())?.into()));
-    }
-    let redis = PrivateRedis::start(root, &args.session)?;
-    let herdr = PrivateHerdr::start(root, &args.session, &redis, &build_env)?;
-    let _relay_watcher = PrivateWatcher::relay(root, &herdr, &redis, &build_env)?;
+    build_env.push(("TMPDIR", path_arg(&runtime_dir.join("scratch"))?.into()));
+    let redis = PrivateRedis::start(socket_dir, &args.session)?;
+    let herdr = PrivateHerdr::start(root, socket_dir, &args.session, &redis, &build_env)?;
+    let _relay_watcher = PrivateWatcher::relay(&relay_watcher, root, &herdr, &redis, &build_env)?;
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
     let lead_tab = lane_parts[2];
@@ -529,7 +583,6 @@ fn run_fixture_providers(
     let observer_definition = root.join("observer-role.json");
     write_role_definition(&observer_definition, &args.program, &watcher_lane)?;
 
-    let relay_tool = find_executable("agent-msg")?;
     let helper = home_path(".codex/herdr-agent-state.sh")?;
     let host_codex_home = host_codex_home()?;
     let lead_home = root.join("lead-codex-home");
@@ -596,6 +649,21 @@ fn run_fixture_providers(
 
     wait_for_shell(&herdr, &redis, &lead_layout.pane_id)?;
     wait_for_shell(&herdr, &redis, &watcher_layout.pane_id)?;
+    if env::var_os("XDG_CONFIG_HOME").is_none() {
+        for pane in [&lead_layout.pane_id, &watcher_layout.pane_id] {
+            let output = herdr
+                .command(&redis)
+                .args(["pane", "run", pane, "unset XDG_CONFIG_HOME"])
+                .output()
+                .map_err(|error| {
+                    format!("restore default configuration location in private pane: {error}")
+                })?;
+            require_success(
+                "restore default configuration location in private pane",
+                &output,
+            )?;
+        }
+    }
     if rollout_wait {
         for pane in [&lead_layout.pane_id, &watcher_layout.pane_id] {
             let output = herdr
@@ -634,6 +702,7 @@ fn run_fixture_providers(
                 .canonicalize()
                 .map_err(|error| format!("resolve private checkout: {error}"))?,
         )?;
+        verify_native_config_home(&process)?;
         let argv = process["argv"]
             .as_array()
             .ok_or("private foreground Codex did not report its launch arguments")?;
@@ -665,9 +734,10 @@ fn run_fixture_providers(
                 &private_env,
                 None,
             )?;
+            let observer =
+                verify_foreground_checkout(&herdr, &redis, &watcher_layout.pane_id, &checkout)?;
+            verify_native_config_home(&observer)?;
             if let Some(queue) = build_queue.as_ref() {
-                let observer =
-                    verify_foreground_checkout(&herdr, &redis, &watcher_layout.pane_id, &checkout)?;
                 queue.verify_native_environment(&observer)?;
             }
             let watcher = owned_native_watcher
@@ -679,7 +749,7 @@ fn run_fixture_providers(
                 "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It runs the scoped Board watcher and writes its evidence. Leave it running: `{} fixture-native-watcher --socket {} --board {board_command} --program {} --lane {} --log {}`. Do not message, steer, or otherwise interact with the code lead.",
                 args.program,
                 shell_word(path_arg(&evaluator)?),
-                shell_word(path_arg(&watcher.socket())?),
+                shell_word(path_arg(watcher.socket())?),
                 args.program,
                 args.lane,
                 shell_word(path_arg(&watcher_log)?)
@@ -856,6 +926,7 @@ fn run_fixture_providers(
                                 .canonicalize()
                                 .map_err(|error| format!("resolve private checkout: {error}"))?,
                         )?;
+                        verify_native_config_home(&current)?;
                         let argv = current["argv"]
                             .as_array()
                             .ok_or("resumed Codex launch arguments unavailable")?;
@@ -970,6 +1041,24 @@ fn is_rollout_wait(args: &LiveArgs) -> bool {
             args.wait_check,
             wait_driver::Check::Short | wait_driver::Check::DelayedAdmission
         )
+}
+
+fn verify_native_config_home(process: &Value) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let pid = process["pid"]
+        .as_u64()
+        .filter(|pid| *pid > 0)
+        .ok_or("private native process has no PID")?;
+    let environment = fs::read(format!("/proc/{pid}/environ"))
+        .map_err(|error| format!("read private native configuration location: {error}"))?;
+    let actual = environment
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"XDG_CONFIG_HOME="));
+    let original = env::var_os("XDG_CONFIG_HOME");
+    if actual != original.as_deref().map(OsStrExt::as_bytes) {
+        return Err("private native process did not inherit the original XDG_CONFIG_HOME".into());
+    }
+    Ok(())
 }
 
 fn verify_rollout_profile(
@@ -1173,6 +1262,7 @@ fn create_workspace(
         .arg(cwd)
         .arg("--no-focus");
     command.args(relay_env_args(relay.env()));
+    preserve_config_home(&mut command);
     let value = output_json(
         "create private Herdr workspace",
         command.output().map_err(|e| e.to_string())?,
@@ -1206,6 +1296,7 @@ fn create_tab(
         .arg(cwd)
         .arg("--no-focus");
     command.args(relay_env_args(relay.env()));
+    preserve_config_home(&mut command);
     let value = output_json(
         "create private Herdr watcher tab",
         command.output().map_err(|e| e.to_string())?,
@@ -1216,6 +1307,14 @@ fn create_tab(
         tab_id: string_field(result, &["tab", "tab_id"], "watcher tab id")?,
         pane_id: string_field(result, &["root_pane", "pane_id"], "watcher root pane id")?,
     })
+}
+
+fn preserve_config_home(command: &mut Command) {
+    if let Some(value) = env::var_os("XDG_CONFIG_HOME") {
+        let mut assignment = std::ffi::OsString::from("XDG_CONFIG_HOME=");
+        assignment.push(value);
+        command.arg("--env").arg(assignment);
+    }
 }
 
 fn rename_tab(
@@ -2451,13 +2550,12 @@ fn pinned_executable(path: &Path, expected: &str, label: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn role_launcher(rollout_wait: bool) -> Result<PathBuf, String> {
+fn role_launcher(rollout_wait: bool) -> Result<(PathBuf, String), String> {
     if rollout_wait {
-        return pinned_executable(
-            &home_path(ROLLOUT_LAUNCHER)?,
-            ROLLOUT_LAUNCHER_SHA256,
-            "approved rollout role launcher",
-        );
+        return Ok((
+            home_path(ROLLOUT_LAUNCHER)?,
+            ROLLOUT_LAUNCHER_SHA256.to_owned(),
+        ));
     }
     let path = env::var_os("IX_BOARD_ROLE_LAUNCHER")
         .map(PathBuf::from)
@@ -2497,7 +2595,7 @@ fn role_launcher(rollout_wait: bool) -> Result<PathBuf, String> {
             "canonical role launcher must match dev-team {LAUNCHER_REVISION}"
         ));
     }
-    Ok(path)
+    Ok((path, format!("{:x}", Sha256::digest(output.stdout))))
 }
 
 fn host_codex_home() -> Result<PathBuf, String> {

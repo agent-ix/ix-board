@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::{
     FIXTURE_HEAD, FIXTURE_ORIGIN, FIXTURE_REPOSITORY, LiveArgs, PrivateRedis, RUNNABLE_TICKET,
-    git_output, lane_parts, output_json, path_arg, pinned_executable, seed_private_program,
-    verify_fixture_source, write_once,
+    git_output, lane_parts, output_json, path_arg, seed_private_program, verify_fixture_source,
+    write_once,
 };
 
 const KB_REVISION: &str = "5a04c180b557954b4b9294f2529cce1d892dc6df";
@@ -22,7 +22,13 @@ const CHANGE_PACK: &str = "rules/code-factory-change";
 const FSL_SHA256: &str = "aa284cce65e2e746f495e1fcbed3cf82d2c9a8f8290d6bf3a6413900a1f07f91";
 const LIFECYCLE: &str = "SM-CODE-FACTORY-CHANGE";
 
-pub(super) fn provision(args: &LiveArgs, board: &Path, root: &Path) -> Result<(), String> {
+pub(super) fn provision(
+    args: &LiveArgs,
+    board: &Path,
+    root: &Path,
+    runtime: &Path,
+    socket_dir: &Path,
+) -> Result<(), String> {
     let kb = args
         .plan_kb
         .as_deref()
@@ -32,7 +38,12 @@ pub(super) fn provision(args: &LiveArgs, board: &Path, root: &Path) -> Result<()
         .as_deref()
         .ok_or("missing declared plan FSL executable")?;
     let pack = verified_change_pack(kb)?;
-    let fsl = pinned_executable(fsl, FSL_SHA256, "declared plan FSL evaluator")?;
+    let fsl = super::runtime::stage_executable(
+        fsl,
+        &runtime.join("ix-fsl"),
+        Some(FSL_SHA256),
+        "declared plan FSL evaluator",
+    )?;
     let source = verify_fixture_source(&args.fixture_source)?;
     let origin = git_output(&source, ["remote", "get-url", "origin"])?;
     if !matches!(
@@ -51,7 +62,7 @@ pub(super) fn provision(args: &LiveArgs, board: &Path, root: &Path) -> Result<()
         }),
     )?;
 
-    let relay = PrivateRedis::start(root, &args.session)?;
+    let relay = PrivateRedis::start(socket_dir, &args.session)?;
     let lane = lane_parts(&args.lane)?;
     let coordinator = format!("{}:{}:coordinator", lane[0], lane[1]);
     seed_private_program(args, board, &relay, &coordinator)?;

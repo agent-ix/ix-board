@@ -47,7 +47,7 @@ pub(super) fn private_paths(run: &Path) -> (PathBuf, PathBuf) {
 }
 
 impl PrivateQueue {
-    pub(super) fn new(run: &Path, lane: &str) -> Result<Self, String> {
+    pub(super) fn new(run: &Path, runtime: &Path, lane: &str) -> Result<Self, String> {
         let parts = lane_parts(lane)?;
         let run = run
             .canonicalize()
@@ -72,7 +72,8 @@ impl PrivateQueue {
                 "memory_budget_bytes":16000000000_u64, "memory_expected_peak_percent":20,
                 "disk_path":root, "disk_reserve_bytes":100000000000_u64, "maximum_load":32.0,
                 "max_wait_ms":360000, "hold_ms":540000, "termination_grace_ms":2000,
-                "cargo_build_jobs":4, "rust_test_threads":4, "target_root":root.join("targets"),
+                "cargo_build_jobs":4, "rust_test_threads":4,
+                "target_root":runtime.join("build-targets"), "tmpdir":runtime.join("scratch"),
                 "cache":{"enabled":false}
             }))
             .map_err(|error| format!("encode private build policy: {error}"))?,
@@ -174,9 +175,11 @@ impl PrivateQueue {
                 });
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("private ix-build command exceeded its evidence deadline".into());
+                let reason = "private ix-build command exceeded its evidence deadline";
+                return Err(match super::runtime::stop_child(&mut child) {
+                    Ok(()) => reason.into(),
+                    Err(cleanup) => format!("{reason}. {cleanup}"),
+                });
             }
             thread::sleep(Duration::from_millis(25));
         }
@@ -275,18 +278,19 @@ impl PrivateQueue {
     }
 
     pub(super) fn cleanup(&mut self) -> Result<(), String> {
-        let result = self.cancel_owned();
-        if let Some(mut supervisor) = self.supervisor.take() {
-            if supervisor.try_wait().ok().flatten().is_none() {
-                let _ = supervisor.kill();
-                let _ = supervisor.wait();
-            }
-        }
+        let cancelled = self.cancel_owned();
+        let stopped = self
+            .supervisor
+            .take()
+            .map_or(Ok(()), |mut child| super::runtime::stop_child(&mut child));
         self.cleaned = true;
-        result
+        match cancelled {
+            Ok(status) => stopped.and_then(|()| retain(&self.root, "cleanup-status.json", &status)),
+            Err(error) => super::require_fixture_proof([Err(error), stopped]),
+        }
     }
 
-    fn cancel_owned(&self) -> Result<(), String> {
+    fn cancel_owned(&self) -> Result<Value, String> {
         let status = self.status()?;
         for id in self.active_requests(&status) {
             let mut command = self.command("cancel");
@@ -298,7 +302,7 @@ impl PrivateQueue {
         loop {
             let status = self.status()?;
             if self.active_requests(&status).is_empty() {
-                return retain(&self.root, "cleanup-status.json", &status);
+                return Ok(status);
             }
             if Instant::now() >= deadline {
                 return Err(

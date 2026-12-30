@@ -25,11 +25,14 @@ const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 
 pub(super) struct NativeWatcher {
     scratch: Option<tempfile::TempDir>,
+    socket: PathBuf,
     listener: Option<UnixListener>,
     control: Option<UnixStream>,
+    failed_stop: bool,
 }
 
 impl NativeWatcher {
+    #[cfg(test)]
     pub(super) fn prepare() -> Result<Self, String> {
         let scratch = tempfile::Builder::new()
             .prefix("ix-board-wait-")
@@ -38,27 +41,37 @@ impl NativeWatcher {
         Self::bind(scratch)
     }
 
+    pub(super) fn bind_socket(socket: PathBuf) -> Result<Self, String> {
+        let listener = UnixListener::bind(&socket)
+            .and_then(|listener| {
+                listener.set_nonblocking(true)?;
+                Ok(listener)
+            })
+            .map_err(|error| format!("bind private native watcher control: {error}"))?;
+        Ok(Self {
+            scratch: None,
+            socket,
+            listener: Some(listener),
+            control: None,
+            failed_stop: false,
+        })
+    }
+
+    #[cfg(test)]
     fn bind(scratch: tempfile::TempDir) -> Result<Self, String> {
-        let listener = UnixListener::bind(scratch.path().join("watch.sock")).and_then(|listener| {
-            listener.set_nonblocking(true)?;
-            Ok(listener)
-        });
-        match listener {
-            Ok(listener) => Ok(Self {
-                scratch: Some(scratch),
-                listener: Some(listener),
-                control: None,
-            }),
-            Err(error) => {
-                let reason = format!("bind private native watcher control: {error}");
-                Err(match close_scratch(scratch) {
-                    Ok(()) => reason,
-                    Err(cleanup) => format!("{reason}. {cleanup}"),
-                })
+        match Self::bind_socket(scratch.path().join("watch.sock")) {
+            Ok(mut watcher) => {
+                watcher.scratch = Some(scratch);
+                Ok(watcher)
             }
+            Err(error) => Err(match close_scratch(scratch) {
+                Ok(()) => error,
+                Err(cleanup) => format!("{error}. {cleanup}"),
+            }),
         }
     }
 
+    #[cfg(test)]
     pub(super) fn scratch(&self) -> &Path {
         self.scratch
             .as_ref()
@@ -66,8 +79,8 @@ impl NativeWatcher {
             .path()
     }
 
-    pub(super) fn socket(&self) -> PathBuf {
-        self.scratch().join("watch.sock")
+    pub(super) fn socket(&self) -> &Path {
+        &self.socket
     }
 
     pub(super) fn authorize(&mut self, timeout: Duration) -> Result<(), String> {
@@ -116,6 +129,12 @@ impl NativeWatcher {
     }
 
     pub(super) fn stop(&mut self) -> Result<(), String> {
+        let result = self.stop_once();
+        self.failed_stop |= result.is_err();
+        result
+    }
+
+    fn stop_once(&mut self) -> Result<(), String> {
         self.listener.take();
         let Some(mut control) = self.control.take() else {
             return Ok(());
@@ -134,9 +153,15 @@ impl NativeWatcher {
     }
 
     pub(super) fn close(mut self) -> Result<(), String> {
+        let previously_unverified = self.failed_stop;
         let stopped = self.stop();
-        let removed = close_scratch(self.scratch.take().expect("watcher owns its scratch"));
-        super::require_fixture_proof([stopped, removed])
+        let previous = if previously_unverified {
+            Err("native watcher did not verify its prior stop".into())
+        } else {
+            Ok(())
+        };
+        let removed = self.scratch.take().map_or(Ok(()), close_scratch);
+        super::require_fixture_proof([stopped, previous, removed])
     }
 }
 
@@ -338,7 +363,7 @@ mod tests {
         let mut watcher = NativeWatcher::prepare().unwrap();
         let scratch = watcher.scratch().to_owned();
         std::fs::create_dir(scratch.join("native-lead-inputs.fixture")).unwrap();
-        let socket = watcher.socket();
+        let socket = watcher.socket().to_owned();
         let supervisor = thread::spawn(move || {
             let control = await_authorization(&socket).unwrap();
             let mut command = Command::new("/bin/sleep");
@@ -441,7 +466,7 @@ mod tests {
         let mut watcher = NativeWatcher::prepare().unwrap();
         let scratch = watcher.scratch().to_owned();
         let record = scratch.join("descendant");
-        let socket = watcher.socket();
+        let socket = watcher.socket().to_owned();
         let observer = record.clone();
         let supervisor = thread::spawn(move || {
             let control = await_authorization(&socket).unwrap();
