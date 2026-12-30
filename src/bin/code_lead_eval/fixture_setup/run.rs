@@ -1460,7 +1460,11 @@ fn start_launch(
         .join(".cache/ix-board/linear.sqlite3")
         .canonicalize()
         .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
-    if !tracker_source.is_file() {
+    if !tracker_source.is_file()
+        || env::var_os("IX_BOARD_CACHE_PATH").is_some_and(|path| {
+            Path::new(&path).canonicalize().ok().as_deref() != Some(tracker_source.as_path())
+        })
+    {
         return Err(setup_error(
             Precondition::TrackerGate,
             "expected the verified active shared Board cache and tracker quota ledger",
