@@ -452,6 +452,23 @@ impl<G: GraphQl> LinearTracker<G> {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn exact_completion(&self, ticket: &str) -> Result<ExactCompletion, String> {
+        let issue = self.completion_issue(ticket)?;
+        if issue.identifier.as_deref() != Some(ticket) || !valid_linear_issue_id(&issue.id) {
+            return Err("tracker readback returned a different issue identity".into());
+        }
+        let completed_at_ms = match issue.state.kind.as_str() {
+            "completed" => Some(completion_time(issue.completed_at.as_deref())?),
+            "triage" | "backlog" | "unstarted" | "started" if issue.completed_at.is_none() => None,
+            _ => return Err("tracker readback returned conflicting completion evidence".into()),
+        };
+        Ok(ExactCompletion {
+            issue_id: issue.id,
+            completed_at_ms,
+        })
+    }
+
     fn call<T: serde::de::DeserializeOwned>(
         &self,
         query: &str,
@@ -714,7 +731,7 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
 
 const COMPLETE_STATES: &str = r#"
 query CompleteStates($id: String!) {
-  issue(id: $id) { id completedAt state { type } team { states(first: 50) { nodes { id name type position } } } }
+  issue(id: $id) { id identifier completedAt state { type } team { states(first: 50) { nodes { id name type position } } } }
 }"#;
 
 const COMPLETE_UPDATE: &str = r#"
@@ -744,8 +761,38 @@ struct StatesIssue {
     #[serde(rename = "completedAt")]
     completed_at: Option<String>,
     id: String,
+    #[cfg(target_os = "linux")]
+    identifier: Option<String>,
     state: StateKind,
     team: StatesTeam,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct ExactCompletion {
+    pub(crate) issue_id: String,
+    pub(crate) completed_at_ms: Option<i64>,
+}
+
+pub(crate) fn valid_linear_issue_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn completion_time(value: Option<&str>) -> Result<i64, String> {
+    let time = crate::factory::model::Timestamp::parse(
+        value.ok_or("the tracker did not report a completion time")?,
+    )
+    .map_err(|_| "the tracker reported an invalid completion time")?;
+    (time.millis() > 0)
+        .then_some(time.millis())
+        .ok_or_else(|| "the tracker reported an invalid completion time".into())
 }
 #[derive(Deserialize)]
 struct StatesData {
@@ -787,6 +834,27 @@ impl<G: GraphQl> LinearTracker<G> {
         key: &str,
     ) -> Result<(Completion, Option<String>), String> {
         let issue = self.completion_issue(key)?;
+        self.complete_observed(key, issue)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn complete_exact_with_date(&self, issue_id: &str) -> Result<i64, String> {
+        let issue = self.completion_issue(issue_id)?;
+        if !valid_linear_issue_id(issue_id) || issue.id != issue_id {
+            return Err("the tracker close action returned a different issue identity".into());
+        }
+        let (result, date) = self.complete_observed(issue_id, issue)?;
+        if result != Completion::Now {
+            return Err("the tracker issue was already completed before this close action".into());
+        }
+        completion_time(date.as_deref())
+    }
+
+    fn complete_observed(
+        &self,
+        key: &str,
+        issue: StatesIssue,
+    ) -> Result<(Completion, Option<String>), String> {
         if issue.state.kind == "completed" {
             return Ok((Completion::Already, issue.completed_at));
         }

@@ -22,6 +22,12 @@ pub(crate) struct VerifiedMerge {
     merged_at_ms: i64,
 }
 
+impl VerifiedMerge {
+    pub(super) fn completed_at_ms(&self) -> i64 {
+        self.merged_at_ms
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MergeSubject {
@@ -223,15 +229,20 @@ impl CaseStore {
 
 #[cfg(all(test, feature = "declared-lead-policy", target_os = "linux"))]
 mod tests {
+    use std::cell::Cell;
+
     use ix_trace_rs::trace;
     use serde_json::json;
 
     use crate::{
         lead::{
-            declared_lane::{due_stop_tickets, evaluate_case},
+            declared_lane::{
+                HaltEvidence, LaneEvidence, due_stop_tickets, evaluate, evaluate_case,
+            },
             declared_policy::{EffectResult, Resolution, embedded},
         },
         program_review::RepositoryRef,
+        tracker::{GraphQl, LinearTracker},
     };
 
     use super::super::tests::{COORDINATOR, LANE, NOW, fixture, protected_directory, read_target};
@@ -241,6 +252,37 @@ mod tests {
     const MERGE_REPO: &str = "agent-ix/qualification";
     const FIRST: &str = "SWM-1389";
     const NEXT: &str = "SWM-1390";
+    const ISSUE: &str = "10000000-0000-4000-8000-000000000008";
+
+    #[derive(Default)]
+    struct FixtureTracker {
+        closed: Cell<bool>,
+        updates: Cell<usize>,
+    }
+
+    impl GraphQl for &FixtureTracker {
+        fn call(
+            &self,
+            query: &str,
+            variables: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            if query.contains("mutation CompleteIssue") {
+                assert_eq!(variables, json!({"id":ISSUE,"stateId":"done"}));
+                self.updates.set(self.updates.get() + 1);
+                self.closed.set(true);
+                return Ok(json!({"issueUpdate":{"success":true,
+                    "issue":{"completedAt":"1970-01-01T00:00:10.045Z"}}}));
+            }
+            assert!(query.contains("query CompleteStates"));
+            assert!(variables["id"] == FIRST || variables["id"] == ISSUE);
+            Ok(json!({"issue":{
+                "id":ISSUE,"identifier": FIRST,
+                "completedAt":self.closed.get().then_some("1970-01-01T00:00:10.045Z"),
+                "state":{"type":if self.closed.get() {"completed"} else {"started"}},
+                "team":{"states":{"nodes":[{"id":"done","name":"Done","type":"completed","position":1.0}]}}
+            }}))
+        }
+    }
 
     fn merged_response() -> String {
         json!({
@@ -264,6 +306,10 @@ mod tests {
         let mut second = scope.refs[0].clone();
         second.id = NEXT.into();
         scope.refs.push(second);
+        let declared_scope = document.scope.as_mut().unwrap();
+        let mut second = declared_scope.refs[0].clone();
+        second.id = NEXT.into();
+        declared_scope.refs.push(second);
         assignment.tickets.insert(NEXT.into(), 42);
         (ProgramDefinition::new(4, document), work, assignment)
     }
@@ -276,7 +322,19 @@ mod tests {
         let sample = native::fixture(&work, Vec::new());
         let target = read_target(&work, &sample, &assignment);
         let directory = protected_directory();
-        let mut store = CaseStore::open(&directory.path().join("cases.sqlite3"), true).unwrap();
+        let path = directory.path().join("cases.sqlite3");
+        let mut store = CaseStore::open(&path, true).unwrap();
+        let provider = FixtureTracker::default();
+        let tracker = LinearTracker(&provider);
+        let read_tracker = || tracker.exact_completion(FIRST);
+        let now_ms = || {
+            if provider.closed.get() {
+                NOW + 4
+            } else {
+                NOW + 2
+            }
+        };
+        let never_send = |_: &str, _| panic!("an unauthorized tracker update was attempted");
         let evidence = vec![
             format!("linear:{FIRST}"),
             format!("github:{MERGE_REPO}#8@{MERGE_COMMIT}"),
@@ -312,7 +370,18 @@ mod tests {
         );
         assert!(
             store
-                .close_exact_case(policy, &adopted, LANE, || Ok(()), || panic!())
+                .close_exact_case(
+                    policy,
+                    &adopted,
+                    LANE,
+                    None,
+                    CloseSources {
+                        check_authority: || Ok(()),
+                        read_tracker,
+                        complete_tracker: never_send,
+                        now_ms
+                    },
+                )
                 .is_err()
         );
         assert!(
@@ -353,6 +422,38 @@ mod tests {
         assert_eq!(decision.rule_id.as_deref(), Some("CL-STOP-07"));
         assert_eq!(decision.resolution, Resolution::Matched);
         assert_eq!(decision.effect.operation.as_deref(), Some("close"));
+        let cases = store
+            .project(
+                policy,
+                program.name(),
+                LANE,
+                &work,
+                &sample,
+                &assignment,
+                NOW + 1,
+            )
+            .unwrap();
+        let scope = [FIRST.into(), NEXT.into()];
+        let children = crate::lead::declared_child::Projection::default();
+        let evaluation = evaluate(
+            policy,
+            LaneEvidence {
+                scope: &scope,
+                projection: Some(&cases),
+                children: Some(&children),
+                authority_gap: None,
+                halt_source_verified: true,
+                wait: None,
+            },
+            |_, _| HaltEvidence::Missing,
+        )
+        .unwrap();
+        let command =
+            crate::lead::declared_close_command(policy, program.name(), LANE, &evaluation, &cases)
+                .unwrap();
+        assert_eq!(command["ticket"], FIRST);
+        assert_eq!(command["case_id"], corroborated.case_id);
+        assert_eq!(command["argv"][2], "case-close");
         assert!(
             store
                 .corroborate_merge_with(
@@ -370,32 +471,101 @@ mod tests {
                     policy,
                     &corroborated,
                     LANE,
-                    || Ok(()),
-                    || { Err("fixture has no verified tracker closure".into()) }
+                    None,
+                    CloseSources {
+                        check_authority: || Err("fixture resume is pending".into()),
+                        read_tracker,
+                        complete_tracker: never_send,
+                        now_ms,
+                    }
                 )
                 .is_err()
         );
+        provider.closed.set(true);
         assert!(
             store
                 .close_exact_case(
                     policy,
                     &corroborated,
                     LANE,
-                    || Err("fixture resume is pending".into()),
-                    || panic!(),
+                    None,
+                    CloseSources {
+                        check_authority: || Ok(()),
+                        read_tracker,
+                        complete_tracker: never_send,
+                        now_ms,
+                    }
                 )
                 .is_err()
         );
+        provider.closed.set(false);
+        let attempt = store.close_exact_case(
+            policy,
+            &corroborated,
+            LANE,
+            None,
+            CloseSources {
+                check_authority: || {
+                    if provider.closed.get() {
+                        return Err("fixture assignment changed after tracker action".into());
+                    }
+                    Ok(())
+                },
+                read_tracker,
+                complete_tracker: |issue, _| {
+                    let readback = CaseStore::open(&path, false).unwrap();
+                    let intent_count: i64 = readback
+                        .connection
+                        .query_row("SELECT COUNT(*) FROM declared_close_attempt", [], |row| {
+                            row.get(0)
+                        })
+                        .unwrap();
+                    assert_eq!(intent_count, 1);
+                    tracker.complete_exact_with_date(issue)
+                },
+                now_ms,
+            },
+        );
+        assert_eq!(
+            attempt.unwrap_err(),
+            "fixture assignment changed after tracker action"
+        );
+        assert_eq!(provider.updates.get(), 1);
+        drop(store);
+        let mut store = CaseStore::open(&path, true).unwrap();
         let closed = store
-            .close_exact_case(policy, &corroborated, LANE, || Ok(()), || Ok(NOW + 2))
+            .close_exact_case(
+                policy,
+                &corroborated,
+                LANE,
+                None,
+                CloseSources {
+                    check_authority: || Ok(()),
+                    read_tracker,
+                    complete_tracker: never_send,
+                    now_ms,
+                },
+            )
             .unwrap();
         assert_eq!(closed.revision, 3);
         assert_eq!(closed.state, "Closed");
+        assert!(verified_close_for_case(&closed));
         assert_eq!(closed.facts["close_evidence_verified"], Some(true));
         assert_eq!(closed.facts["registered_resume_settled"], Some(true));
         assert_eq!(
             store
-                .close_exact_case(policy, &closed, LANE, || Ok(()), || panic!())
+                .close_exact_case(
+                    policy,
+                    &closed,
+                    LANE,
+                    None,
+                    CloseSources {
+                        check_authority: || Ok(()),
+                        read_tracker,
+                        complete_tracker: never_send,
+                        now_ms
+                    },
+                )
                 .unwrap(),
             closed
         );
@@ -413,7 +583,7 @@ mod tests {
                 &work,
                 &sample,
                 &assignment,
-                NOW + 2,
+                NOW + 4,
             )
             .unwrap();
         assert!(view.missing_tickets.is_empty());
@@ -422,6 +592,57 @@ mod tests {
         assert_eq!(settled.resolution, Resolution::Matched);
         assert_eq!(settled.effect.result, EffectResult::Settled);
         assert_eq!(due_stop_tickets(policy, &view).unwrap(), [NEXT]);
+        let issue = |id: &str, ticket: &str, state: &str, kind: &str, completed_at| {
+            serde_json::from_value(json!({
+                "id":id,"identifier":ticket,"title":ticket,"state":state,"state_name":state,
+                "state_type":kind,"team_key":"SWM","priority":1.0,"sort_order":0.0,
+                "blocked_by":[],"attachments_complete":true,"attachment_urls":[],
+                "completed_at":completed_at,"project_id":"p"
+            }))
+            .unwrap()
+        };
+        let tracker =
+            crate::WorkspaceSnapshot {
+                projects: vec![serde_json::from_value(json!({
+                "id":"p","name":"Qualification","description":"","status":"Started",
+                "priority":0,"sort_order":0.0,"team_keys":[],"milestones":[],"initiatives":[]
+            })).unwrap()],
+                issues: vec![
+                    issue(
+                        ISSUE,
+                        FIRST,
+                        "Done",
+                        "completed",
+                        Some("1970-01-01T00:00:10.045Z"),
+                    ),
+                    issue(
+                        "10000000-0000-4000-8000-000000000009",
+                        NEXT,
+                        "Specced",
+                        "unstarted",
+                        None,
+                    ),
+                ],
+                fetched_at: (NOW + 4) / 1000,
+            };
+        let report = crate::lead::evaluate_with_workers(
+            LANE,
+            program.scope(),
+            &work,
+            &tracker,
+            NOW + 4,
+            Some(&sample),
+        )
+        .unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        assert_eq!(report["next"], NEXT);
+        assert!(
+            report["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|candidate| { candidate["ticket"] == NEXT && candidate["action"] == "START" })
+        );
     }
 
     #[test]
@@ -469,5 +690,102 @@ mod tests {
         assert!(verified_merge_for_case(&replaced).is_none());
         let decision = evaluate_case(policy, &replaced, None).unwrap();
         assert_eq!(decision.resolution, Resolution::OnUnknown);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-27")]
+    fn planned_close_requires_reconciliation_of_the_named_governed_operation() {
+        use crate::{
+            factory::{
+                event::{ActivityRecorded, Event, Moved, NewEvent, Origin, Payload},
+                model::{ItemId, Subject, Ticket},
+            },
+            plan::controller::{CLOSE_AUTHORIZED, CLOSE_RECONCILED},
+        };
+
+        let policy = embedded().unwrap();
+        let (program, work, assignment) = two_ticket_scope();
+        let sample = native::fixture(&work, Vec::new());
+        let target = read_target(&work, &sample, &assignment);
+        let case = adoption_record(
+            policy,
+            &program,
+            COORDINATOR,
+            &Request {
+                lane: LANE,
+                ticket: FIRST,
+                state: "Merged",
+                evidence: &["linear:SWM-1389".into()],
+            },
+            &target,
+        )
+        .unwrap();
+        let change = serde_json::from_value(json!({
+            "ticket":FIRST,"repository":MERGE_REPO,
+            "status":{"lifecycle":"declared","state":"Closed","since_ms":NOW+2,"ended":true},
+        }))
+        .unwrap();
+        let event = |id, at, payload| {
+            let time = Timestamp::from_millis(at).unwrap();
+            Event {
+                fact: NewEvent::exact(
+                    id,
+                    time,
+                    Subject::Change(Ticket::new(FIRST).unwrap()),
+                    payload,
+                )
+                .unwrap(),
+                observed_time: time,
+            }
+        };
+        let activity = |name: &str, revision, at, other| {
+            Payload::PlanActivityRecorded(ActivityRecorded {
+                revision,
+                activity: crate::plan::document::Event {
+                    source: Some(name.into()),
+                    item: FIRST.into(),
+                    at_ms: at,
+                    other,
+                    ..Default::default()
+                },
+            })
+        };
+        let authorize = event(
+            "authorization",
+            NOW + 1,
+            activity(CLOSE_AUTHORIZED, 4, NOW + 1, Some("finish".into())),
+        );
+        let reconcile = event(
+            "reconciliation",
+            NOW + 2,
+            activity(CLOSE_RECONCILED, 5, NOW + 2, None),
+        );
+        let moved = |operation: &str| {
+            event(
+                "move",
+                NOW + 2,
+                Payload::PlanMoved(Moved {
+                    revision: 5,
+                    item: ItemId::new(FIRST).unwrap(),
+                    operation: operation.into(),
+                    from: "Merged".into(),
+                    to: "Closed".into(),
+                    guard_not_checked: None,
+                    r#final: true,
+                    origin: Origin::Command,
+                    source: None,
+                }),
+            )
+        };
+        assert!(planned_close(&case, &change, &[authorize.clone(), reconcile.clone()]).is_err());
+        assert!(
+            planned_close(
+                &case,
+                &change,
+                &[authorize.clone(), reconcile.clone(), moved("close")],
+            )
+            .is_err()
+        );
+        assert!(planned_close(&case, &change, &[authorize, reconcile, moved("finish")]).is_ok());
     }
 }

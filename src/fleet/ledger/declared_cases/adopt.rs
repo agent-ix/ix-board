@@ -6,8 +6,10 @@
 mod merge;
 pub(crate) use merge::{VerifiedMerge, verified_merge_for_case};
 
-#[cfg(target_os = "linux")]
 mod close;
+#[cfg(target_os = "linux")]
+pub(crate) use close::{CloseSources, planned_close};
+pub(crate) use close::{VerifiedClose, verified_close_for_case};
 
 use super::*;
 use crate::program_registry::ProgramDefinition;
@@ -126,29 +128,7 @@ impl CaseStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "declared case revision fence unavailable")?;
-        let current: String = tx
-            .query_row(
-                "SELECT payload FROM declared_case_current
-                 WHERE program=?1 AND ticket=?2 AND case_id=?3 AND revision=?4",
-                params![prior.program, prior.ticket, prior.case_id, prior_revision],
-                |row| row.get(0),
-            )
-            .map_err(|_| "the exact declared case revision changed")?;
-        if current.len() > MAX_CASE_BYTES
-            || serde_json::from_str::<CaseRecord>(&current).as_ref().ok() != Some(prior)
-        {
-            return Err("the exact declared case evidence changed".into());
-        }
-        let history: String = tx
-            .query_row(
-                "SELECT payload FROM declared_case_event WHERE case_id=?1 AND revision=?2",
-                params![prior.case_id, prior_revision],
-                |row| row.get(0),
-            )
-            .map_err(|_| "declared case history read failed")?;
-        if history != current {
-            return Err("declared case history does not match its current revision".into());
-        }
+        read_current_revision(&tx, prior, prior_revision)?;
         let mut next = next()?;
         next.revision = next_revision as u64;
         let payload =
@@ -178,6 +158,37 @@ impl CaseStore {
             .map_err(|_| "declared case revision commit failed")?;
         Ok(next)
     }
+}
+
+fn read_current_revision(
+    tx: &rusqlite::Transaction<'_>,
+    prior: &CaseRecord,
+    prior_revision: i64,
+) -> Result<(), String> {
+    let current: String = tx
+        .query_row(
+            "SELECT payload FROM declared_case_current
+             WHERE program=?1 AND ticket=?2 AND case_id=?3 AND revision=?4",
+            params![prior.program, prior.ticket, prior.case_id, prior_revision],
+            |row| row.get(0),
+        )
+        .map_err(|_| "the exact declared case revision changed")?;
+    if current.len() > MAX_CASE_BYTES
+        || serde_json::from_str::<CaseRecord>(&current).as_ref().ok() != Some(prior)
+    {
+        return Err("the exact declared case evidence changed".into());
+    }
+    let history: String = tx
+        .query_row(
+            "SELECT payload FROM declared_case_event WHERE case_id=?1 AND revision=?2",
+            params![prior.case_id, prior_revision],
+            |row| row.get(0),
+        )
+        .map_err(|_| "declared case history read failed")?;
+    if history != current {
+        return Err("declared case history does not match its current revision".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn authorize(
@@ -326,6 +337,7 @@ fn adoption_record(
         facts: Facts::new(),
         triggers: Facts::new(),
         verified_merge: None,
+        verified_close: None,
         transition: CaseTransition {
             operation: "adopt".into(),
             from: String::new(),

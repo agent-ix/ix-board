@@ -41,11 +41,11 @@ const MOST_MOVES_PER_CHANGE: usize = 8;
 
 /// The fact a source gives of one change: its pull requests are merged.
 const MERGED: &str = "merged";
-pub(super) const CLOSE_AUTHORIZED: &str = "tracker-close-authorized";
+pub(crate) const CLOSE_AUTHORIZED: &str = "tracker-close-authorized";
 const CLOSE_UNCONFIRMED: &str = "tracker-close-unconfirmed";
-const CLOSE_RECONCILED: &str = "tracker-close-reconciled";
+pub(crate) const CLOSE_RECONCILED: &str = "tracker-close-reconciled";
 
-pub(super) fn close_deadline(authorization: &Event) -> i64 {
+pub(crate) fn close_deadline(authorization: &Event) -> i64 {
     // One provider read and at most one update share this window. A different
     // controller can take over an unanswered attempt only after it expires.
     authorization

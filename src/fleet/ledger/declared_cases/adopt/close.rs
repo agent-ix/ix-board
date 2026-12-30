@@ -3,72 +3,75 @@
 
 //! Protected declared-case closure following independent tracker readback.
 
-use crate::lead::{
-    declared_lane::evaluate_case,
-    declared_policy::{EffectResult, Owner, Resolution},
-};
-
 use super::*;
 
-impl CaseStore {
-    #[ix_trace_rs::implements("FR-057-AC-27")]
-    pub(crate) fn close_exact_case(
-        &mut self,
-        policy: &Policy,
-        case: &CaseRecord,
-        caller: &str,
-        mut check_authority: impl FnMut() -> Result<(), String>,
-        confirm_tracker: impl FnOnce() -> Result<i64, String>,
-    ) -> Result<CaseRecord, String> {
-        if !caller.eq_ignore_ascii_case(&case.lane) {
-            return Err("case closure requires the verified assigned code lead".into());
-        }
-        if case.state == "Closed"
-            && case.transition.operation == "close"
-            && case.facts.get("close_evidence_verified") == Some(&Some(true))
-            && case.facts.get("registered_resume_settled") == Some(&Some(true))
-            && verified_merge_for_case(case).is_some()
-        {
-            check_authority()?;
-            return Ok(case.clone());
-        }
-        let decision = evaluate_case(policy, case, None).map_err(|error| error.to_string())?;
-        if decision.resolution != Resolution::Matched
-            || decision.effect.result != EffectResult::Move
-            || decision.effect.operation.as_deref() != Some("close")
-            || decision.effect.owner != Some(Owner::CodeLead)
-            || policy
-                .canonical_transition(&case.state, "close", "Closed")
-                .is_none()
-            || verified_merge_for_case(case).is_none()
-            || case.facts.get("registered_resume_settled") == Some(&Some(false))
-        {
-            return Err("the current exact case has no verified declared close move".into());
-        }
-        self.append_case_revision(case, || {
-            check_authority()?;
-            let at_ms = confirm_tracker()?;
-            check_authority()?;
-            if at_ms < case.transition.at_ms {
-                return Err("verified tracker close observation predates the case revision".into());
-            }
-            let mut next = case.clone();
-            next.state = "Closed".into();
-            next.facts
-                .insert("close_evidence_verified".into(), Some(true));
-            next.facts
-                .insert("registered_resume_settled".into(), Some(true));
-            let mut evidence = case.transition.evidence.clone();
-            evidence.push(format!("linear-close:{}", case.ticket));
-            next.transition = CaseTransition {
-                operation: "close".into(),
-                from: case.state.clone(),
-                to: next.state.clone(),
-                actor: caller.into(),
-                evidence,
-                at_ms,
-            };
-            Ok(next)
-        })
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerifiedClose {
+    attempt: CloseAttempt,
+    completed_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloseAttempt {
+    case_id: String,
+    ticket: String,
+    program: String,
+    lane: String,
+    scope_revision: String,
+    assignment_epoch_ms: i64,
+    binding: Binding,
+    case_revision: u64,
+    issue_id: String,
+    authorized_at_ms: i64,
+    expires_at_ms: i64,
+    plan: Option<PlanClose>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanClose {
+    authorization_id: String,
+    reconciliation_id: String,
+    move_id: String,
+    authorized_at_ms: i64,
+    expires_at_ms: i64,
+}
+
+impl CloseAttempt {
+    fn same_case(&self, case: &CaseRecord) -> bool {
+        self.case_id == case.case_id
+            && self.ticket == case.ticket
+            && self.program == case.program
+            && self.lane == case.lane
+            && self.scope_revision == case.scope_revision
+            && self.assignment_epoch_ms == case.assignment_epoch_ms
+            && self.binding == case.binding
     }
 }
+
+pub(crate) fn verified_close_for_case(case: &CaseRecord) -> bool {
+    let Some(verified) = &case.verified_close else {
+        return false;
+    };
+    let attempt = &verified.attempt;
+    case.state == "Closed"
+        && case.transition.operation == "close"
+        && case.transition.from == "Merged"
+        && case.transition.to == "Closed"
+        && case.facts.get("close_evidence_verified") == Some(&Some(true))
+        && case.facts.get("registered_resume_settled") == Some(&Some(true))
+        && attempt.same_case(case)
+        && attempt.case_revision.checked_add(1) == Some(case.revision)
+        && (attempt.authorized_at_ms..attempt.expires_at_ms).contains(&verified.completed_at_ms)
+        && verified.completed_at_ms <= case.transition.at_ms
+        && verified_merge_for_case(case)
+            .is_some_and(|merge| merge.completed_at_ms() <= verified.completed_at_ms)
+        && crate::tracker::valid_linear_issue_id(&attempt.issue_id)
+}
+
+#[cfg(target_os = "linux")]
+mod live;
+#[cfg(target_os = "linux")]
+pub(crate) use live::{CloseSources, planned_close};

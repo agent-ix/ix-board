@@ -152,7 +152,7 @@ pub(crate) fn run_close(args: CloseArgs) -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn close(args: CloseArgs) -> Result<Value, String> {
-    use relay_core::CodexWakeRegistration;
+    use crate::factory::{log::FactoryLog, model::ProgramId};
 
     let policy = declared_policy::embedded().map_err(|error| error.to_string())?;
     let ticket = args.ticket.to_ascii_uppercase();
@@ -185,6 +185,9 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         .filter(|caller| caller.eq_ignore_ascii_case(&args.target.lane))
         .ok_or("case closure requires the verified target-lane caller")?;
     let work = super::read_work_with_timeout(&args.target, None, timeout)?;
+    if std::env::var("CODEX_THREAD_ID").as_deref() != Ok(work.binding.session.as_str()) {
+        return Err("case closure requires the exact current native thread".into());
+    }
     let (native_caller, declared) =
         crate::agents::lead_eval::lead_stop_caller(program.name(), &work.binding)?;
     if !declared {
@@ -224,34 +227,32 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         if latest.revision() != program.revision() {
             return Err("program authority changed during case closure".into());
         }
-        let settings = relay_core::config::load_core(Default::default())
-            .map_err(|_| "case closure could not load the registered resume source")?;
-        let registration = relay_core::Relay::connect(&settings.url.value, timeout)
-            .map_err(|_| "case closure could not connect to the registered resume source")?
-            .with_prefix(settings.prefix.value)
-            .read_current_codex_wake(&case.lane)
-            .map_err(|_| "case closure could not verify the registered resume state")?;
-        let pending_resume = match registration {
-            Some(CodexWakeRegistration::V1(lease)) => {
-                lease.request.program == case.program
-                    && lease.request.ticket == case.ticket
-                    && lease.request.ticket_epoch_ms == case.assignment_epoch_ms
-            }
-            Some(CodexWakeRegistration::V2(lease)) => {
-                lease.request.program == case.program
-                    && lease.request.ticket == case.ticket
-                    && lease.request.ticket_epoch_ms == case.assignment_epoch_ms
-            }
-            None => false,
-        };
-        if pending_resume {
-            return Err("the current case still has a registered build resume".into());
-        }
-        Ok(())
+        super::codex_wake::verify_case_resumes_settled(case)
     };
-    let closed = store.close_exact_case(policy, case, &caller, check_authority, || {
-        verify_tracker_close(&ticket, program.scope().plan.change(&ticket).is_some())
-    })?;
+    let planned = if !adopt::verified_close_for_case(case)
+        && let Some(change) = program.scope().plan.change(&ticket)
+    {
+        let mut relay = connect_within(timeout).map_err(|error| error.to_string())?;
+        let program_id = ProgramId::new(program.name()).map_err(|error| error.to_string())?;
+        let events = FactoryLog::new(&mut relay, &program_id)
+            .read()
+            .map_err(|error| error.to_string())?;
+        Some(adopt::planned_close(case, change, &events)?)
+    } else {
+        None
+    };
+    let closed = store.close_exact_case(
+        policy,
+        case,
+        &caller,
+        planned,
+        adopt::CloseSources {
+            check_authority,
+            read_tracker: || read_tracker_close(&ticket),
+            complete_tracker: send_tracker_close,
+            now_ms: crate::work_scope::now_ms,
+        },
+    )?;
     Ok(json!({
         "status":"CLOSED", "case_id":closed.case_id, "ticket":closed.ticket,
         "program":closed.program, "lane":closed.lane, "revision":closed.revision,
@@ -261,27 +262,34 @@ fn close(args: CloseArgs) -> Result<Value, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_tracker_close(ticket: &str, planned_change: bool) -> Result<i64, String> {
+fn tracker_close_source() -> Result<crate::LinearGraphQlSource, String> {
+    crate::LinearGraphQlSource::from_env()
+        .map(crate::LinearGraphQlSource::for_action)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn read_tracker_close(ticket: &str) -> Result<crate::tracker::ExactCompletion, String> {
     use crate::{
         read_bound::Deadline,
         tracker::{BoundedLinear, LinearTracker},
     };
-
-    let source = crate::LinearGraphQlSource::from_env()
-        .map(crate::LinearGraphQlSource::for_action)
-        .map_err(|error| error.to_string())?;
+    let source = tracker_close_source()?;
     let deadline = Deadline::start(&crate::SystemClock, Duration::from_secs(5));
-    let tracker = LinearTracker(BoundedLinear(source, &deadline));
-    if !planned_change {
-        tracker.complete_with_date(ticket)?;
-    }
-    if !tracker.read_completion(ticket)? {
-        return Err(if planned_change {
-            "the program's authorized plan close has no completed tracker readback"
-        } else {
-            "the authorized tracker close has no completed readback"
-        }
-        .into());
-    }
-    Ok(crate::work_scope::now_ms())
+    LinearTracker(BoundedLinear(source, &deadline)).exact_completion(ticket)
+}
+
+#[cfg(target_os = "linux")]
+fn send_tracker_close(issue_id: &str, until_ms: i64) -> Result<i64, String> {
+    use crate::{
+        read_bound::Deadline,
+        tracker::{BoundedLinear, LinearTracker},
+    };
+    let source = tracker_close_source()?;
+    let left = u64::try_from(until_ms.saturating_sub(crate::work_scope::now_ms()))
+        .ok()
+        .filter(|left| *left > 0)
+        .ok_or("the exact tracker close attempt expired")?;
+    let deadline = Deadline::start(&crate::SystemClock, Duration::from_millis(left));
+    LinearTracker(BoundedLinear(source, &deadline)).complete_exact_with_date(issue_id)
 }

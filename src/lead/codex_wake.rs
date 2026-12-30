@@ -37,9 +37,13 @@ use crate::{
     program_registry::ProgramDefinition,
 };
 
+#[cfg(target_os = "linux")]
+mod close_resume;
 #[path = "declared_build.rs"]
 mod declared_build;
 pub(crate) mod request;
+#[cfg(target_os = "linux")]
+pub(crate) use close_resume::verify_case_resumes_settled;
 
 // A hook predating the retained Stop journal must never accept a new wait.
 const ID_PREFIX: &str = "codex-wake-v2:";
