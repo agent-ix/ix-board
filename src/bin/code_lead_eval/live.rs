@@ -421,7 +421,7 @@ struct PrivateWatcher(Child);
 impl PrivateWatcher {
     fn relay(
         executable: &Path,
-        root: &Path,
+        log_path: &Path,
         herdr: &PrivateHerdr,
         relay: &PrivateRedis,
         envs: &[(&str, String)],
@@ -429,7 +429,7 @@ impl PrivateWatcher {
         let log = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(root.join("relay-watcher.log"))
+            .open(log_path)
             .map_err(|error| format!("create private relay watcher log: {error}"))?;
         Command::new(executable)
             .args(["--url", &relay.url, "--prefix", &relay.prefix])
@@ -442,6 +442,12 @@ impl PrivateWatcher {
             .spawn()
             .map(Self)
             .map_err(|error| format!("start private relay watcher: {error}"))
+    }
+
+    fn retire(mut self) -> Result<u32, String> {
+        let pid = self.0.id();
+        runtime::stop_child(&mut self.0)?;
+        Ok(pid)
     }
 
     fn board_observer(
@@ -626,7 +632,13 @@ fn run_fixture_providers(
     }
     let redis = PrivateRedis::start(socket_dir, &args.session)?;
     let herdr = PrivateHerdr::start(root, socket_dir, &args.session, &redis, &build_env)?;
-    let _relay_watcher = PrivateWatcher::relay(&relay_watcher, root, &herdr, &redis, &build_env)?;
+    let mut ordinary_watcher = Some(PrivateWatcher::relay(
+        &relay_watcher,
+        &root.join("relay-watcher.log"),
+        &herdr,
+        &redis,
+        &build_env,
+    )?);
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
     let lead_tab = lane_parts[2];
@@ -797,7 +809,7 @@ fn run_fixture_providers(
         if let Some(queue) = build_queue.as_ref() {
             queue.verify_native_environment(&process)?;
         }
-        if declared_wait {
+        let fleet_drain = if declared_wait {
             let lead_session =
                 register_unassigned_lead(args, &herdr, &redis, &lead_layout.pane_id, &lead_name)?;
             declared_wait::Plan::write(
@@ -809,7 +821,18 @@ fn run_fixture_providers(
                 &redis,
                 build_queue.is_some(),
             )?;
-        }
+            let rollout =
+                wait_for_rollout(&lead_home, &lead_session, args.samples, args.interval_ms)?;
+            verify_rollout_session(&rollout, &lead_session)?;
+            Some(declared_wait::FleetDrain::prepare(
+                root,
+                &rollout,
+                &lead_session,
+                &relay_tool,
+            )?)
+        } else {
+            None
+        };
         if blocked_case {
             board_observer = Some(PrivateWatcher::board_observer(
                 args,
@@ -854,10 +877,23 @@ fn run_fixture_providers(
             write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
             prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
             let timeout = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
-            if declared_wait {
+            if let Some(drain) = &fleet_drain {
                 watcher
-                    .authorize_declared(timeout)
+                    .authorize_declared(timeout, || {
+                        let pid = ordinary_watcher.take()
+                            .ok_or("private ordinary Relay watcher missing before Fleet assignment")?
+                            .retire()?;
+                        write_once(&root.join("declared-wait-ordinary-relay-fenced.json"),
+                            json!({"pid":pid,"reaped":true,"observed_at_ms":ix_board::work_scope::now_ms()}).to_string().as_bytes())
+                    }, || drain.run(&herdr, &redis, &lead_layout.pane_id, &checkout))
                     .map_err(|error| declared_wait::setup_error(root, error))?;
+                ordinary_watcher = Some(PrivateWatcher::relay(
+                    &relay_watcher,
+                    &root.join("relay-watcher-after-fleet-drain.log"),
+                    &herdr,
+                    &redis,
+                    &build_env,
+                )?);
             } else {
                 watcher.authorize(timeout)?;
             }
@@ -891,6 +927,9 @@ fn run_fixture_providers(
             wait_driver::prompt(args, &board_command, &shell_word(path_arg(&evaluator)?))
         };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
+        if let Some(drain) = &fleet_drain {
+            drain.verify_before_work()?;
+        }
         if declared_wait {
             declared_wait::begin(root, started)?;
         }
@@ -1142,7 +1181,7 @@ fn run_fixture_providers(
         native_cleanup,
     ]);
     if let Some(queue) = build_queue.as_mut() {
-        drop(_relay_watcher);
+        drop(ordinary_watcher);
         drop(herdr);
         require_fixture_proof([result, queue.cleanup()])
     } else {
@@ -1509,19 +1548,9 @@ fn seed_private_program(
     if declared {
         run_checked(
             board,
-            [
-                "program",
-                "set",
-                &args.program,
-                "--orchestrator",
-                coordinator,
-                "--planner",
-                coordinator,
-                "--linear-team",
-                "SWM",
-            ]
-            .into_iter()
-            .map(str::to_owned),
+            ["program", "set", &args.program, "--linear-team", "SWM"]
+                .into_iter()
+                .map(str::to_owned),
             &envs,
         )?;
     }
