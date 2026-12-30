@@ -591,7 +591,10 @@ mod tests {
         let settled = evaluate_case(policy, &closed, None).unwrap();
         assert_eq!(settled.resolution, Resolution::Matched);
         assert_eq!(settled.effect.result, EffectResult::Settled);
-        assert_eq!(due_stop_tickets(policy, &view, |_| false).unwrap(), [NEXT]);
+        assert_eq!(
+            due_stop_tickets(policy, &view, true, |_| false).unwrap(),
+            [NEXT]
+        );
         let issue = |id: &str, ticket: &str, state: &str, kind: &str, completed_at| {
             serde_json::from_value(json!({
                 "id":id,"identifier":ticket,"title":ticket,"state":state,"state_name":state,
