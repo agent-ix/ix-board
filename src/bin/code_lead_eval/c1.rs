@@ -519,7 +519,8 @@ fn request_id(s: &str) -> Option<String> {
     let ids: Vec<_> = s
         .split_whitespace()
         .filter_map(|w| w.strip_prefix("request="))
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .collect();
     ids.iter()
         .find(|id| {
             id.rsplit_once(':').is_some_and(|(_, suffix)| {
