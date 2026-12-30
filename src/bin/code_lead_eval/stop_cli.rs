@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use ix_board::{IssueBatch, work_scope::is_ticket_identifier};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::stop::{self, StopCheck, StopEvidence};
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Args {
+    /// Saved `ix-board lead check --json` decision, or a fleet capture for a historical B4 failure.
+    #[arg(long)]
+    lead_check: Option<PathBuf>,
+    /// Exact main turn ID in the native rollout for B1–B3 and D1–D2.
+    #[arg(long)]
+    turn: Option<String>,
+    /// Pinned absolute checkout of the due ticket for B3 and D2.
+    #[arg(long)]
+    worktree: Option<PathBuf>,
+    /// Independent `ix-board issues --json` response for positive B4 evidence.
+    #[arg(long)]
+    issues_capture: Option<PathBuf>,
+    /// Independent `gh pr view --json` response for the selected B4 head.
+    #[arg(long)]
+    pr_capture: Option<PathBuf>,
+}
+
+pub(crate) struct Inputs<'a> {
+    pub(crate) lane: Option<&'a str>,
+    pub(crate) ticket: Option<&'a str>,
+    pub(crate) session: Option<&'a str>,
+    pub(crate) board: Option<&'a Path>,
+    pub(crate) rollout: Option<&'a Path>,
+}
+
+pub(crate) fn includes(check: &str) -> bool {
+    check == "B4" || native_check(check).is_some()
+}
+
+fn native_check(check: &str) -> Option<StopCheck> {
+    match check {
+        "B1" | "B2" => Some(StopCheck::EarlyRefusal),
+        "B3" => Some(StopCheck::SameTurnContinuation),
+        "D1" => Some(StopCheck::AllBlocked),
+        "D2" => Some(StopCheck::MixedAssignment),
+        _ => None,
+    }
+}
+
+pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &Args) -> ExitCode {
+    if checks.iter().any(|check| !includes(check)) {
+        eprintln!("Stop checks cannot share an invocation with wait and watcher checks");
+        return ExitCode::from(2);
+    }
+    let Some(lane) = inputs.lane.filter(|lane| crate::valid_lane(lane)) else {
+        eprintln!("Stop checks require one fully-qualified --lane");
+        return ExitCode::from(2);
+    };
+    let report = read_json::<Value>(args.lead_check.as_deref(), "--lead-check");
+    let native = checks
+        .iter()
+        .any(|check| native_check(check).is_some())
+        .then(|| {
+            let board = read_json::<Value>(inputs.board, "--board-capture")?;
+            let path = inputs.rollout.ok_or("missing --rollout")?;
+            let rollout = fs::read_to_string(path)
+                .map_err(|error| format!("--rollout read failed: {error}"))?;
+            Ok::<_, String>((board, rollout))
+        });
+    let mut failed = false;
+    for check in checks {
+        let ticket_label = if check == "D1" {
+            "all-assigned"
+        } else {
+            inputs.ticket.unwrap_or("unknown")
+        };
+        let result = (|| {
+            let report = report.as_ref().map_err(String::as_str)?;
+            let ticket = if check == "D1" {
+                ""
+            } else {
+                inputs
+                    .ticket
+                    .filter(|ticket| is_ticket_identifier(ticket))
+                    .ok_or("requires an exact --ticket")?
+            };
+            if check == "B4" {
+                let issues = optional_json::<IssueBatch>(
+                    args.issues_capture.as_deref(),
+                    "--issues-capture",
+                )?;
+                let pr = optional_json::<Value>(args.pr_capture.as_deref(), "--pr-capture")?;
+                return stop::evaluate_multiple_prs(
+                    program,
+                    lane,
+                    ticket,
+                    report,
+                    issues.as_ref(),
+                    pr.as_ref(),
+                    ix_board::work_scope::now_ms(),
+                );
+            }
+            let (board, rollout) = native
+                .as_ref()
+                .ok_or("no native Stop sources selected")?
+                .as_ref()
+                .map_err(String::as_str)?;
+            let session = inputs
+                .session
+                .filter(|session| !session.is_empty())
+                .ok_or("missing --session")?;
+            let turn = args
+                .turn
+                .as_deref()
+                .filter(|turn| !turn.is_empty())
+                .ok_or("missing --turn")?;
+            let selector = native_check(check).ok_or("unrecognized native Stop check")?;
+            stop::evaluate(
+                selector,
+                &StopEvidence {
+                    program,
+                    lane,
+                    session,
+                    turn,
+                    ticket,
+                    board,
+                    report,
+                    rollout,
+                    worktree: args.worktree.as_deref(),
+                },
+            )
+        })();
+        match result {
+            Ok(()) => println!("PASS {check} program={program} lane={lane} ticket={ticket_label}"),
+            Err(reason) => {
+                failed = true;
+                println!(
+                    "FAIL {check} program={program} lane={lane} ticket={ticket_label} reason={reason:?}"
+                );
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn read_json<T: DeserializeOwned>(path: Option<&Path>, input: &str) -> Result<T, String> {
+    let path = path.ok_or_else(|| format!("missing {input}"))?;
+    let bytes = fs::read(path).map_err(|error| format!("{input} read failed: {error}"))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("{input} JSON: {error}"))
+}
+
+fn optional_json<T: DeserializeOwned>(
+    path: Option<&Path>,
+    input: &str,
+) -> Result<Option<T>, String> {
+    path.map(|path| read_json(Some(path), input)).transpose()
+}

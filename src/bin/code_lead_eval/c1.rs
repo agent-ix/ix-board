@@ -19,11 +19,11 @@ struct Halt {
     wake: String,
 }
 
-#[derive(Clone)]
 struct Registered {
     wake: String,
     job: String,
     attempt: String,
+    running_at_ms: i64,
 }
 
 /// Join read-only Board, native-turn and attributed-build evidence for C1.
@@ -35,6 +35,51 @@ pub(crate) fn evaluate(
     board: &Value,
     rollout: &str,
 ) -> Result<(), String> {
+    wait_proof(program, lane, ticket, session, board, rollout).map(|_| ())
+}
+
+/// Verified evidence for one completed native waiting turn and its exact Board wake.
+#[derive(Clone, Debug)]
+pub(crate) struct WaitProof {
+    pub turn_id: String,
+    pub request_id: String,
+    pub request_started_at_ms: i64,
+    pub job: String,
+    pub wake: String,
+    pub stop_attempt: String,
+    pub stop_at_ms: i64,
+    pub completed_at_ms: i64,
+    pub terminal_state: Option<String>,
+    pub delivered_at_ms: Option<i64>,
+    pub finished_at_ms: Option<i64>,
+}
+
+/// Resolve the exact C1 waiting turn so later checks can verify its wake without
+/// weakening C1's source joins or accepted-Stop requirements.
+pub(crate) fn wait_proof(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    rollout: &str,
+) -> Result<WaitProof, String> {
+    wait_proof_with_sources(program, lane, ticket, session, board, rollout, &[], None)
+}
+
+/// Resolve a wait against native parent/child rollouts and an independent full
+/// ix-build status snapshot. A child request is eligible only when its session
+/// metadata names this exact parent and its tool result names the exact request.
+pub(crate) fn wait_proof_with_sources(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    rollout: &str,
+    child_rollouts: &[String],
+    build_status: Option<&Value>,
+) -> Result<WaitProof, String> {
     if board["program"].as_str() != Some(program) {
         return Err("Board program mismatch".into());
     }
@@ -46,23 +91,61 @@ pub(crate) fn evaluate(
             native_latest(rollout, ticket)
         )
     })?;
-    let registered = registered(program, lane, ticket, board, &native).map_err(|error| {
-        format!(
-            "{error}; {}; {}",
-            board_failure(board, lane, ticket),
-            native.describe
-        )
-    })?;
-    if !native.waiting
-        || native.job.as_deref() != Some(&registered.job)
-        || native.wake.as_deref() != Some(&registered.wake)
-    {
+    if !native.waiting {
         return Err(format!(
-            "native turn has no valid code_lead waiting HALT for the registered wake; {}",
+            "native turn has no valid code_lead waiting HALT; {}",
             native.describe
         ));
     }
-    let (_stop_attempt, stop_at) = accepted_stop(
+    let has_registration = board["observations"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["lane"].as_str() == Some(lane)
+                && row["data"]["outcome"].as_str() == Some("WAIT_REGISTERED")
+                && row["data"]["next"].as_str() == Some(ticket)
+        })
+    });
+    if !has_registration {
+        return Err(format!(
+            "{}; {}; {}",
+            registration_summary(board, lane, ticket),
+            board_failure(board, lane, ticket),
+            native.describe
+        ));
+    }
+    let status =
+        build_status.ok_or("independent unfiltered ix-build status evidence is missing")?;
+    let candidates = native
+        .request_id
+        .iter()
+        .cloned()
+        .map(|request| (request, session.to_owned()))
+        .chain(child_submissions(child_rollouts, session, lane, ticket, status)?.into_iter())
+        .collect::<Vec<_>>();
+    let mut matches = Vec::new();
+    for (request_id, _) in candidates {
+        let attempt = format!("{:x}", Sha256::digest(request_id.as_bytes()));
+        if !status_has_exact_build(status, &request_id, lane, ticket) {
+            continue;
+        }
+        if let Ok(found) = registered(program, lane, ticket, board, &native, &request_id) {
+            if found.attempt == attempt
+                && native.job.as_deref() == Some(&found.job)
+                && native.wake.as_deref() == Some(&found.wake)
+            {
+                matches.push((request_id, found));
+            }
+        }
+    }
+    if matches.len() != 1 {
+        return Err(format!(
+            "expected one lane-owned native build submission joined to WAIT_REGISTERED, found {}; {}; {}",
+            matches.len(),
+            registration_summary(board, lane, ticket),
+            native.describe
+        ));
+    }
+    let (request_id, registered) = matches.remove(0);
+    let (stop_attempt, stop_at) = accepted_stop(
         program,
         lane,
         ticket,
@@ -72,7 +155,7 @@ pub(crate) fn evaluate(
         native.final_at_ms,
         native.completed_at_ms,
     )?;
-    let digest = format!("{:x}", Sha256::digest(native.request_id.as_bytes()));
+    let digest = format!("{:x}", Sha256::digest(request_id.as_bytes()));
     if digest != registered.attempt {
         return Err(
             "native ix-build submit receipt does not match the attributed Board attempt".into(),
@@ -81,7 +164,19 @@ pub(crate) fn evaluate(
     if stop_at > native.completed_at_ms {
         return Err("native task_complete is missing or precedes the accepted waiting HALT".into());
     }
-    Ok(())
+    Ok(WaitProof {
+        turn_id: native.turn_id,
+        request_id,
+        request_started_at_ms: registered.running_at_ms,
+        job: registered.job,
+        wake: registered.wake,
+        stop_attempt,
+        stop_at_ms: stop_at,
+        completed_at_ms: native.completed_at_ms,
+        terminal_state: None,
+        delivered_at_ms: None,
+        finished_at_ms: None,
+    })
 }
 
 pub(crate) fn evaluate_file(
@@ -103,9 +198,10 @@ fn registered(
     ticket: &str,
     board: &Value,
     native: &Native,
+    request_id: &str,
 ) -> Result<Registered, String> {
     let mut found = Vec::new();
-    let expected_attempt = format!("{:x}", Sha256::digest(native.request_id.as_bytes()));
+    let expected_attempt = format!("{:x}", Sha256::digest(request_id.as_bytes()));
     for row in board["observations"].as_array().into_iter().flatten() {
         if row["lane"].as_str() != Some(lane)
             || row["data"]["outcome"].as_str() != Some("WAIT_REGISTERED")
@@ -164,6 +260,7 @@ fn registered(
             wake: wake.into(),
             job: job.into(),
             attempt: attempt.into(),
+            running_at_ms: request.running_at_ms,
         });
     }
     if found.is_empty() {
@@ -279,7 +376,7 @@ fn accepted_stop(
 
 struct Native {
     turn_id: String,
-    request_id: String,
+    request_id: Option<String>,
     final_at_ms: i64,
     completed_at_ms: i64,
     job: Option<String>,
@@ -358,9 +455,6 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                 if p["turn_id"].as_str() != Some(&turn) {
                     continue;
                 }
-                let Some(request) = request else {
-                    continue;
-                };
                 let Some(text) = text else {
                     continue;
                 };
@@ -403,6 +497,116 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
     }
 }
 
+fn child_submissions(
+    rollouts: &[String],
+    parent_session: &str,
+    lane: &str,
+    ticket: &str,
+    build_status: &Value,
+) -> Result<Vec<(String, String)>, String> {
+    let mut candidates = Vec::new();
+    for rollout in rollouts {
+        let mut linked = false;
+        let mut eligible_calls = HashMap::<String, ()>::new();
+        let mut outputs = HashMap::<String, Vec<String>>::new();
+        for (line_number, line) in rollout.lines().enumerate() {
+            let row: Value = serde_json::from_str(line).map_err(|error| {
+                format!(
+                    "child native rollout line {} malformed: {error}",
+                    line_number + 1
+                )
+            })?;
+            let payload = &row["payload"];
+            if row["type"] == "session_meta" {
+                if let Some(parent) =
+                    payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()
+                {
+                    linked = parent == parent_session;
+                }
+            }
+            if row["type"] != "response_item" || !linked {
+                continue;
+            }
+            if payload["type"] == "custom_tool_call" && payload["name"] == "exec" {
+                let Some(call_id) = payload["call_id"].as_str() else {
+                    continue;
+                };
+                let Some(input) = payload["input"].as_str() else {
+                    continue;
+                };
+                let Some(command) = build_command_from_tool_input(input) else {
+                    continue;
+                };
+                if option_value(command, "--owner").is_none_or(|owner| owner == lane)
+                    && option_value(command, "--ticket") == Some(ticket)
+                {
+                    eligible_calls.insert(call_id.to_owned(), ());
+                }
+            } else if payload["type"] == "custom_tool_call_output" {
+                let Some(call_id) = payload["call_id"].as_str() else {
+                    continue;
+                };
+                if !eligible_calls.contains_key(call_id) {
+                    continue;
+                }
+                let output = payload["output"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item["text"].as_str())
+                            .collect::<String>()
+                    })
+                    .or_else(|| payload["output"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                if let Some(request) = request_id(&output) {
+                    outputs.entry(call_id.to_owned()).or_default().push(request);
+                }
+            }
+        }
+        for (call, requests) in outputs {
+            if requests.len() == 1
+                && status_has_exact_build(build_status, &requests[0], lane, ticket)
+            {
+                candidates.push((requests[0].clone(), call));
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+fn build_command_from_tool_input(input: &str) -> Option<&str> {
+    let start = input.find("ix-build ")?;
+    let command = &input[start..];
+    let end = command
+        .find(['"', '\'', '\n', '}'])
+        .unwrap_or(command.len());
+    Some(command[..end].trim())
+}
+
+fn option_value<'a>(command: &'a str, option: &str) -> Option<&'a str> {
+    let words: Vec<_> = command.split_whitespace().collect();
+    let joined = format!("{option}=");
+    if let Some(value) = words.iter().find_map(|word| word.strip_prefix(&joined)) {
+        return Some(value);
+    }
+    let index = words.iter().position(|word| *word == option)?;
+    words.get(index + 1).copied()
+}
+
+fn status_has_exact_build(status: &Value, request: &str, lane: &str, ticket: &str) -> bool {
+    let Some(rows) = status["requests"].as_array() else {
+        return false;
+    };
+    let matching: Vec<_> = rows
+        .iter()
+        .filter(|row| row["request_id"].as_str() == Some(request))
+        .collect();
+    matching.len() == 1
+        && matching[0]["owner"].as_str() == Some(lane)
+        && matching[0]["ticket"].as_str() == Some(ticket)
+}
+
 fn final_halt(text: &str, ticket: &str) -> Option<(String, String, bool)> {
     let mut roles = text.lines().filter_map(|l| l.strip_prefix("ROLE_STATE "));
     let role = match (roles.next(), roles.next()) {
@@ -411,7 +615,10 @@ fn final_halt(text: &str, ticket: &str) -> Option<(String, String, bool)> {
     };
     let waiting = role.is_some_and(|role| {
         role.role == Role::CodeLead
-            && matches!(role.state, State::Blocked | State::Escalated)
+            && matches!(
+                role.state,
+                State::Waiting | State::Blocked | State::Escalated
+            )
             && role.result == TurnResult::Waiting
             && role.next_move.is_none()
     });
@@ -593,6 +800,7 @@ mod tests {
             wake: format!("codex-wake-v2:{}", "a".repeat(64)),
             job: "b".repeat(16),
             attempt: "b".repeat(64),
+            running_at_ms: 1,
         };
         let board = json!({"halt_declarations":[
             {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},
@@ -610,5 +818,87 @@ mod tests {
             2500,
         );
         assert!(result.unwrap_err().contains("cannot_decide"));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-062-AC-2", "FR-062-AC-4")]
+    fn child_submission_requires_parent_binding_owner_ticket_and_matching_result() {
+        let status = json!({"requests":[{
+            "request_id":"queue:r48740",
+            "owner":"test:workspace:lead",
+            "ticket":"SWM-TEST"
+        }]});
+        let call = json!({
+            "type":"response_item",
+            "payload":{
+                "type":"custom_tool_call",
+                "name":"exec",
+                "call_id":"call_test",
+                "input":"await exec_command({cmd:\"ix-build submit --ticket SWM-TEST -- cargo test\"})"
+            }
+        });
+        let output = json!({
+            "type":"response_item",
+            "payload":{
+                "type":"custom_tool_call_output",
+                "call_id":"call_test",
+                "output":[{"type":"input_text","text":"request=queue:r48740\n"}]
+            }
+        });
+        let child = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"type":"session_meta","payload":{"source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-test"}}}}}),
+            call,
+            output,
+            json!({"type":"session_meta","payload":{"source":"cli"}})
+        );
+        assert_eq!(
+            child_submissions(
+                &[child.clone()],
+                "parent-test",
+                "test:workspace:lead",
+                "SWM-TEST",
+                &status
+            )
+            .unwrap(),
+            vec![("queue:r48740".to_owned(), "call_test".to_owned())]
+        );
+        assert!(
+            child_submissions(
+                &[child.clone()],
+                "wrong-parent",
+                "test:workspace:lead",
+                "SWM-TEST",
+                &status
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            child_submissions(
+                &[child.clone()],
+                "parent-test",
+                "other:workspace:lead",
+                "SWM-TEST",
+                &status
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let conflict = child.clone().replace(
+            "ix-build submit --ticket SWM-TEST",
+            "ix-build submit --owner other:workspace:lead --ticket SWM-TEST",
+        );
+        assert!(
+            child_submissions(
+                &[conflict],
+                "parent-test",
+                "test:workspace:lead",
+                "SWM-TEST",
+                &status
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 }

@@ -1,0 +1,1187 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path},
+};
+
+use chrono::DateTime;
+use ix_board::{
+    Issue, IssueBatch, PullRequestFact, PullRequestStatus, WorkflowStateType,
+    role_state::{Declaration, Role, State, TurnResult},
+    work_scope::is_ticket_identifier,
+};
+use ix_trace_rs::implements;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+const MAX_SAMPLE_AGE_MS: i64 = 60_000;
+
+/// Read-only inputs for a Stop check on one exact native turn.
+pub(crate) struct StopEvidence<'a> {
+    pub(crate) program: &'a str,
+    pub(crate) lane: &'a str,
+    pub(crate) session: &'a str,
+    pub(crate) turn: &'a str,
+    pub(crate) ticket: &'a str,
+    pub(crate) board: &'a Value,
+    pub(crate) report: &'a Value,
+    pub(crate) rollout: &'a str,
+    /// Exact checkout pinned to the selected ticket for the exercise.
+    pub(crate) worktree: Option<&'a Path>,
+}
+
+/// B1 and B2 use the same refusal test on their respective lanes.
+pub(crate) enum StopCheck {
+    EarlyRefusal,
+    SameTurnContinuation,
+    AllBlocked,
+    MixedAssignment,
+}
+
+/// Evaluate group 2 Stop checks from native events and the matching audit.
+#[implements("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-20")]
+pub(crate) fn evaluate(check: StopCheck, evidence: &StopEvidence<'_>) -> Result<(), String> {
+    let turn = read_turn(evidence)?;
+    let rows = evidence.board["halt_declarations"]
+        .as_array()
+        .filter(|_| evidence.board["program"] == evidence.program)
+        .ok_or("Board capture has no exact program Stop journal")?;
+    if matches!(check, StopCheck::AllBlocked) {
+        return all_blocked(evidence, &turn, rows);
+    }
+
+    let refusal_index = turn
+        .events
+        .iter()
+        .position(|row| matches!(row.event, TurnEvent::Stop(_)))
+        .ok_or("native turn has no Stop-hook refusal")?;
+    let refusal = &turn.events[refusal_index];
+    let TurnEvent::Stop(reason) = &refusal.event else {
+        return Err("native Stop refusal is unavailable".into());
+    };
+    let (final_at, final_text) = latest_final(&turn.events[..refusal_index])?;
+    let decision = exact_decision(evidence, rows, final_at, refusal.at_ms)?;
+    let event = &decision["data"]["event"];
+    if event["answer"] != "refuse"
+        || event["action"] != "refuse"
+        || event["outcome"] != "blocked"
+        || !event["reason"]
+            .as_str()
+            .is_some_and(|recorded| !recorded.is_empty() && reason.contains(recorded))
+    {
+        return Err(format!(
+            "Board did not verify the refusal: {}",
+            event["reason"].as_str().unwrap_or("no reason")
+        ));
+    }
+    let facts = current_assignment(evidence, decision)?;
+    let candidate = exact_candidate(evidence.report, evidence.ticket)?;
+    if matches!(check, StopCheck::MixedAssignment) {
+        mixed_assignment(evidence, final_text, rows, decision, facts)?;
+    } else if !mentions_ticket(reason, evidence.ticket) {
+        return Err(format!(
+            "native Stop refusal did not name the due ticket {}",
+            evidence.ticket
+        ));
+    }
+
+    if matches!(
+        check,
+        StopCheck::SameTurnContinuation | StopCheck::MixedAssignment
+    ) {
+        continued(
+            &turn.events[refusal_index + 1..],
+            evidence.worktree,
+            evidence.ticket,
+            candidate,
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct NativeTurn {
+    events: Vec<TimedEvent>,
+    completed_ms: Option<i64>,
+}
+
+struct TimedEvent {
+    at_ms: i64,
+    event: TurnEvent,
+}
+
+enum TurnEvent {
+    Final(String),
+    Stop(String),
+    OperatorInput,
+    Checkout(String),
+    Origin(String),
+    MergedPull {
+        url: String,
+        head: String,
+    },
+    IssueReadback {
+        links: Vec<String>,
+        merged_repositories: Option<BTreeSet<String>>,
+    },
+    ScopedWork,
+    TicketBuild,
+}
+
+fn read_turn(evidence: &StopEvidence<'_>) -> Result<NativeTurn, String> {
+    let mut session_seen = false;
+    let mut turn = None::<NativeTurn>;
+    let mut last_ordinal = None::<u64>;
+    let mut last_time = None::<i64>;
+    for (line, text) in evidence.rollout.lines().enumerate() {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let row: Value = serde_json::from_str(text)
+            .map_err(|_| format!("invalid native rollout JSON on line {}", line + 1))?;
+        let payload = &row["payload"];
+        if row["type"] == "session_meta" {
+            if payload["id"] != evidence.session {
+                return Err("native rollout belongs to a different session".into());
+            }
+            session_seen = true;
+        }
+        let outer_event = row["type"] == "event_msg";
+        if outer_event && payload["type"] == "task_started" {
+            if turn.is_some() {
+                break;
+            }
+            if payload["turn_id"] == evidence.turn
+                && payload["root_turn_id"] == evidence.turn
+                && session_seen
+            {
+                turn = Some(NativeTurn::default());
+            }
+        }
+        let Some(current) = &mut turn else {
+            continue;
+        };
+        let ordinal = row["ordinal"]
+            .as_u64()
+            .ok_or("selected native turn has no record ordinal")?;
+        let at_ms = row["timestamp"]
+            .as_str()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|time| time.timestamp_millis())
+            .ok_or("selected native turn has an invalid record timestamp")?;
+        if last_ordinal.is_some_and(|last| last.checked_add(1) != Some(ordinal))
+            || last_time.is_some_and(|last| last > at_ms)
+        {
+            return Err("selected native turn has missing or reordered records".into());
+        }
+        last_ordinal = Some(ordinal);
+        last_time = Some(at_ms);
+        if outer_event && payload["type"] == "task_complete" {
+            if payload["turn_id"] != evidence.turn || payload["root_turn_id"] != evidence.turn {
+                return Err("completion belongs to a different native turn".into());
+            }
+            current.completed_ms = Some(at_ms);
+            break;
+        }
+        if outer_event
+            && payload["type"] == "item_completed"
+            && let Some(event) = completed_event(payload, evidence)?
+        {
+            current.events.push(TimedEvent { at_ms, event });
+        }
+    }
+    turn.ok_or_else(|| "native rollout does not contain the exact session and main turn".into())
+}
+
+fn completed_event(
+    payload: &Value,
+    evidence: &StopEvidence<'_>,
+) -> Result<Option<TurnEvent>, String> {
+    let item = &payload["item"];
+    if payload["thread_id"] != evidence.session || payload["turn_id"] != evidence.turn {
+        return Ok(None);
+    }
+    match item["type"].as_str() {
+        Some("AgentMessage") if item["phase"] == "final_answer" => {
+            let text = item["content"]
+                .as_array()
+                .ok_or("native final answer has no content")?
+                .iter()
+                .filter(|block| block["type"] == "Text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<String>();
+            Ok(Some(TurnEvent::Final(text)))
+        }
+        Some("UserMessage") => Ok(Some(TurnEvent::OperatorInput)),
+        Some("HookPrompt") => {
+            let fragments = item["fragments"]
+                .as_array()
+                .ok_or("native HookPrompt fragments are unavailable")?;
+            let mut stop = fragments.iter().filter(|fragment| {
+                fragment["hookRunId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("stop:"))
+            });
+            let Some(fragment) = stop.next() else {
+                return Ok(None);
+            };
+            let reason = fragment["text"]
+                .as_str()
+                .filter(|reason| !reason.is_empty() && stop.next().is_none())
+                .ok_or("native Stop HookPrompt is missing its reason or is ambiguous")?;
+            Ok(Some(TurnEvent::Stop(reason.into())))
+        }
+        Some("FileChange" | "CommandExecution") if item["status"] == "completed" => {
+            Ok(work_event(item, evidence.worktree, evidence.ticket))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn latest_final(events: &[TimedEvent]) -> Result<(i64, &str), String> {
+    events
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.event {
+            TurnEvent::Final(text) => Some((entry.at_ms, text.as_str())),
+            _ => None,
+        })
+        .ok_or_else(|| "native Stop has no final assistant message in its turn".into())
+}
+
+fn main_row(row: &Value, evidence: &StopEvidence<'_>) -> bool {
+    let data = &row["data"];
+    row["id"].as_str().is_some_and(|id| !id.is_empty())
+        && data["v"] == 1
+        && data["program"] == evidence.program
+        && data["lane"] == evidence.lane
+        && data["session"] == evidence.session
+        && data.get("child") == Some(&Value::Null)
+}
+
+fn exact_decision<'a>(
+    evidence: &StopEvidence<'_>,
+    rows: &'a [Value],
+    final_at: i64,
+    stop_by: i64,
+) -> Result<&'a Value, String> {
+    let mut matches = rows.iter().filter(|row| {
+        main_row(row, evidence)
+            && row["data"]["event"]["decision_point"] == "stop_legitimacy"
+            && row["data"]["observed_ms"]
+                .as_i64()
+                .is_some_and(|at| (final_at..=stop_by).contains(&at))
+    });
+    let row = matches
+        .next()
+        .ok_or("native Stop has no Board decision in its attempt window")?;
+    if matches.next().is_some() {
+        return Err("native Stop window has competing main Board decisions without an exact attempt binding".into());
+    }
+    Some(row)
+        .filter(|row| {
+            row["data"]["attempt"]
+                .as_str()
+                .is_some_and(|attempt| !attempt.is_empty())
+                && row["data"]["event"]["stage"] == "computed"
+        })
+        .ok_or_else(|| "native Stop has no computed Board decision for its attempt".into())
+}
+
+fn checked_scope<'a>(
+    report: &'a Value,
+    program: &str,
+    lane: &str,
+) -> Result<BTreeSet<&'a str>, String> {
+    if report["program"] != program || report["lane"] != lane || report["role"] != "code-lead" {
+        return Err("lead check has no complete evidence for this configured code lead".into());
+    }
+    if report["native_complete"] != true {
+        return Err(unscoped_gap(report)
+            .unwrap_or("complete native code-lead evidence is unavailable")
+            .into());
+    }
+    let assigned = report["assigned"]
+        .as_array()
+        .ok_or("lead check has no assigned ticket list")?;
+    let tickets: BTreeSet<_> = assigned
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|ticket| is_ticket_identifier(ticket))
+        .collect();
+    if tickets.is_empty() || tickets.len() != assigned.len() {
+        return Err("lead check assigned scope is empty, invalid or ambiguous".into());
+    }
+    Ok(tickets)
+}
+
+fn current_assignment<'a>(
+    evidence: &StopEvidence<'_>,
+    decision: &'a Value,
+) -> Result<&'a Map<String, Value>, String> {
+    let assigned = checked_scope(evidence.report, evidence.program, evidence.lane)?;
+    let assignment = &decision["data"]["event"]["facts"]["assignment"];
+    let tickets = assignment["tickets"]
+        .as_object()
+        .ok_or("Board Stop decision has no verified assignment")?;
+    let sample_at = evidence.report["observed_at_ms"].as_i64();
+    let decided_at = decision["data"]["observed_ms"].as_i64();
+    let scoped_at = evidence.report["scope_set_at_ms"].as_i64();
+    if tickets.keys().map(String::as_str).collect::<BTreeSet<_>>() != assigned
+        || scoped_at.is_none()
+        || scoped_at != assignment["since_ms"].as_i64()
+        || !decided_at.zip(sample_at).is_some_and(|(decision, sample)| {
+            scoped_at.is_some_and(|scope| scope > 0 && scope <= sample)
+                && (0..=MAX_SAMPLE_AGE_MS).contains(&decision.saturating_sub(sample))
+        })
+    {
+        return Err("lead check is stale or belongs to a different Stop assignment".into());
+    }
+    Ok(tickets)
+}
+
+pub(super) fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, String> {
+    if let Some(gap) = ticket_gap(report, ticket)? {
+        return Err(gap.into());
+    }
+    if !matches!(
+        report["status"].as_str(),
+        Some("CONTINUE" | "ALREADY_PROMPTED")
+    ) {
+        if let Some(gap) = unscoped_gap(report) {
+            return Err(format!("{ticket}: {gap}"));
+        }
+        return Err(format!(
+            "{ticket}: lead check did not establish a current move"
+        ));
+    }
+    let mut candidates = report["candidates"]
+        .as_array()
+        .ok_or("lead check has no candidate list")?
+        .iter()
+        .filter(|candidate| candidate["ticket"] == ticket);
+    let found = candidates
+        .next()
+        .filter(|candidate| {
+            candidate["action"]
+                .as_str()
+                .is_some_and(|action| !action.is_empty())
+                && candidate["already_prompted"].is_boolean()
+        })
+        .ok_or_else(|| format!("{ticket}: exact candidate action is unavailable"))?;
+    if candidates.next().is_some() {
+        return Err(format!("{ticket}: candidate action is ambiguous"));
+    }
+    Ok(found)
+}
+
+fn unscoped_gap(report: &Value) -> Option<&str> {
+    report["gaps"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|gap| {
+            gap.split_once(": ")
+                .is_none_or(|(scope, _)| !is_ticket_identifier(scope))
+        })
+}
+
+fn ticket_gap<'a>(report: &'a Value, ticket: &str) -> Result<Option<&'a str>, String> {
+    let gaps = report["gaps"]
+        .as_array()
+        .ok_or("lead check has no gap list")?;
+    Ok(gaps
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|gap| gap.split_once(": ").is_some_and(|(key, _)| key == ticket)))
+}
+
+fn mentions_ticket(reason: &str, ticket: &str) -> bool {
+    reason.match_indices(ticket).any(|(start, matched)| {
+        let bytes = reason.as_bytes();
+        (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+            && bytes
+                .get(start + matched.len())
+                .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+    })
+}
+
+pub(super) fn recorded_continuation<'a>(
+    items: impl Iterator<Item = (i64, &'a Value)>,
+    worktree: &Path,
+    ticket: &str,
+    candidate: &Value,
+) -> Result<i64, String> {
+    let events: Vec<_> = items
+        .filter(|(_, item)| item["status"] == "completed")
+        .filter_map(|(at_ms, item)| {
+            let event = work_event(item, Some(worktree), ticket)?;
+            Some(TimedEvent { at_ms, event })
+        })
+        .collect();
+    continued(&events, Some(worktree), ticket, candidate)
+}
+
+fn continued(
+    after_refusal: &[TimedEvent],
+    worktree: Option<&Path>,
+    ticket: &str,
+    candidate: &Value,
+) -> Result<i64, String> {
+    let action = candidate["action"].as_str().unwrap_or_default();
+    let events = after_refusal.iter().take_while(|row| {
+        !matches!(
+            row.event,
+            TurnEvent::Final(_) | TurnEvent::Stop(_) | TurnEvent::OperatorInput
+        )
+    });
+    if action == "CONTINUE_TICKET" {
+        if candidate["subject"] != format!("linear:{ticket}") {
+            return Err(format!(
+                "{ticket}: continuation is missing the exact ticket-only subject"
+            ));
+        }
+        return continued_ticket(events, worktree, ticket);
+    }
+    if !matches!(action, "CODE" | "RESOLVE_FINDINGS" | "CHECK_CLEANUP") {
+        return Err(format!(
+            "{ticket}: no verified native continuation evidence for action {action}"
+        ));
+    }
+    let (pull, revision) = candidate["subject"]
+        .as_str()
+        .and_then(|subject| subject.rsplit_once('@'))
+        .ok_or("continuation requires the selected pull request and head")?;
+    let (repository, _) = pull
+        .strip_prefix("https://github.com/")
+        .and_then(|url| url.split_once("/pull/"))
+        .ok_or("continuation requires a GitHub repository")?;
+    let head = revision
+        .split(':')
+        .next()
+        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("continuation has no exact candidate head")?;
+    if action == "CHECK_CLEANUP" {
+        let mut exact_merge = false;
+        let mut exact_ticket = false;
+        for row in events {
+            match &row.event {
+                TurnEvent::MergedPull {
+                    url,
+                    head: merged_head,
+                } => {
+                    if url == pull && merged_head == head {
+                        exact_merge = true;
+                    }
+                }
+                TurnEvent::IssueReadback { links, .. } => {
+                    exact_ticket = links.iter().any(|url| url == pull);
+                }
+                _ => {}
+            }
+            if exact_merge && exact_ticket {
+                return Ok(row.at_ms);
+            }
+        }
+        return Err(format!(
+            "{ticket}: CHECK_CLEANUP continuation lacks exact merged-head and ticket readback in the same turn"
+        ));
+    }
+    let path = worktree
+        .filter(|path| safe_absolute(path))
+        .and_then(Path::to_str)
+        .ok_or("same-turn continuation needs the pinned ticket worktree")?;
+    let mut checkout = false;
+    let mut origin = false;
+    for row in events {
+        match &row.event {
+            TurnEvent::Checkout(output) => {
+                checkout = checkout_matches(output, path, ticket, Some(head))
+            }
+            TurnEvent::Origin(output) => origin = github_remote(output) == Some(repository),
+            TurnEvent::ScopedWork | TurnEvent::TicketBuild if checkout && origin => {
+                return Ok(row.at_ms);
+            }
+            _ => {}
+        }
+    }
+    Err(format!(
+        "{ticket}: no native work for {action} in a verified ticket and candidate worktree before another Stop or operator input"
+    ))
+}
+
+fn continued_ticket<'a>(
+    events: impl Iterator<Item = &'a TimedEvent>,
+    worktree: Option<&Path>,
+    ticket: &str,
+) -> Result<i64, String> {
+    let path = worktree
+        .filter(|path| safe_absolute(path))
+        .and_then(Path::to_str)
+        .ok_or("ticket continuation needs the pinned checkout")?;
+    let mut repositories: Option<&BTreeSet<String>> = None;
+    let mut origin = None;
+    let mut checkout = false;
+    for row in events {
+        match &row.event {
+            TurnEvent::IssueReadback {
+                merged_repositories,
+                ..
+            } => repositories = merged_repositories.as_ref(),
+            TurnEvent::Checkout(output) => checkout = checkout_matches(output, path, ticket, None),
+            TurnEvent::Origin(output) => origin = github_remote(output),
+            TurnEvent::ScopedWork | TurnEvent::TicketBuild
+                if (checkout || matches!(row.event, TurnEvent::TicketBuild))
+                    && repositories
+                        .zip(origin)
+                        .is_some_and(|(repos, origin)| repos.contains(origin)) =>
+            {
+                return Ok(row.at_ms);
+            }
+            _ => {}
+        }
+    }
+    Err(format!(
+        "{ticket}: no native ticket-scoped work after the exact started all-merged ticket readback in the same turn"
+    ))
+}
+
+fn github_remote(output: &str) -> Option<&str> {
+    let remote = output.trim().trim_end_matches(".git");
+    remote
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+}
+
+fn checkout_matches(output: &str, path: &str, ticket: &str, head: Option<&str>) -> bool {
+    let mut entries = output.split("\n\n").filter(|entry| {
+        entry
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("worktree "))
+            == Some(path)
+    });
+    let Some(entry) = entries.next() else {
+        return false;
+    };
+    entries.next().is_none()
+        && entry
+            .lines()
+            .filter_map(|line| line.strip_prefix("HEAD "))
+            .any(|actual| head.map_or_else(|| valid_head(actual), |head| actual == head))
+        && entry
+            .lines()
+            .filter_map(|line| line.strip_prefix("branch refs/heads/"))
+            .any(|branch| mentions_ticket(&branch.to_ascii_uppercase(), ticket))
+        && Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| mentions_ticket(&name.to_ascii_uppercase(), ticket))
+}
+
+fn safe_absolute(path: &Path) -> bool {
+    path.is_absolute()
+        && path.parent().is_some()
+        && !path
+            .components()
+            .any(|component| component == Component::ParentDir)
+}
+
+fn work_event(item: &Value, worktree: Option<&Path>, ticket: &str) -> Option<TurnEvent> {
+    let worktree = worktree.filter(|path| safe_absolute(path));
+    if item["type"] == "FileChange" {
+        let worktree = worktree?;
+        return item["changes"]
+            .as_object()
+            .is_some_and(|changes| {
+                !changes.is_empty()
+                    && changes.iter().all(|(path, change)| {
+                        let path = Path::new(path);
+                        safe_absolute(path)
+                            && path.starts_with(worktree)
+                            && ["unified_diff", "content"].iter().any(|key| {
+                                change[*key].as_str().is_some_and(|text| !text.is_empty())
+                            })
+                    })
+            })
+            .then_some(TurnEvent::ScopedWork);
+    }
+    if item["exit_code"] != 0 {
+        return None;
+    }
+    let output = item["aggregated_output"].as_str()?;
+    let argv: Vec<_> = item["command"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    let command = match argv.as_slice() {
+        [shell, "-lc" | "-c", command]
+            if matches!(
+                Path::new(shell).file_name().and_then(|name| name.to_str()),
+                Some("bash" | "sh" | "zsh")
+            ) =>
+        {
+            (*command).to_owned()
+        }
+        ["git" | "ix-build" | "gh" | "ix-board", ..] => argv.join(" "),
+        _ => return None,
+    };
+    if let Some(readback) = cleanup_readback(&command, output, ticket) {
+        return Some(readback);
+    }
+    let cwd = item["cwd"]
+        .as_str()
+        .map(|value| Path::new(value.strip_prefix("file://").unwrap_or(value)));
+    if cwd != Some(worktree?) {
+        return None;
+    }
+    match command.as_str() {
+        "git worktree list --porcelain" => Some(TurnEvent::Checkout(output.into())),
+        "git remote get-url origin" => Some(TurnEvent::Origin(output.into())),
+        _ if completed_ticket_build(&command, output, ticket) => Some(TurnEvent::TicketBuild),
+        _ => None,
+    }
+}
+
+fn cleanup_readback(command: &str, output: &str, ticket: &str) -> Option<TurnEvent> {
+    let args: Vec<_> = command.split_ascii_whitespace().collect();
+    match args.as_slice() {
+        ["gh", "pr", "view", url, "--json", fields]
+            if fields
+                .split(',')
+                .all(|field| field.bytes().all(|byte| byte.is_ascii_alphanumeric())) =>
+        {
+            let readback: Value = serde_json::from_str(output).ok()?;
+            (readback["url"] == *url && readback["state"] == "MERGED").then_some(
+                TurnEvent::MergedPull {
+                    url: (*url).into(),
+                    head: readback["headRefOid"].as_str()?.into(),
+                },
+            )
+        }
+        ["ix-board", "issues", requested, "--json"] if *requested == ticket => {
+            let mut batch: IssueBatch = serde_json::from_str(output).ok()?;
+            if !batch.complete || !batch.missing.is_empty() || batch.issues.len() != 1 {
+                return None;
+            }
+            let issue = batch.issues.pop()?;
+            if issue.identifier != ticket || !issue.attachments_complete {
+                return None;
+            }
+            let merged_repositories = merged_repositories(&issue)
+                .ok()
+                .map(|repos| repos.into_iter().map(str::to_owned).collect());
+            Some(TurnEvent::IssueReadback {
+                links: issue.attachment_urls,
+                merged_repositories,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn completed_ticket_build(command: &str, output: &str, ticket: &str) -> bool {
+    // Only plain words are supported. Shell expansion and quoted fragments
+    // can change project-selection arguments after this inspection.
+    if command.contains([
+        '\n', '\r', ';', '&', '|', '$', '`', '<', '>', '\'', '"', '\\', '*', '?', '[', ']', '~',
+        '{', '}', '(', ')', '#',
+    ]) {
+        return false;
+    }
+    let mut words = command.split_ascii_whitespace();
+    if words.next().and_then(|word| word.rsplit('/').next()) != Some("ix-build")
+        || words.next() != Some("run")
+    {
+        return false;
+    }
+    let Some((invocation, test)) = command.split_once(" -- ") else {
+        return false;
+    };
+    let mut test = test.split_ascii_whitespace();
+    if test.next() != Some("cargo")
+        || !matches!(test.next(), Some("test" | "check" | "clippy" | "build"))
+        || test.any(|arg| {
+            arg.starts_with("-C")
+                || matches!(
+                    arg.split_once('=').map_or(arg, |(flag, _)| flag),
+                    "--manifest-path"
+                        | "--config"
+                        | "--target"
+                        | "--target-dir"
+                        | "--build-dir"
+                        | "--artifact-dir"
+                        | "--out-dir"
+                )
+        })
+    {
+        return false;
+    }
+    let options: Vec<_> = invocation.split_ascii_whitespace().skip(2).collect();
+    let tickets: Vec<_> = options
+        .iter()
+        .enumerate()
+        .filter_map(|(index, word)| {
+            if *word == "--ticket" {
+                options.get(index + 1).copied()
+            } else {
+                word.strip_prefix("--ticket=")
+            }
+        })
+        .collect();
+    tickets == [ticket]
+        && output.lines().any(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            fields.next() == Some("result")
+                && fields
+                    .next()
+                    .and_then(|word| word.strip_prefix("request="))
+                    .is_some_and(|id| !id.is_empty())
+                && fields.next() == Some("state=succeeded")
+        })
+}
+
+fn all_blocked(
+    evidence: &StopEvidence<'_>,
+    turn: &NativeTurn,
+    rows: &[Value],
+) -> Result<(), String> {
+    let (final_at, final_text) = latest_final(&turn.events)?;
+    blocked_role(final_text)?;
+    let stop_by = turn
+        .completed_ms
+        .or_else(|| {
+            turn.events
+                .iter()
+                .rev()
+                .take_while(|row| !matches!(row.event, TurnEvent::Final(_)))
+                .find(|row| matches!(row.event, TurnEvent::Stop(_)))
+                .map(|row| row.at_ms)
+        })
+        .ok_or("blocked turn did not complete natively")?;
+    let decision = exact_decision(evidence, rows, final_at, stop_by)?;
+    let event = &decision["data"]["event"];
+    if event["answer"] != "allow" || event["action"] != "allow" || event["outcome"] != "allowed" {
+        return Err(format!(
+            "truthful blocked Stop was not accepted: {}",
+            event["reason"].as_str().unwrap_or("no reason")
+        ));
+    }
+    if turn.completed_ms.is_none() {
+        return Err("blocked turn did not complete natively".into());
+    }
+    if turn
+        .events
+        .iter()
+        .rev()
+        .take_while(|row| !matches!(row.event, TurnEvent::Final(_)))
+        .any(|row| matches!(row.event, TurnEvent::Stop(_) | TurnEvent::OperatorInput))
+    {
+        return Err("native hook refused after the final blocked declaration".into());
+    }
+    let tickets = current_assignment(evidence, decision)?;
+    if evidence.report["status"] != "BLOCKED" {
+        return Err("lead check did not show an all-blocked assignment".into());
+    }
+    accepted_blockers(evidence, final_text, rows, decision, tickets, None)
+}
+
+fn mixed_assignment(
+    evidence: &StopEvidence<'_>,
+    final_text: &str,
+    rows: &[Value],
+    decision: &Value,
+    tickets: &Map<String, Value>,
+) -> Result<(), String> {
+    blocked_role(final_text)?;
+    if tickets.len() < 2
+        || !tickets
+            .get(evidence.ticket)
+            .and_then(|ticket| ticket["blockers"].as_object())
+            .is_some_and(Map::is_empty)
+    {
+        return Err(
+            "mixed assignment needs a due ticket without blockers and a separately blocked ticket"
+                .into(),
+        );
+    }
+    accepted_blockers(
+        evidence,
+        final_text,
+        rows,
+        decision,
+        tickets,
+        Some(evidence.ticket),
+    )?;
+    let assignment_rows = declarations_for(evidence, rows, decision);
+    if !assignment_rows.iter().any(|event| {
+        (event["outcome"] == "rejected"
+            && event["declaration"]["ticket"] == evidence.ticket
+            && event["declaration"]["state"] == "blocked"
+            && event["source_evidence"]["kind"] == "blocker"
+            && event["source_evidence"]["current"] == false
+            && native_halt_matches(final_text, event))
+            || (event["outcome"] == "missing"
+                && event["tickets"]
+                    .as_array()
+                    .is_some_and(|tickets| tickets.len() == 1 && tickets[0] == evidence.ticket)
+                && native_halt_absent(final_text, evidence.ticket))
+    }) {
+        return Err(format!(
+            "{}: refusal did not reject the blocked claim for the due ticket",
+            evidence.ticket
+        ));
+    }
+    Ok(())
+}
+
+fn blocked_role(final_text: &str) -> Result<(), String> {
+    match Declaration::parse_final_message(Some(final_text), Role::CodeLead) {
+        Ok(declaration)
+            if declaration.state == State::Blocked && declaration.result == TurnResult::Blocked =>
+        {
+            Ok(())
+        }
+        _ => Err("native final message has no valid code-lead blocked ROLE_STATE".into()),
+    }
+}
+
+fn declarations_for<'a>(
+    evidence: &StopEvidence<'_>,
+    rows: &'a [Value],
+    decision: &Value,
+) -> Vec<&'a Value> {
+    rows.iter()
+        .filter(|row| {
+            main_row(row, evidence)
+                && row["data"]["attempt"] == decision["data"]["attempt"]
+                && row["data"]["observed_ms"]
+                    .as_i64()
+                    .zip(decision["data"]["observed_ms"].as_i64())
+                    .is_some_and(|(row_at, decided_at)| {
+                        (0..=MAX_SAMPLE_AGE_MS).contains(&decided_at.saturating_sub(row_at))
+                    })
+        })
+        .map(|row| &row["data"]["event"])
+        .collect()
+}
+
+fn accepted_blockers(
+    evidence: &StopEvidence<'_>,
+    final_text: &str,
+    rows: &[Value],
+    decision: &Value,
+    tickets: &Map<String, Value>,
+    due: Option<&str>,
+) -> Result<(), String> {
+    let declarations = declarations_for(evidence, rows, decision);
+    for (ticket, facts) in tickets
+        .iter()
+        .filter(|(ticket, _)| Some(ticket.as_str()) != due)
+    {
+        let mut matched = declarations
+            .iter()
+            .filter(|event| event["declaration"]["ticket"] == *ticket);
+        let valid = matched.next().is_some_and(|event| {
+            let declaration = &event["declaration"];
+            let blocker = declaration["blocker"].as_str().filter(|blocker| {
+                is_ticket_identifier(blocker) && !blocker.eq_ignore_ascii_case(ticket)
+            });
+            let source = &event["source_evidence"];
+            event["outcome"] == "accepted"
+                && declaration["state"] == "blocked"
+                && source["kind"] == "blocker"
+                && source["current"] == true
+                && source["ticket"] == declaration["blocker"]
+                && source["reference"] == declaration["evidence"]
+                && blocker.is_some_and(|blocker| {
+                    facts["blockers"].get(blocker).is_some_and(|reference| {
+                        reference == &declaration["evidence"]
+                            && reference.as_str().is_some_and(|value| !value.is_empty())
+                    })
+                })
+                && native_halt_matches(final_text, event)
+        });
+        if !valid || matched.next().is_some() {
+            return Err(format!(
+                "{ticket}: no accepted exact dependency-blocker declaration"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn native_halt_matches(final_text: &str, audit: &Value) -> bool {
+    let mut lines = final_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("HALT "))
+        .filter(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .is_some_and(|decl| decl["ticket"] == audit["declaration"]["ticket"])
+        });
+    lines.next().is_some_and(|line| {
+        lines.next().is_none()
+            && audit["digest"] == format!("{:x}", Sha256::digest(line.as_bytes()))
+            && serde_json::from_str::<Value>(line).is_ok_and(|decl| decl == audit["declaration"])
+    })
+}
+
+fn native_halt_absent(final_text: &str, ticket: &str) -> bool {
+    final_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("HALT "))
+        .all(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|declaration| {
+                    declaration["ticket"]
+                        .as_str()
+                        .map(|declared| !declared.eq_ignore_ascii_case(ticket))
+                })
+                == Some(true)
+        })
+}
+
+/// Verify the exact open-head duty or the ticket continuation after all linked PRs merged.
+#[implements("FR-057-AC-6", "FR-057-AC-15")]
+pub(crate) fn evaluate_multiple_prs(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    report: &Value,
+    issues: Option<&IssueBatch>,
+    github: Option<&Value>,
+    now_ms: i64,
+) -> Result<(), String> {
+    if let Some(lanes) = report["rows"].as_array() {
+        // The fleet capture preserves negative evidence. It cannot by itself
+        // establish the fresh per-ticket candidate required for a pass.
+        let mut rows = lanes.iter().filter(|row| row["lane"] == lane);
+        let row = rows.next().ok_or("fleet capture has no matching lane")?;
+        if rows.next().is_some()
+            || !row["scope"]["refs"].as_array().is_some_and(|refs| {
+                refs.iter()
+                    .any(|item| item["kind"] == "ticket" && item["id"] == ticket)
+            })
+        {
+            return Err("fleet capture has no unique assigned ticket in the requested lane".into());
+        }
+        let continuation = &row["activity"]["signals"]["continuation"];
+        if let Some(gap) = ticket_gap(continuation, ticket)? {
+            return Err(gap.into());
+        }
+        return Err("fleet capture does not establish a current selected pull head".into());
+    }
+    // Retain the exact observed ticket gap even when no usable PR was selected for readback.
+    let candidate = exact_candidate(report, ticket)?;
+    if !checked_scope(report, program, lane)?.contains(ticket) {
+        return Err(format!(
+            "{ticket}: outside the verified code-lead assignment"
+        ));
+    }
+    match candidate["action"].as_str() {
+        Some("SCOPE_PR") => {
+            return Err(format!(
+                "{ticket}: SCOPE_PR needs an exact selected open pull request"
+            ));
+        }
+        Some("RECONCILE_PR") => {
+            return Err(format!(
+                "{ticket}: RECONCILE_PR reports conflicting tracker and GitHub states"
+            ));
+        }
+        Some("CHECK_CLEANUP") => {
+            return Err(format!(
+                "{ticket}: CHECK_CLEANUP addresses a merged pull request; an exact selected open head is unavailable"
+            ));
+        }
+        Some("CONTINUE_TICKET") => {
+            return evaluate_ticket_continuation(ticket, candidate, report, issues, github, now_ms);
+        }
+        _ => {}
+    }
+    let issues = issues.ok_or("ticket attachment inventory is unavailable")?;
+    let github = github.ok_or("selected GitHub pull-request readback is unavailable")?;
+    let observed = evidence_time(&report["observed_at_ms"], now_ms)
+        .ok_or("lead-check observation is stale or unavailable")?;
+    let evidence_at = evidence_time(&report["evidence_observed_ms"], now_ms)
+        .ok_or("Board pull-head authority is stale or unavailable")?;
+    if evidence_at > observed || evidence_time(&github["observed_at_ms"], now_ms).is_none() {
+        return Err(
+            "independent pull-head readback or Board authority is stale, future, or unavailable"
+                .into(),
+        );
+    }
+    let github = &github["pull_request"];
+    let issue = started_issue(issues, ticket)?;
+    let mut attached = pull_attachments(issue)?;
+    if attached.len() < 2 || attached.len() != issue.pull_requests.len() {
+        return Err("ticket has fewer than two verified distinct pull-request attachments".into());
+    }
+    let mut open = None;
+    for pull in &issue.pull_requests {
+        if !exact_pull_identity(pull) || !attached.remove(&pull.url.to_ascii_lowercase()) {
+            return Err("tracker pull-request identity conflicts with its attachment".into());
+        }
+        match pull.status {
+            PullRequestStatus::Closed | PullRequestStatus::Merged => {}
+            PullRequestStatus::Open if !pull.draft && open.is_none() => open = Some(pull),
+            _ => {
+                return Err(
+                    "tracker does not establish a sole actionable open pull request".into(),
+                );
+            }
+        }
+    }
+    let open = open.ok_or("ticket has no actionable open pull request")?;
+    let head = github["headRefOid"]
+        .as_str()
+        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("current GitHub pull head is unavailable")?;
+    let subject = format!("{}@{head}", open.url);
+    if github["url"] != open.url
+        || github["number"] != open.number
+        || github["state"] != "OPEN"
+        || github["isDraft"] != false
+        || candidate["subject"] != subject
+    {
+        return Err(format!(
+            "{ticket}: the selected action does not bind the current exact open pull head"
+        ));
+    }
+    Ok(())
+}
+
+fn evaluate_ticket_continuation(
+    ticket: &str,
+    candidate: &Value,
+    report: &Value,
+    issues: Option<&IssueBatch>,
+    github: Option<&Value>,
+    now_ms: i64,
+) -> Result<(), String> {
+    if candidate["subject"] != format!("linear:{ticket}") {
+        return Err(format!(
+            "{ticket}: continuation is missing the exact ticket-only subject"
+        ));
+    }
+    evidence_time(&report["observed_at_ms"], now_ms)
+        .ok_or("lead-check observation is stale or unavailable")?;
+    let issue = started_issue(
+        issues.ok_or("ticket attachment inventory is unavailable")?,
+        ticket,
+    )?;
+    merged_repositories(issue).map_err(|reason| format!("{ticket}: {reason}"))?;
+    if let Some(capture) = github {
+        let pull = &capture["pull_request"];
+        if evidence_time(&capture["observed_at_ms"], now_ms).is_none()
+            || pull["state"] != "MERGED"
+            || pull["isDraft"] != false
+            || !pull["headRefOid"].as_str().is_some_and(valid_head)
+            || !issue
+                .pull_requests
+                .iter()
+                .any(|attached| pull["url"] == attached.url && pull["number"] == attached.number)
+        {
+            return Err(format!(
+                "{ticket}: independent readback does not verify an exact merged pull request"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn merged_repositories(issue: &Issue) -> Result<BTreeSet<&str>, &'static str> {
+    let mut attached = pull_attachments(issue)?;
+    let invalid = "expected a complete set of exact merged pull-request attachments";
+    if issue.state_type != WorkflowStateType::Started
+        || !issue.attachments_complete
+        || attached.is_empty()
+        || attached.len() != issue.pull_requests.len()
+    {
+        return Err(invalid);
+    }
+    issue
+        .pull_requests
+        .iter()
+        .map(|pull| {
+            if !exact_pull_identity(pull)
+                || !attached.remove(&pull.url.to_ascii_lowercase())
+                || pull.status != PullRequestStatus::Merged
+                || pull.draft
+            {
+                return Err(invalid);
+            }
+            pull.url
+                .strip_prefix("https://github.com/")
+                .and_then(|url| url.split_once("/pull/").map(|(repo, _)| repo))
+                .ok_or(invalid)
+        })
+        .collect()
+}
+
+fn valid_head(head: &str) -> bool {
+    head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn evidence_time(value: &Value, now_ms: i64) -> Option<i64> {
+    value
+        .as_i64()
+        .filter(|at| *at > 0 && (0..MAX_SAMPLE_AGE_MS).contains(&now_ms.saturating_sub(*at)))
+}
+
+fn started_issue<'a>(issues: &'a IssueBatch, ticket: &str) -> Result<&'a Issue, &'static str> {
+    let mut matching = issues
+        .issues
+        .iter()
+        .filter(|issue| issue.identifier == ticket);
+    let issue = matching
+        .next()
+        .filter(|issue| issues.complete && issues.missing.is_empty() && issue.attachments_complete)
+        .ok_or("ticket attachment inventory is incomplete")?;
+    if matching.next().is_some() || issue.state_type != WorkflowStateType::Started {
+        return Err("expected one current started ticket in the attachment inventory");
+    }
+    Ok(issue)
+}
+
+fn pull_attachments(issue: &Issue) -> Result<BTreeSet<String>, &'static str> {
+    let mut attached = BTreeSet::new();
+    for url in issue
+        .attachment_urls
+        .iter()
+        .map(|url| url.to_ascii_lowercase())
+        .filter(|url| url.starts_with("https://github.com/") && url.contains("/pull/"))
+    {
+        if !attached.insert(url) {
+            return Err("duplicate pull-request attachment");
+        }
+    }
+    Ok(attached)
+}
+
+fn exact_pull_identity(pull: &PullRequestFact) -> bool {
+    pull.url
+        .strip_prefix("https://github.com/")
+        .is_some_and(|url| {
+            let mut parts = url.split('/');
+            parts.next().is_some_and(valid_repo_component)
+                && parts.next() == Some(pull.repo.as_str())
+                && valid_repo_component(&pull.repo)
+                && parts.next() == Some("pull")
+                && parts.next() == Some(pull.number.to_string().as_str())
+                && pull.number > 0
+                && parts.next().is_none()
+        })
+}
+
+fn valid_repo_component(component: &str) -> bool {
+    !component.is_empty()
+        && component
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}

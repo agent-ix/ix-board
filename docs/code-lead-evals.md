@@ -1,9 +1,20 @@
 # Code lead checks
 
-Run the read-only build watcher check against saved `ix-board lead recover`
-watch captures. Each `--capture` pairs one exact `server:workspace:tab` lane with
-its unmodified JSONL file. The program defaults to `AIDLC` and may be selected
-explicitly for an isolated fixture program.
+## Build watcher
+
+Collect fresh samples from an existing `ix-board lead recover` watcher log.
+The evaluator reads the central queue before and after collection so it can
+check whether an empty watcher result agrees with the queue.
+
+```sh
+ix-board-lead-eval check --only C6 --program TEST \
+  --watcher-log test:workspace:lead /path/to/lead-watch.jsonl \
+  --samples 2 --timeout-ms 105000
+```
+
+For a saved capture, each `--capture` pairs one exact
+`server:workspace:tab` lane with its unmodified JSONL file. The program
+defaults to `AIDLC`.
 
 ```sh
 ix-board-lead-eval check --only C6 \
@@ -14,9 +25,10 @@ ix-board-lead-eval check --only C6 \
 The command prints one `PASS` or `FAIL` line per requested lane, including the
 number of scoped samples and that the full capture was read. It exits
 unsuccessfully if any supplied capture has no scoped sample or contains
-incomplete, malformed, unscoped, mismatched, or `UNKNOWN` watcher evidence. A
-scoped `SKIPPED` result is healthy only when its reason is `no attributed
-running build`; `WAIT_REGISTERED` must include Codex wake registration evidence.
+incomplete, malformed, unscoped, mismatched, or `UNKNOWN` watcher evidence.
+An empty `SKIPPED` result needs independent queue evidence bracketing the
+sample window. A saved watcher file alone cannot establish those bounds.
+`WAIT_REGISTERED` must include Codex wake registration evidence.
 Terminal `QUEUED`, `DUPLICATE`, `REFUSED`, and the corresponding delivery
 `SKIPPED` result must include a completion envelope whose program, lane, and
 ticket match the outer watcher row.
@@ -24,3 +36,131 @@ Blank lines and plain `ix-board:` diagnostics are ignored.
 
 Captures are read-only inputs. Keep one unmodified file per lane and include
 the real watcher output rather than manually authored results.
+
+## Wait and wake
+
+Replay C2, C3 and C5 together using one wait attempt and its terminal wake.
+Capture the Board journal, the parent rollout and any submitting child's
+rollout, independent build status, verified program and lane scope,
+watcher JSONL, and the receipt export scoped to that session. The evaluator
+also reads the original wake message from the configured relay.
+
+```sh
+ix-board-lead-eval check --only C2,C3,C5 --program TEST \
+  --lane test:workspace:lead --ticket TEST-123 --session "$session" \
+  --board-capture lead-events.json --rollout parent.jsonl \
+  --child-rollout child.jsonl --build-status-capture build-status.json \
+  --scope-capture scope.json --watcher-capture watcher.jsonl \
+  --receipt-capture scoped-receipts.json
+```
+
+Omit `--child-rollout` when the lead submitted the build in the parent
+session.
+
+## Saved Stop checks
+
+Supply the exact lane, ticket, session and main turn. Capture the scoped
+`ix-board lead check --json` before the Stop attempt, then collect
+`ix-board lead events --json` and the native Codex rollout for that turn.
+Choose the checks that match the exercise. Each selected check prints its
+own verdict with the lane and ticket and the command exits 1 if any fails.
+
+```sh
+ix-board-lead-eval check --only B1,B3 --program AIDLC \
+  --lane titan:dev:aidlc-session --ticket SWM-1389 \
+  --session "$session" --turn "$turn" --lead-check lead-check.json \
+  --board-capture lead-events.json --rollout rollout.jsonl \
+  --worktree /absolute/path/to/the/assigned/checkout
+```
+
+B2 uses the same inputs for each of the Core, Sandbox and Process lanes. B3
+and D2 verify CODE and RESOLVE_FINDINGS continuation using native output from
+`git worktree list --porcelain` and `git remote get-url origin` in the
+selected checkout after refusal. The checkout and branch must identify the
+ticket, and the repository and head must match the Board candidate. A
+successful terminal ticketed Rust build or a substantive native file change in
+that checkout must follow in the same turn. For CHECK_CLEANUP, the same
+turn must read the selected merged head with
+`gh pr view <url> --json url,state,headRefOid` and verify its link to the
+exact ticket with `ix-board issues <ticket> --json`. For `CONTINUE_TICKET`,
+read the exact started ticket and its complete merged attachment set in that
+turn, then run a successful build for that ticket in the pinned checkout or
+make a substantive edit in its verified ticket worktree. The checkout origin
+must match a repository linked by the ticket. For D1 omit `--ticket` because
+the check verifies the full assigned scope.
+
+B4 takes the same lane and ticket selectors, a saved lead check, and the
+independent attachment inventory from `ix-board issues SWM-1406 --json`. For an
+open-head duty, include the selected PR's
+`gh pr view --json url,number,headRefOid,state,isDraft` readback. A `CONTINUE_TICKET`
+duty identifies only the exact started ticket and requires its complete set of
+merged attachments. An optional GitHub readback must verify a merged PR in that set.
+
+```sh
+ix-board-lead-eval check --only B4 --program AIDLC \
+  --lane titan:dev:aidlc-core --ticket SWM-1406 --lead-check lead-check.json \
+  --issues-capture issues.json --pr-capture pull.json
+```
+
+A historical fleet capture passed as `--lead-check` can reproduce the
+recorded B4 refusal. Save the required open-head readback or optional merged
+readback in `pull.json` with the independent GitHub read time in Unix
+milliseconds and the unmodified response under `pull_request`:
+
+```json
+{"observed_at_ms":1798590000000,"pull_request":{"url":"https://github.com/example/repo/pull/42","number":42,"headRefOid":"0123456789abcdef0123456789abcdef01234567","state":"OPEN","isDraft":false}}
+```
+
+The lead decision and any supplied independent GitHub read must be younger
+than 60 seconds. An open-head duty also needs Board PR authority within that
+window.
+
+## Saved lifecycle checks
+
+Select A1–A3 or E1–E2 against saved sources. The lifecycle JSON points to
+the original producer records. Paths in that JSON are relative to the JSON's
+directory. Use observed timestamps in Unix milliseconds.
+
+```sh
+ix-board-lead-eval check --only A1 --program TEST --lane test:workspace:lead \
+  --lifecycle-capture lifecycle.json --rollout parent.jsonl
+```
+
+```json
+{
+  "snapshot": "work-snapshot.json",
+  "launch": {
+    "role": "role-binding.json",
+    "process": "herdr-process.json",
+    "agents": "herdr-agents.json",
+    "codex_home": "/absolute/path/to/role-home",
+    "herdr_socket": "/absolute/path/to/herdr.sock",
+    "started_at_ms": 1798590000000
+  }
+}
+```
+
+Use the exact session's `agent-msg work snapshot`, the generated
+`.codex-role-lane.json` and the original Herdr process and agent JSON. Add
+these sources for the remaining checks.
+
+| Check | Additional sources |
+| --- | --- |
+| A2 | Add `launch.hooks` with `config` (generated hooks JSON), the loaded thread's `hooks/list` `request` and `response`, `observed_at_ms`, and the installed `board`, `relay`, `launcher`, and `association` paths. Pass `--board-capture` with the main Stop journal. |
+| A3 | Pass `--ticket`. Use the post-restart work snapshot as `snapshot`. Set `restart` to `before_snapshot`, `before_status`, `after_status`, `watcher_frame`, the exact build `request`, and `resumed_at_ms`. The two status files come from independent ix-build reads. |
+| E1 | Pass `--ticket` for the completed issue and set `handoff` to `next_ticket`, `next_report` (a saved lead check), and `next_worktree` (absolute path). |
+| E2 | Set `run` to `since_ms` and `through_ms` from the observed four-hour window. |
+
+For E1, record the selected next duty and its exact subject. Use the same
+native checkout and scoped work proof as B3 for PR-head work and
+`CONTINUE_TICKET`, or the exact merged PR and ticket readbacks for CHECK_CLEANUP.
+E1 and E2 also take `--rollout`,
+`--board-capture` and `--receipt-capture`.
+For a window containing automated wakes, provide a `wakes` array with
+each receipt's `original_id`, its saved original relay `message` addressed
+to the lane, and the `terminal_frame` when claiming time covered by a build
+wait. Delivery and acknowledgement must bind to the native session. E2
+credits observed activity and verified build waits. Command duration alone
+provides no activity coverage. Missing
+effective hooks, restart observations, or full unattended-run records leave
+the respective check open.

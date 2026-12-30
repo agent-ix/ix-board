@@ -423,6 +423,61 @@ fn configured_role_accepts_the_exact_alias_under_a_linked_host_sessions_root() {
 }
 
 #[test]
+#[trace("FR-018-AC-20", "FR-057-AC-9", "FR-057-AC-12")]
+fn protected_role_cache_accepts_owner_owned_0775_host_session_roots() {
+    let fixture = ResumedRole::new();
+    let codex = fixture.home.path().join(".codex");
+    let sessions = codex.join("sessions");
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o775)).unwrap();
+    let child = sessions.join("2026/10/18/rollout-role-host-child.jsonl");
+    fs::write(
+        &child,
+        concat!(
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"host-child\",\"parent_thread_id\":\"role-parent\",\"agent_path\":\"/root/host-child\",\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"role-parent\",\"depth\":1,\"agent_path\":\"/root/host-child\"}}}}}\n",
+            "{\"type\":\"event_msg\",\"timestamp\":\"1970-01-01T00:00:01Z\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"host-turn\"}}\n",
+            "{\"type\":\"event_msg\",\"timestamp\":\"1970-01-01T00:00:02Z\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"host-turn\"}}\n"
+        ),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let scoped = fixture.probe(Some(&fixture.scope));
+        assert!(scoped.workers.iter().any(|worker| {
+            worker.id.0 == "host-child" && worker.state == WorkerState::Completed
+        }));
+    }
+
+    let mut availability = Availability::available();
+    let mut budget = Budget {
+        record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+        remaining: MAX_READ_BYTES,
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let mut roots = Vec::new();
+    let _ = super::codex_paths(
+        fixture.home.path(),
+        Some(&fixture.scope),
+        &mut availability,
+        &mut budget,
+        &mut roots,
+    );
+    assert!(roots.contains(&sessions.canonicalize().unwrap()));
+    let cache = super::codex_cache::CodexTerminalCache::open(
+        &fixture.scope.role_home,
+        LANE,
+        roots,
+        fixture.home.path(),
+        &mut budget,
+    )
+    .unwrap();
+    assert!(
+        cache
+            .get(&child, crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES)
+            .is_some()
+    );
+}
+
+#[test]
 #[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
 fn configured_role_outside_host_home_ignores_siblings_when_others_can_write_the_registry() {
     let mut fixture = ResumedRole::new();

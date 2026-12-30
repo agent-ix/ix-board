@@ -1226,7 +1226,8 @@ An unresolved worker outside scope prevents all reminders.
 | `CHECK_REVIEW`, `CHECK_WORK` | A returned reviewer, coder or build result on a started ticket during this assignment and within 30 minutes. Verify whether the verdict is posted and what work remains. |
 | `RESOLVE_FINDINGS`, `CHECK_BUILD` | GitHub requests changes or reports failed checks at the linked head. A failed build worker also prompts investigation. |
 | `CHECK_MERGE` | GitHub reports approval, passing checks and a mergeable head. Verify independent review, targeted tests and the exact head before merging. |
-| `CHECK_CLEANUP` | GitHub confirms a merged PR on a started ticket or a completed ticket merged under this assignment in the last 30 minutes. Check acceptance and remaining cleanup. |
+| `CHECK_CLEANUP` | GitHub confirms an exact bound cleanup request or a completed ticket's merge under this assignment in the last 30 minutes. Check acceptance and remaining cleanup. |
+| `CONTINUE_TICKET` | A started delivery ticket has a complete set of one or more exact merged PR attachments. Advance its remaining acceptance work using the `linear:<TICKET>` subject. |
 | `START` | After existing duties, consider an assigned unstarted Specced ticket with no attachments or PRs. It must pass ready queue and capacity checks. Verify ownership and overlap. |
 
 Checks and reconciliation read GitHub through `gh` for linked PRs in program

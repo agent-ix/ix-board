@@ -4,7 +4,7 @@
 //! Select one verification prompt. A recommendation never authorizes a merge,
 //! change of ownership, review verdict or deletion.
 use super::{REPORT_AGE_MS, Report, evidence::Pulls};
-use crate::program_review::{DutyBinding, DutyRole, LaneRef};
+use crate::program_review::{DutyBinding, DutyRole, LaneRef, ProgramScope};
 use crate::{Issue, PullRequestStatus, WorkflowStateType, WorkspaceSnapshot};
 use ix_trace_rs::implements;
 use relay_work_wire::{AssignmentStatus, Snapshot};
@@ -34,6 +34,9 @@ impl Report {
                 "Check the independent review, targeted tests and current head before proceeding with the normal merge process"
             }
             Some("CHECK_CLEANUP") => "Verify remaining acceptance and cleanup duties after merge",
+            Some("CONTINUE_TICKET") => {
+                "Advance the remaining acceptance work on the assigned ticket"
+            }
             Some("REVIEW") => "Verify and handle the requested independent review",
             Some("CODE") => "Advance the requested implementation and verify its required checks",
             Some("RESUME_BATCH") => "Recheck the assigned batch and advance its next ready item",
@@ -158,6 +161,7 @@ enum LinkedPrResult {
     NoDuty,
     Duty(Task),
     OpenWithoutDuty,
+    TicketContinuation,
 }
 
 #[implements("FR-057-AC-7")]
@@ -227,6 +231,14 @@ fn service(
     }))
 }
 
+fn all_merged(issue: &Issue) -> bool {
+    !issue.pull_requests.is_empty()
+        && issue
+            .pull_requests
+            .iter()
+            .all(|pr| pr.status == PullRequestStatus::Merged)
+}
+
 /// Classify linked PRs without acting on an unresolved tracker/GitHub disagreement.
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
 fn sole_open_pr(issue: &Issue, pulls: &Pulls, now: i64) -> Result<LinkedPrResult, &'static str> {
@@ -280,6 +292,13 @@ fn sole_open_pr(issue: &Issue, pulls: &Pulls, now: i64) -> Result<LinkedPrResult
             subject: format!("{}@{}", pr.url, fact.head),
         }));
     }
+    if all_merged(issue) {
+        return if !seen.is_empty() || issue.pull_requests.iter().any(|pr| pr.draft) {
+            Err("missing or conflicting merged PR attachments")
+        } else {
+            Ok(LinkedPrResult::TicketContinuation)
+        };
+    }
     if open.len() > 1 {
         open.sort_by_key(|(pr, fact)| format!("{}@{}", pr.url, fact.head));
         let subject = open
@@ -307,6 +326,7 @@ fn sole_open_pr(issue: &Issue, pulls: &Pulls, now: i64) -> Result<LinkedPrResult
 
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
 fn open_among_history(
+    program: &ProgramScope,
     issue: &Issue,
     pulls: &Pulls,
     now: i64,
@@ -315,6 +335,21 @@ fn open_among_history(
         LinkedPrResult::NoDuty => Ok(None),
         LinkedPrResult::Duty(task) => Ok(Some(task)),
         LinkedPrResult::OpenWithoutDuty => Err("open PR has no confirmed next duty"),
+        LinkedPrResult::TicketContinuation => {
+            if !issue.pull_requests.iter().all(|pr| {
+                program.repos.iter().any(|repo| {
+                    pr.url == format!("https://github.com/{}/pull/{}", repo.name, pr.number)
+                })
+            }) {
+                return Err("merged PR attachment outside the registered repositories");
+            }
+            let ticket = issue.identifier.to_ascii_uppercase();
+            Ok(Some(Task {
+                subject: format!("linear:{ticket}"),
+                ticket,
+                action: "CONTINUE_TICKET",
+            }))
+        }
     }
 }
 
@@ -423,7 +458,7 @@ pub(super) fn codex_ticket_current(
             task.is_none_or(|task| !matches!(task.action, "RECONCILE_PR" | "SCOPE_PR"))
         }),
         _ => sole_open_pr(issue, pulls, now).is_ok_and(|result| match result {
-            LinkedPrResult::NoDuty => false,
+            LinkedPrResult::NoDuty | LinkedPrResult::TicketContinuation => false,
             LinkedPrResult::OpenWithoutDuty => true,
             LinkedPrResult::Duty(task) => !matches!(task.action, "RECONCILE_PR" | "SCOPE_PR"),
         }),
@@ -438,6 +473,7 @@ pub(super) fn codex_ticket_current(
     "FR-064-AC-1"
 )]
 fn delivery(
+    program: &ProgramScope,
     issue: &Issue,
     work: &Snapshot,
     pulls: &Pulls,
@@ -445,8 +481,11 @@ fn delivery(
     since: i64,
     mut tasks: Vec<Task>,
 ) -> Result<Vec<Task>, &'static str> {
-    if issue.pull_requests.len() > 1 {
-        return open_among_history(issue, pulls, now).map(|task| task.into_iter().collect());
+    if issue.pull_requests.len() > 1
+        || (issue.state_type == WorkflowStateType::Started && all_merged(issue))
+    {
+        return open_among_history(program, issue, pulls, now)
+            .map(|task| task.into_iter().collect());
     }
     if let Some(pr) = issue.pull_requests.first()
         && let Some(task) = pull_task(issue, pr, pulls, now)?
@@ -488,6 +527,7 @@ fn delivery(
 )]
 pub(super) fn collect(
     report: &mut Report,
+    program: &ProgramScope,
     entry: &LaneRef,
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
@@ -573,7 +613,7 @@ pub(super) fn collect(
             records
                 .task(issue, entry)
                 .unwrap_or_else(|| Ok(Vec::new()))
-                .and_then(|tasks| delivery(issue, work, pulls, now, since, tasks))
+                .and_then(|tasks| delivery(program, issue, work, pulls, now, since, tasks))
         };
         match candidate {
             Ok(tasks) => report.pending.extend(tasks),
