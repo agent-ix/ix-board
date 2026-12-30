@@ -236,7 +236,9 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         adopt::CloseSources {
             check_authority,
             read_tracker: || read_tracker_close(&ticket),
-            complete_tracker: |issue_id, until_ms| send_tracker_close(issue_id, &ticket, until_ms),
+            complete_tracker: |issue_id: &str, until_ms: i64| {
+                send_tracker_close(issue_id, &ticket, until_ms)
+            },
             now_ms: crate::work_scope::now_ms,
         },
     )?;

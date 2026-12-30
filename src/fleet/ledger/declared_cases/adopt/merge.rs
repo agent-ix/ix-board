@@ -512,7 +512,7 @@ mod tests {
                     Ok(())
                 },
                 read_tracker,
-                complete_tracker: |issue, _| {
+                complete_tracker: |issue: &str, _: i64| {
                     let readback = CaseStore::open(&path, false).unwrap();
                     let intent_count: i64 = readback
                         .connection
@@ -740,7 +740,7 @@ mod tests {
                         Ok(())
                     },
                     read_tracker: || tracker.exact_completion(FIRST),
-                    complete_tracker: |issue, _| {
+                    complete_tracker: |issue: &str, _: i64| {
                         assert!(send);
                         tracker.complete_exact_with_date(issue, FIRST)?;
                         Err("fixture lost the tracker response".into())
