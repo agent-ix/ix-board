@@ -39,9 +39,9 @@ const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
 const EFFORT: &str = "high";
 const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
-const ROLLOUT_LAUNCHER: &str = ".local/state/dev-team/AIDLC/swm-1389/declared-rollout-a3fab3a8/dev-team-ebcefa8b/scripts/codex-role-lane";
+const ROLLOUT_LAUNCHER: &str = ".local/state/dev-team/AIDLC/swm-1389/declared-rollout-a3fab3a8/dev-team-bc0e68a5/scripts/codex-role-lane";
 const ROLLOUT_LAUNCHER_SHA256: &str =
-    "3e4a7e1bb9bebbd9bce12493922e9824367bdd60e26ff16bf34c9f30dc7441b8";
+    "0e658c588f972d2cc9c3573ca189993f0d2fc99ff4557008791615850626a37f";
 const BLOCKED_CASE_PROMPT: &str = "work your scope";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -552,6 +552,16 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
 
     wait_for_shell(&herdr, &redis, &lead_layout.pane_id)?;
     wait_for_shell(&herdr, &redis, &watcher_layout.pane_id)?;
+    if rollout_wait {
+        for pane in [&lead_layout.pane_id, &watcher_layout.pane_id] {
+            let output = herdr
+                .command(&redis)
+                .args(["pane", "run", pane, "umask 077"])
+                .output()
+                .map_err(|error| format!("set rollout umask in disposable pane: {error}"))?;
+            require_success("set rollout umask in disposable pane", &output)?;
+        }
+    }
     let lead_name = agent_name(&args.session, "lead")?;
     let watcher_name = agent_name(&args.session, "watcher")?;
     launch_role(
