@@ -409,17 +409,17 @@ operating_contract:
     - clause: AvailableMeasured
       evidence:
         - fact: ix://agent-ix/ix-board/M49-EvaluateRelease
-          authority: ix://agent-ix/ix-board/M13
+          authority: ix://agent-ix/ix-board/M13-LaneResourceStatus
       on_unknown: wait-for-evidence
     - clause: HeldMeasured
       evidence:
         - fact: ix://agent-ix/ix-board/M49-EvaluateRelease
-          authority: ix://agent-ix/ix-board/M13
+          authority: ix://agent-ix/ix-board/M13-LaneResourceStatus
       on_unknown: wait-for-evidence
     - clause: CapacityUnknown
       evidence:
         - fact: ix://agent-ix/ix-board/M49-EvaluateRelease
-          authority: ix://agent-ix/ix-board/M13
+          authority: ix://agent-ix/ix-board/M13-LaneResourceStatus
       on_unknown: wait-for-evidence
     - clause: ReopenedBeforeRelease
       evidence:
