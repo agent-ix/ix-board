@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "M45.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/M45/bounded-assurance",
+        "document": "M45",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "checkM45",
+      "arguments": []
+    }
+  }
+}

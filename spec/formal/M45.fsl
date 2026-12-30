@@ -1,0 +1,58 @@
+// M45 T04, T09/T10, T13/T14, T16, T18 and T21: bounded evidence and original custody.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Grade { Missing, Denied, Agreed }
+enum Head { A, B }
+enum FindingSet { Missing, Empty, CompleteWithFindings, Partial }
+enum ReviewProjection { Wait, Clear, ResolveFindings }
+enum Custody { OpenAttempt, ReceiptWritten }
+
+function qualifies using v(subject: Grade, reviewedHead: Head, pin: Head, independent: Grade, originalRead: Grade): Boolean pure {
+  subject = Grade::Agreed and reviewedHead = pin
+    and independent = Grade::Agreed and originalRead = Grade::Agreed
+}
+function projectReview using v(pinMatches: Boolean, findings: FindingSet): ReviewProjection pure {
+  if not pinMatches then ReviewProjection::Wait
+  else if findings = FindingSet::Empty then ReviewProjection::Clear
+  else if findings = FindingSet::CompleteWithFindings then ReviewProjection::ResolveFindings
+  else ReviewProjection::Wait
+}
+function issueReceipt using v(custody: Custody, providerRead: Boolean, findings: FindingSet): Boolean pure {
+  custody = Custody::OpenAttempt and providerRead
+    and (findings = FindingSet::Empty or findings = FindingSet::CompleteWithFindings)
+}
+function recordOriginal using v(custody: Custody, providerRead: Boolean, findings: FindingSet): Custody pure {
+  if issueReceipt(custody, providerRead, findings) then Custody::ReceiptWritten else custody
+}
+function maySeal using v(custodySettled: Grade, carry: Grade): Boolean pure {
+  custodySettled = Grade::Agreed and carry = Grade::Agreed
+}
+function mayApplyDelta using v(designRevision: Grade, reviewerStatement: Grade, matchOpenCorrection: Grade): Boolean pure {
+  designRevision = Grade::Agreed and reviewerStatement = Grade::Agreed and matchOpenCorrection = Grade::Agreed
+}
+function checkM45 using v(): Boolean pure {
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  let heads: Sequence<Head>[2, 2] = sequence[Head::A, Head::B] in
+  let sets: Sequence<FindingSet>[4, 4] = sequence[FindingSet::Missing, FindingSet::Empty,
+    FindingSet::CompleteWithFindings, FindingSet::Partial] in
+  forall(subject in grades: forall(reviewedHead in heads: forall(pin in heads:
+    forall(reviewer in grades: forall(original in grades: forall(findings in sets:
+      let applies: Boolean = qualifies(subject, reviewedHead, pin, reviewer, original) in
+      let projection: ReviewProjection = projectReview(applies, findings) in
+      let stored: Custody = recordOriginal(Custody::OpenAttempt, original = Grade::Agreed, findings) in
+      ((projection = ReviewProjection::Clear) =
+        (findings = FindingSet::Empty and subject = Grade::Agreed and reviewedHead = pin
+         and reviewer = Grade::Agreed and original = Grade::Agreed))
+      and ((projection = ReviewProjection::ResolveFindings) =
+        (findings = FindingSet::CompleteWithFindings and subject = Grade::Agreed and reviewedHead = pin
+         and reviewer = Grade::Agreed and original = Grade::Agreed))
+      and ((stored = Custody::ReceiptWritten) =
+        (original = Grade::Agreed and (findings = FindingSet::Empty or findings = FindingSet::CompleteWithFindings)))
+      and recordOriginal(stored, original = Grade::Agreed, findings) = stored
+      and issueReceipt(stored, original = Grade::Agreed, findings) = false
+      and (maySeal(subject, original) = (subject = Grade::Agreed and original = Grade::Agreed))
+      and (mayApplyDelta(subject, reviewer, original) =
+        (subject = Grade::Agreed and reviewer = Grade::Agreed and original = Grade::Agreed))
+  ))))))
+}
