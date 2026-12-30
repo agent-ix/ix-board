@@ -34,7 +34,7 @@ impl RequestCaller {
     /// Builds a conservative caller identity from command and scoped CLI arguments.
     pub fn from_process() -> Self {
         let args = std::env::args().skip(1).collect::<Vec<_>>();
-        let command = command_label(&args);
+        let command = process_command_label(&args, std::env::var("IX_BOARD_REQUEST_CALLER").ok());
         let option = |name: &str| {
             let prefix = format!("{name}=");
             args.iter()
@@ -54,6 +54,12 @@ impl RequestCaller {
             lane: option("--lane"),
         }
     }
+}
+
+fn process_command_label(args: &[String], override_label: Option<String>) -> String {
+    override_label
+        .filter(|label| safe_label(label))
+        .unwrap_or_else(|| command_label(args))
 }
 
 /// One caller's admitted GraphQL requests in the last rolling hour.
@@ -102,6 +108,20 @@ fn command_label(args: &[String]) -> String {
         .get(index + 1)
         .filter(|arg| !arg.starts_with('-'))
         .map(String::as_str);
+    if root == "coordinator"
+        && subcommand == Some("hook")
+        && args.iter().any(|arg| arg == "--refresh")
+    {
+        return "coordinator.hook.refresh".to_owned();
+    }
+    if root == "cadence" && subcommand == Some("run") {
+        let job = args
+            .get(index + 2)
+            .filter(|arg| !arg.starts_with('-'))
+            .filter(|job| safe_label(job))
+            .map_or("unknown", String::as_str);
+        return format!("cadence.run.{job}");
+    }
     match subcommand {
         Some(subcommand) => format!("{root}.{subcommand}"),
         None => root.clone(),
@@ -822,6 +842,7 @@ impl QuotaGate {
             transaction.execute("UPDATE linear_quota_observations SET charge=charge+CASE WHEN dimension='complexity' THEN ?1 ELSE 1 END", [cost]).map_err(Error::Cache)?;
             transaction.execute("INSERT INTO linear_quota_reservations(generation,estimate,server_complexity_generation,paired_owner)
                 SELECT local_generation,?1,server_complexity_generation,1 FROM linear_shared_quota WHERE singleton=1",[cost]).map_err(Error::Cache)?;
+            let reservation_id = transaction.last_insert_rowid();
             transaction.execute(
                 "INSERT INTO linear_request_events(occurred_at,command,program,lane) VALUES(?1,?2,?3,?4)",
                 params![now, caller.command, caller.program, caller.lane],
@@ -831,7 +852,7 @@ impl QuotaGate {
                 [now.saturating_sub(REQUEST_CALLER_RETENTION_MS)],
             ).map_err(Error::Cache)?;
             let (database_identity, server_complexity_generation) = transaction.query_row("SELECT database_identity,server_complexity_generation FROM linear_shared_quota WHERE singleton=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(Error::Cache)?;
-            Ok(Ok(Reservation { id:transaction.last_insert_rowid(),generation:state.local_generation,estimated_cost:cost,database_identity,server_complexity_generation }))
+            Ok(Ok(Reservation { id:reservation_id,generation:state.local_generation,estimated_cost:cost,database_identity,server_complexity_generation }))
         })?
     }
 
@@ -1468,6 +1489,43 @@ mod tests {
         assert_eq!(command_label(&args), "lead.recover");
         assert!(safe_label("titan:dev:aidlc-process"));
         assert!(!safe_label("secret value"));
+        assert_eq!(
+            command_label(&[
+                "coordinator".into(),
+                "hook".into(),
+                "--refresh".into(),
+                "--program".into(),
+                "AIDLC".into(),
+            ]),
+            "coordinator.hook.refresh"
+        );
+        assert_eq!(
+            command_label(&[
+                "coordinator".into(),
+                "check".into(),
+                "--program".into(),
+                "AIDLC".into()
+            ]),
+            "coordinator.check"
+        );
+        assert_eq!(
+            command_label(&["cadence".into(), "run".into(), "queue-check".into()]),
+            "cadence.run.queue-check"
+        );
+        assert_eq!(
+            process_command_label(
+                &["coordinator".into(), "check".into(), "--program".into()],
+                Some("coordinator.hook.refresh".into()),
+            ),
+            "coordinator.hook.refresh"
+        );
+        assert_eq!(
+            process_command_label(
+                &["coordinator".into(), "check".into(), "--program".into()],
+                None,
+            ),
+            "coordinator.check"
+        );
     }
 
     #[test]
@@ -1488,12 +1546,21 @@ mod tests {
             program: Some("FPC".to_owned()),
             lane: None,
         };
+        let mut reservations = Vec::new();
         for _ in 0..2 {
-            gate.reserve_evaluated_for(10_000, &lead, None)
-                .expect("admit lead request");
+            reservations.push(
+                gate.reserve_evaluated_for(10_000, &lead, None)
+                    .expect("admit lead request"),
+            );
         }
-        gate.reserve_evaluated_for(10_000, &flow, None)
-            .expect("admit flow request");
+        reservations.push(
+            gate.reserve_evaluated_for(10_000, &flow, None)
+                .expect("admit flow request"),
+        );
+        for reservation in reservations {
+            gate.observe_evaluated_within(reservation, 200, &HeaderMap::new(), None, None)
+                .expect("settle the captured reservation id");
+        }
         let counts = gate.request_caller_counts_since(0).expect("read callers");
         assert_eq!(counts.len(), 2);
         assert_eq!(counts[0].command, "lead.recover");

@@ -77,6 +77,24 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 }
 
 #[test]
+#[trace("FR-058-AC-2", "FR-062-AC-3")]
+fn cached_observer_rejects_stale_tracker_evidence_without_refreshing() {
+    let (program, work, mut snapshot) = fixture();
+    snapshot.fetched_at -= crate::CACHE_TTL_SECONDS as i64 + 1;
+    let result = decide_with_workers_mode(
+        LANE,
+        &program,
+        &work,
+        &snapshot,
+        NOW,
+        (&evidence::Pulls::new(), &reviews::Records::default()),
+        None,
+        EvaluationMode::CachedObserver,
+    );
+    assert!(matches!(result, Err("stale or future snapshot")));
+}
+
+#[test]
 #[trace("FR-057-AC-16", "FR-057-AC-18", "FR-058-AC-2")]
 fn expired_cache_produces_only_exact_build_wait_facts() {
     let (program, mut work, mut data) = fixture();

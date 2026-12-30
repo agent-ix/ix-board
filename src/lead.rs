@@ -374,12 +374,16 @@ fn decide_with_workers_mode(
     }
     if !fresh_ms(now, work.observed_at_ms, 10_000)
         || snapshot.fetched_at > now / 1000
-        || (mode == EvaluationMode::Fresh && !tracker_is_fresh(snapshot, now / 1000))
-        || (mode != EvaluationMode::Fresh && snapshot.fetched_at <= 0)
+        || (matches!(mode, EvaluationMode::Fresh | EvaluationMode::CachedObserver)
+            && !tracker_is_fresh(snapshot, now / 1000))
+        || (matches!(mode, EvaluationMode::BuildWait | EvaluationMode::BuildWake)
+            && snapshot.fetched_at <= 0)
     {
         return Err("stale or future snapshot");
     }
-    if mode != EvaluationMode::Fresh && work.binding.kind != "codex" {
+    if matches!(mode, EvaluationMode::BuildWait | EvaluationMode::BuildWake)
+        && work.binding.kind != "codex"
+    {
         return Err("build-wait evaluation requires a verified Codex session");
     }
     let scope = work.scope.as_ref().ok_or(if work.paused.is_some() {
@@ -405,7 +409,8 @@ fn decide_with_workers_mode(
     let ids: BTreeSet<_> = assigned.iter().cloned().collect();
     let program_scope = program.scope.as_ref().ok_or("missing program scope")?;
     if ids.len() != assigned.len()
-        || (mode == EvaluationMode::Fresh && !ids.is_subset(&program_scope.members(snapshot)))
+        || (matches!(mode, EvaluationMode::Fresh | EvaluationMode::CachedObserver)
+            && !ids.is_subset(&program_scope.members(snapshot)))
     {
         return Err("duplicate, missing or foreign tickets");
     }
@@ -413,7 +418,7 @@ fn decide_with_workers_mode(
     let mut canceled = 0;
     let mut active = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    if mode == EvaluationMode::Fresh {
+    if matches!(mode, EvaluationMode::Fresh | EvaluationMode::CachedObserver) {
         for issue in snapshot
             .issues
             .iter()
@@ -441,7 +446,7 @@ fn decide_with_workers_mode(
         native,
         now,
         &ids,
-        (mode == EvaluationMode::Fresh).then_some(snapshot),
+        matches!(mode, EvaluationMode::Fresh | EvaluationMode::CachedObserver).then_some(snapshot),
     );
     let occupied = reconciled.occupied();
     let work = &reconciled.work;
@@ -521,13 +526,14 @@ fn decide_with_workers_mode(
     report.codex_delivery_known =
         report.native_complete && !reconciled.uncertain && report.binding.kind == "codex";
     if report.codex_delivery_known {
-        report.wake_tickets = if mode == EvaluationMode::Fresh {
-            duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now)
-        } else {
-            duty::build_wake_tickets(&report, entry)
-        };
+        report.wake_tickets =
+            if matches!(mode, EvaluationMode::Fresh | EvaluationMode::CachedObserver) {
+                duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now)
+            } else {
+                duty::build_wake_tickets(&report, entry)
+            };
     }
-    if mode != EvaluationMode::Fresh {
+    if matches!(mode, EvaluationMode::BuildWait | EvaluationMode::BuildWake) {
         report.executing = executing;
         report.status = if report.codex_delivery_known {
             "IN_FLIGHT"
@@ -802,6 +808,9 @@ pub(super) fn inspect_with_native(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EvaluationMode {
     Fresh,
+    /// Scheduled observer sample: cached tracker and PR/review records only.
+    /// Missing or stale evidence cannot authorize a decision.
+    CachedObserver,
     BuildWait,
     BuildWake,
 }
@@ -979,7 +988,10 @@ pub(super) fn inspect_with_native_mode(
             *snapshot_age_secs = Some((now / 1000).saturating_sub(snapshot.fetched_at));
         }
     }
-    let mut report = if evaluation_mode != EvaluationMode::Fresh {
+    let mut report = if matches!(
+        evaluation_mode,
+        EvaluationMode::BuildWait | EvaluationMode::BuildWake
+    ) {
         decide_with_workers_mode(
             &target.lane,
             program.scope(),
@@ -992,6 +1004,26 @@ pub(super) fn inspect_with_native_mode(
         )?
     } else if stop {
         evaluate_with_workers(&target.lane, program.scope(), &work, &snapshot, now, native)?
+    } else if evaluation_mode == EvaluationMode::CachedObserver {
+        let candidates = evidence::candidates(program.scope(), &work, &snapshot, now, native);
+        let wanted = candidates.len();
+        let pulls = evidence::batch(candidates, now, Freshness::Decision);
+        if pulls.len() != wanted {
+            return Err("cached observer PR evidence is incomplete");
+        }
+        let records = reviews::read(None, program.scope(), &work, &snapshot, native, &pulls, now);
+        let mut report = decide_with_workers(
+            &target.lane,
+            program.scope(),
+            &work,
+            &snapshot,
+            now,
+            (&pulls, &records),
+            native,
+        )?;
+        report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
+        report.program_revision = program.revision();
+        report
     } else {
         // An explicit check refreshes what it decides on, then reads it under the decision rule.
         let candidates = evidence::candidates(program.scope(), &work, &snapshot, now, native);

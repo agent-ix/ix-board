@@ -423,6 +423,7 @@ fn recover_one(
     row: &LaneRow,
     program: &str,
     mode: RecoveryMode,
+    snapshot: Option<&crate::WorkspaceSnapshot>,
 ) -> RecoveryRow {
     let lane = &row.lane;
     if row.pause.is_some() {
@@ -459,12 +460,28 @@ fn recover_one(
             return RecoveryRow::state(lane, state, Some(reason));
         }
     };
+    let Some(snapshot) = snapshot else {
+        return RecoveryRow::state(
+            lane,
+            "UNKNOWN",
+            Some("fresh tracker snapshot unavailable in local cache"),
+        );
+    };
     let target = Target {
         program: program.into(),
         lane: lane.clone(),
     };
-    let result = inspect_with_native(&target, false, Some(row), None, &mut None, None, &mut None)
-        .and_then(|r| reconcile(&candidate, r, mode, request));
+    let result = inspect_with_native_mode(
+        &target,
+        false,
+        Some(row),
+        Some(snapshot),
+        &mut None,
+        None,
+        &mut None,
+        super::EvaluationMode::CachedObserver,
+    )
+    .and_then(|r| reconcile(&candidate, r, mode, request));
     result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
 }
 
@@ -561,22 +578,14 @@ pub(crate) fn recover_rows(
         )];
     }
     let snapshot = cached_tracker(&selected);
-    let refreshed = snapshot.is_some();
+    let snapshot_ref = snapshot.as_ref();
     let mut rows = vec![RecoveryRow::state("", "UNKNOWN", None); selected.len()];
     let size = selected.len().div_ceil(4);
     std::thread::scope(|threads| {
         for (out, chunk) in rows.chunks_mut(size).zip(selected.chunks(size)) {
             threads.spawn(move || {
                 for (result, row) in out.iter_mut().zip(chunk) {
-                    *result = if !refreshed && candidate(row).is_ok() {
-                        RecoveryRow::state(
-                            &row.lane,
-                            "UNKNOWN",
-                            Some("fresh tracker snapshot unavailable in local cache"),
-                        )
-                    } else {
-                        recover_one(fleet, row, program, mode)
-                    };
+                    *result = recover_one(fleet, row, program, mode, snapshot_ref);
                 }
             });
         }
@@ -671,7 +680,7 @@ fn replay(
     } else if affected.is_some() {
         crate::fleet::event_status_report(&config)
     } else {
-        crate::fleet::live_status_report(&config)
+        crate::fleet::observer_status_report(&config)
     };
     let selected = if affected.is_some() || args.lane.is_some() {
         Some(
@@ -683,7 +692,7 @@ fn replay(
     } else {
         None
     };
-    let automation = crate::automation::tick(
+    let automation = crate::automation::tick_observer(
         &program,
         &config,
         &fleet,

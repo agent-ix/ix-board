@@ -7,7 +7,7 @@ mod live;
 mod plan;
 #[cfg(test)]
 mod tests;
-pub(crate) use live::tick;
+pub(crate) use live::{tick, tick_observer};
 
 use crate::program_registry::{self, ProgramDefinition};
 use crate::program_review::ProgramScope;
@@ -154,6 +154,27 @@ fn snapshot(max_age: Duration) -> Result<WorkspaceSnapshot, String> {
             })
         })
         .map_err(|e| e.to_string())
+}
+
+#[implements("FR-058-AC-2", "FR-062-AC-3")]
+fn cached_snapshot(max_age: Duration) -> Result<WorkspaceSnapshot, String> {
+    let service = LinearGraphQlSource::from_env()
+        .and_then(ReadService::open_default)
+        .map_err(|error| error.to_string())?;
+    let snapshot = service
+        .cached_workspace_snapshot()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "fresh tracker snapshot unavailable in local cache".to_owned())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    let age = now.saturating_sub(snapshot.fetched_at);
+    if age < 0 || age > i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX) {
+        return Err("fresh tracker snapshot unavailable in local cache".into());
+    }
+    Ok(snapshot)
 }
 
 impl Approval {

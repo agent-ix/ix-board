@@ -7,6 +7,32 @@ use ix_trace_rs::trace;
 use serde_json::{from_value, json};
 use std::collections::BTreeMap;
 
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-3")]
+fn observer_snapshot_selection_is_cache_only_unless_effect_is_explicit() {
+    let cached_reads = std::sync::atomic::AtomicUsize::new(0);
+    let refresh_reads = std::sync::atomic::AtomicUsize::new(0);
+    let selected = live::snapshot_for_tick(
+        true,
+        || {
+            cached_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok::<_, ()>("cached")
+        },
+        || {
+            refresh_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("fresh")
+        },
+    )
+    .unwrap();
+    assert_eq!(selected, "cached");
+    assert_eq!(cached_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(refresh_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let selected =
+        live::snapshot_for_tick(false, || Ok::<_, ()>("cached"), || Ok("fresh")).unwrap();
+    assert_eq!(selected, "fresh");
+}
+
 const LANE: &str = "host:swm:worker";
 const PLANNER: &str = "host:swm:plan";
 
