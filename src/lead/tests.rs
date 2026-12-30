@@ -259,7 +259,7 @@ fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
     assert!(work.paused.is_none());
     let mut body = program.to_body().unwrap();
     body["lanes"][0]["binding"] = json!({
-        "role":"code-lead",
+        "role":"coder",
         "domain":"agent-ix/example",
         "request":{"id":"driver","ticket":"QSL-2","scope_set_at_ms":42}
     });
@@ -269,9 +269,9 @@ fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
         .push(crate::IssueId("id-3".into()));
     let blocked = crate::role_state::Declaration::parse_final_message(
         Some(
-            r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
+            r#"ROLE_STATE {"role":"coder","state":"blocked","result":"blocked","next_move":null}"#,
         ),
-        crate::role_state::Role::CodeLead,
+        crate::role_state::Role::Coder,
     )
     .unwrap();
     assert_eq!(blocked.result, crate::role_state::TurnResult::Blocked);
