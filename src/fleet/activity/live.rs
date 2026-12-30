@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+const EXACT_BUILD_SOURCE_REFRESH_AGE_MS: i64 = 8_000;
+
 /// Whether the stderr of `git rev-parse --show-toplevel` says the directory is no repository.
 /// A line of its own: an SSH client prints warnings (a post-quantum key exchange notice, for
 /// one) on the same stream before git's message, so the whole text is not compared.
@@ -315,6 +317,29 @@ fn observed_builds(
         fleet_now
     };
     builds_for(&status.rows, &status.ignored, lane, policy, now)
+}
+
+fn refresh_exact_build_status(
+    host: &HostRead<'_>,
+    status: Result<crate::fleet::contract::ixbuild::Status, String>,
+    now_ms: i64,
+) -> Result<crate::fleet::contract::ixbuild::Status, String> {
+    let aging = status
+        .as_ref()
+        .ok()
+        .and_then(|status| status.observed_at_ms)
+        .is_some_and(|observed| {
+            let age = now_ms.saturating_sub(observed);
+            !(0..EXACT_BUILD_SOURCE_REFRESH_AGE_MS).contains(&age)
+        });
+    if !aging {
+        return status;
+    }
+
+    // The first read runs beside the native probe. Refresh only when that work
+    // made its timestamp unusable, using the remaining overall host deadline.
+    host.read(&["ix-build", "status"])
+        .and_then(|text| build_status(&text))
 }
 
 #[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4", "FR-062-AC-2")]
@@ -1112,6 +1137,11 @@ fn collect_for(
                     let status = status_task
                         .join()
                         .unwrap_or_else(|_| Err("build reader panicked".into()));
+                    let status = if exact_lane.is_some() {
+                        refresh_exact_build_status(&read, status, crate::work_scope::now_ms())
+                    } else {
+                        status
+                    };
                     let clients = clients_task
                         .join()
                         .unwrap_or_else(|_| Err("build client reader panicked".into()));
@@ -1532,6 +1562,42 @@ mod tests {
 60002 /bin/zsh -lc ix-build status
 60004 /Users/peter/.local/bin/ix-build --state /tmp/s --config=p.json run --owner o -- cargo test
 ";
+
+    struct BuildStatusRefreshReader {
+        status: String,
+        reads: std::sync::Mutex<usize>,
+    }
+
+    impl Reader for BuildStatusRefreshReader {
+        fn read(&self, _: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
+            assert_eq!(argv, ["ix-build", "status"]);
+            *self.reads.lock().unwrap() += 1;
+            Ok(self.status.clone())
+        }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-2")]
+    fn exact_lane_refreshes_build_status_aging_during_native_probe() {
+        let reader = BuildStatusRefreshReader {
+            status: r#"{"observed_at_ms":109000,"requests":[]}"#.into(),
+            reads: std::sync::Mutex::new(0),
+        };
+        let host = HostRead {
+            reader: &reader,
+            target: None,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let before_probe = build_status(r#"{"observed_at_ms":101000,"requests":[]}"#);
+        let fresh = refresh_exact_build_status(&host, before_probe, 109000).unwrap();
+        assert_eq!(fresh.observed_at_ms, Some(109000));
+        assert_eq!(*reader.reads.lock().unwrap(), 1);
+
+        let missing_clock = build_status(r#"{"requests":[]}"#);
+        let unchanged = refresh_exact_build_status(&host, missing_clock, 109000).unwrap();
+        assert_eq!(unchanged.observed_at_ms, None);
+        assert_eq!(*reader.reads.lock().unwrap(), 1);
+    }
 
     #[test]
     #[trace("FR-034-AC-44")]
