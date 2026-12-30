@@ -636,7 +636,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
 #[test]
 #[trace("FR-057-AC-5", "FR-057-AC-15")]
 fn historical_prs_do_not_block_a_confirmed_duty_on_another_ticket() {
-    let (program, work, data, mut pulls) = delivery_with_history();
+    let (program, work, mut data, mut pulls) = delivery_with_history();
     let historical = data.issues[1].pull_requests.last().unwrap();
     let historical_url = historical.url.clone();
     data.issues[1].pull_requests.last_mut().unwrap().status = crate::PullRequestStatus::Merged;
