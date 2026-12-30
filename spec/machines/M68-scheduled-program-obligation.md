@@ -5,25 +5,25 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/dev-team/E066
+    target: ix://agent-ix/ix-runtime/E066
   - type: consumes
-    target: ix://agent-ix/dev-team/E116
+    target: ix://agent-ix/ix-relay/E116
   - type: consumes
-    target: ix://agent-ix/ix-board/E243
+    target: ix://agent-ix/dev-team/E243
   - type: consumes
-    target: ix://agent-ix/ix-board/E244
+    target: ix://agent-ix/dev-team/E244
   - type: consumes
-    target: ix://agent-ix/ix-board/E246
+    target: ix://agent-ix/dev-team/E246
   - type: consumes
-    target: ix://agent-ix/ix-board/E247
+    target: ix://agent-ix/dev-team/E247
   - type: consumes
-    target: ix://agent-ix/ix-board/E248
+    target: ix://agent-ix/dev-team/E248
   - type: consumes
-    target: ix://agent-ix/ix-board/E271
+    target: ix://agent-ix/dev-team/E271
   - type: consumes
-    target: ix://agent-ix/ix-board/E272
+    target: ix://agent-ix/dev-team/E272
   - type: consumes
-    target: ix://agent-ix/ix-board/E273
+    target: ix://agent-ix/dev-team/E273
   - type: consumes
     target: ix://agent-ix/ix-board/E274
   - type: consumes
@@ -33,7 +33,7 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/E492
   - type: consumes
-    target: ix://agent-ix/ix-board/E493
+    target: ix://agent-ix/ix-runtime/E493
   - type: consumes
     target: ix://agent-ix/ix-board/E494
   - type: consumes
@@ -50,7 +50,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M68-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Scheduled",
   "terminal_states": [
     "Closed",
@@ -104,10 +104,6 @@ operating_contract: {
     {
       "id": "actor_12",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
-      "id": "actor_13",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     }
   ],
   "transitions": [
@@ -115,7 +111,7 @@ operating_contract: {
       "id": "M68_T01_E243_actor_1_0",
       "operation": "M68_T01_E243_actor_1_0",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_1",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -126,7 +122,7 @@ operating_contract: {
       "id": "M68_T01_E243_actor_2_1",
       "operation": "M68_T01_E243_actor_2_1",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -137,7 +133,7 @@ operating_contract: {
       "id": "M68_T02_E243_actor_1_2",
       "operation": "M68_T02_E243_actor_1_2",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_1",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -148,7 +144,7 @@ operating_contract: {
       "id": "M68_T02_E243_actor_2_3",
       "operation": "M68_T02_E243_actor_2_3",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -159,7 +155,7 @@ operating_contract: {
       "id": "M68_T03_E244_actor_3_4",
       "operation": "M68_T03_E244_actor_3_4",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E244",
+      "event": "ix://agent-ix/dev-team/E244",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -194,7 +190,7 @@ operating_contract: {
       "id": "M68_T06_E246_actor_5_7",
       "operation": "M68_T06_E246_actor_5_7",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E246",
+      "event": "ix://agent-ix/dev-team/E246",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -205,7 +201,7 @@ operating_contract: {
       "id": "M68_T06_E271_actor_5_8",
       "operation": "M68_T06_E271_actor_5_8",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E271",
+      "event": "ix://agent-ix/dev-team/E271",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -216,7 +212,7 @@ operating_contract: {
       "id": "M68_T07_E493_actor_6_9",
       "operation": "M68_T07_E493_actor_6_9",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E493",
+      "event": "ix://agent-ix/ix-runtime/E493",
       "actor": "actor_6",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -227,7 +223,7 @@ operating_contract: {
       "id": "M68_T08_E493_actor_7_10",
       "operation": "M68_T08_E493_actor_7_10",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E493",
+      "event": "ix://agent-ix/ix-runtime/E493",
       "actor": "actor_7",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -238,7 +234,7 @@ operating_contract: {
       "id": "M68_T09_E493_actor_5_11",
       "operation": "M68_T09_E493_actor_5_11",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E493",
+      "event": "ix://agent-ix/ix-runtime/E493",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -249,7 +245,7 @@ operating_contract: {
       "id": "M68_T10_E247_actor_5_12",
       "operation": "M68_T10_E247_actor_5_12",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -260,7 +256,7 @@ operating_contract: {
       "id": "M68_T10_E272_actor_5_13",
       "operation": "M68_T10_E272_actor_5_13",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -271,7 +267,7 @@ operating_contract: {
       "id": "M68_T11_E247_actor_5_14",
       "operation": "M68_T11_E247_actor_5_14",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -282,7 +278,7 @@ operating_contract: {
       "id": "M68_T11_E272_actor_5_15",
       "operation": "M68_T11_E272_actor_5_15",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -293,7 +289,7 @@ operating_contract: {
       "id": "M68_T12_E247_actor_5_16",
       "operation": "M68_T12_E247_actor_5_16",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -304,7 +300,7 @@ operating_contract: {
       "id": "M68_T12_E247_actor_5_17",
       "operation": "M68_T12_E247_actor_5_17",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -315,7 +311,7 @@ operating_contract: {
       "id": "M68_T12_E272_actor_5_18",
       "operation": "M68_T12_E272_actor_5_18",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -326,7 +322,7 @@ operating_contract: {
       "id": "M68_T12_E272_actor_5_19",
       "operation": "M68_T12_E272_actor_5_19",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -337,7 +333,7 @@ operating_contract: {
       "id": "M68_T13_E247_actor_5_20",
       "operation": "M68_T13_E247_actor_5_20",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -348,7 +344,7 @@ operating_contract: {
       "id": "M68_T13_E247_actor_5_21",
       "operation": "M68_T13_E247_actor_5_21",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -359,7 +355,7 @@ operating_contract: {
       "id": "M68_T13_E272_actor_5_22",
       "operation": "M68_T13_E272_actor_5_22",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -370,7 +366,7 @@ operating_contract: {
       "id": "M68_T13_E272_actor_5_23",
       "operation": "M68_T13_E272_actor_5_23",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -381,7 +377,7 @@ operating_contract: {
       "id": "M68_T14_E247_actor_5_24",
       "operation": "M68_T14_E247_actor_5_24",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -438,7 +434,7 @@ operating_contract: {
       "id": "M68_T19_E248_actor_3_29",
       "operation": "M68_T19_E248_actor_3_29",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E248",
+      "event": "ix://agent-ix/dev-team/E248",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -449,7 +445,7 @@ operating_contract: {
       "id": "M68_T19_E248_actor_3_30",
       "operation": "M68_T19_E248_actor_3_30",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E248",
+      "event": "ix://agent-ix/dev-team/E248",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -460,7 +456,7 @@ operating_contract: {
       "id": "M68_T19_E248_actor_3_31",
       "operation": "M68_T19_E248_actor_3_31",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E248",
+      "event": "ix://agent-ix/dev-team/E248",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -471,7 +467,7 @@ operating_contract: {
       "id": "M68_T19_E248_actor_3_32",
       "operation": "M68_T19_E248_actor_3_32",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E248",
+      "event": "ix://agent-ix/dev-team/E248",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -482,7 +478,7 @@ operating_contract: {
       "id": "M68_T20_E247_actor_5_33",
       "operation": "M68_T20_E247_actor_5_33",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -493,7 +489,7 @@ operating_contract: {
       "id": "M68_T20_E272_actor_5_34",
       "operation": "M68_T20_E272_actor_5_34",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E272",
+      "event": "ix://agent-ix/dev-team/E272",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -619,7 +615,7 @@ operating_contract: {
       "id": "M68_T25_E248_actor_3_45",
       "operation": "M68_T25_E248_actor_3_45",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E248",
+      "event": "ix://agent-ix/dev-team/E248",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -630,7 +626,7 @@ operating_contract: {
       "id": "M68_T25_E248_actor_3_46",
       "operation": "M68_T25_E248_actor_3_46",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E248",
+      "event": "ix://agent-ix/dev-team/E248",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -641,7 +637,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_47",
       "operation": "M68_T26_E273_actor_11_47",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -652,7 +648,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_48",
       "operation": "M68_T26_E273_actor_11_48",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -663,7 +659,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_49",
       "operation": "M68_T26_E273_actor_11_49",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -674,7 +670,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_50",
       "operation": "M68_T26_E273_actor_11_50",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -685,7 +681,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_51",
       "operation": "M68_T26_E273_actor_11_51",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -696,7 +692,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_52",
       "operation": "M68_T26_E273_actor_11_52",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -707,7 +703,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_53",
       "operation": "M68_T26_E273_actor_11_53",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -718,7 +714,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_54",
       "operation": "M68_T26_E273_actor_11_54",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -729,7 +725,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_55",
       "operation": "M68_T26_E273_actor_11_55",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -740,7 +736,7 @@ operating_contract: {
       "id": "M68_T26_E273_actor_11_56",
       "operation": "M68_T26_E273_actor_11_56",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E273",
+      "event": "ix://agent-ix/dev-team/E273",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -863,7 +859,7 @@ operating_contract: {
       "id": "M68_T29_E066_actor_4_69",
       "operation": "M68_T29_E066_actor_4_69",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E066",
+      "event": "ix://agent-ix/ix-runtime/E066",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -874,7 +870,7 @@ operating_contract: {
       "id": "M68_T29_E066_actor_4_70",
       "operation": "M68_T29_E066_actor_4_70",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E066",
+      "event": "ix://agent-ix/ix-runtime/E066",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -885,7 +881,7 @@ operating_contract: {
       "id": "M68_T29_E066_actor_4_71",
       "operation": "M68_T29_E066_actor_4_71",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E066",
+      "event": "ix://agent-ix/ix-runtime/E066",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -896,7 +892,7 @@ operating_contract: {
       "id": "M68_T29_E116_actor_4_72",
       "operation": "M68_T29_E116_actor_4_72",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E116",
+      "event": "ix://agent-ix/ix-relay/E116",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -907,7 +903,7 @@ operating_contract: {
       "id": "M68_T29_E116_actor_4_73",
       "operation": "M68_T29_E116_actor_4_73",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E116",
+      "event": "ix://agent-ix/ix-relay/E116",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -918,7 +914,7 @@ operating_contract: {
       "id": "M68_T29_E116_actor_4_74",
       "operation": "M68_T29_E116_actor_4_74",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E116",
+      "event": "ix://agent-ix/ix-relay/E116",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -926,11 +922,11 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M68_T30_E243_actor_13_75",
-      "operation": "M68_T30_E243_actor_13_75",
+      "id": "M68_T30_E243_actor_2_75",
+      "operation": "M68_T30_E243_actor_2_75",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
-      "actor": "actor_13",
+      "event": "ix://agent-ix/dev-team/E243",
+      "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
       ],
@@ -940,7 +936,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_76",
       "operation": "M68_T31_E243_actor_4_76",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -951,7 +947,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_77",
       "operation": "M68_T31_E243_actor_4_77",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -962,7 +958,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_78",
       "operation": "M68_T31_E243_actor_4_78",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -973,7 +969,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_79",
       "operation": "M68_T31_E243_actor_4_79",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -984,7 +980,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_80",
       "operation": "M68_T31_E243_actor_4_80",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -995,7 +991,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_81",
       "operation": "M68_T31_E243_actor_4_81",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1006,7 +1002,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_82",
       "operation": "M68_T31_E243_actor_4_82",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1017,7 +1013,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_83",
       "operation": "M68_T31_E243_actor_4_83",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1028,7 +1024,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_84",
       "operation": "M68_T31_E243_actor_4_84",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1039,7 +1035,7 @@ operating_contract: {
       "id": "M68_T31_E243_actor_4_85",
       "operation": "M68_T31_E243_actor_4_85",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1050,7 +1046,7 @@ operating_contract: {
       "id": "M68_T32_E243_actor_4_86",
       "operation": "M68_T32_E243_actor_4_86",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E243",
+      "event": "ix://agent-ix/dev-team/E243",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1061,7 +1057,7 @@ operating_contract: {
       "id": "M68_T33_E247_actor_5_87",
       "operation": "M68_T33_E247_actor_5_87",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1072,7 +1068,7 @@ operating_contract: {
       "id": "M68_T33_E247_actor_5_88",
       "operation": "M68_T33_E247_actor_5_88",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E247",
+      "event": "ix://agent-ix/dev-team/E247",
       "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M68-effects"
@@ -1907,7 +1903,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M68_T30_E243_actor_13_75",
+      "clause": "Qualified_M68_T30_E243_actor_2_75",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M68-subject",
@@ -2065,8 +2061,8 @@ operating_contract: {
     {
       "id": "due",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-      "starts_on": "ix://agent-ix/ix-board/E243",
-      "expires_as": "ix://agent-ix/ix-board/E244",
+      "starts_on": "ix://agent-ix/dev-team/E243",
+      "expires_as": "ix://agent-ix/dev-team/E244",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
         "ix://agent-ix/ix-board/E494",
@@ -2076,8 +2072,8 @@ operating_contract: {
     {
       "id": "deadline",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-      "starts_on": "ix://agent-ix/ix-board/E244",
-      "expires_as": "ix://agent-ix/ix-board/E248",
+      "starts_on": "ix://agent-ix/dev-team/E244",
+      "expires_as": "ix://agent-ix/dev-team/E248",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
         "ix://agent-ix/ix-board/E494",
@@ -2089,7 +2085,7 @@ operating_contract: {
 ---
 # M68. Scheduled program obligation
 
-New SPEC for SWM-1623. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1623. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 ## Header
 
@@ -2133,7 +2129,7 @@ stateDiagram-v2
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
 |---|---|---|---|---|---|---|---|
-| M68-T01 | (none) | E243 `schedule.declared` | Service or program owner | G68-1 | Scheduled | Create the next instance of the duty | none |
+| M68-T01 | (none) | E243 `schedule.declared` | Service owner or program owner | G68-1 | Scheduled | Create the next instance of the duty | none |
 | M68-T02 | (none) | E243 | same | G68-1 false | (none) | Refuse the declaration (unknown role, both an interval and clock times, no artifact named) | none |
 | M68-T03 | Scheduled | E244 `schedule.due` | Scheduler | G68-2 | Due | Mark the instance due with its deadline | none |
 | M68-T04 | Due | E274 `obligation.assigned` | Board schedule controller | G68-3 | Assigned | Bind the instance to the session that holds the role; show it in that role's obligations (M11, M07) | E274 |
@@ -2159,8 +2155,8 @@ stateDiagram-v2
 | M68-T24 | Submitted, Accepted | E276 | Authorized owner | none | same | Refuse: the work is done; accept or return it | none |
 | M68-T25 | Submitted, Accepted | E248 | Scheduler | none | same | No move: nothing more is owed by the duty owner | none |
 | M68-T26 | any | E273 `assessment.completed` for an assessment duty | Assessment owner | none | per T15 | Treated as the acceptance evidence for T15 | none |
-| M68-T27 | any | any event already processed | any | duplicate | same | None | none |
-| M68-T28 | Closed, Waived | any | any | none | same | Refuse; keep as late evidence | none |
+| M68-T27 | any | any event already processed | Authenticated original event producer | duplicate | same | None | none |
+| M68-T28 | Closed, Waived | any | Authenticated original event producer | none | same | Refuse; keep as late evidence | none |
 | M68-T29 | Assigned, InProgress, Waiting | the bound session ended or was replaced (E066, E116, read as evidence) | Board schedule controller | none | Due | Unbind; the duty is assigned again to the successor by T04 | none |
 | M68-T30 | Scheduled | E243 changed (interval, time, role) | Program owner | G68-1 | Scheduled | Replace the not-yet-due instance with one under the new declaration. Instances already Due or later keep their terms | none |
 
@@ -2944,9 +2940,9 @@ Binding M68_T29_E116_actor_4_74 additionally requires the exact authenticated ac
 self.eligible_M68_T29 = true and self.current_state = "Waiting" and self.resolved_target = "Due" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M68_T30_E243_actor_13_75
+### Qualified_M68_T30_E243_actor_2_75
 
-Binding M68_T30_E243_actor_13_75 additionally requires the exact authenticated actor/event and source row M68_T30. eligible_M68_T30 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M68_T30_E243_actor_2_75 additionally requires the exact authenticated actor/event and source row M68_T30. eligible_M68_T30 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M68_T30 = true and self.current_state = "Scheduled" and self.resolved_target = "Scheduled" and self.expected_revision = self.subject_revision
@@ -3060,25 +3056,25 @@ self.eligible_M68_T33 = true and self.current_state = "Waiting" and self.resolve
 
 ### M68_T01_E243_actor_1_0
 
-Source row M68-T01; event E243; actor Service. Full guard: G68-1. Effects: Create the next instance of the duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T01; event E243; actor Service owner. Full guard: G68-1. Effects: Create the next instance of the duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T01_E243_actor_1_0
 
 ### M68_T01_E243_actor_2_1
 
-Source row M68-T01; event E243; actor program owner. Full guard: G68-1. Effects: Create the next instance of the duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T01; event E243; actor Program owner. Full guard: G68-1. Effects: Create the next instance of the duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T01_E243_actor_2_1
 
 ### M68_T02_E243_actor_1_2
 
-Source row M68-T02; event E243; actor Service. Full guard: G68-1 false. Effects: Refuse the declaration (unknown role, both an interval and clock times, no artifact named). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T02; event E243; actor Service owner. Full guard: G68-1 false. Effects: Refuse the declaration (unknown role, both an interval and clock times, no artifact named). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T02_E243_actor_1_2
 
 ### M68_T02_E243_actor_2_3
 
-Source row M68-T02; event E243; actor program owner. Full guard: G68-1 false. Effects: Refuse the declaration (unknown role, both an interval and clock times, no artifact named). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T02; event E243; actor Program owner. Full guard: G68-1 false. Effects: Refuse the declaration (unknown role, both an interval and clock times, no artifact named). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T02_E243_actor_2_3
 
@@ -3402,73 +3398,73 @@ Pre: Qualified_M68_T26_E273_actor_11_56
 
 ### M68_T27_M68_internal_actor_12_57
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_57
 
 ### M68_T27_M68_internal_actor_12_58
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_58
 
 ### M68_T27_M68_internal_actor_12_59
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_59
 
 ### M68_T27_M68_internal_actor_12_60
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_60
 
 ### M68_T27_M68_internal_actor_12_61
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_61
 
 ### M68_T27_M68_internal_actor_12_62
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_62
 
 ### M68_T27_M68_internal_actor_12_63
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_63
 
 ### M68_T27_M68_internal_actor_12_64
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_64
 
 ### M68_T27_M68_internal_actor_12_65
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_65
 
 ### M68_T27_M68_internal_actor_12_66
 
-Source row M68-T27; event M68-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T27; event M68-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T27_M68_internal_actor_12_66
 
 ### M68_T28_M68_internal_actor_12_67
 
-Source row M68-T28; event M68-internal; actor any. Full guard: none. Effects: Refuse; keep as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T28; event M68-internal; actor Authenticated original event producer. Full guard: none. Effects: Refuse; keep as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T28_M68_internal_actor_12_67
 
 ### M68_T28_M68_internal_actor_12_68
 
-Source row M68-T28; event M68-internal; actor any. Full guard: none. Effects: Refuse; keep as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T28; event M68-internal; actor Authenticated original event producer. Full guard: none. Effects: Refuse; keep as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T28_M68_internal_actor_12_68
 
@@ -3508,11 +3504,11 @@ Source row M68-T29; event E116; actor Board schedule controller. Full guard: non
 
 Pre: Qualified_M68_T29_E116_actor_4_74
 
-### M68_T30_E243_actor_13_75
+### M68_T30_E243_actor_2_75
 
 Source row M68-T30; event E243; actor Program owner. Full guard: G68-1. Effects: Replace the not-yet-due instance with one under the new declaration. Instances already Due or later keep their terms. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: Qualified_M68_T30_E243_actor_13_75
+Pre: Qualified_M68_T30_E243_actor_2_75
 
 ### M68_T31_E243_actor_4_76
 
@@ -3686,7 +3682,7 @@ Pre: Qualified_M68_T33_E247_actor_5_88
 | Assigned | Due | M68_T29_E116_actor_4_72 | Qualified_M68_T29_E116_actor_4_72 | |
 | InProgress | Due | M68_T29_E116_actor_4_73 | Qualified_M68_T29_E116_actor_4_73 | |
 | Waiting | Due | M68_T29_E116_actor_4_74 | Qualified_M68_T29_E116_actor_4_74 | |
-| Scheduled | Scheduled | M68_T30_E243_actor_13_75 | Qualified_M68_T30_E243_actor_13_75 | |
+| Scheduled | Scheduled | M68_T30_E243_actor_2_75 | Qualified_M68_T30_E243_actor_2_75 | |
 | Scheduled | Scheduled | M68_T31_E243_actor_4_76 | Qualified_M68_T31_E243_actor_4_76 | |
 | Due | Due | M68_T31_E243_actor_4_77 | Qualified_M68_T31_E243_actor_4_77 | |
 | Assigned | Assigned | M68_T31_E243_actor_4_78 | Qualified_M68_T31_E243_actor_4_78 | |
@@ -3703,7 +3699,7 @@ Pre: Qualified_M68_T33_E247_actor_5_88
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -3719,8 +3715,8 @@ Recurrence belongs to the enabled declaration, independently of the outcome of a
 
 ## Actor names and authority resolution
 
-- actor_1: Service; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_2: program owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_1: Service owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_2: Program owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_3: Scheduler; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_4: Board schedule controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Duty owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
@@ -3730,5 +3726,6 @@ Recurrence belongs to the enabled declaration, independently of the outcome of a
 - actor_9: Authorized receiver; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_10: Authorized owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_11: Assessment owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_12: any; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_13: Program owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_12: Authenticated original event producer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

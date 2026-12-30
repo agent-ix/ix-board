@@ -30,7 +30,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M63-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Issued",
   "terminal_states": [
     "Matured",
@@ -1111,7 +1111,7 @@ operating_contract: {
 ---
 # M63. Forecast
 
-New SPEC for SWM-1619. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1619. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 ## Header
 
@@ -1142,8 +1142,8 @@ stateDiagram-v2
 |---|---|---|---|---|---|---|---|
 | M63-T01 | (none) | E257 `forecast.issued` | Board forecast controller | G63-1, G63-2, G63-3 | Issued | Write the forecast record with its population, ranges, baseline and pinned plan revision; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T02 | (none) | E257 | Board forecast controller | G63-1 or G63-2 or G63-3 false | (none) | Refuse; record the refusal and the false guard | none |
-| M63-T03 | Issued | E480 `forecast.item_ended` | Board outcome observer | G63-4, G63-5, G63-9 (unique qualified item outcome) | PartlyMatured | Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
-| M63-T04 | PartlyMatured | E480 | Board outcome observer | G63-4, G63-5, G63-9 (unique qualified item outcome) | PartlyMatured | Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T03 | Issued | E480 `forecast.item_ended` | Board outcome observer | G63-4, G63-5, G63-9; receipt_class = new_delivered | PartlyMatured | Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T04 | PartlyMatured | E480 | Board outcome observer | G63-4, G63-5, G63-9; receipt_class = new_delivered | PartlyMatured | Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T05 | Issued | E258 `forecast.matured` | Board outcome observer | G63-4, G63-6, G63-7 | Matured | Store actual outcomes; mark the forecast ready for scoring; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T06 | PartlyMatured | E258 | Board outcome observer | G63-4, G63-6, G63-7 | Matured | Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T07 | Issued | E259 `forecast.voided` | Board forecast controller | G63-8 | Voided | Store the voiding evidence; exclude the forecast from scoring; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
@@ -1153,11 +1153,11 @@ stateDiagram-v2
 | M63-T11 | Issued, PartlyMatured | E259 | Board forecast controller | G63-8 false or unknown | same | Refuse; record why | none |
 | M63-T12 | Issued, PartlyMatured | E481 `forecast.horizon_elapsed` | Board forecast clock | none | same | No move. The miss is a measurement input for M64 and M66; it does not mature or void the forecast | none |
 | M63-T13 | Issued, PartlyMatured | E257 with the same `forecast_id` and different content | Board forecast controller | none | same | Refuse. An issued forecast is never changed; a re-plan issues a new forecast | E003 |
-| M63-T14 | any | any event already processed | any | duplicate `event_id` | same | None | none |
-| M63-T15 | Matured, Voided | E480, E258, E259, E481 | any | none | same | Refuse the move; keep the event as late evidence | none |
+| M63-T14 | any | any event already processed | Authenticated original event producer | duplicate `event_id` | same | None | none |
+| M63-T15 | Matured, Voided | E480, E258, E259, E481 | Authenticated original event producer | none | same | Refuse the move; keep the event as late evidence | none |
 | M63-T16 | any | E241 `journal.replay_completed` | Board factory journal | replayed state equals stored state | same | None. If it differs, open a divergence (M32) and keep the stored state until reconciled | E211 on difference |
 
-| M63-T17 | Issued, PartlyMatured | E480 cancelled item | Board outcome observer | G63-4, G63-5, G63-9; committed cancellation for this exact item | PartlyMatured | Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T17 | Issued, PartlyMatured | E480 cancelled item | Board outcome observer | G63-4, G63-5, G63-9; receipt_class = new_cancelled | PartlyMatured | Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T18 | Issued, PartlyMatured | E228 interrupted observer | Forecast recovery | observer run ended | same | Keep immutable issue and committed item outcomes; resume from last journal cut; no invented finish | none |
 
 ## Guards
@@ -1175,7 +1175,7 @@ stateDiagram-v2
 
 Normative guard on every move: `items_ended <= items`.
 
-| G63-9 unique item outcome | This population item has no terminal receipt yet, or exact same receipt is already recorded and therefore inert; a different receipt for an occupied item key is conflict | Issuer-qualified item and terminal process-move identity | No insertion, count or maturity |
+| G63-9 unique item outcome | This population item has no terminal receipt yet and classification is exactly new_delivered or new_cancelled; occupied keys never satisfy insertion eligibility. An exact repeat belongs only to T19 and a conflicting occupied key only to T20 | Issuer-qualified item and terminal process-move identity | No insertion, count or maturity |
 
 ## Clocks
 
@@ -1287,6 +1287,7 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | eligible_M63_T18 | Boolean | 1..1 | |
 | eligible_M63_T19 | Boolean | 1..1 | |
 | eligible_M63_T20 | Boolean | 1..1 | |
+| receipt_class | String | 1..1 | |
 | resolved_target | String | 1..1 | |
 
 ## Context requirements
@@ -1316,7 +1317,7 @@ self.eligible_M63_T02 = true and self.current_state = "Issued" and self.resolved
 Binding M63_T03_E480_actor_2_2 additionally requires the exact authenticated actor/event and source row M63_T03. eligible_M63_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T03 = true and self.current_state = "Issued" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+self.receipt_class = "new_delivered" and self.eligible_M63_T03 = true and self.current_state = "Issued" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T04_E480_actor_2_3
@@ -1324,7 +1325,7 @@ self.eligible_M63_T03 = true and self.current_state = "Issued" and self.resolved
 Binding M63_T04_E480_actor_2_3 additionally requires the exact authenticated actor/event and source row M63_T04. eligible_M63_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T04 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+self.receipt_class = "new_delivered" and self.eligible_M63_T04 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T05_E258_actor_2_4
@@ -1604,7 +1605,7 @@ self.eligible_M63_T16 = true and self.current_state = "Voided" and self.resolved
 Binding M63_T17_E480_actor_2_38 additionally requires the exact authenticated actor/event and source row M63_T17. eligible_M63_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T17 = true and self.current_state = "Issued" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+self.receipt_class = "new_cancelled" and self.eligible_M63_T17 = true and self.current_state = "Issued" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T17_E480_actor_2_39
@@ -1612,7 +1613,7 @@ self.eligible_M63_T17 = true and self.current_state = "Issued" and self.resolved
 Binding M63_T17_E480_actor_2_39 additionally requires the exact authenticated actor/event and source row M63_T17. eligible_M63_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T17 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+self.receipt_class = "new_cancelled" and self.eligible_M63_T17 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T18_E228_actor_6_40
@@ -1636,7 +1637,7 @@ self.eligible_M63_T18 = true and self.current_state = "PartlyMatured" and self.r
 Binding M63_T19_E480_actor_2_42 additionally requires the exact authenticated actor/event and source row M63_T19. eligible_M63_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T19 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+self.receipt_class = "exact_repeat" and self.eligible_M63_T19 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T19_E480_actor_2_43
@@ -1644,7 +1645,7 @@ self.eligible_M63_T19 = true and self.current_state = "Issued" and self.resolved
 Binding M63_T19_E480_actor_2_43 additionally requires the exact authenticated actor/event and source row M63_T19. eligible_M63_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T19 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+self.receipt_class = "exact_repeat" and self.eligible_M63_T19 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T20_E480_actor_2_44
@@ -1652,7 +1653,7 @@ self.eligible_M63_T19 = true and self.current_state = "PartlyMatured" and self.r
 Binding M63_T20_E480_actor_2_44 additionally requires the exact authenticated actor/event and source row M63_T20. eligible_M63_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T20 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+self.receipt_class = "conflict" and self.eligible_M63_T20 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
 ```
 
 ### Qualified_M63_T20_E480_actor_2_45
@@ -1660,7 +1661,7 @@ self.eligible_M63_T20 = true and self.current_state = "Issued" and self.resolved
 Binding M63_T20_E480_actor_2_45 additionally requires the exact authenticated actor/event and source row M63_T20. eligible_M63_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
-self.eligible_M63_T20 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+self.receipt_class = "conflict" and self.eligible_M63_T20 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ## Operations
@@ -1679,13 +1680,13 @@ Pre: Qualified_M63_T02_E257_actor_1_1
 
 ### M63_T03_E480_actor_2_2
 
-Source row M63-T03; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9 (unique qualified item outcome). Effects: Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T03; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; receipt_class = new_delivered. Effects: Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T03_E480_actor_2_2
 
 ### M63_T04_E480_actor_2_3
 
-Source row M63-T04; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9 (unique qualified item outcome). Effects: Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T04; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; receipt_class = new_delivered. Effects: Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T04_E480_actor_2_3
 
@@ -1799,109 +1800,109 @@ Pre: Qualified_M63_T13_E257_actor_1_21
 
 ### M63_T14_M63_internal_actor_4_22
 
-Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T14; event M63-internal; actor Authenticated original event producer. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T14_M63_internal_actor_4_22
 
 ### M63_T14_M63_internal_actor_4_23
 
-Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T14; event M63-internal; actor Authenticated original event producer. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T14_M63_internal_actor_4_23
 
 ### M63_T14_M63_internal_actor_4_24
 
-Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T14; event M63-internal; actor Authenticated original event producer. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T14_M63_internal_actor_4_24
 
 ### M63_T14_M63_internal_actor_4_25
 
-Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T14; event M63-internal; actor Authenticated original event producer. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T14_M63_internal_actor_4_25
 
 ### M63_T15_E480_actor_4_26
 
-Source row M63-T15; event E480; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E480; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E480_actor_4_26
 
 ### M63_T15_E480_actor_4_27
 
-Source row M63-T15; event E480; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E480; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E480_actor_4_27
 
 ### M63_T15_E258_actor_4_28
 
-Source row M63-T15; event E258; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E258; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E258_actor_4_28
 
 ### M63_T15_E258_actor_4_29
 
-Source row M63-T15; event E258; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E258; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E258_actor_4_29
 
 ### M63_T15_E259_actor_4_30
 
-Source row M63-T15; event E259; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E259; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E259_actor_4_30
 
 ### M63_T15_E259_actor_4_31
 
-Source row M63-T15; event E259; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E259; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E259_actor_4_31
 
 ### M63_T15_E481_actor_4_32
 
-Source row M63-T15; event E481; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E481; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E481_actor_4_32
 
 ### M63_T15_E481_actor_4_33
 
-Source row M63-T15; event E481; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T15; event E481; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T15_E481_actor_4_33
 
 ### M63_T16_E241_actor_5_34
 
-Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211 on difference. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T16_E241_actor_5_34
 
 ### M63_T16_E241_actor_5_35
 
-Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211 on difference. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T16_E241_actor_5_35
 
 ### M63_T16_E241_actor_5_36
 
-Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211 on difference. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T16_E241_actor_5_36
 
 ### M63_T16_E241_actor_5_37
 
-Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211 on difference. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T16_E241_actor_5_37
 
 ### M63_T17_E480_actor_2_38
 
-Source row M63-T17; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; committed cancellation for this exact item. Effects: Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T17; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; receipt_class = new_cancelled. Effects: Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T17_E480_actor_2_38
 
 ### M63_T17_E480_actor_2_39
 
-Source row M63-T17; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; committed cancellation for this exact item. Effects: Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T17; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; receipt_class = new_cancelled. Effects: Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T17_E480_actor_2_39
 
@@ -1919,25 +1920,25 @@ Pre: Qualified_M63_T18_E228_actor_6_41
 
 ### M63_T19_E480_actor_2_42
 
-Source row M63-T19; event E480; actor Board outcome observer. Full guard: same issuer-qualified item and same terminal receipt already in outcome_set. Effects: Inert receipt; do not increment count, replace actuals or trigger maturity. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T19; event E480; actor Board outcome observer. Full guard: receipt_class = exact_repeat; same issuer-qualified item, terminal receipt and outcome already in outcome_set. Effects: Inert receipt; do not increment count, replace actuals or trigger maturity. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T19_E480_actor_2_42
 
 ### M63_T19_E480_actor_2_43
 
-Source row M63-T19; event E480; actor Board outcome observer. Full guard: same issuer-qualified item and same terminal receipt already in outcome_set. Effects: Inert receipt; do not increment count, replace actuals or trigger maturity. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T19; event E480; actor Board outcome observer. Full guard: receipt_class = exact_repeat; same issuer-qualified item, terminal receipt and outcome already in outcome_set. Effects: Inert receipt; do not increment count, replace actuals or trigger maturity. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T19_E480_actor_2_43
 
 ### M63_T20_E480_actor_2_44
 
-Source row M63-T20; event E480; actor Board outcome observer. Full guard: item key occupied by a different terminal receipt or outcome. Effects: Preserve first receipt, block maturity and open M32 conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T20; event E480; actor Board outcome observer. Full guard: receipt_class = conflict; item key occupied by a different terminal receipt or outcome. Effects: Preserve first receipt, block maturity and open M32 conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T20_E480_actor_2_44
 
 ### M63_T20_E480_actor_2_45
 
-Source row M63-T20; event E480; actor Board outcome observer. Full guard: item key occupied by a different terminal receipt or outcome. Effects: Preserve first receipt, block maturity and open M32 conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M63-T20; event E480; actor Board outcome observer. Full guard: receipt_class = conflict; item key occupied by a different terminal receipt or outcome. Effects: Preserve first receipt, block maturity and open M32 conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M63_T20_E480_actor_2_45
 
@@ -2003,7 +2004,7 @@ Pre: Qualified_M63_T20_E480_actor_2_45
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -2021,8 +2022,8 @@ outcome_set is keyed by (forecast_id, issuer-qualified population item). Value i
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
 |---|---|---|---|---|---|---|---|
-| M63-T19 | Issued, PartlyMatured | E480 repeated terminal outcome under a new event ID | Board outcome observer | same issuer-qualified item and same terminal receipt already in outcome_set | same | Inert receipt; do not increment count, replace actuals or trigger maturity | none |
-| M63-T20 | Issued, PartlyMatured | E480 conflicting item outcome | Board outcome observer | item key occupied by a different terminal receipt or outcome | same | Preserve first receipt, block maturity and open M32 conflict | E003 |
+| M63-T19 | Issued, PartlyMatured | E480 repeated terminal outcome under a new event ID | Board outcome observer | receipt_class = exact_repeat; same issuer-qualified item, terminal receipt and outcome already in outcome_set | same | Inert receipt; do not increment count, replace actuals or trigger maturity | none |
+| M63-T20 | Issued, PartlyMatured | E480 conflicting item outcome | Board outcome observer | receipt_class = conflict; item key occupied by a different terminal receipt or outcome | same | Preserve first receipt, block maturity and open M32 conflict | E003 |
 
 ## Journal receipt ownership
 
@@ -2035,6 +2036,24 @@ Rows request append as a local effect using the original domain fact identity. T
 - actor_1: Board forecast controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_2: Board outcome observer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_3: Board forecast clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_4: any; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_4: Authenticated original event producer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Board factory journal; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_6: Forecast recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.
+
+## Receipt classification before eligibility
+
+receipt_class has exactly new_delivered, new_cancelled, exact_repeat, conflict, unknown or not_applicable; the last is used for non-item inputs and preclassification refusal/late/duplicate paths, never insertion. At one immutable forecast/evidence cut, first verify exact event identity, population key and terminal receipt authority. A previously processed event is exclusive to T14; terminal forecast late evidence is exclusive to T15. Neither reaches the active-item classification below. An out-of-population item reaches only T09; unknown receipt/outcome evidence has receipt_class unknown and selects no move (T10 records the missing evidence without an insertion).
+
+For a new event concerning an active forecast and verified population item, classify the immutable item slot before deriving any eligible_M63_Tnn fact:
+
+| Slot and receipt evidence | receipt_class | Only eligible item row |
+|---|---|---|
+| Slot absent, verified delivered terminal outcome | new_delivered | T03 from Issued; T04 from PartlyMatured |
+| Slot absent, verified cancelled terminal outcome | new_cancelled | T17 |
+| Slot occupied, same issuer-qualified terminal receipt AND exact same outcome/finish evidence | exact_repeat | T19 |
+| Slot occupied, different terminal receipt OR changed outcome/finish evidence | conflict | T20 |
+| Required identity, comparison or terminal authority unknown | unknown | none; retain missing evidence |
+
+Cancelled and delivered are disjoint committed terminal outcomes. A slot cannot be both absent and occupied at the captured revision; CAS loss reloads and reclassifies, never retries insertion with old eligibility. An occupied slot is compared before asking whether an outcome would otherwise be admissible. The same-target rows T04/T17/T19 therefore have pairwise false guard conjunctions even when resolved_target is PartlyMatured; target equality is no tie-break. No row priority or caller-supplied receipt_class is permitted. The observer derives this class from the authoritative immutable outcome_set and original terminal process-move receipt, preserving exact issuer, item, outcome and evidenced finish.

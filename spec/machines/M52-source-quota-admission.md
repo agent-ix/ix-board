@@ -28,7 +28,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M52-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "NoEvidence",
   "terminal_states": [],
   "actors": [
@@ -1619,7 +1619,7 @@ operating_contract: {
 ---
 # M52. Source quota admission
 
-New SPEC for SWM-1562. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1562. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 **Owner:** Board source admission (`quota.rs`, `quota_decision.rs`). **Subject:** one quota identity, one dimension (requests, complexity, endpoint-specific) and one reset generation. **Spec home:** `ix-board/spec/machines/quota-admission/`. **Initial:** NoEvidence. **Terminal:** none; continuous.
 
@@ -1666,7 +1666,7 @@ stateDiagram-v2
 | M52-T09 | FreshServerEvidence, BackgroundHeld, ServerReserveHeld | E002 `evidence.expired` | Quota clock | evidence older than its approved freshness horizon (never past reset; missing approval holds admission) | ExpiredEvidence | none | E002 |
 | M52-T10 | ExpiredEvidence | E222 reaching admission | Quota gate | no new evidence | FallbackActive | Conservative local fallback | none |
 | M52-T11 | any except ServerBackoff | E235 `quota.backoff_started` | Provider adapter | explicit rate limit, HTTP 429 or GraphQL rate-limit error | ServerBackoff | Persist reset and next-eligible time; jitter for background recovery | E233 to applicable callers |
-| M52-T12 | ServerBackoff | E231 | Provider adapter | any | ServerBackoff | Store the evidence; backoff outlives the freshness horizon | none |
+| M52-T12 | ServerBackoff | E231 | Provider adapter | Authenticated original event producer | ServerBackoff | Store the evidence; backoff outlives the freshness horizon | none |
 | M52-T13 | ServerBackoff | E236 `quota.window_changed` | Quota clock | recorded backoff expiry or reset passed | NoEvidence | Start a new reset generation; outstanding reservations of the old window settle against it (M53) | E236 |
 | M52-T14 | any except ServerBackoff | E236 | Quota clock | provider reset passed | NoEvidence | New reset generation | E236 |
 | M52-T15 | FallbackActive | E232 | Quota gate | fallback allowance exhausted | FallbackActive | Hold with `FallbackWindow`; one bounded operator refresh probe may re-establish server evidence if no backoff is known (T1 8.4) | E233 |
@@ -2374,37 +2374,37 @@ Pre: Qualified_M52_T02_E231_actor_2_4
 
 ### M52_T03_E231_actor_2_5
 
-Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233 on the next request. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T03_E231_actor_2_5
 
 ### M52_T03_E231_actor_2_6
 
-Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233 on the next request. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T03_E231_actor_2_6
 
 ### M52_T03_E231_actor_2_7
 
-Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233 on the next request. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T03_E231_actor_2_7
 
 ### M52_T03_E231_actor_2_8
 
-Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T03; event E231; actor Provider adapter. Full guard: G52.1 false and the defect affects safe admission. Effects: Safety refusal with the precise cause. Emission: E233 on the next request. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T03_E231_actor_2_8
 
 ### M52_T04_E232_actor_1_9
 
-Source row M52-T04; event E232; actor Quota gate. Full guard: G52.3 false, G52.2 true (usable minus operator reserve is exhausted). Effects: Background requests held; operator requests admitted. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T04; event E232; actor Quota gate. Full guard: G52.3 false, G52.2 true (usable minus operator reserve is exhausted). Effects: Background requests held; operator requests admitted. Emission: E233 for background callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T04_E232_actor_1_9
 
 ### M52_T04_E231_actor_1_10
 
-Source row M52-T04; event E231; actor Quota gate. Full guard: G52.3 false, G52.2 true (usable minus operator reserve is exhausted). Effects: Background requests held; operator requests admitted. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T04; event E231; actor Quota gate. Full guard: G52.3 false, G52.2 true (usable minus operator reserve is exhausted). Effects: Background requests held; operator requests admitted. Emission: E233 for background callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T04_E231_actor_1_10
 
@@ -2494,49 +2494,49 @@ Pre: Qualified_M52_T10_E222_actor_1_24
 
 ### M52_T11_E235_actor_2_25
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_25
 
 ### M52_T11_E235_actor_2_26
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_26
 
 ### M52_T11_E235_actor_2_27
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_27
 
 ### M52_T11_E235_actor_2_28
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_28
 
 ### M52_T11_E235_actor_2_29
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_29
 
 ### M52_T11_E235_actor_2_30
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_30
 
 ### M52_T11_E235_actor_2_31
 
-Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T11; event E235; actor Provider adapter. Full guard: explicit rate limit, HTTP 429 or GraphQL rate-limit error. Effects: Persist reset and next-eligible time; jitter for background recovery. Emission: E233 to applicable callers. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T11_E235_actor_2_31
 
 ### M52_T12_E231_actor_2_32
 
-Source row M52-T12; event E231; actor Provider adapter. Full guard: any. Effects: Store the evidence; backoff outlives the freshness horizon. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M52-T12; event E231; actor Provider adapter. Full guard: Authenticated original event producer. Effects: Store the evidence; backoff outlives the freshness horizon. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M52_T12_E231_actor_2_32
 
@@ -2831,7 +2831,7 @@ Pre: Qualified_M52_T19_E231_actor_4_66
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -2847,3 +2847,5 @@ Authored 19 source decision rows, 8 states and 67 exact event/actor operating ro
 - actor_2: Provider adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_3: Quota clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_4: Quota recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

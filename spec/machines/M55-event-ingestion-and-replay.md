@@ -35,11 +35,11 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/E241
   - type: consumes
-    target: ix://agent-ix/ix-board/E243
+    target: ix://agent-ix/dev-team/E243
   - type: consumes
-    target: ix://agent-ix/ix-board/E244
+    target: ix://agent-ix/dev-team/E244
   - type: consumes
-    target: ix://agent-ix/ix-board/E248
+    target: ix://agent-ix/dev-team/E248
   - type: consumes
     target: ix://agent-ix/ix-board/E444
   - type: consumes
@@ -49,7 +49,7 @@ relationships:
   - type: raises
     target: ix://agent-ix/dev-team/E003
   - type: raises
-    target: ix://agent-ix/dev-team/E161
+    target: ix://agent-ix/ix-board/E161
   - type: raises
     target: ix://agent-ix/dev-team/E211
   - type: raises
@@ -68,7 +68,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M55-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Open",
   "terminal_states": [
     "Stopped"
@@ -84,10 +84,6 @@ operating_contract: {
     },
     {
       "id": "actor_3",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
-      "id": "actor_4",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     },
     {
@@ -274,7 +270,7 @@ operating_contract: {
         "ix://agent-ix/ix-board/M55-effects"
       ],
       "emitted_events": [
-        "ix://agent-ix/dev-team/E161"
+        "ix://agent-ix/ix-board/E161"
       ]
     },
     {
@@ -304,11 +300,11 @@ operating_contract: {
       ]
     },
     {
-      "id": "M55_T14_M55_internal_actor_4_14",
-      "operation": "M55_T14_M55_internal_actor_4_14",
+      "id": "M55_T14_M55_internal_actor_12_14",
+      "operation": "M55_T14_M55_internal_actor_12_14",
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/M55-internal",
-      "actor": "actor_4",
+      "actor": "actor_12",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M55-effects"
       ],
@@ -1190,7 +1186,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M55_T14_M55_internal_actor_4_14",
+      "clause": "Qualified_M55_T14_M55_internal_actor_12_14",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M55-subject",
@@ -1921,7 +1917,7 @@ operating_contract: {
       "id": "gap",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
       "starts_on": "ix://agent-ix/ix-board/E238",
-      "expires_as": "ix://agent-ix/ix-board/E248",
+      "expires_as": "ix://agent-ix/dev-team/E248",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
         "ix://agent-ix/ix-board/E239"
@@ -1930,8 +1926,8 @@ operating_contract: {
     {
       "id": "ingest",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-      "starts_on": "ix://agent-ix/ix-board/E243",
-      "expires_as": "ix://agent-ix/ix-board/E244",
+      "starts_on": "ix://agent-ix/dev-team/E243",
+      "expires_as": "ix://agent-ix/dev-team/E244",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
         "ix://agent-ix/ix-board/E239"
@@ -1942,7 +1938,7 @@ operating_contract: {
 ---
 # M55. Event ingestion and replay
 
-New SPEC for SWM-1565. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1565. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 **Owner:** Board factory journal (`factory/event.rs`, `model.rs`, `fold.rs`, `advance.rs`, `ingest/`). **Subject:** one source stream (plan, repo, tracker, review, build, token, lane, controller, factory, log; plus relay receipts, relay activity and ix-flow) or one replay interval. **Spec home:** `ix-board/spec/machines/event-journal/`. **Initial:** Open. **Terminal:** Stopped (a completed replay, or a retired stream).
 
@@ -1990,19 +1986,19 @@ stateDiagram-v2
 | M55-T11 | Folding | (per appended event) | Journal fold | Original-cut transition accepts; G55.6 stage B; no disposition/move key already committed | Folding | Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding | E161 where the move is a case move |
 | M55-T12 | Folding | (per appended event) | Journal fold | Original-cut transition refuses, blocks or is unknown; G55.6 stage B | Folding | Atomically retain the fact and its original-cut refusal/unknown disposition checkpoint; no case move. Later evidence requires a new causal event, never reinterpret this event at a later cut | E211 |
 | M55-T13 | Folding | E237 `source.cursor_committed` | Ingestion controller | G55.6 stage C: every fact in exact contiguous batch prefix has a durable stage-B disposition | Current | Atomically advance source cursor/checkpoint to that fully disposed prefix; no cursor can outrun a missing projection or refusal checkpoint | E237 |
-| M55-T14 | Folding | process interrupted | (recovery at next start) | Interruption at any stage; recovery can read authoritative append/disposition/cursor checkpoints | Current | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice | none |
+| M55-T14 | Folding | process interrupted | Journal recovery | At the next start after interruption at any stage; recovery can read authoritative append/disposition/cursor checkpoints | Current | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice | none |
 | M55-T15 | Gap | repair read started (M54-T13 or T14) | Ingestion controller | none | Resuming | none | none |
 | M55-T16 | Resuming | E239 `source.resumed` | Ingestion controller | repaired coverage is complete for the missing interval | Reading | Append the resume fact; clear the incomplete mark for the interval; request append, with E240 issued solely by journal stage A | E239 |
 | M55-T17 | Resuming | E228 | Source adapter | repair read failed | Gap | Gap stays open and visible | none |
 | M55-T18 | Conflict | E009 `effect.reconciled` | Reconciliation controller (M32) | the conflict has a recorded verified outcome | Resuming | Append the outcome; resume from the conflicting position; request append, with E240 issued solely by journal stage A | none |
-| M55-T19 | Open, Current | E445 `journal.replay_requested` | Operator, qualification harness (M76) or Board start-up | interval and model revision pinned | Replaying | Read the journal only; build a separate projection; no live effect, no intent, no cursor change | none |
+| M55-T19 | Open, Current | E445 `journal.replay_requested` | Operator, qualification harness (M76) or Ingestion controller | interval and model revision pinned; exact operator/M76 request or Board start-up trigger | Replaying | Read the journal only; build a separate projection; no live effect, no intent, no cursor change | none |
 | M55-T20 | Replaying | E241 `journal.replay_completed` | Journal | whole interval read | Stopped | Return the projection and its coverage; compare with the live projection when asked | E241 |
 | M55-T21 | Replaying | E238 or journal read failure | Journal | interval incomplete | Stopped | Result carries partial coverage; it is not a reproduced history | E241 with coverage partial |
 | M55-T22 | Current | stream retired (source removed from the program) | Program owner | none | Stopped | Cursor kept as history | none |
 | M55-T23 | Open, Current | E001 `evidence.observed`, E002, E004 to E008 | Owning adapters | as T04 | Reading | These are appended like any other event; E004 to E008 are folded by M31; request append, with E240 issued solely by journal stage A | none |
 
 | M55-T24 | Folding, Appending | E240 recovery | Journal recovery | Stage A append exists but any stage B disposition/case checkpoint is missing | Folding | Resume missing original-cut folds by immutable event/subject/move key; never skip projection because append identity already exists | none |
-| M55-T25 | Reading, Validating, Deduplicating, Appending, Folding, Replaying | E228 cancelled | Ingestion or replay supervisor | explicit run cancellation | Current | Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage | none |
+| M55-T25 | Reading, Validating, Deduplicating, Appending, Folding, Replaying | E228 cancelled | Ingestion supervisor or replay supervisor | explicit run cancellation | Current | Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage | none |
 | M55-T26 | any | E240 concurrent writer | Journal | expected stream/case revision stale | unchanged | Refuse commit; reload committed facts before bounded retry; no overwrite | none |
 
 ## Guards
@@ -2318,9 +2314,9 @@ Binding M55_T13_E237_actor_1_13 additionally requires the exact authenticated ac
 self.eligible_M55_T13 = true and self.current_state = "Folding" and self.resolved_target = "Current" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M55_T14_M55_internal_actor_4_14
+### Qualified_M55_T14_M55_internal_actor_12_14
 
-Binding M55_T14_M55_internal_actor_4_14 additionally requires the exact authenticated actor/event and source row M55_T14. eligible_M55_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M55_T14_M55_internal_actor_12_14 additionally requires the exact authenticated actor/event and source row M55_T14. eligible_M55_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M55_T14 = true and self.current_state = "Folding" and self.resolved_target = "Current" and self.expected_revision = self.subject_revision
@@ -2904,7 +2900,7 @@ Pre: Qualified_M55_T08_M55_internal_actor_2_8
 
 ### M55_T09_M55_internal_actor_2_9
 
-Source row M55-T09; event M55-internal; actor Journal. Full guard: G55.6 stage A. Effects: Atomically append immutable batch facts, sequence, original model revision, original evidence cut and decision-input references. Do not move source cursor or case projection in stage A. Emission: E240. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T09; event M55-internal; actor Journal. Full guard: G55.6 stage A. Effects: Atomically append immutable batch facts, sequence, original model revision, original evidence cut and decision-input references. Do not move source cursor or case projection in stage A. Emission: E240 per original fact, from Journal only. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T09_M55_internal_actor_2_9
 
@@ -2916,7 +2912,7 @@ Pre: Qualified_M55_T10_M55_internal_actor_2_10
 
 ### M55_T11_M55_internal_actor_3_11
 
-Source row M55-T11; event M55-internal; actor Journal fold. Full guard: Original-cut transition accepts; G55.6 stage B; no disposition/move key already committed. Effects: Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding. Emission: E161. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T11; event M55-internal; actor Journal fold. Full guard: Original-cut transition accepts; G55.6 stage B; no disposition/move key already committed. Effects: Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding. Emission: E161 where the move is a case move. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T11_M55_internal_actor_3_11
 
@@ -2932,11 +2928,11 @@ Source row M55-T13; event E237; actor Ingestion controller. Full guard: G55.6 st
 
 Pre: Qualified_M55_T13_E237_actor_1_13
 
-### M55_T14_M55_internal_actor_4_14
+### M55_T14_M55_internal_actor_12_14
 
-Source row M55-T14; event M55-internal; actor (recovery at next start). Full guard: Interruption at any stage; recovery can read authoritative append/disposition/cursor checkpoints. Effects: Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T14; event M55-internal; actor Journal recovery. Full guard: At the next start after interruption at any stage; recovery can read authoritative append/disposition/cursor checkpoints. Effects: Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: Qualified_M55_T14_M55_internal_actor_4_14
+Pre: Qualified_M55_T14_M55_internal_actor_12_14
 
 ### M55_T15_M55_internal_actor_1_15
 
@@ -2964,37 +2960,37 @@ Pre: Qualified_M55_T18_E009_actor_6_18
 
 ### M55_T19_E445_actor_7_19
 
-Source row M55-T19; event E445; actor Operator. Full guard: interval and model revision pinned. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T19; event E445; actor Operator. Full guard: interval and model revision pinned; exact operator/M76 request or Board start-up trigger. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T19_E445_actor_7_19
 
 ### M55_T19_E445_actor_7_20
 
-Source row M55-T19; event E445; actor Operator. Full guard: interval and model revision pinned. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T19; event E445; actor Operator. Full guard: interval and model revision pinned; exact operator/M76 request or Board start-up trigger. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T19_E445_actor_7_20
 
 ### M55_T19_E445_actor_8_21
 
-Source row M55-T19; event E445; actor qualification harness (M76). Full guard: interval and model revision pinned. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T19; event E445; actor qualification harness (M76). Full guard: interval and model revision pinned; exact operator/M76 request or Board start-up trigger. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T19_E445_actor_8_21
 
 ### M55_T19_E445_actor_8_22
 
-Source row M55-T19; event E445; actor qualification harness (M76). Full guard: interval and model revision pinned. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T19; event E445; actor qualification harness (M76). Full guard: interval and model revision pinned; exact operator/M76 request or Board start-up trigger. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T19_E445_actor_8_22
 
 ### M55_T19_E445_actor_9_23
 
-Source row M55-T19; event E445; actor Board start-up. Full guard: interval and model revision pinned. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T19; event E445; actor Ingestion controller. Full guard: interval and model revision pinned; exact operator/M76 request or Board start-up trigger. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T19_E445_actor_9_23
 
 ### M55_T19_E445_actor_9_24
 
-Source row M55-T19; event E445; actor Board start-up. Full guard: interval and model revision pinned. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T19; event E445; actor Ingestion controller. Full guard: interval and model revision pinned; exact operator/M76 request or Board start-up trigger. Effects: Read the journal only; build a separate projection; no live effect, no intent, no cursor change. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T19_E445_actor_9_24
 
@@ -3006,7 +3002,7 @@ Pre: Qualified_M55_T20_E241_actor_2_25
 
 ### M55_T21_E238_actor_2_26
 
-Source row M55-T21; event E238; actor Journal. Full guard: interval incomplete. Effects: Result carries partial coverage; it is not a reproduced history. Emission: E241. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T21; event E238; actor Journal. Full guard: interval incomplete. Effects: Result carries partial coverage; it is not a reproduced history. Emission: E241 with coverage partial. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T21_E238_actor_2_26
 
@@ -3114,73 +3110,73 @@ Pre: Qualified_M55_T24_E240_actor_12_43
 
 ### M55_T25_E228_actor_13_44
 
-Source row M55-T25; event E228; actor Ingestion. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Ingestion supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_13_44
 
 ### M55_T25_E228_actor_13_45
 
-Source row M55-T25; event E228; actor Ingestion. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Ingestion supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_13_45
 
 ### M55_T25_E228_actor_13_46
 
-Source row M55-T25; event E228; actor Ingestion. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Ingestion supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_13_46
 
 ### M55_T25_E228_actor_13_47
 
-Source row M55-T25; event E228; actor Ingestion. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Ingestion supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_13_47
 
 ### M55_T25_E228_actor_13_48
 
-Source row M55-T25; event E228; actor Ingestion. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Ingestion supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_13_48
 
 ### M55_T25_E228_actor_13_49
 
-Source row M55-T25; event E228; actor Ingestion. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Ingestion supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_13_49
 
 ### M55_T25_E228_actor_14_50
 
-Source row M55-T25; event E228; actor replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_14_50
 
 ### M55_T25_E228_actor_14_51
 
-Source row M55-T25; event E228; actor replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_14_51
 
 ### M55_T25_E228_actor_14_52
 
-Source row M55-T25; event E228; actor replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_14_52
 
 ### M55_T25_E228_actor_14_53
 
-Source row M55-T25; event E228; actor replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_14_53
 
 ### M55_T25_E228_actor_14_54
 
-Source row M55-T25; event E228; actor replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_14_54
 
 ### M55_T25_E228_actor_14_55
 
-Source row M55-T25; event E228; actor replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M55-T25; event E228; actor Replay supervisor. Full guard: explicit run cancellation. Effects: Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M55_T25_E228_actor_14_55
 
@@ -3363,7 +3359,7 @@ Pre: Qualified_M55_T27_E240_actor_15_79
 | Folding | Folding | M55_T11_M55_internal_actor_3_11 | Qualified_M55_T11_M55_internal_actor_3_11 | |
 | Folding | Folding | M55_T12_M55_internal_actor_3_12 | Qualified_M55_T12_M55_internal_actor_3_12 | |
 | Folding | Current | M55_T13_E237_actor_1_13 | Qualified_M55_T13_E237_actor_1_13 | |
-| Folding | Current | M55_T14_M55_internal_actor_4_14 | Qualified_M55_T14_M55_internal_actor_4_14 | |
+| Folding | Current | M55_T14_M55_internal_actor_12_14 | Qualified_M55_T14_M55_internal_actor_12_14 | |
 | Gap | Resuming | M55_T15_M55_internal_actor_1_15 | Qualified_M55_T15_M55_internal_actor_1_15 | |
 | Resuming | Reading | M55_T16_E239_actor_1_16 | Qualified_M55_T16_E239_actor_1_16 | |
 | Resuming | Gap | M55_T17_E228_actor_5_17 | Qualified_M55_T17_E228_actor_5_17 | |
@@ -3432,7 +3428,7 @@ Pre: Qualified_M55_T27_E240_actor_15_79
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -3457,15 +3453,16 @@ Stage A stores each immutable original fact plus source sequence, original model
 - actor_1: Ingestion controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_2: Journal; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_3: Journal fold; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_4: (recovery at next start); scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Source adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_6: Reconciliation controller (M32); scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_7: Operator; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_8: qualification harness (M76); scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_9: Board start-up; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_9: Ingestion controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_10: Program owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_11: Owning adapters; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_12: Journal recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_13: Ingestion; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_14: replay supervisor; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_13: Ingestion supervisor; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_14: Replay supervisor; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_15: Journal receipt consumer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

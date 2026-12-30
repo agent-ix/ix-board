@@ -9,7 +9,7 @@ relationships:
 ---
 # Evidence and measurement event payloads
 
-Local catalogue payload binding for M50–M57, M63/M64/M66/M68. Each occurrence uses the immutable [reviewed common envelope](ix://agent-ix/dev-team/factory-event-envelope), publication pin pending. This artifact declares payloads, not another identity issuer. Runtime event identity remains the producer-issued event_id in that envelope. Version for these proposed local payload bindings is 1; an unknown version/kind is rejected rather than coerced.
+Board producer/consumer payload projection register for M50–M57, M63/M64/M66/M68. Canonical event identity, owner, logical fields and version follow merged [FR-1546](ix://agent-ix/dev-team/FR-1546) at d17b591747af216e08640e344bb2626105a05607. The common contract/envelope are approved at aba3ce767b18eb268c1bbbb18876d9297d0da7a9. The expanded fields below are local decoded representations; they are not second canonical declarations of shared kinds. Exact issuer/consumer, reference-alias, nested-value and timestamp codecs still require owner qualification before dependent moves. Runtime event identity remains the original issuer-qualified event identity. An unknown or incompatible codec/version is refused.
 
 ## Properties
 
@@ -33,7 +33,7 @@ E243 exactly one of interval_seconds or nonempty clock_times is required; clock_
 
 ### E222
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -49,7 +49,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E223
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -66,7 +66,7 @@ absent forbids observation metadata; fresh/expired/dirty require actual metadata
 
 ### E224
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -90,7 +90,7 @@ Catalogue binding:  ·  E225 `continuation`  ·  Required for a nonfinal page. T
 
 ### E226
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -101,7 +101,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E227
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -111,7 +111,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E228
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -134,7 +134,7 @@ Catalogue binding:  ·  E229, E233, E460 `retry_at`  ·  Present when the owner 
 
 ### E230
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -159,7 +159,7 @@ Catalogue binding:  ·  E231 `reset_at`  ·  Present for a quota dimension with 
 
 ### E232
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -174,7 +174,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E233
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -186,7 +186,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E234
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -198,7 +198,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E235
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -210,7 +210,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E236
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -221,7 +221,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E237
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -244,7 +244,7 @@ Catalogue binding:  ·  Source gap, resumed and conflict  ·  E238, E239 and E00
 
 ### E239
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -254,7 +254,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E240
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -265,7 +265,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E241
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -278,7 +278,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E242
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -290,7 +290,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E243
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -310,7 +310,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E244
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -321,7 +321,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E245
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -334,7 +334,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E246
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -346,7 +346,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E247
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -359,7 +359,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E248
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -384,7 +384,7 @@ Catalogue binding:  ·  Forecast issuance/outcomes, intervention and rounds  · 
 
 ### E258
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -394,7 +394,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E259
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -404,7 +404,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E260
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -416,7 +416,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E261
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -436,7 +436,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E262
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -448,7 +448,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E267
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -462,7 +462,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E268
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -476,7 +476,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E269
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -494,7 +494,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E270
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -506,7 +506,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E271
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -517,7 +517,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E272
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -528,7 +528,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E273
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -539,7 +539,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E274
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -551,7 +551,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E275
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -562,7 +562,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E276
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -584,7 +584,7 @@ Catalogue binding:  ·  [5.7-evidence-and-processing](machines/5.7-evidence-and-
 
 ### E441
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -595,7 +595,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E442
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -606,7 +606,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E443
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -617,7 +617,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E444
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -629,7 +629,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E445
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -641,7 +641,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E446
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -651,7 +651,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E447
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -673,7 +673,7 @@ Catalogue binding:  ·  [5.8-resource-and-host-operation](machines/5.8-resource-
 
 ### E461
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -684,7 +684,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E462
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -709,7 +709,7 @@ Catalogue binding:  ·  [5.9-measurement-and-views](machines/5.9-measurement-and
 
 ### E481
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -719,7 +719,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E482
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -730,7 +730,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E483
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -748,7 +748,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E484
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -760,7 +760,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E488
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -772,7 +772,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E491
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -781,7 +781,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E492
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -792,7 +792,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E493
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -803,7 +803,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E494
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -813,7 +813,7 @@ Binding: local proposed event in its reserved source range; producer and consume
 
 ### E495
 
-Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
+Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -4417,9 +4417,9 @@ The variant map below is a derived JSON Schema payload library. The Properties t
 
 ## Compatibility and authority
 
-E222–E262/E267–E276 retain the T3 event names; this file supplies concrete field typing. E440–E447/E460–E462/E480–E484/E488/E491–E495 are proposals in the reserved ranges. Neighbor events outside these variants retain the common catalogue payload, producer and consumer declarations and require matching qualified versions. The machine rows do not transform a diagnostic source record into a provider receipt. D079 remains inert pending qualified typed-handoff semantic mapping; D080 dispatch is batch E217; D081 rounds are improvement E269.
+The canonical index retains these T3 names and records accepted dispositions of the reserved-range proposals. This file supplies the Board-owned payload declarations and the explicitly identified local decoded projections; it does not allocate or reassign numbered kinds. Neighbor events outside these variants retain the common catalogue payload, producer and consumer declarations and require matching qualified versions. The machine rows do not transform a diagnostic source record into a provider receipt. D079 remains inert pending qualified typed-handoff semantic mapping; D080 dispatch is batch E217; D081 rounds are improvement E269.
 
-## Individual typed catalogue targets
+## Board declarations and local codec projections
 
 - [E222 source.requested](events/E222-source-requested.md): Board command; consumers M50, M53, M65.
 - [E223 cache.lookup_completed](events/E223-cache-lookup_completed.md): Cache; consumers M50, M51, M65.
@@ -4442,25 +4442,25 @@ E222–E262/E267–E276 retain the T3 event names; this file supplies concrete f
 - [E240 journal.event_appended](events/E240-journal-event_appended.md): Factory journal; consumers M55, M56, M65.
 - [E241 journal.replay_completed](events/E241-journal-replay_completed.md): Factory journal; consumers M55, M56, M65.
 - [E242 observation.publication_decided](events/E242-observation-publication_decided.md): Observation store; consumers M56, M65.
-- [E243 schedule.declared](events/E243-schedule-declared.md): Service or program owner; consumers M57, M58, M64, M67, M68.
-- [E244 schedule.due](events/E244-schedule-due.md): Scheduler; consumers M07, M08, M57, M64, M67, M68.
-- [E245 schedule.claimed](events/E245-schedule-claimed.md): Scheduler; consumers M57, M64, M67, M68.
-- [E246 schedule.started](events/E246-schedule-started.md): Scheduled worker; consumers M57, M58, M64, M67, M68.
-- [E247 schedule.finished](events/E247-schedule-finished.md): Scheduled worker; consumers M57, M58, M64, M67, M68.
-- [E248 schedule.overdue](events/E248-schedule-overdue.md): Scheduler; consumers M14, M57, M58, M64, M67, M68.
+- [E243 schedule.declared Board codec projection](events/E243-schedule-declared.md); canonical [E243](ix://agent-ix/dev-team/E243): Service or program owner; consumers M57, M58, M64, M67, M68.
+- [E244 schedule.due Board codec projection](events/E244-schedule-due.md); canonical [E244](ix://agent-ix/dev-team/E244): Scheduler; consumers M07, M08, M57, M64, M67, M68.
+- [E245 schedule.claimed Board codec projection](events/E245-schedule-claimed.md); canonical [E245](ix://agent-ix/dev-team/E245): Scheduler; consumers M57, M64, M67, M68.
+- [E246 schedule.started Board codec projection](events/E246-schedule-started.md); canonical [E246](ix://agent-ix/dev-team/E246): Scheduled worker; consumers M57, M58, M64, M67, M68.
+- [E247 schedule.finished Board codec projection](events/E247-schedule-finished.md); canonical [E247](ix://agent-ix/dev-team/E247): Scheduled worker; consumers M57, M58, M64, M67, M68.
+- [E248 schedule.overdue Board codec projection](events/E248-schedule-overdue.md); canonical [E248](ix://agent-ix/dev-team/E248): Scheduler; consumers M14, M57, M58, M64, M67, M68.
 - [E257 forecast.issued](events/E257-forecast-issued.md): Board forecast controller; consumers M63, M64, M66.
 - [E258 forecast.matured](events/E258-forecast-matured.md): Board outcome observer; consumers M63, M64, M66.
 - [E259 forecast.voided](events/E259-forecast-voided.md): Board forecast controller; consumers M63, M66.
-- [E260 measurement.collected](events/E260-measurement-collected.md): Exporter; consumers M13, M64.
-- [E261 measurement.published](events/E261-measurement-published.md): Publisher; consumers M64, M65, M66.
-- [E262 measurement.expired](events/E262-measurement-expired.md): Measurement clock; consumers M13, M64, M65.
+- [E260 measurement.collected Board codec projection](events/E260-measurement-collected.md); canonical [E260](ix://agent-ix/dev-team/E260): Exporter; consumers M13, M64.
+- [E261 measurement.published Board codec projection](events/E261-measurement-published.md); canonical [E261](ix://agent-ix/dev-team/E261): Publisher; consumers M64, M65, M66.
+- [E262 measurement.expired Board codec projection](events/E262-measurement-expired.md); canonical [E262](ix://agent-ix/dev-team/E262): Measurement clock; consumers M13, M64, M65.
 - [E267 improvement.proposed](events/E267-improvement-proposed.md): Coordinator or assessment owner; consumers M66, M67.
 - [E268 improvement.applied](events/E268-improvement-applied.md): Authorized owner; consumers M66, M67.
 - [E269 improvement.measured](events/E269-improvement-measured.md): Board analysis; consumers M66, M67.
 - [E270 improvement.ended](events/E270-improvement-ended.md): Assessment owner; consumers M66, M67.
-- [E271 assessment.opened](events/E271-assessment-opened.md): Assessment owner; consumers M67, M68, M69.
-- [E272 assessment.submitted](events/E272-assessment-submitted.md): Assigned assessor; consumers M67, M68, M69.
-- [E273 assessment.completed](events/E273-assessment-completed.md): Assessment owner; consumers M67, M68, M69.
+- [E271 assessment.opened Board codec projection](events/E271-assessment-opened.md); canonical [E271](ix://agent-ix/dev-team/E271): Assessment owner; consumers M67, M68, M69.
+- [E272 assessment.submitted Board codec projection](events/E272-assessment-submitted.md); canonical [E272](ix://agent-ix/dev-team/E272): Assigned assessor; consumers M67, M68, M69.
+- [E273 assessment.completed Board codec projection](events/E273-assessment-completed.md); canonical [E273](ix://agent-ix/dev-team/E273): Assessment owner; consumers M67, M68, M69.
 - [E274 obligation.assigned](events/E274-obligation-assigned.md): Board schedule controller; consumers M07, M29, M68, M69.
 - [E275 obligation.accepted](events/E275-obligation-accepted.md): Authorized receiver; consumers M68, M69.
 - [E276 obligation.waived](events/E276-obligation-waived.md): Authorized owner; consumers M68, M69.
@@ -4472,27 +4472,152 @@ E222–E262/E267–E276 retain the T3 event names; this file supplies concrete f
 - [E445 journal.replay_requested](events/E445-journal-replay_requested.md): Operator, qualification harness or Board start-up; consumers M55, M76.
 - [E446 observation.returned](events/E446-observation-returned.md): Observation store; consumers M56, M08.
 - [E447 observation.failed](events/E447-observation-failed.md): Observation supervisor; consumers M08, M56, M14.
-- [E460 schedule.deferred](events/E460-schedule-deferred.md): Scheduler; consumers M57, M58.
-- [E461 schedule.control_changed](events/E461-schedule-control_changed.md): Job owner; consumers M57, M58.
-- [E462 schedule.run_lost](events/E462-schedule-run_lost.md): Scheduler clock, with supervisor evidence; consumers M57, M58.
+- [E460 schedule.deferred Board codec projection](events/E460-schedule-deferred.md); canonical [E460](ix://agent-ix/dev-team/E460): Scheduler; consumers M57, M58.
+- [E461 schedule.control_changed Board codec projection](events/E461-schedule-control_changed.md); canonical [E461](ix://agent-ix/dev-team/E461): Job owner; consumers M57, M58.
+- [E462 schedule.run_lost Board codec projection](events/E462-schedule-run_lost.md); canonical [E462](ix://agent-ix/dev-team/E462): Scheduler clock, with supervisor evidence; consumers M57, M58.
 - [E480 forecast.item_ended](events/E480-forecast-item_ended.md): Board outcome observer (factory fold); consumers M63, M64.
 - [E481 forecast.horizon_elapsed](events/E481-forecast-horizon_elapsed.md): Board forecast clock; consumers M63, M64, M66.
-- [E482 measurement.period_closed](events/E482-measurement-period_closed.md): Measurement producer; consumers M64.
-- [E483 measurement.publication_started](events/E483-measurement-publication_started.md): Publisher; consumers M64.
-- [E484 measurement.publication_failed](events/E484-measurement-publication_failed.md): Publisher; consumers M64.
+- [E482 measurement.period_closed Board codec projection](events/E482-measurement-period_closed.md); canonical [E482](ix://agent-ix/dev-team/E482): Measurement producer; consumers M64.
+- [E483 measurement.publication_started Board codec projection](events/E483-measurement-publication_started.md); canonical [E483](ix://agent-ix/dev-team/E483): Publisher; consumers M64.
+- [E484 measurement.publication_failed Board codec projection](events/E484-measurement-publication_failed.md); canonical [E484](ix://agent-ix/dev-team/E484): Publisher; consumers M64.
 - [E488 improvement.window_elapsed](events/E488-improvement-window_elapsed.md): Board analysis clock; consumers M66, M68.
-- [E491 assessment.actions_recorded](events/E491-assessment-actions_recorded.md): Assessment owner; consumers M67, M68.
+- [E491 assessment.actions_recorded Board codec projection](events/E491-assessment-actions_recorded.md); canonical [E491](ix://agent-ix/dev-team/E491): Assessment owner; consumers M67, M68.
 - [E492 obligation.returned](events/E492-obligation-returned.md): Authorized receiver; consumers M68.
-- [E493 obligation.wait_changed](events/E493-obligation-wait_changed.md): Duty owner through Runtime; consumers M68.
+- [E493 obligation.wait_changed Board codec projection](events/E493-obligation-wait_changed.md); canonical [E493](ix://agent-ix/ix-runtime/E493): Duty owner through Runtime; consumers M68.
 - [E494 obligation.closed](events/E494-obligation-closed.md): Board schedule controller; consumers M68, M07.
 - [E495 obligation.lapsed](events/E495-obligation-lapsed.md): Board schedule controller; consumers M68, M14.
 
-## Shared-catalogue publication dependency
+## Published catalogue and remaining codec qualification
 
-The 65 individual targets preserve exact shared-draft producer/consumer/subject/coordinate declarations and list its logical field names beside each local expanded payload. Logical reference aliases and local expanded fields require an explicit owner codec agreement; no approved wire compatibility is claimed. A missing or incompatible binding rejects the event for dependent moves. Registry and individual declarations now use published SWM-1545 operating/envelope bindings; exact SWM-1546 codec agreement remains pending.
+The 45 Board-owned event declarations and 20 explicitly named Board codec projections preserve the catalogue producer/consumer/subject/coordinate declarations and list its logical field names beside each local expanded payload. Logical reference aliases and local expanded fields require an explicit owner codec agreement; no approved wire compatibility is claimed. A missing or incompatible binding rejects the event for dependent moves. Registry and individual declarations now use published SWM-1545 operating/envelope bindings; exact SWM-1546 codec agreement remains pending.
 
 ## Post-review variant bindings
 
 E223 uses explicit absent/invalid/present variants; no lookup fabricates observation metadata. E460 unknown retry is absent and unarmed. E222 carries the original deadline_instance from EVIDENCE-CLOCKS. E261/E483 bind exact sealed revision/cut/sample-set/target/attempt and original collection/expiry; a later readback never refreshes collection age. E269 names baseline/after intervals, unique qualified sample keys, exact application time and policy revision; M66 excludes gaps, duplicates and pre-change/out-of-window samples.
 
 For a Dirty cache key with no prior observation, use lookup_outcome invalid with invalid_reason dirty_without_observation and only independently known generation metadata; never fabricate collected_at/coverage to serialize the present-dirty branch. E240 is issued solely by journal stage A and is a receipt for the original appended fact/sequence, never recursively appended.
+
+## Published canonical target map
+
+Exact Owner repository/Event SemanticId pairs read from merged FR-1546 at d17b591747af216e08640e344bb2626105a05607 (dev-team147); the approved FR-020 and envelope bytes remain unchanged from aba3ce767b18eb268c1bbbb18876d9297d0da7a9. A catalogue namespace is not an issuer grant or a qualified inner codec.
+
+| Kind | Canonical target |
+|---|---|
+| E001 | ix://agent-ix/dev-team/E001 |
+| E002 | ix://agent-ix/dev-team/E002 |
+| E003 | ix://agent-ix/dev-team/E003 |
+| E004 | ix://agent-ix/dev-team/E004 |
+| E005 | ix://agent-ix/dev-team/E005 |
+| E006 | ix://agent-ix/dev-team/E006 |
+| E007 | ix://agent-ix/dev-team/E007 |
+| E008 | ix://agent-ix/dev-team/E008 |
+| E009 | ix://agent-ix/dev-team/E009 |
+| E056 | ix://agent-ix/ix-board/E056 |
+| E057 | ix://agent-ix/ix-board/E057 |
+| E058 | ix://agent-ix/ix-board/E058 |
+| E059 | ix://agent-ix/ix-board/E059 |
+| E066 | ix://agent-ix/ix-runtime/E066 |
+| E079 | ix://agent-ix/ix-board/E079 |
+| E080 | ix://agent-ix/ix-build/E080 |
+| E081 | ix://agent-ix/ix-board/E081 |
+| E082 | ix://agent-ix/ix-board/E082 |
+| E083 | ix://agent-ix/ix-board/E083 |
+| E116 | ix://agent-ix/ix-relay/E116 |
+| E161 | ix://agent-ix/ix-board/E161 |
+| E211 | ix://agent-ix/dev-team/E211 |
+| E222 | ix://agent-ix/ix-board/E222 |
+| E223 | ix://agent-ix/ix-board/E223 |
+| E224 | ix://agent-ix/ix-board/E224 |
+| E225 | ix://agent-ix/ix-board/E225 |
+| E226 | ix://agent-ix/ix-board/E226 |
+| E227 | ix://agent-ix/ix-board/E227 |
+| E228 | ix://agent-ix/ix-board/E228 |
+| E229 | ix://agent-ix/ix-board/E229 |
+| E230 | ix://agent-ix/ix-board/E230 |
+| E231 | ix://agent-ix/ix-board/E231 |
+| E232 | ix://agent-ix/ix-board/E232 |
+| E233 | ix://agent-ix/ix-board/E233 |
+| E234 | ix://agent-ix/ix-board/E234 |
+| E235 | ix://agent-ix/ix-board/E235 |
+| E236 | ix://agent-ix/ix-board/E236 |
+| E237 | ix://agent-ix/ix-board/E237 |
+| E238 | ix://agent-ix/ix-board/E238 |
+| E239 | ix://agent-ix/ix-board/E239 |
+| E240 | ix://agent-ix/ix-board/E240 |
+| E241 | ix://agent-ix/ix-board/E241 |
+| E242 | ix://agent-ix/ix-board/E242 |
+| E243 | ix://agent-ix/dev-team/E243 |
+| E244 | ix://agent-ix/dev-team/E244 |
+| E245 | ix://agent-ix/dev-team/E245 |
+| E246 | ix://agent-ix/dev-team/E246 |
+| E247 | ix://agent-ix/dev-team/E247 |
+| E248 | ix://agent-ix/dev-team/E248 |
+| E253 | ix://agent-ix/ix-build/E253 |
+| E254 | ix://agent-ix/ix-build/E254 |
+| E255 | ix://agent-ix/ix-build/E255 |
+| E256 | ix://agent-ix/ix-build/E256 |
+| E257 | ix://agent-ix/ix-board/E257 |
+| E258 | ix://agent-ix/ix-board/E258 |
+| E259 | ix://agent-ix/ix-board/E259 |
+| E260 | ix://agent-ix/dev-team/E260 |
+| E261 | ix://agent-ix/dev-team/E261 |
+| E262 | ix://agent-ix/dev-team/E262 |
+| E267 | ix://agent-ix/ix-board/E267 |
+| E268 | ix://agent-ix/ix-board/E268 |
+| E269 | ix://agent-ix/ix-board/E269 |
+| E270 | ix://agent-ix/ix-board/E270 |
+| E271 | ix://agent-ix/dev-team/E271 |
+| E272 | ix://agent-ix/dev-team/E272 |
+| E273 | ix://agent-ix/dev-team/E273 |
+| E274 | ix://agent-ix/ix-board/E274 |
+| E275 | ix://agent-ix/ix-board/E275 |
+| E276 | ix://agent-ix/ix-board/E276 |
+| E440 | ix://agent-ix/ix-board/E440 |
+| E441 | ix://agent-ix/ix-board/E441 |
+| E442 | ix://agent-ix/ix-board/E442 |
+| E443 | ix://agent-ix/ix-board/E443 |
+| E444 | ix://agent-ix/ix-board/E444 |
+| E445 | ix://agent-ix/ix-board/E445 |
+| E446 | ix://agent-ix/ix-board/E446 |
+| E447 | ix://agent-ix/ix-board/E447 |
+| E460 | ix://agent-ix/dev-team/E460 |
+| E461 | ix://agent-ix/dev-team/E461 |
+| E462 | ix://agent-ix/dev-team/E462 |
+| E464 | ix://agent-ix/dev-team/E464 |
+| E480 | ix://agent-ix/ix-board/E480 |
+| E481 | ix://agent-ix/ix-board/E481 |
+| E482 | ix://agent-ix/dev-team/E482 |
+| E483 | ix://agent-ix/dev-team/E483 |
+| E484 | ix://agent-ix/dev-team/E484 |
+| E488 | ix://agent-ix/ix-board/E488 |
+| E492 | ix://agent-ix/ix-board/E492 |
+| E493 | ix://agent-ix/ix-runtime/E493 |
+| E494 | ix://agent-ix/ix-board/E494 |
+| E495 | ix://agent-ix/ix-board/E495 |
+
+## Shared-kind local projection identities
+
+These 20 artifacts are local codec projections and cannot satisfy a missing canonical declaration. All consumes/raises and operating event bindings target the canonical SemanticId. Local projection schema version 1 is not an alternative wire version. The canonical schema version is the string `1`; an exact decoder must prove every local expanded/reference field and preserve all applicable envelope coordinates.
+
+| Kind | Local projection ID | Sole canonical declaration |
+|---|---|---|
+| E243 | E243-board-codec | ix://agent-ix/dev-team/E243 |
+| E244 | E244-board-codec | ix://agent-ix/dev-team/E244 |
+| E245 | E245-board-codec | ix://agent-ix/dev-team/E245 |
+| E246 | E246-board-codec | ix://agent-ix/dev-team/E246 |
+| E247 | E247-board-codec | ix://agent-ix/dev-team/E247 |
+| E248 | E248-board-codec | ix://agent-ix/dev-team/E248 |
+| E260 | E260-board-codec | ix://agent-ix/dev-team/E260 |
+| E261 | E261-board-codec | ix://agent-ix/dev-team/E261 |
+| E262 | E262-board-codec | ix://agent-ix/dev-team/E262 |
+| E271 | E271-board-codec | ix://agent-ix/dev-team/E271 |
+| E272 | E272-board-codec | ix://agent-ix/dev-team/E272 |
+| E273 | E273-board-codec | ix://agent-ix/dev-team/E273 |
+| E460 | E460-board-codec | ix://agent-ix/dev-team/E460 |
+| E461 | E461-board-codec | ix://agent-ix/dev-team/E461 |
+| E462 | E462-board-codec | ix://agent-ix/dev-team/E462 |
+| E482 | E482-board-codec | ix://agent-ix/dev-team/E482 |
+| E483 | E483-board-codec | ix://agent-ix/dev-team/E483 |
+| E484 | E484-board-codec | ix://agent-ix/dev-team/E484 |
+| E491 | E491-board-codec | ix://agent-ix/dev-team/E491 |
+| E493 | E493-board-codec | ix://agent-ix/ix-runtime/E493 |

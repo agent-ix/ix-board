@@ -98,8 +98,57 @@ function negativeFabricatedAbsent using v():Boolean pure { lookupValid(Lookup::A
 function negativeUnknownRetry using v():Boolean pure { retryArmed(false,true) }
 function negativeOldCurrentPublication using v():Boolean pure { ownsCurrent(0,2,1,0) }
 function targetQualified using v(resolved:Int[0,2],target:Int[0,2],eligible:Boolean):Boolean pure { eligible and resolved = target }
-function negativeSharedTargetGuard using v():Boolean pure { let incorrectBoth:Boolean = true in not incorrectBoth or not (true and true) }
+function negativeSharedTargetGuard using v():Boolean pure {
+ let class:ReceiptClass = classifyReceipt(true,true,true,false,true) in
+ let oldInsertion:Boolean = oldUnpartitionedInsertion(true,true,true,true) in
+ not (oldInsertion and itemRow(2,class))
+}
 function checkAll using v():Boolean pure {
- checkCore() and checkShapes() and not (targetQualified(0,0,true) and targetQualified(0,1,true))
+ checkCore() and checkShapes() and checkReceiptPartition() and not (targetQualified(0,0,true) and targetQualified(0,1,true))
  and not targetQualified(2,0,true) and not targetQualified(0,0,false)
+}
+
+// Exact M63 active-item receipt partition, after event/population/authority binding.
+enum ReceiptClass { NewDelivered, NewCancelled, ExactRepeat, Conflict, Unknown }
+function classifyReceipt using v(occupied:Boolean,sameReceipt:Boolean,sameOutcome:Boolean,cancelled:Boolean,known:Boolean):ReceiptClass pure {
+ if not known then ReceiptClass::Unknown
+ else if occupied then if sameReceipt and sameOutcome then ReceiptClass::ExactRepeat else ReceiptClass::Conflict
+ else if cancelled then ReceiptClass::NewCancelled else ReceiptClass::NewDelivered
+}
+// Rows 0=T03/T04 by current state, 1=T17, 2=T19, 3=T20. At PartlyMatured all share that same target.
+function itemRow using v(row:Int[0,3],class:ReceiptClass):Boolean pure {
+ (row = 0 and class = ReceiptClass::NewDelivered) or (row = 1 and class = ReceiptClass::NewCancelled)
+ or (row = 2 and class = ReceiptClass::ExactRepeat) or (row = 3 and class = ReceiptClass::Conflict)
+}
+function checkReceiptPartition using v():Boolean pure {
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
+ let rows:Sequence<Int[0,3]>[4,4] = sequence[0,1,2,3] in
+ forall(occupied in flags: forall(sameReceipt in flags: forall(sameOutcome in flags: forall(cancelled in flags: forall(known in flags:
+ let class:ReceiptClass = classifyReceipt(occupied,sameReceipt,sameOutcome,cancelled,known) in
+ forall(a in rows: forall(b in rows: not (not (a = b) and itemRow(a,class) and itemRow(b,class))))
+ and ((exists(row in rows: itemRow(row,class))) = known)
+ )))))
+ and itemRow(0,classifyReceipt(false,false,false,false,true))
+ and itemRow(1,classifyReceipt(false,false,false,true,true))
+ and itemRow(2,classifyReceipt(true,true,true,false,true))
+ and itemRow(3,classifyReceipt(true,true,false,false,true))
+ and itemRow(3,classifyReceipt(true,false,true,false,true))
+}
+function negativeCancelledOverlap using v():Boolean pure {
+ let class:ReceiptClass = classifyReceipt(false,false,false,true,true) in
+ let oldUnpartitionedDelivered:Boolean = oldUnpartitionedInsertion(false,false,false,true) in
+ not (oldUnpartitionedDelivered and itemRow(1,class))
+}
+function negativeConflictInsertion using v():Boolean pure {
+ let class:ReceiptClass = classifyReceipt(true,true,false,false,true) in
+ let incorrectInsert:Boolean = insertionIgnoringOutcome(true,true,true) in
+ not incorrectInsert or itemRow(0,class)
+}
+// The rejected source predicate admitted both absent slots and exact repeats,
+// without partitioning delivered/cancelled. The second mutation ignores changed outcome.
+function oldUnpartitionedInsertion using v(occupied:Boolean,sameReceipt:Boolean,sameOutcome:Boolean,known:Boolean):Boolean pure {
+ known and (not occupied or (sameReceipt and sameOutcome))
+}
+function insertionIgnoringOutcome using v(occupied:Boolean,sameReceipt:Boolean,known:Boolean):Boolean pure {
+ known and (not occupied or sameReceipt)
 }

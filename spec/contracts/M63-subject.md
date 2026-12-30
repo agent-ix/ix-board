@@ -31,4 +31,5 @@ Immutable issuer-qualified subject and captured context for M63. This record ref
 | cancelled_items | JsonObject | 0..1 |  |
 | items | Integer | 0..1 | min: 0 |
 | items_ended | Integer | 0..1 | min: 0 |
+| receipt_class | String | 1..1 | |
 | resolved_target | String | 1..1 | |

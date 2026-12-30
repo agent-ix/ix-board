@@ -52,7 +52,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M50-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Requested",
   "terminal_states": [
     "FreshHit",
@@ -1405,7 +1405,7 @@ operating_contract: {
 ---
 # M50. Source operation
 
-New SPEC for SWM-1560. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1560. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 **Owner:** Board source layer (`src/source/`). **Subject:** one external reading, identified by source run ID plus operation sequence. **Spec home:** `ix-board/spec/machines/source-operation/`. **Initial:** Requested. **Terminal:** FreshHit, Fresh, Held, Deferred, TimedOut, Failed, Incomplete.
 
@@ -2081,7 +2081,7 @@ Pre: Qualified_M50_T01_E222_actor_1_0
 
 ### M50_T02_E222_actor_1_1
 
-Source row M50-T02; event E222; actor Board command. Full guard: G50.1 false (operation not in the command contract). Effects: Record refusal; no dispatch. Emission: E228. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M50-T02; event E222; actor Board command. Full guard: G50.1 false (operation not in the command contract). Effects: Record refusal; no dispatch. Emission: E228 (category `undeclared`). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M50_T02_E222_actor_1_1
 
@@ -2129,19 +2129,19 @@ Pre: Qualified_M50_T09_E228_actor_5_8
 
 ### M50_T10_M50_internal_actor_2_9
 
-Source row M50-T10; event M50-internal; actor Source layer. Full guard: G50.5 (policy allows a live read; a cache-only caller does not). Effects: Ask M51 for the refresh claim, then M53 for a reservation. Emission: E440. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M50-T10; event M50-internal; actor Source layer. Full guard: G50.5 (policy allows a live read; a cache-only caller does not). Effects: Ask M51 for the refresh claim, then M53 for a reservation. Emission: E440 through M51. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M50_T10_M50_internal_actor_2_9
 
 ### M50_T10_M50_internal_actor_2_10
 
-Source row M50-T10; event M50-internal; actor Source layer. Full guard: G50.5 (policy allows a live read; a cache-only caller does not). Effects: Ask M51 for the refresh claim, then M53 for a reservation. Emission: E440. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M50-T10; event M50-internal; actor Source layer. Full guard: G50.5 (policy allows a live read; a cache-only caller does not). Effects: Ask M51 for the refresh claim, then M53 for a reservation. Emission: E440 through M51. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M50_T10_M50_internal_actor_2_10
 
 ### M50_T10_M50_internal_actor_2_11
 
-Source row M50-T10; event M50-internal; actor Source layer. Full guard: G50.5 (policy allows a live read; a cache-only caller does not). Effects: Ask M51 for the refresh claim, then M53 for a reservation. Emission: E440. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M50-T10; event M50-internal; actor Source layer. Full guard: G50.5 (policy allows a live read; a cache-only caller does not). Effects: Ask M51 for the refresh claim, then M53 for a reservation. Emission: E440 through M51. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M50_T10_M50_internal_actor_2_11
 
@@ -2255,7 +2255,7 @@ Pre: Qualified_M50_T26_E226_actor_10_29
 
 ### M50_T27_E226_actor_10_30
 
-Source row M50-T27; event E226; actor Source validator. Full guard: coverage Partial. Effects: Per-entity results returned as a `Batch` with gaps named. Emission: E228. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M50-T27; event E226; actor Source validator. Full guard: coverage Partial. Effects: Per-entity results returned as a `Batch` with gaps named. Emission: E228 (category `gap`). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M50_T27_E226_actor_10_30
 
@@ -2273,7 +2273,7 @@ Pre: Qualified_M50_T29_E227_actor_4_32
 
 ### M50_T30_E227_actor_5_33
 
-Source row M50-T30; event E227; actor Cache. Full guard: G51.3 false (a writer advanced the generation). Effects: Refuse cache publication and authoritative FreshComplete/FreshPositive return. Return Unavailable(Superseded); only DisplayWithin may receive explicitly dated stale history with generation conflict. Emission: E441. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M50-T30; event E227; actor Cache. Full guard: G51.3 false (a writer advanced the generation). Effects: Refuse cache publication and authoritative FreshComplete/FreshPositive return. Return Unavailable(Superseded); only DisplayWithin may receive explicitly dated stale history with generation conflict. Emission: E441 (superseded). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M50_T30_E227_actor_5_33
 
@@ -2480,7 +2480,7 @@ Pre: Qualified_M50_T34_E228_actor_11_53
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -2503,3 +2503,5 @@ Authored 34 source decision rows, 17 states and 54 exact event/actor operating r
 - actor_9: Provider adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_10: Source validator; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_11: Observation supervisor; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

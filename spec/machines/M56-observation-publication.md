@@ -5,13 +5,13 @@ type: state_machine
 object: state_machine
 relationships:
   - type: consumes
-    target: ix://agent-ix/dev-team/E056
+    target: ix://agent-ix/ix-board/E056
   - type: consumes
-    target: ix://agent-ix/dev-team/E057
+    target: ix://agent-ix/ix-board/E057
   - type: consumes
-    target: ix://agent-ix/dev-team/E058
+    target: ix://agent-ix/ix-board/E058
   - type: consumes
-    target: ix://agent-ix/dev-team/E059
+    target: ix://agent-ix/ix-board/E059
   - type: consumes
     target: ix://agent-ix/ix-board/E223
   - type: consumes
@@ -39,9 +39,9 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/M56-internal
   - type: raises
-    target: ix://agent-ix/dev-team/E058
+    target: ix://agent-ix/ix-board/E058
   - type: raises
-    target: ix://agent-ix/dev-team/E059
+    target: ix://agent-ix/ix-board/E059
   - type: raises
     target: ix://agent-ix/ix-board/E222
   - type: raises
@@ -54,7 +54,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M56-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Open",
   "terminal_states": [
     "Published",
@@ -112,7 +112,7 @@ operating_contract: {
       "id": "M56_T01_E056_actor_1_0",
       "operation": "M56_T01_E056_actor_1_0",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_1",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -123,7 +123,7 @@ operating_contract: {
       "id": "M56_T01_E056_actor_2_1",
       "operation": "M56_T01_E056_actor_2_1",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -134,7 +134,7 @@ operating_contract: {
       "id": "M56_T01_E056_actor_3_2",
       "operation": "M56_T01_E056_actor_3_2",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -145,7 +145,7 @@ operating_contract: {
       "id": "M56_T02_E056_actor_1_3",
       "operation": "M56_T02_E056_actor_1_3",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_1",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -156,7 +156,7 @@ operating_contract: {
       "id": "M56_T02_E056_actor_1_4",
       "operation": "M56_T02_E056_actor_1_4",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_1",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -167,7 +167,7 @@ operating_contract: {
       "id": "M56_T02_E056_actor_2_5",
       "operation": "M56_T02_E056_actor_2_5",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -178,7 +178,7 @@ operating_contract: {
       "id": "M56_T02_E056_actor_2_6",
       "operation": "M56_T02_E056_actor_2_6",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_2",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -189,7 +189,7 @@ operating_contract: {
       "id": "M56_T02_E056_actor_3_7",
       "operation": "M56_T02_E056_actor_3_7",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -200,7 +200,7 @@ operating_contract: {
       "id": "M56_T02_E056_actor_3_8",
       "operation": "M56_T02_E056_actor_3_8",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_3",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -211,7 +211,7 @@ operating_contract: {
       "id": "M56_T03_E057_actor_4_9",
       "operation": "M56_T03_E057_actor_4_9",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E057",
+      "event": "ix://agent-ix/ix-board/E057",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -301,13 +301,13 @@ operating_contract: {
       "id": "M56_T05_E058_actor_4_17",
       "operation": "M56_T05_E058_actor_4_17",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E058",
+      "event": "ix://agent-ix/ix-board/E058",
       "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
       ],
       "emitted_events": [
-        "ix://agent-ix/dev-team/E058"
+        "ix://agent-ix/ix-board/E058"
       ]
     },
     {
@@ -316,28 +316,6 @@ operating_contract: {
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E240",
       "actor": "actor_6",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M56-effects"
-      ],
-      "emitted_events": []
-    },
-    {
-      "id": "M56_T06_E230_actor_6_19",
-      "operation": "M56_T06_E230_actor_6_19",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E230",
-      "actor": "actor_6",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M56-effects"
-      ],
-      "emitted_events": []
-    },
-    {
-      "id": "M56_T06_E240_actor_7_20",
-      "operation": "M56_T06_E240_actor_7_20",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E240",
-      "actor": "actor_7",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
       ],
@@ -358,13 +336,13 @@ operating_contract: {
       "id": "M56_T07_E059_actor_8_22",
       "operation": "M56_T07_E059_actor_8_22",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E059",
+      "event": "ix://agent-ix/ix-board/E059",
       "actor": "actor_8",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
       ],
       "emitted_events": [
-        "ix://agent-ix/dev-team/E059"
+        "ix://agent-ix/ix-board/E059"
       ]
     },
     {
@@ -462,7 +440,7 @@ operating_contract: {
       "id": "M56_T13_E056_actor_11_30",
       "operation": "M56_T13_E056_actor_11_30",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -473,7 +451,7 @@ operating_contract: {
       "id": "M56_T13_E056_actor_11_31",
       "operation": "M56_T13_E056_actor_11_31",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -484,7 +462,7 @@ operating_contract: {
       "id": "M56_T13_E056_actor_11_32",
       "operation": "M56_T13_E056_actor_11_32",
       "guard_mode": "clause",
-      "event": "ix://agent-ix/dev-team/E056",
+      "event": "ix://agent-ix/ix-board/E056",
       "actor": "actor_11",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M56-effects"
@@ -830,28 +808,6 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M56_T06_E230_actor_6_19",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M56-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M56_T06_E240_actor_7_20",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M56-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
       "clause": "Qualified_M56_T06_E230_actor_7_21",
       "evidence": [
         {
@@ -1109,7 +1065,7 @@ operating_contract: {
     {
       "id": "observation",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-      "starts_on": "ix://agent-ix/dev-team/E056",
+      "starts_on": "ix://agent-ix/ix-board/E056",
       "expires_as": "ix://agent-ix/ix-board/E447",
       "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
       "cancel_on": [
@@ -1122,7 +1078,7 @@ operating_contract: {
 ---
 # M56. Observation publication
 
-New SPEC for SWM-1566. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1566. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 **Owner:** Board observation store. **Subject:** one immutable check or shared observation, identified by observation ID (identity 28). **Spec home:** `ix-board/spec/machines/observation-publication/`. **Initial:** Open. **Terminal:** Published, OlderThanCurrent, Failed.
 
@@ -1150,19 +1106,19 @@ stateDiagram-v2
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted |
 |---|---|---|---|---|---|---|---|
-| M56-T01 | (none) | E056 `check.requested` | Coordinator, Stop hook or cadence | no compatible observation is Open or Collecting | Open | Allocate observation ID; record requester, program revision, deadline | none |
+| M56-T01 | (none) | E056 `check.requested` | Coordinator, Stop hook or Board cadence scheduler | no compatible observation is Open or Collecting | Open | Allocate observation ID; record requester, program revision, deadline | none |
 | M56-T02 | Open, Collecting | E056 from another caller | same | G56.1 | unchanged | The caller joins and will receive the same result (T08) | none |
 | M56-T03 | Open | E057 `check.observation_started` | Board collector | run budget granted | Collecting | Start M50 readings under one `RunContext` | E222 per reading |
 | M56-T04 | Collecting | E223 to E229 from its M50 readings | Source layer | none | Collecting | Attach each `Reading` with its coverage; a failed reading is attached as a named gap | none |
 | M56-T05 | Collecting | E058 `check.observation_sealed` | Board collector | G56.2 | Sealed | Freeze the evidence cut; the record is immutable from here | E058 |
-| M56-T06 | Collecting | E240, E230 arriving after the cut time | Journal, cache | none | Collecting | Not included; they belong to the next observation | none |
+| M56-T06 | Collecting | E240, E230 arriving after the cut time | Journal (E240) or cache (E230) | exact event-to-producer binding | Collecting | Not included; they belong to the next observation | none |
 | M56-T07 | Sealed | E059 `check.evaluated` | Board evaluator (M08) | evaluated against the sealed cut only | Evaluated | Store verdict, reasons, actions, holds, lowest unfinished layer | E059 |
 | M56-T08 | Evaluated | E446 `observation.returned` | Observation store | none | Returned | Return the result to the requester and every joined caller | E446 |
 | M56-T09 | Returned | E242 `observation.publication_decided` | Observation store | G56.3 (no observation with a later cut owns the current slot) | Published | One transaction: write the observation and move the "current" pointer | E242 (published) |
 | M56-T10 | Returned | E242 | Observation store | G56.3 false | OlderThanCurrent | Write the observation as history; the current pointer does not move; the result stays valid for its requester | E242 (older) |
 | M56-T11 | Open, Collecting, Sealed | E447 `observation.failed` | Observation supervisor | G56.4 false (deadline, including supervision and publication reserve, passed) | Failed | Reap collectors; record what was collected and the cause; no verdict | E447 |
 | M56-T12 | Returned | E447 | Observation store | store write failed | Failed | The caller has its result; nothing is published; the current pointer is untouched | E447 |
-| M56-T13 | any terminal | E056 naming the same observation ID | any | duplicate | unchanged | Return the stored record | none |
+| M56-T13 | any terminal | E056 naming the same observation ID | Authenticated original event producer | duplicate | unchanged | Return the stored record | none |
 | M56-T14 | Open, Collecting | requester process ended | Observation supervisor | no joined caller remains | Failed | as T11 | E447 |
 
 A source that is unavailable for the whole program is not Failed: the observation seals with that gap and M08 returns UNKNOWN (T3 7.5).
@@ -1439,22 +1395,6 @@ Binding M56_T06_E240_actor_6_18 additionally requires the exact authenticated ac
 self.eligible_M56_T06 = true and self.current_state = "Collecting" and self.resolved_target = "Collecting" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M56_T06_E230_actor_6_19
-
-Binding M56_T06_E230_actor_6_19 additionally requires the exact authenticated actor/event and source row M56_T06. eligible_M56_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M56_T06 = true and self.current_state = "Collecting" and self.resolved_target = "Collecting" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M56_T06_E240_actor_7_20
-
-Binding M56_T06_E240_actor_7_20 additionally requires the exact authenticated actor/event and source row M56_T06. eligible_M56_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M56_T06 = true and self.current_state = "Collecting" and self.resolved_target = "Collecting" and self.expected_revision = self.subject_revision
-```
-
 ### Qualified_M56_T06_E230_actor_7_21
 
 Binding M56_T06_E230_actor_7_21 additionally requires the exact authenticated actor/event and source row M56_T06. eligible_M56_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
@@ -1655,7 +1595,7 @@ Pre: Qualified_M56_T01_E056_actor_2_1
 
 ### M56_T01_E056_actor_3_2
 
-Source row M56-T01; event E056; actor cadence. Full guard: no compatible observation is Open or Collecting. Effects: Allocate observation ID; record requester, program revision, deadline. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T01; event E056; actor Board cadence scheduler. Full guard: no compatible observation is Open or Collecting. Effects: Allocate observation ID; record requester, program revision, deadline. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T01_E056_actor_3_2
 
@@ -1685,19 +1625,19 @@ Pre: Qualified_M56_T02_E056_actor_2_6
 
 ### M56_T02_E056_actor_3_7
 
-Source row M56-T02; event E056; actor cadence. Full guard: G56.1. Effects: The caller joins and will receive the same result (T08). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T02; event E056; actor Board cadence scheduler. Full guard: G56.1. Effects: The caller joins and will receive the same result (T08). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T02_E056_actor_3_7
 
 ### M56_T02_E056_actor_3_8
 
-Source row M56-T02; event E056; actor cadence. Full guard: G56.1. Effects: The caller joins and will receive the same result (T08). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T02; event E056; actor Board cadence scheduler. Full guard: G56.1. Effects: The caller joins and will receive the same result (T08). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T02_E056_actor_3_8
 
 ### M56_T03_E057_actor_4_9
 
-Source row M56-T03; event E057; actor Board collector. Full guard: run budget granted. Effects: Start M50 readings under one `RunContext`. Emission: E222. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T03; event E057; actor Board collector. Full guard: run budget granted. Effects: Start M50 readings under one `RunContext`. Emission: E222 per reading. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T03_E057_actor_4_9
 
@@ -1751,25 +1691,13 @@ Pre: Qualified_M56_T05_E058_actor_4_17
 
 ### M56_T06_E240_actor_6_18
 
-Source row M56-T06; event E240; actor Journal. Full guard: none. Effects: Not included; they belong to the next observation. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T06; event E240; actor Journal. Full guard: exact event-to-producer binding. Effects: Not included; they belong to the next observation. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T06_E240_actor_6_18
 
-### M56_T06_E230_actor_6_19
-
-Source row M56-T06; event E230; actor Journal. Full guard: none. Effects: Not included; they belong to the next observation. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M56_T06_E230_actor_6_19
-
-### M56_T06_E240_actor_7_20
-
-Source row M56-T06; event E240; actor cache. Full guard: none. Effects: Not included; they belong to the next observation. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M56_T06_E240_actor_7_20
-
 ### M56_T06_E230_actor_7_21
 
-Source row M56-T06; event E230; actor cache. Full guard: none. Effects: Not included; they belong to the next observation. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T06; event E230; actor cache. Full guard: exact event-to-producer binding. Effects: Not included; they belong to the next observation. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T06_E230_actor_7_21
 
@@ -1787,13 +1715,13 @@ Pre: Qualified_M56_T08_E446_actor_9_23
 
 ### M56_T09_E242_actor_9_24
 
-Source row M56-T09; event E242; actor Observation store. Full guard: G56.3 (no observation with a later cut owns the current slot). Effects: One transaction: write the observation and move the "current" pointer. Emission: E242. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T09; event E242; actor Observation store. Full guard: G56.3 (no observation with a later cut owns the current slot). Effects: One transaction: write the observation and move the "current" pointer. Emission: E242 (published). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T09_E242_actor_9_24
 
 ### M56_T10_E242_actor_9_25
 
-Source row M56-T10; event E242; actor Observation store. Full guard: G56.3 false. Effects: Write the observation as history; the current pointer does not move; the result stays valid for its requester. Emission: E242. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T10; event E242; actor Observation store. Full guard: G56.3 false. Effects: Write the observation as history; the current pointer does not move; the result stays valid for its requester. Emission: E242 (older). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T10_E242_actor_9_25
 
@@ -1823,19 +1751,19 @@ Pre: Qualified_M56_T12_E447_actor_9_29
 
 ### M56_T13_E056_actor_11_30
 
-Source row M56-T13; event E056; actor any. Full guard: duplicate. Effects: Return the stored record. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T13; event E056; actor Authenticated original event producer. Full guard: duplicate. Effects: Return the stored record. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T13_E056_actor_11_30
 
 ### M56_T13_E056_actor_11_31
 
-Source row M56-T13; event E056; actor any. Full guard: duplicate. Effects: Return the stored record. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T13; event E056; actor Authenticated original event producer. Full guard: duplicate. Effects: Return the stored record. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T13_E056_actor_11_31
 
 ### M56_T13_E056_actor_11_32
 
-Source row M56-T13; event E056; actor any. Full guard: duplicate. Effects: Return the stored record. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M56-T13; event E056; actor Authenticated original event producer. Full guard: duplicate. Effects: Return the stored record. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M56_T13_E056_actor_11_32
 
@@ -1941,8 +1869,6 @@ Pre: Qualified_M56_T16_E242_actor_9_43
 | Collecting | Collecting | M56_T04_E229_actor_5_16 | Qualified_M56_T04_E229_actor_5_16 | |
 | Collecting | Sealed | M56_T05_E058_actor_4_17 | Qualified_M56_T05_E058_actor_4_17 | |
 | Collecting | Collecting | M56_T06_E240_actor_6_18 | Qualified_M56_T06_E240_actor_6_18 | |
-| Collecting | Collecting | M56_T06_E230_actor_6_19 | Qualified_M56_T06_E230_actor_6_19 | |
-| Collecting | Collecting | M56_T06_E240_actor_7_20 | Qualified_M56_T06_E240_actor_7_20 | |
 | Collecting | Collecting | M56_T06_E230_actor_7_21 | Qualified_M56_T06_E230_actor_7_21 | |
 | Sealed | Evaluated | M56_T07_E059_actor_8_22 | Qualified_M56_T07_E059_actor_8_22 | |
 | Evaluated | Returned | M56_T08_E446_actor_9_23 | Qualified_M56_T08_E446_actor_9_23 | |
@@ -1969,7 +1895,7 @@ Pre: Qualified_M56_T16_E242_actor_9_43
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -1983,12 +1909,14 @@ Authored 16 source decision rows, 8 states and 44 exact event/actor operating ro
 
 - actor_1: Coordinator; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_2: Stop hook; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_3: cadence; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_3: Board cadence scheduler; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_4: Board collector; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Source layer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_6: Journal; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_7: cache; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_7: Cache; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_8: Board evaluator (M08); scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_9: Observation store; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_10: Observation supervisor; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_11: any; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_11: Authenticated original event producer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

@@ -46,7 +46,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M53-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Proposed",
   "terminal_states": [
     "Settled",
@@ -73,10 +73,6 @@ operating_contract: {
     },
     {
       "id": "actor_5",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
-      "id": "actor_6",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     },
     {
@@ -175,19 +171,6 @@ operating_contract: {
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E442",
       "actor": "actor_5",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M53-effects"
-      ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E442"
-      ]
-    },
-    {
-      "id": "M53_T07_E442_actor_6_7",
-      "operation": "M53_T07_E442_actor_6_7",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E442",
-      "actor": "actor_6",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M53-effects"
       ],
@@ -455,17 +438,6 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M53_T07_E442_actor_6_7",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M53-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
       "clause": "Qualified_M53_T08_E225_actor_7_8",
       "evidence": [
         {
@@ -648,7 +620,7 @@ operating_contract: {
 ---
 # M53. Request reservation and settlement
 
-New SPEC for SWM-1563. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1563. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 **Owner:** Board source admission. **Subject:** one physical provider request, identified by source run ID, attempt sequence and page. **Spec home:** `ix-board/spec/machines/request-reservation/`. **Initial:** Proposed. **Terminal:** Settled, Refused, Deferred, Expired.
 
@@ -681,7 +653,7 @@ stateDiagram-v2
 | M53-T04 | Proposed | E229 `source.deferred` | Budget controller | G53.2 false (command ceiling or run deadline) | Deferred | Record `CommandLimit`; unfinished work retained | E229 |
 | M53-T05 | Proposed | E229 | Quota gate | cross-host reservation store unavailable and caller is background | Deferred | All shared-production-credential callers defer until D082 approval; an unavailable shared store grants no local bypass | E229 |
 | M53-T06 | Reserved | E224 `source.fetch_started` | Source adapter | G53.4 and exact live owner at atomic before-send fence | Dispatched | Before any provider call, atomically consume reservation and commit Dispatched with immutable invocation fence, owner and original deadline; only that fenced worker may invoke once. Sending follows the committed fence, never precedes it | E224 |
-| M53-T07 | Reserved | E442 `quota.reservation_expired` | Reservation clock or run end | Run ended; authoritative reservation store proves no before-send fence ever committed; owner fenced/gone so no later dispatch can occur | Expired | Expire/refund only the verified unconsumed reservation; missing or unreadable evidence does not prove absence | E442 |
+| M53-T07 | Reserved | E442 `quota.reservation_expired` | Reservation clock | Run ended; authoritative reservation store proves no before-send fence ever committed; owner fenced/gone so no later dispatch can occur | Expired | Expire/refund only the verified unconsumed reservation; missing or unreadable evidence does not prove absence | E442 |
 | M53-T08 | Dispatched | E225 `source.page_received` | Provider adapter | response received (success or 304) | Answered | Record actual complexity and server evidence | E231 |
 | M53-T09 | Dispatched | E228 `source.failed` | Provider adapter | an HTTP or GraphQL error response was received | Answered | A failed attempt still costs its request | E231 where headers exist; E235 on a rate limit |
 | M53-T10 | Dispatched | E228 | Source adapter | no response: timeout, connection loss, process crash recovery | Uncertain | Keep the reservation charged | none |
@@ -876,14 +848,6 @@ Binding M53_T07_E442_actor_5_6 additionally requires the exact authenticated act
 self.eligible_M53_T07 = true and self.current_state = "Reserved" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M53_T07_E442_actor_6_7
-
-Binding M53_T07_E442_actor_6_7 additionally requires the exact authenticated actor/event and source row M53_T07. eligible_M53_T07 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M53_T07 = true and self.current_state = "Reserved" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
-```
-
 ### Qualified_M53_T08_E225_actor_7_8
 
 Binding M53_T08_E225_actor_7_8 additionally requires the exact authenticated actor/event and source row M53_T08. eligible_M53_T08 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
@@ -1048,12 +1012,6 @@ Source row M53-T07; event E442; actor Reservation clock. Full guard: Run ended; 
 
 Pre: Qualified_M53_T07_E442_actor_5_6
 
-### M53_T07_E442_actor_6_7
-
-Source row M53-T07; event E442; actor run end. Full guard: Run ended; authoritative reservation store proves no before-send fence ever committed; owner fenced/gone so no later dispatch can occur. Effects: Expire/refund only the verified unconsumed reservation; missing or unreadable evidence does not prove absence. Emission: E442. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M53_T07_E442_actor_6_7
-
 ### M53_T08_E225_actor_7_8
 
 Source row M53-T08; event E225; actor Provider adapter. Full guard: response received (success or 304). Effects: Record actual complexity and server evidence. Emission: E231. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
@@ -1062,7 +1020,7 @@ Pre: Qualified_M53_T08_E225_actor_7_8
 
 ### M53_T09_E228_actor_7_9
 
-Source row M53-T09; event E228; actor Provider adapter. Full guard: an HTTP or GraphQL error response was received. Effects: A failed attempt still costs its request. Emission: E231, E235. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M53-T09; event E228; actor Provider adapter. Full guard: an HTTP or GraphQL error response was received. Effects: A failed attempt still costs its request. Emission: E231 where headers exist; E235 on a rate limit. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M53_T09_E228_actor_7_9
 
@@ -1104,7 +1062,7 @@ Pre: Qualified_M53_T14_E224_actor_4_15
 
 ### M53_T15_M53_internal_actor_9_16
 
-Source row M53-T15; event M53-internal; actor Quota gate recovery. Full guard: Authoritative atomic reservation record proves unconsumed/no before-send fence and original owner cannot invoke late. Effects: As T07; otherwise keep charged and enter Uncertain for reconciliation. Emission: E442. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M53-T15; event M53-internal; actor Quota gate recovery. Full guard: Authoritative atomic reservation record proves unconsumed/no before-send fence and original owner cannot invoke late. Effects: As T07 only for proven unconsumed reservation; unknown fence/store remains charged and blocked for reconciliation, never refunded. Emission: E442. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M53_T15_M53_internal_actor_9_16
 
@@ -1169,7 +1127,6 @@ Pre: Qualified_M53_T18_E234_actor_2_22
 | Proposed | Deferred | M53_T05_E229_actor_2_4 | Qualified_M53_T05_E229_actor_2_4 | |
 | Reserved | Dispatched | M53_T06_E224_actor_4_5 | Qualified_M53_T06_E224_actor_4_5 | |
 | Reserved | Expired | M53_T07_E442_actor_5_6 | Qualified_M53_T07_E442_actor_5_6 | |
-| Reserved | Expired | M53_T07_E442_actor_6_7 | Qualified_M53_T07_E442_actor_6_7 | |
 | Dispatched | Answered | M53_T08_E225_actor_7_8 | Qualified_M53_T08_E225_actor_7_8 | |
 | Dispatched | Answered | M53_T09_E228_actor_7_9 | Qualified_M53_T09_E228_actor_7_9 | |
 | Dispatched | Uncertain | M53_T10_E228_actor_4_10 | Qualified_M53_T10_E228_actor_4_10 | |
@@ -1188,7 +1145,7 @@ Pre: Qualified_M53_T18_E234_actor_2_22
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -1205,7 +1162,8 @@ Authored 18 source decision rows, 9 states and 23 exact event/actor operating ro
 - actor_3: Budget controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_4: Source adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Reservation clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_6: run end; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_7: Provider adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_8: Quota clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_9: Quota gate recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

@@ -6,7 +6,7 @@ object: value_object
 ---
 # Evidence design fix and qualification record
 
-Author fix round for the17 findings in independent reviews SR-001–SR-006 (reviewed draft97146a7d, PR439). Review source documents under reviews/ are unchanged. Root owns independent fix verification, tracker dispositions, integration and approval.
+Focused author fix round at root-integrated c46be7a9, PR439. The independent round1 record disposed15 original findings as fixed and rejected2 old-schema availability assumptions; this round addresses the2 new findings SR-002/FND-005 and SR-005/FND-002 plus actual dependency publication. Original17 author dispositions are retained below as context. Review source documents under reviews/ are unchanged. Root owns independent fix verification, tracker dispositions, integration and approval.
 
 ## Properties
 
@@ -19,7 +19,7 @@ Author fix round for the17 findings in independent reviews SR-001–SR-006 (revi
 
 ## Finding dispositions
 
-These are author dispositions awaiting independent fix-diff verification, not self-approval.
+These are author dispositions. The latest two fixes await independent fix-diff verification; this record is not self-approval.
 
 | Finding | Authored disposition | Exact owning material/check |
 |---|---|---|
@@ -30,7 +30,7 @@ These are author dispositions awaiting independent fix-diff verification, not se
 | SR-002/FND-003 | Outcome counts derive from immutable per-item receipt set; exact repeats inert, conflicting item receipt blocks | M63 T03/T04/T17/T19/T20/G63-6/G63-9; three-item duplicate countercase |
 | SR-002/FND-004 | Attempt readback pins series/period/sealed revision/cut/target/original age; current slot ordered, historical never refreshes | M64 G64-8/T12–16; E261/E483; old-attempt/current-slot negatives |
 | SR-003/FND-001 | Exact163 parsed leaves plus mode/alias/native/cadence join and closed port/cost/scope/ceiling profiles replace deferred enumeration | EVIDENCE-OPERATIONS; source base1d2a687c; private source note not a runtime dependency |
-| SR-003/FND-002 | Published typed common_contract now binds FR-020; approved revision remains explicitly pending | All12 operating_contract.common_contract/common_revision; no unsupported depends_on edge |
+| SR-003/FND-002 | Published typed common_contract/common_revision now pin approved FR-020 at aba3ce767b18eb268c1bbbb18876d9297d0da7a9 | All12 operating_contract.common_contract/common_revision; no unsupported depends_on edge |
 | SR-004/FND-001 | Generation conflict rejects authoritative requester use; only permitted dated display may survive | M50 T30→Incomplete, M51 T08; stale-generation negative |
 | SR-004/FND-002 | Reservation consumed by durable before-send fence; crash/unknown fence stays charged, proven unconsumed only may refund | M53 T06/T07/T15/T16; consumed-fence refund negative |
 | SR-004/FND-003 | Entity identity separated from immutable fact/version identity; changed revision is new fact, conflicts quarantine | M54 T02/T18/invariant4; changed-version duplicate negative |
@@ -39,7 +39,9 @@ These are author dispositions awaiting independent fix-diff verification, not se
 | SR-005/FND-001 | Only M55 stage A raises E240; other machines request append and consume exact pending receipt before commit | M55 T09/T27; M63/M64/M66 emission/effect/inventory fixes; no recursive receipt append |
 | SR-006/FND-001 | Absent/invalid/present cache lookup variants distinguish receipt time from observation metadata | E223 individual/registry/schema; fabricated-absence negative |
 | SR-006/FND-002 | Unknown retry omitted and unarmed rather than fabricated | E460 individual/registry/schema; unknown-retry negative |
-| SR-006/FND-003 | All65 per-kind events plus12 local controller input events use published uses_envelope edge and same occurrence projection | Published0.12 shape validation; shared actual envelope corpus reference |
+| SR-006/FND-003 | All65 per-kind artifacts plus12 local controller inputs use published uses_envelope;45 are Board-owned kinds and20 are explicitly named codec projections; receipt Timestamp remains separate from original envelope occurrence | Published0.12 shape validation; shared actual envelope corpus reference |
+| SR-002/FND-005 | Classify new delivered/new cancelled/exact repeat/conflicting occupied slot before eligibility; exact QSL class tests separate same-target rows | M63 T03/T04/T17/T19/T20, receipt classification, revised safety model and3 meaningful mutant countercases |
+| SR-005/FND-002 | Manually audit all292 complete Actor cells; retain qualified owners, move timing into guards, restrict exact event-producer joins | EVIDENCE-ACTORS, all12 registries/operations,774-tuple declarative conformance and2 negatives |
 
 ## Published type consumption and change evidence
 
@@ -47,7 +49,7 @@ Old consumed business module: installed spec-objects-business0.11.0; its release
 
 Read-only git diff --name-status v0.11.0 e8dc67c2 over the module schemas/manifest/README identified the consumed changes: new MachineOperatingContract, MachineActorBinding, MachineTransitionBinding, MachineGuardBinding, MachineGuardEvidence, MachineClockBinding, StateMachineFrontmatter, MachineGuardMode, MachineRowId and MachineUnknownDisposition; modified StateMachine, Transition, Event, OccurrenceTypeRef, ValueObject, OperationExpression and normalized field/clauses. The release also changes aggregate/domain/entity/graph/population/process/repository/variant types and adds schedule/recurrence/compensation/time types; those new object types are not authored here.
 
-Consumer search: all12 spec/machines/M*.md now use operating_contract plus consumes/raises, unique per-event/actor/source/target operations, named derived-evidence clauses, authorities and clock bindings. All65 original per-kind event artifacts and12 local internal controller inputs use uses_envelope. Subject/effect/authority value objects qualify every binding without granting runtime permission. No implementation code consumes the new schema in this change; no Rust test/build is required or run for these declarative-only edits.
+Consumer search: all12 spec/machines/M*.md now use operating_contract plus consumes/raises, unique per-event/actor/source/target operations, named derived-evidence clauses, authorities and clock bindings. The65 original per-kind artifacts now comprise45 Board-owned canonical kinds and20 distinctly identified Board codec projections (19 dev-team,1 Runtime); all retain uses_envelope, as do12 local controller inputs. Subject/effect/authority value objects qualify every binding without granting runtime permission. No implementation code consumes the new schema in this change; no Rust test/build is required or run for these declarative-only edits.
 
 Private source-grounding resolved the local registry authoring gap from unchanged implementation base1d2a687c:163 exact parsed leaves, modes, aliases, native providers, Board job templates, actual source ceilings/ages and quota formulas are now normative registry entries. Existing source values are distinguished from T1 targets and pending owner approval.
 
@@ -57,41 +59,41 @@ Use private published native Quire0.62.1 / engine0.75.0 and **five explicit read
 
 Command:
 ```text
-/Users/peter/dev/task-notes/i53-build-evidence/tools/quire-0.62.1/quire validate --strict --module /Users/peter/dev/worktrees/i53-published-machine-types/spec_objects_business --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_artifacts_iso --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_artifacts_process --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_objects_enterprise --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_objects_governance 'spec/machines/M*.md' 'spec/contracts/*.md' 'spec/contracts/events/*.md'
+/Users/peter/dev/task-notes/i53-build-evidence/tools/quire-0.62.1/quire validate --strict --module /Users/peter/dev/worktrees/i53-published-machine-types/spec_objects_business --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_artifacts_iso --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_artifacts_process --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_objects_enterprise --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_objects_governance 'spec/machines/M*.md' 'spec/contracts/events/E*.md' spec/contracts/EVIDENCE-EVENTS.md spec/contracts/EVIDENCE-ACTORS.md spec/contracts/M63-subject.md spec/contracts/EVIDENCE-CHECKS.md spec/contracts/EVIDENCE-OPERATIONS.md
 ```
 
-Observed strict validation: exit0. The old event Timestamp OccurrenceTypeRef shape failure is cleared with this published module/binary stack. Shared registry diagnostics about unresolved legacy roles/edge types still print; they are retained as module-registry limits and are not suppressed or described as a complete registry. No document finding was returned.
+Previous conversion strict validation over118 documents: exit0. Current focused strict validation covers82 changed metadata/body artifacts, exit0. After the final canonical T20 producer join correction, only M64/EVIDENCE-ACTORS/EVIDENCE-CHECKS were rechecked, exit0; M64 semantic extraction was rerun with empty diagnostics. The old event Timestamp OccurrenceTypeRef shape failure is cleared with this published module/binary stack. Shared registry diagnostics about unresolved legacy roles/edge types still print; they are retained as module-registry limits and are not suppressed or described as a complete registry. No document finding was returned.
 
 Semantic extraction command shape:
 ```text
-quire extract <same five --module roots> --semantic --repo agent-ix/ix-board=/Users/peter/dev/worktrees/i53-ix-board-evidence-spec --repo agent-ix/dev-team=/Users/peter/dev/worktrees/i53-common-contract-corpus --repo agent-ix/ix-build=/Users/peter/dev/worktrees/i53-ix-build-spec <machine-file>
+quire extract <same five --module roots> --semantic --repo agent-ix/ix-board=/Users/peter/dev/worktrees/i53-ix-board-evidence-spec --repo agent-ix/dev-team=/Users/peter/dev/worktrees/i53-shared-corpus --repo agent-ix/ix-build=/Users/peter/dev/worktrees/i53-ix-build-spec <machine-file>
 ```
 
-All12 extracts returned exit0 with operating_contract retained and document semantic diagnostics empty. Each binding operation and its target-qualified clause occur in exactly one typed transition row; a uniquely derived resolved_target prevents conditional destinations sharing one guard from both firing. Results at inspection:
+All12 current extracts returned exit0 with approved common_revision and canonical event URIs retained; document semantic diagnostics are empty. Every operation and qualified clause occurs in exactly one typed transition row. Resolved targets separate different conditional destinations; M63 additionally partitions same-target item rows by its source-derived receipt class. Results after actor correction:
 
 | Machine | States | Operating bindings = transition rows | Guard bindings | Clock bindings |
 |---|---|---|---|---|
 | M68 | 10 | 89 | 89 | 2 |
-| M53 | 9 | 23 | 23 | 1 |
+| M53 | 9 | 22 | 22 | 1 |
 | M54 | 9 | 50 | 50 | 0 |
 | M55 | 12 | 80 | 80 | 2 |
 | M50 | 17 | 54 | 54 | 3 |
 | M52 | 8 | 67 | 67 | 3 |
-| M66 | 7 | 57 | 57 | 1 |
-| M64 | 8 | 146 | 146 | 2 |
-| M56 | 8 | 44 | 44 | 1 |
-| M51 | 10 | 88 | 88 | 2 |
+| M66 | 7 | 54 | 54 | 1 |
+| M64 | 8 | 106 | 106 | 2 |
+| M56 | 8 | 42 | 42 | 1 |
+| M51 | 10 | 83 | 83 | 2 |
 | M63 | 4 | 46 | 46 | 1 |
 | M57 | 10 | 81 | 81 | 5 |
 
-Actual cross-slice build events E163–183/E212–215/E249–256/E403–419/E463–474 now reference ix://agent-ix/ix-build/E### and are sourced from the authored build corpus. Local65 E### remain ix-board. Truly undeclared shared/neighbor event artifacts still use explicitly provisional dev-team/E### references pending SWM-1546 namespace/declarations. Individual extraction is **not** a claim of a complete producer/consumer corpus or an approved common revision. The common source corpus is actual reviewed dev-team2e72f7cbee97e5135a7c0db2da60fccd33b204ea; review pin is not owner approval.
+All91 referenced E kinds now use the exact canonical SemanticId from the actual merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607. The inspected actual Board evidence/shared/build roots contain78 corresponding per-kind artifacts; the other13 are ix-board E056–59/E079/E081–83/E161, ix-build E080, ix-relay E116 and ix-runtime E066/E493. This is a measured3-root corpus boundary, not a claim of global absence: root owns the combined program-corpus join. No invented targets/stubs were added. The45 Board-owned event artifacts and20 projections are distinct. Namespace publication is complete; peer issuer/consumer and inner-codec qualification are separate.
 
 ## Focused native formal checks
 
 Existing native binary, interpreter only:
 /Users/peter/.ix/ix-build/targets/petertitanfilament-driver-e95f099711af2426-160f72160c7129ae/release/fsl
 
-Only modified models/checks were run for this fix. No compile/build/install/new executable harness was introduced. Native-run JSON requests and results are retained beside the FSL source.
+Only modified models/checks and the affected structural projection were run for this focused fix; original M55 and unrelated negative rows below are retained prior-round evidence, not reruns. No compile/build/install/new executable harness was introduced. Native-run JSON requests and results are retained beside the FSL source.
 
 | Model/check | Observed result | Meaning and limits |
 |---|---|---|
@@ -113,15 +115,20 @@ Only modified models/checks were run for this fix. No compile/build/install/new 
 | negativeOldCurrentPublication |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
 | Evidence-structural-graphs checkAll |true |All112 states have explicit finite path witnesses and every nonterminal has a non-self exit in the converted typed projection |
 | Graph forbidden Requested→Fresh shortcut |false |No undeclared direct success ingress |
-| negativeSharedTargetGuard |false |A mutated shared guard cannot authorize both conditional targets; target-qualified guards are mutually exclusive |
+| negativeSharedTargetGuard (revision2) |false |The old G63-9 insertion predicate admits an exact repeated receipt while T19 is eligible at the same target; this mutation fails disjointness |
+| negativeCancelledOverlap |false |The old insertion predicate admits a new cancellation in delivered T04 as well as T17; this mutation fails disjointness |
+| negativeConflictInsertion |false |Ignoring changed outcome at an occupied same-receipt slot permits insertion; exact receipt/outcome classification rejects it |
+| Evidence-actor-bindings checkAll |true |774 actual typed tuples satisfy the manually audited292-row whole-role allowlist; every row represented |
+| negativeInventedPrincipal |false |Former arrangement, timing and bare-Service principals have no admitted row binding |
+| negativeCrossProducer |false |Probe worker cannot supply the Exporter E260 tuple |
 
-The native CLI exits0 for a completed Boolean even when false; the value is the oracle. Models establish the stated finite predicates only, not arbitrary runtime transaction correctness, provider clock conversion, producer authenticity or implementation equivalence. M55 uses one immutable event/subject slot, payloads0..2, both original eligibility values and both interruption choices. Safety model generations/items0..2, temporal instants0..9 and finite Boolean evidence represent exact boundary cases; they do not choose pending numeric policies. Publication ordering is checked with bounded period/cut0..2. Unknown and stale evidence cannot grant authority.
+The native CLI exits0 for a completed Boolean even when false; the value is the oracle. Models establish the stated finite predicates only, not arbitrary runtime transaction correctness, provider clock conversion, producer authenticity or implementation equivalence. M55 uses one immutable event/subject slot, payloads0..2, both original eligibility values and both interruption choices. Receipt partition exhausts32 occupancy/same-receipt/same-outcome/cancelled/known combinations and all16 row pairs at each cut; unknown admits none. The three mutants compute the rejected old/incorrect predicate rather than assert an unrelated false constant. Actor conformance uses774 projected tuples,292 independently audited row declarations and74 role labels; original pseudo-principals are outside the allowlist. Its parser S1 node cap is explicitly bounded at150000 after the default50000 cap was reached; interpreter execution completed. Safety model generations/items0..2, temporal instants0..9 and finite Boolean evidence represent exact boundary cases; they do not choose pending numeric policies. Publication ordering is checked with bounded period/cut0..2. Unknown and stale evidence cannot grant authority.
 
 M52-protected-capacity model/source/request/results are unchanged by the fix; its previous true result and missing-reserve false result are retained without rerunning. It covered1,920 combinations of remaining0..4, outstanding0..2, common/protected reserves0..1, cost1..2 and four Booleans, plus a failing-dimension conjunction. It does not approve250/500/60s or prove cross-host store implementation.
 
 ## Structural path scope
 
-The FSL graph projection is derived from the exact converted From/To rows, with event/actor alternatives retained as unique operating rows. It establishes structural reachability under enabling-guard assumptions, not guarded liveness. Pending approvals may make a structurally reachable state unavailable. There are112 states and825 operating bindings; source decision identities remain292 rows. Creation/refusal rows describe the documented initial/virtual creation boundary and cannot allocate a durable subject on refusal.
+The FSL graph projection is derived from the exact converted From/To rows, with event/actor alternatives retained as unique operating rows. It establishes structural reachability under enabling-guard assumptions, not guarded liveness. Pending approvals may make a structurally reachable state unavailable. There are112 states and774 operating bindings; source decision identities remain292 rows. Creation/refusal rows describe the documented initial/virtual creation boundary and cannot allocate a durable subject on refusal.
 
 - M68: Scheduled; Scheduled → Due; Scheduled → Due → Assigned; Scheduled → Due → Assigned → InProgress; Scheduled → Due → Assigned → InProgress → Waiting; Scheduled → Due → Assigned → InProgress → Submitted; Scheduled → Due → Assigned → InProgress → Submitted → Accepted; Scheduled → Due → Assigned → InProgress → Submitted → Accepted → Closed; Scheduled → Due → Overdue; Scheduled → Waived.
 - M53: Proposed; Proposed → Reserved; Proposed → Refused; Proposed → Deferred; Proposed → Reserved → Dispatched; Proposed → Reserved → Expired; Proposed → Reserved → Dispatched → Answered; Proposed → Reserved → Dispatched → Uncertain; Proposed → Reserved → Dispatched → Answered → Settled.
@@ -138,14 +145,22 @@ The FSL graph projection is derived from the exact converted From/To rows, with 
 
 ## Remaining prerequisites, precisely scoped
 
-- Approved FR-020/model revision: typed common_contract is present, common_revision explicitly marks reviewed draft/pending approval. Presence is not permission to act.
-- Shared catalogue codec agreement and actually missing neighbor event declarations: per-kind logical aliases/local expanded fields and provisional namespaces require real owner publication. No stub artifacts were invented.
+- Approved common pin is resolved: FR-020 at aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must still verify the exact approved local model/deployment binding; the mere presence of a typed pin grants no authority.
+- Canonical namespaces/publication are resolved by merged d17b591747af216e08640e344bb2626105a05607, with the13 measured corpus-boundary kinds listed above subject to root combined-corpus reconciliation. Actual normative codec inputs still missing are the exact logical-reference/nested owner records and renamed/expanded-field decoder agreements listed in each per-kind Shared catalogue codec agreement section, including the envelope clock-qualified occurred_at versus attributable receipt Timestamp mapping. These are precise mapping dependencies, not permission to substitute text/zero or coerce timestamps. Conformance testing of a decoder once defined belongs to future implementation qualification.
 - D082/D083: actual shared-credential scope/custody and new policy/horizon approval, distinct from source-readable existing reserve formulas and local SQLite behavior.
-- D084: provider deletion/edit/filter-exit qualification remains unproved; conservative coverage/absence blocks remain.
+- D084 definition is complete as a conservative provider qualification assumption in M54: missing proof denies only authoritative absence or dependent interval completion, retaining watermark/gap and independently observed positives. Future provider contract evidence (edits/deletes/filter exits/order/overlap/cursors) is implementation qualification, not a blocker on authoring this SPEC or authorization to resume code/fixtures. An actually absent adapter-specific overlap/skew value is a separate normative input for that adapter only.
 - D102/D105/D110: bind approved per-series/measure/missed-instance policy where required; source-readable producer-specific ages and legacy sample rules are already recorded and are not blanket unknowns.
 - New M57 claim/start/execution/retry/receipt-kind fields: schema/bindings are authored; numerical owner values absent from current Job schema cannot be guessed from timer intervals.
 - Independent fix-diff/model verification is root-owned. No implementation, service activation, installation, old fixture changes, source-code changes, commits, pushes or tracker writes were made by this author.
 
 ## Did I fully develop this?
 
-The17 review findings have explicit local author dispositions, and all12 machines have published operating bindings with individual event/envelope contracts. Focused boundary predicates and structural paths pass to their stated extent; the published strict document check passes. The remaining approvals, genuine external corpus/codec/provider qualification and independent fix verification above are not claimed complete.
+The original17 dispositions and both new findings have explicit author outcomes, and all12 machines have published operating bindings with individual event/envelope contracts. Focused boundary predicates and structural paths pass to their stated extent; the published strict document check passes. The remaining approvals, genuine external corpus/codec/provider qualification and independent fix verification above are not claimed complete.
+
+## Approved common and catalogue consumption delta
+
+The machine common binding moved from reviewed/unapproved dev-team2e72f7cbee97e5135a7c0db2da60fccd33b204ea to approved main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Read-only diff shows FR-020 now requires one operating_contract.common_contract/common_revision pair, explicitly makes depends_on unnecessary, specifies one uses_envelope edge, updates the managed M06 example and adds real E001–E009 declarations. All12 metadata pins/narratives consume the exact approved pair; no duplicate dependency edge was added. Reviewed147 at784175a subsequently merged as d17b591747af216e08640e344bb2626105a05607. Its actual61 shared event declarations and Owner/Event SemanticId index are read from /Users/peter/dev/worktrees/i53-shared-corpus. Read-only diff of FR-020 and envelope from aba3 to d17b is empty, so common_revision remains aba3. These are readonly source consumers; no shared install, source edit or implementation pin moved.
+
+The namespace map in EVIDENCE-EVENTS enumerates all91 referenced kinds. Shared schedule E243–248/E460–462, measurement E260–262/E482–484 and assessment E271–273/E491 target dev-team. E493 targets ix-runtime. Their local artifacts now have distinct E###-board-codec IDs and references to the sole canonical event. Other local events retain their actual Board IDs. No local projection can satisfy an absent canonical declaration.
+
+Focused execution commands use native fsl check/run --engine interpreter (for run) with --limit s1.nodes=150000 for the actor model, no compile/build. Current safety checkAll is true; same-target duplicate/cancelled/conflict mutation results are false; actor checkAll is true and both actor mutations false. Existing M52/M55 and unrelated original safety negatives were not rerun. The actual774-row From/To set equals all351 graph model pairs exactly; graph checkAll rerun is true for all112 structural path/nonterminal-exit witnesses. The graph source/pair set did not change. Strict validation retains the13 known upstream registry diagnostics separately from document findings.

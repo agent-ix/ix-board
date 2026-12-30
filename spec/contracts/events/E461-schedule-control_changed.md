@@ -1,19 +1,21 @@
 ---
-id: E461
-title: "schedule.control_changed"
+id: E461-board-codec
+title: "Board producer codec projection: schedule.control_changed"
 type: event
 object: event
 relationships:
+  - type: references
+    target: ix://agent-ix/dev-team/E461
   - type: uses_envelope
     target: ix://agent-ix/dev-team/factory-event-envelope
 ---
 # E461. schedule.control_changed
 
-Individual catalogue target for schedule.control_changed. Producer: Job owner. Consumers: M57, M58. Logical envelope subject: `scheduled_job`; required coordinate notation: — as defined in the shared catalogue. Authority is the authenticated producer fulfilling that named role for the exact subject, ownership generation and approved model revision; a caller-supplied label supplies no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Proposed local payload schema version is 1; no shared wire version is claimed until the codec agreement below is approved.
+Local Board producer/consumer codec projection of [E461](ix://agent-ix/dev-team/E461), whose sole canonical declaration is owned by dev-team. This artifact neither declares that shared kind again nor changes its producer authority. Local decoded shape for schedule.control_changed. Producer: Job owner. Consumers: M57, M58. Logical envelope subject: `scheduled_job`; required coordinate notation: — as defined in the shared catalogue. Authority is the authenticated producer fulfilling that named role for the exact subject, ownership generation and approved model revision; a caller-supplied label supplies no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Local decoded payload revision is 1. The canonical wire schema version is the string `1` under FR-1546; dependent moves still require an exact qualified decoder for the local expanded fields, references, envelope and inner values.
 
 ## Properties
 
-The occurred_at occurrence projects exactly the common envelope's same wire value.
+The local occurred_at Timestamp records the attributable receipt, corresponding to the envelope's observed_at only after an exact qualified decoder verifies that binding. The original envelope occurred_at is a separate clock-qualified JsonObject, including explicit unknown occurrence, and is preserved unchanged. This producer projection does not equate the two wire types or authorize coercion; unresolved timestamp/inner-value mapping blocks dependent interpretation.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
@@ -70,10 +72,10 @@ Derived human-facing payload schema; the Properties table and per-kind normative
 
 ## Qualification
 
-This individual typed event target uses the published spec-objects-business0.12.0 consumes/raises/envelope vocabulary via explicit readonly module validation; its Timestamp occurrence projects the exact same common-envelope occurred_at wire value. Source authority and binding: T3 event catalogue or reserved-range machine proposal as named above. No implementation or provider conformance is claimed.
+This Board declaration or distinctly identified codec projection uses the published spec-objects-business0.12.0 envelope vocabulary. Its local receipt Timestamp is not the original clock-qualified envelope occurred_at JsonObject. Preserve the complete original envelope and qualify the explicit local receipt/observed_at mapping before dependent interpretation. Canonical ownership and schema version follow merged FR-1546; type validation alone proves neither codec compatibility nor source authority. No implementation or provider conformance is claimed.
 
 ## Shared catalogue codec agreement
 
-Shared FR-1546 draft logical fields: `job:ScheduledJob`, `enabled:Bool`, `schedule_revision:Revision`.
+Published FR-1546 canonical logical fields: `job:ScheduledJob`, `enabled:Bool`, `schedule_revision:Revision`.
 
-The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The catalogue owner must bind the logical references above to these exact versioned producer-owned records, settle renamed/expanded fields and conditional presence, and publish the matching version before either side supplies a live guard. Until then, unresolved mappings are rejected. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. The shared codec agreement remains separate from successful module shape validation.
+The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The producer and consumer owners must qualify the exact versioned decoder from these canonical logical fields to the local expanded representation, including renamed/reference/nested fields and conditional presence. An absent normative inner codec is a design dependency; conformance evidence for an already defined decoder is a future implementation qualification. Only interpretations depending on an unresolved mapping are rejected; source-independent facts retain their original evidence. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. The shared codec agreement remains separate from successful module shape validation.

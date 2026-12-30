@@ -28,7 +28,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M66-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Proposed",
   "terminal_states": [
     "Helped",
@@ -42,15 +42,7 @@ operating_contract: {
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     },
     {
-      "id": "actor_2",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
       "id": "actor_3",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
-      "id": "actor_4",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     },
     {
@@ -91,11 +83,11 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M66_T01_E267_actor_2_1",
-      "operation": "M66_T01_E267_actor_2_1",
+      "id": "M66_T01_E267_actor_5_1",
+      "operation": "M66_T01_E267_actor_5_1",
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E267",
-      "actor": "actor_2",
+      "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M66-effects"
       ],
@@ -113,11 +105,11 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M66_T02_E267_actor_2_3",
-      "operation": "M66_T02_E267_actor_2_3",
+      "id": "M66_T02_E267_actor_5_3",
+      "operation": "M66_T02_E267_actor_5_3",
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E267",
-      "actor": "actor_2",
+      "actor": "actor_5",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M66-effects"
       ],
@@ -135,17 +127,6 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M66_T03_E268_actor_4_5",
-      "operation": "M66_T03_E268_actor_4_5",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E268",
-      "actor": "actor_4",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M66-effects"
-      ],
-      "emitted_events": []
-    },
-    {
       "id": "M66_T04_E268_actor_3_6",
       "operation": "M66_T04_E268_actor_3_6",
       "guard_mode": "clause",
@@ -157,33 +138,11 @@ operating_contract: {
       "emitted_events": []
     },
     {
-      "id": "M66_T04_E268_actor_4_7",
-      "operation": "M66_T04_E268_actor_4_7",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E268",
-      "actor": "actor_4",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M66-effects"
-      ],
-      "emitted_events": []
-    },
-    {
       "id": "M66_T05_E268_actor_3_8",
       "operation": "M66_T05_E268_actor_3_8",
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E268",
       "actor": "actor_3",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M66-effects"
-      ],
-      "emitted_events": []
-    },
-    {
-      "id": "M66_T05_E268_actor_4_9",
-      "operation": "M66_T05_E268_actor_4_9",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E268",
-      "actor": "actor_4",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M66-effects"
       ],
@@ -714,7 +673,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M66_T01_E267_actor_2_1",
+      "clause": "Qualified_M66_T01_E267_actor_5_1",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M66-subject",
@@ -736,7 +695,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M66_T02_E267_actor_2_3",
+      "clause": "Qualified_M66_T02_E267_actor_5_3",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M66-subject",
@@ -758,17 +717,6 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M66_T03_E268_actor_4_5",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M66-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
       "clause": "Qualified_M66_T04_E268_actor_3_6",
       "evidence": [
         {
@@ -780,29 +728,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M66_T04_E268_actor_4_7",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M66-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
       "clause": "Qualified_M66_T05_E268_actor_3_8",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M66-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M66_T05_E268_actor_4_9",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M66-subject",
@@ -1346,7 +1272,7 @@ operating_contract: {
 ---
 # M66. Improvement intervention
 
-New SPEC for SWM-1621. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1621. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 ## Header
 
@@ -1398,9 +1324,9 @@ stateDiagram-v2
 | M66-T15 | Applied, Measuring | E270, any verdict | Assessment owner | G66-6 false (window still open) | same | Refuse, except withdrawn | none |
 | M66-T16 | Applied, Measuring | E270, withdrawn | Assessment owner | G66-8 | Withdrawn | Record the reason (change reverted, superseded, baseline invalid); local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M66-T17 | Applied, Measuring | E488 `improvement.window_elapsed` | Board analysis clock | none | same | No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue) | E274 |
-| M66-T18 | Proposed | E488 or E269 | any | none | Proposed | Refuse; nothing is applied | none |
-| M66-T19 | any | any event already processed | any | duplicate | same | None | none |
-| M66-T20 | Helped, DidNotHelp, Inconclusive, Withdrawn | E268, E269, E270, E488 | any | none | same | Refuse the move; keep E269 as late evidence | none |
+| M66-T18 | Proposed | E488 or E269 | Authenticated original event producer | none | Proposed | Refuse; nothing is applied | none |
+| M66-T19 | any | any event already processed | Authenticated original event producer | duplicate | same | None | none |
+| M66-T20 | Helped, DidNotHelp, Inconclusive, Withdrawn | E268, E269, E270, E488 | Authenticated original event producer | none | same | Refuse the move; keep E269 as late evidence | none |
 | M66-T21 | Proposed | E268 twice from two actors at once | Authorized owner | record revision does not match | Proposed or Applied | The first commit wins; the second is refused as stale | none |
 
 | M66-T22 | Measuring | E270 helped or did_not_help | Assessment owner | comparison of actual figures with the declared direction and size absent or unknown | Measuring | Refuse verdict; require comparable evidence or choose Inconclusive after window close | none |
@@ -1548,9 +1474,9 @@ Binding M66_T01_E267_actor_1_0 additionally requires the exact authenticated act
 self.eligible_M66_T01 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M66_T01_E267_actor_2_1
+### Qualified_M66_T01_E267_actor_5_1
 
-Binding M66_T01_E267_actor_2_1 additionally requires the exact authenticated actor/event and source row M66_T01. eligible_M66_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M66_T01_E267_actor_5_1 additionally requires the exact authenticated actor/event and source row M66_T01. eligible_M66_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M66_T01 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
@@ -1564,9 +1490,9 @@ Binding M66_T02_E267_actor_1_2 additionally requires the exact authenticated act
 self.eligible_M66_T02 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M66_T02_E267_actor_2_3
+### Qualified_M66_T02_E267_actor_5_3
 
-Binding M66_T02_E267_actor_2_3 additionally requires the exact authenticated actor/event and source row M66_T02. eligible_M66_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M66_T02_E267_actor_5_3 additionally requires the exact authenticated actor/event and source row M66_T02. eligible_M66_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M66_T02 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
@@ -1580,14 +1506,6 @@ Binding M66_T03_E268_actor_3_4 additionally requires the exact authenticated act
 self.eligible_M66_T03 = true and self.current_state = "Proposed" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M66_T03_E268_actor_4_5
-
-Binding M66_T03_E268_actor_4_5 additionally requires the exact authenticated actor/event and source row M66_T03. eligible_M66_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M66_T03 = true and self.current_state = "Proposed" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
-```
-
 ### Qualified_M66_T04_E268_actor_3_6
 
 Binding M66_T04_E268_actor_3_6 additionally requires the exact authenticated actor/event and source row M66_T04. eligible_M66_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
@@ -1596,25 +1514,9 @@ Binding M66_T04_E268_actor_3_6 additionally requires the exact authenticated act
 self.eligible_M66_T04 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M66_T04_E268_actor_4_7
-
-Binding M66_T04_E268_actor_4_7 additionally requires the exact authenticated actor/event and source row M66_T04. eligible_M66_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M66_T04 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
-```
-
 ### Qualified_M66_T05_E268_actor_3_8
 
 Binding M66_T05_E268_actor_3_8 additionally requires the exact authenticated actor/event and source row M66_T05. eligible_M66_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M66_T05 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M66_T05_E268_actor_4_9
-
-Binding M66_T05_E268_actor_4_9 additionally requires the exact authenticated actor/event and source row M66_T05. eligible_M66_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M66_T05 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
@@ -2004,11 +1906,11 @@ Source row M66-T01; event E267; actor Coordinator. Full guard: G66-1, G66-2. Eff
 
 Pre: Qualified_M66_T01_E267_actor_1_0
 
-### M66_T01_E267_actor_2_1
+### M66_T01_E267_actor_5_1
 
-Source row M66-T01; event E267; actor assessment owner. Full guard: G66-1, G66-2. Effects: Record hypothesis, measure, scope and expected change; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T01; event E267; actor Assessment owner. Full guard: G66-1, G66-2. Effects: Record hypothesis, measure, scope and expected change; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: Qualified_M66_T01_E267_actor_2_1
+Pre: Qualified_M66_T01_E267_actor_5_1
 
 ### M66_T02_E267_actor_1_2
 
@@ -2016,47 +1918,29 @@ Source row M66-T02; event E267; actor Coordinator. Full guard: G66-1 or G66-2 fa
 
 Pre: Qualified_M66_T02_E267_actor_1_2
 
-### M66_T02_E267_actor_2_3
+### M66_T02_E267_actor_5_3
 
-Source row M66-T02; event E267; actor assessment owner. Full guard: G66-1 or G66-2 false. Effects: Refuse. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T02; event E267; actor Assessment owner. Full guard: G66-1 or G66-2 false. Effects: Refuse. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: Qualified_M66_T02_E267_actor_2_3
+Pre: Qualified_M66_T02_E267_actor_5_3
 
 ### M66_T03_E268_actor_3_4
 
-Source row M66-T03; event E268; actor Authorized owner of the changed rule. Full guard: G66-3, G66-4, approved D105 policy; sealed baseline ends at/before applied_at. Effects: Capture immutable baseline sample set, exact population/measure, application instant and approved post-application window/minimum policy; do not relabel pre-change data; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T03; event E268; actor Authorized owner of the changed rule or arrangement. Full guard: G66-3, G66-4, approved D105 policy; sealed baseline ends at/before applied_at. Effects: Capture immutable baseline sample set, exact population/measure, application instant and approved post-application window/minimum policy; do not relabel pre-change data; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T03_E268_actor_3_4
 
-### M66_T03_E268_actor_4_5
-
-Source row M66-T03; event E268; actor arrangement. Full guard: G66-3, G66-4, approved D105 policy; sealed baseline ends at/before applied_at. Effects: Capture immutable baseline sample set, exact population/measure, application instant and approved post-application window/minimum policy; do not relabel pre-change data; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M66_T03_E268_actor_4_5
-
 ### M66_T04_E268_actor_3_6
 
-Source row M66-T04; event E268; actor Authorized owner of the changed rule. Full guard: G66-3 false (no baseline). Effects: Refuse (kb `ApplyNeedsBaseline`). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T04; event E268; actor Authorized owner of the changed rule or arrangement. Full guard: G66-3 false (no baseline). Effects: Refuse (kb `ApplyNeedsBaseline`). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T04_E268_actor_3_6
 
-### M66_T04_E268_actor_4_7
-
-Source row M66-T04; event E268; actor arrangement. Full guard: G66-3 false (no baseline). Effects: Refuse (kb `ApplyNeedsBaseline`). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M66_T04_E268_actor_4_7
-
 ### M66_T05_E268_actor_3_8
 
-Source row M66-T05; event E268; actor Authorized owner of the changed rule. Full guard: G66-4 false or unknown. Effects: Refuse; name the missing authority. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T05; event E268; actor Authorized owner of the changed rule or arrangement. Full guard: G66-4 false or unknown. Effects: Refuse; name the missing authority. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T05_E268_actor_3_8
-
-### M66_T05_E268_actor_4_9
-
-Source row M66-T05; event E268; actor arrangement. Full guard: G66-4 false or unknown. Effects: Refuse; name the missing authority. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M66_T05_E268_actor_4_9
 
 ### M66_T06_E270_actor_5_10
 
@@ -2156,151 +2040,151 @@ Pre: Qualified_M66_T17_E488_actor_7_25
 
 ### M66_T18_E488_actor_8_26
 
-Source row M66-T18; event E488; actor any. Full guard: none. Effects: Refuse; nothing is applied. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T18; event E488; actor Authenticated original event producer. Full guard: none. Effects: Refuse; nothing is applied. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T18_E488_actor_8_26
 
 ### M66_T18_E269_actor_8_27
 
-Source row M66-T18; event E269; actor any. Full guard: none. Effects: Refuse; nothing is applied. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T18; event E269; actor Authenticated original event producer. Full guard: none. Effects: Refuse; nothing is applied. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T18_E269_actor_8_27
 
 ### M66_T19_M66_internal_actor_8_28
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_28
 
 ### M66_T19_M66_internal_actor_8_29
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_29
 
 ### M66_T19_M66_internal_actor_8_30
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_30
 
 ### M66_T19_M66_internal_actor_8_31
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_31
 
 ### M66_T19_M66_internal_actor_8_32
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_32
 
 ### M66_T19_M66_internal_actor_8_33
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_33
 
 ### M66_T19_M66_internal_actor_8_34
 
-Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T19; event M66-internal; actor Authenticated original event producer. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T19_M66_internal_actor_8_34
 
 ### M66_T20_E268_actor_8_35
 
-Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E268; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E268_actor_8_35
 
 ### M66_T20_E268_actor_8_36
 
-Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E268; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E268_actor_8_36
 
 ### M66_T20_E268_actor_8_37
 
-Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E268; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E268_actor_8_37
 
 ### M66_T20_E268_actor_8_38
 
-Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E268; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E268_actor_8_38
 
 ### M66_T20_E269_actor_8_39
 
-Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E269; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E269_actor_8_39
 
 ### M66_T20_E269_actor_8_40
 
-Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E269; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E269_actor_8_40
 
 ### M66_T20_E269_actor_8_41
 
-Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E269; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E269_actor_8_41
 
 ### M66_T20_E269_actor_8_42
 
-Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E269; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E269_actor_8_42
 
 ### M66_T20_E270_actor_8_43
 
-Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E270; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E270_actor_8_43
 
 ### M66_T20_E270_actor_8_44
 
-Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E270; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E270_actor_8_44
 
 ### M66_T20_E270_actor_8_45
 
-Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E270; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E270_actor_8_45
 
 ### M66_T20_E270_actor_8_46
 
-Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E270; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E270_actor_8_46
 
 ### M66_T20_E488_actor_8_47
 
-Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E488; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E488_actor_8_47
 
 ### M66_T20_E488_actor_8_48
 
-Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E488; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E488_actor_8_48
 
 ### M66_T20_E488_actor_8_49
 
-Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E488; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E488_actor_8_49
 
 ### M66_T20_E488_actor_8_50
 
-Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M66-T20; event E488; actor Authenticated original event producer. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M66_T20_E488_actor_8_50
 
@@ -2357,15 +2241,12 @@ Pre: Qualified_M66_T23_E228_actor_10_56
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
 | Proposed | Proposed | M66_T01_E267_actor_1_0 | Qualified_M66_T01_E267_actor_1_0 | |
-| Proposed | Proposed | M66_T01_E267_actor_2_1 | Qualified_M66_T01_E267_actor_2_1 | |
+| Proposed | Proposed | M66_T01_E267_actor_5_1 | Qualified_M66_T01_E267_actor_5_1 | |
 | Proposed | Proposed | M66_T02_E267_actor_1_2 | Qualified_M66_T02_E267_actor_1_2 | |
-| Proposed | Proposed | M66_T02_E267_actor_2_3 | Qualified_M66_T02_E267_actor_2_3 | |
+| Proposed | Proposed | M66_T02_E267_actor_5_3 | Qualified_M66_T02_E267_actor_5_3 | |
 | Proposed | Applied | M66_T03_E268_actor_3_4 | Qualified_M66_T03_E268_actor_3_4 | |
-| Proposed | Applied | M66_T03_E268_actor_4_5 | Qualified_M66_T03_E268_actor_4_5 | |
 | Proposed | Proposed | M66_T04_E268_actor_3_6 | Qualified_M66_T04_E268_actor_3_6 | |
-| Proposed | Proposed | M66_T04_E268_actor_4_7 | Qualified_M66_T04_E268_actor_4_7 | |
 | Proposed | Proposed | M66_T05_E268_actor_3_8 | Qualified_M66_T05_E268_actor_3_8 | |
-| Proposed | Proposed | M66_T05_E268_actor_4_9 | Qualified_M66_T05_E268_actor_4_9 | |
 | Proposed | Withdrawn | M66_T06_E270_actor_5_10 | Qualified_M66_T06_E270_actor_5_10 | |
 | Applied | Measuring | M66_T07_E269_actor_6_11 | Qualified_M66_T07_E269_actor_6_11 | |
 | Measuring | Measuring | M66_T08_E269_actor_6_12 | Qualified_M66_T08_E269_actor_6_12 | |
@@ -2416,7 +2297,7 @@ Pre: Qualified_M66_T23_E228_actor_10_56
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -2439,12 +2320,12 @@ Rows request append as a local effect using the original domain fact identity. T
 ## Actor names and authority resolution
 
 - actor_1: Coordinator; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_2: assessment owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_3: Authorized owner of the changed rule; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_4: arrangement; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_3: Authorized owner of the changed rule or arrangement; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Assessment owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_6: Board analysis; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_7: Board analysis clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_8: any; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_8: Authenticated original event producer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_9: Authorized owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_10: Assessment recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.

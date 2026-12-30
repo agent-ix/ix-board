@@ -42,7 +42,7 @@ operating_contract: {
   "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
   "subject": "ix://agent-ix/ix-board/M51-subject",
   "common_contract": "ix://agent-ix/dev-team/FR-020",
-  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "common_revision": "aba3ce767b18eb268c1bbbb18876d9297d0da7a9",
   "initial_state": "Absent",
   "terminal_states": [],
   "actors": [
@@ -56,10 +56,6 @@ operating_contract: {
     },
     {
       "id": "actor_3",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
-      "id": "actor_4",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     },
     {
@@ -88,10 +84,6 @@ operating_contract: {
     },
     {
       "id": "actor_11",
-      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
-    },
-    {
-      "id": "actor_12",
       "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
     },
     {
@@ -201,11 +193,11 @@ operating_contract: {
       ]
     },
     {
-      "id": "M51_T04_E441_actor_4_8",
-      "operation": "M51_T04_E441_actor_4_8",
+      "id": "M51_T04_E441_actor_8_8",
+      "operation": "M51_T04_E441_actor_8_8",
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E441",
-      "actor": "actor_4",
+      "actor": "actor_8",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M51-effects"
       ],
@@ -227,11 +219,11 @@ operating_contract: {
       ]
     },
     {
-      "id": "M51_T05_E441_actor_4_10",
-      "operation": "M51_T05_E441_actor_4_10",
+      "id": "M51_T05_E441_actor_8_10",
+      "operation": "M51_T05_E441_actor_8_10",
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E441",
-      "actor": "actor_4",
+      "actor": "actor_8",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M51-effects"
       ],
@@ -512,71 +504,6 @@ operating_contract: {
       "guard_mode": "clause",
       "event": "ix://agent-ix/ix-board/E230",
       "actor": "actor_11",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M51-effects"
-      ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E230"
-      ]
-    },
-    {
-      "id": "M51_T15_E230_actor_12_33",
-      "operation": "M51_T15_E230_actor_12_33",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E230",
-      "actor": "actor_12",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M51-effects"
-      ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E230"
-      ]
-    },
-    {
-      "id": "M51_T15_E230_actor_12_34",
-      "operation": "M51_T15_E230_actor_12_34",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E230",
-      "actor": "actor_12",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M51-effects"
-      ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E230"
-      ]
-    },
-    {
-      "id": "M51_T15_E230_actor_12_35",
-      "operation": "M51_T15_E230_actor_12_35",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E230",
-      "actor": "actor_12",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M51-effects"
-      ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E230"
-      ]
-    },
-    {
-      "id": "M51_T15_E230_actor_12_36",
-      "operation": "M51_T15_E230_actor_12_36",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E230",
-      "actor": "actor_12",
-      "permitted_effects": [
-        "ix://agent-ix/ix-board/M51-effects"
-      ],
-      "emitted_events": [
-        "ix://agent-ix/ix-board/E230"
-      ]
-    },
-    {
-      "id": "M51_T15_E230_actor_12_37",
-      "operation": "M51_T15_E230_actor_12_37",
-      "guard_mode": "clause",
-      "event": "ix://agent-ix/ix-board/E230",
-      "actor": "actor_12",
       "permitted_effects": [
         "ix://agent-ix/ix-board/M51-effects"
       ],
@@ -1233,7 +1160,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M51_T04_E441_actor_4_8",
+      "clause": "Qualified_M51_T04_E441_actor_8_8",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M51-subject",
@@ -1255,7 +1182,7 @@ operating_contract: {
       "on_unknown": "refuse"
     },
     {
-      "clause": "Qualified_M51_T05_E441_actor_4_10",
+      "clause": "Qualified_M51_T05_E441_actor_8_10",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M51-subject",
@@ -1498,61 +1425,6 @@ operating_contract: {
     },
     {
       "clause": "Qualified_M51_T15_E230_actor_11_32",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M51-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M51_T15_E230_actor_12_33",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M51-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M51_T15_E230_actor_12_34",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M51-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M51_T15_E230_actor_12_35",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M51-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M51_T15_E230_actor_12_36",
-      "evidence": [
-        {
-          "fact": "ix://agent-ix/ix-board/M51-subject",
-          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
-          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
-        }
-      ],
-      "on_unknown": "refuse"
-    },
-    {
-      "clause": "Qualified_M51_T15_E230_actor_12_37",
       "evidence": [
         {
           "fact": "ix://agent-ix/ix-board/M51-subject",
@@ -2141,7 +2013,7 @@ operating_contract: {
 ---
 # M51. Observation cache and refresh ownership
 
-New SPEC for SWM-1561. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), reviewed draft dev-team 2e72f7c; approved publication pin remains pending. Until the approved revision is verified, rows authorizing live effects are blocked. KB material is high-level background.
+New SPEC for SWM-1561. Normative repository design. Governing common operating contract: [FR-020](ix://agent-ix/dev-team/FR-020), approved common-contract main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Runtime must verify this exact approved revision and each local approved model/deployment binding before enabling dependent transitions; absent or mismatched binding leaves the guard unknown. KB material is high-level background.
 
 **Owner:** Board cache (`src/cache/`, SQLite `~/.cache/ix-board/linear.sqlite3`). **Subject:** one resource projection, keyed by source namespace, resource kind, resource ID and projection version. **Spec home:** `ix-board/spec/machines/observation-cache/`. **Initial:** Absent. **Terminal:** none for the resource. A refresh claim ends on publication, refusal, expiry or supersession.
 
@@ -2188,7 +2060,7 @@ stateDiagram-v2
 | M51-T12 | Refreshing, RefreshClaimed | E441 (claim expired; owner process gone) | Claim clock | claim expiry passed | Expired, Absent or Unavailable by prior | Another process may claim | E441 |
 | M51-T13 | Published | E227 `source.published` | Cache | transaction committed | Fresh | Delete claim | E227 |
 | M51-T14 | Fresh | E002 `evidence.expired` | Source clock | age exceeds the projection's freshness policy | Expired | none | E002 |
-| M51-T15 | Fresh, Expired, RefreshClaimed, Refreshing, Unavailable | E230 `cache.invalidated` | Authorized mutation adapter, before a relevant mutation | G51.4 | Dirty | Generation becomes g+1 for this key and its derived facts only | E230 |
+| M51-T15 | Fresh, Expired, RefreshClaimed, Refreshing, Unavailable | E230 `cache.invalidated` | Authorized mutation adapter | G51.4; before the relevant mutation | Dirty | Generation becomes g+1 for this key and its derived facts only | E230 |
 | M51-T16 | Dirty | E006 `effect.confirmed` or E008 `effect.uncertain` | Provider adapter | the mutation that dirtied the key has returned or its response was lost | Verifying | Start the bounded verification read (purpose Verification) | none |
 | M51-T17 | Verifying | E226 | Source validator | read by immutable ID confirms the state; G51.3 | Published | Write verified generation | none |
 | M51-T18 | Verifying | E228 or E229 | Source adapter | verification did not complete | Dirty | Record stays dirty; other keys stay usable | none |
@@ -2396,9 +2268,9 @@ Binding M51_T04_E441_actor_3_7 additionally requires the exact authenticated act
 self.eligible_M51_T04 = true and self.current_state = "RefreshClaimed" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M51_T04_E441_actor_4_8
+### Qualified_M51_T04_E441_actor_8_8
 
-Binding M51_T04_E441_actor_4_8 additionally requires the exact authenticated actor/event and source row M51_T04. eligible_M51_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M51_T04_E441_actor_8_8 additionally requires the exact authenticated actor/event and source row M51_T04. eligible_M51_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M51_T04 = true and self.current_state = "RefreshClaimed" and self.resolved_target = "Expired" and self.expected_revision = self.subject_revision
@@ -2412,9 +2284,9 @@ Binding M51_T05_E441_actor_3_9 additionally requires the exact authenticated act
 self.eligible_M51_T05 = true and self.current_state = "RefreshClaimed" and self.resolved_target = "Absent" and self.expected_revision = self.subject_revision
 ```
 
-### Qualified_M51_T05_E441_actor_4_10
+### Qualified_M51_T05_E441_actor_8_10
 
-Binding M51_T05_E441_actor_4_10 additionally requires the exact authenticated actor/event and source row M51_T05. eligible_M51_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+Binding M51_T05_E441_actor_8_10 additionally requires the exact authenticated actor/event and source row M51_T05. eligible_M51_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M51_T05 = true and self.current_state = "RefreshClaimed" and self.resolved_target = "Absent" and self.expected_revision = self.subject_revision
@@ -2591,46 +2463,6 @@ self.eligible_M51_T15 = true and self.current_state = "Refreshing" and self.reso
 ### Qualified_M51_T15_E230_actor_11_32
 
 Binding M51_T15_E230_actor_11_32 additionally requires the exact authenticated actor/event and source row M51_T15. eligible_M51_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M51_T15 = true and self.current_state = "Unavailable" and self.resolved_target = "Dirty" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M51_T15_E230_actor_12_33
-
-Binding M51_T15_E230_actor_12_33 additionally requires the exact authenticated actor/event and source row M51_T15. eligible_M51_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M51_T15 = true and self.current_state = "RefreshClaimed" and self.resolved_target = "Dirty" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M51_T15_E230_actor_12_34
-
-Binding M51_T15_E230_actor_12_34 additionally requires the exact authenticated actor/event and source row M51_T15. eligible_M51_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M51_T15 = true and self.current_state = "Fresh" and self.resolved_target = "Dirty" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M51_T15_E230_actor_12_35
-
-Binding M51_T15_E230_actor_12_35 additionally requires the exact authenticated actor/event and source row M51_T15. eligible_M51_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M51_T15 = true and self.current_state = "Expired" and self.resolved_target = "Dirty" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M51_T15_E230_actor_12_36
-
-Binding M51_T15_E230_actor_12_36 additionally requires the exact authenticated actor/event and source row M51_T15. eligible_M51_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
-
-```filament
-self.eligible_M51_T15 = true and self.current_state = "Refreshing" and self.resolved_target = "Dirty" and self.expected_revision = self.subject_revision
-```
-
-### Qualified_M51_T15_E230_actor_12_37
-
-Binding M51_T15_E230_actor_12_37 additionally requires the exact authenticated actor/event and source row M51_T15. eligible_M51_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
 ```filament
 self.eligible_M51_T15 = true and self.current_state = "Unavailable" and self.resolved_target = "Dirty" and self.expected_revision = self.subject_revision
@@ -3086,11 +2918,11 @@ Source row M51-T04; event E441; actor Claim owner. Full guard: prior complete ob
 
 Pre: Qualified_M51_T04_E441_actor_3_7
 
-### M51_T04_E441_actor_4_8
+### M51_T04_E441_actor_8_8
 
-Source row M51-T04; event E441; actor claim clock. Full guard: prior complete observation exists. Effects: Delete claim; prior observation stays. Emission: E441. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T04; event E441; actor Claim clock. Full guard: prior complete observation exists. Effects: Delete claim; prior observation stays. Emission: E441. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: Qualified_M51_T04_E441_actor_4_8
+Pre: Qualified_M51_T04_E441_actor_8_8
 
 ### M51_T05_E441_actor_3_9
 
@@ -3098,11 +2930,11 @@ Source row M51-T05; event E441; actor Claim owner. Full guard: no prior observat
 
 Pre: Qualified_M51_T05_E441_actor_3_9
 
-### M51_T05_E441_actor_4_10
+### M51_T05_E441_actor_8_10
 
-Source row M51-T05; event E441; actor claim clock. Full guard: no prior observation. Effects: Delete claim. Emission: E441. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T05; event E441; actor Claim clock. Full guard: no prior observation. Effects: Delete claim. Emission: E441. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: Qualified_M51_T05_E441_actor_4_10
+Pre: Qualified_M51_T05_E441_actor_8_10
 
 ### M51_T06_E225_actor_5_11
 
@@ -3118,7 +2950,7 @@ Pre: Qualified_M51_T07_E226_actor_6_12
 
 ### M51_T08_E226_actor_6_13
 
-Source row M51-T08; event E226; actor Source validator. Full guard: G51.3 false. Effects: Do not publish or return as authoritative Fresh. Only an explicitly dated DisplayWithin result may survive; current authority requires a new qualified generation read. Emission: E441. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T08; event E226; actor Source validator. Full guard: G51.3 false. Effects: Do not publish or return as authoritative Fresh. Only an explicitly dated DisplayWithin result may survive; current authority requires a new qualified generation read. Emission: E441 (superseded). Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M51_T08_E226_actor_6_13
 
@@ -3208,63 +3040,33 @@ Pre: Qualified_M51_T14_E002_actor_10_27
 
 ### M51_T15_E230_actor_11_28
 
-Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4; before the relevant mutation. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M51_T15_E230_actor_11_28
 
 ### M51_T15_E230_actor_11_29
 
-Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4; before the relevant mutation. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M51_T15_E230_actor_11_29
 
 ### M51_T15_E230_actor_11_30
 
-Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4; before the relevant mutation. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M51_T15_E230_actor_11_30
 
 ### M51_T15_E230_actor_11_31
 
-Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4; before the relevant mutation. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M51_T15_E230_actor_11_31
 
 ### M51_T15_E230_actor_11_32
 
-Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M51-T15; event E230; actor Authorized mutation adapter. Full guard: G51.4; before the relevant mutation. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M51_T15_E230_actor_11_32
-
-### M51_T15_E230_actor_12_33
-
-Source row M51-T15; event E230; actor before a relevant mutation. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M51_T15_E230_actor_12_33
-
-### M51_T15_E230_actor_12_34
-
-Source row M51-T15; event E230; actor before a relevant mutation. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M51_T15_E230_actor_12_34
-
-### M51_T15_E230_actor_12_35
-
-Source row M51-T15; event E230; actor before a relevant mutation. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M51_T15_E230_actor_12_35
-
-### M51_T15_E230_actor_12_36
-
-Source row M51-T15; event E230; actor before a relevant mutation. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M51_T15_E230_actor_12_36
-
-### M51_T15_E230_actor_12_37
-
-Source row M51-T15; event E230; actor before a relevant mutation. Full guard: G51.4. Effects: Generation becomes g+1 for this key and its derived facts only. Emission: E230. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
-
-Pre: Qualified_M51_T15_E230_actor_12_37
 
 ### M51_T16_E006_actor_5_38
 
@@ -3593,9 +3395,9 @@ Pre: Qualified_M51_T24_E227_actor_9_87
 | Unavailable | Unavailable | M51_T02_E440_actor_2_5 | Qualified_M51_T02_E440_actor_2_5 | |
 | RefreshClaimed | Refreshing | M51_T03_E224_actor_3_6 | Qualified_M51_T03_E224_actor_3_6 | |
 | RefreshClaimed | Expired | M51_T04_E441_actor_3_7 | Qualified_M51_T04_E441_actor_3_7 | |
-| RefreshClaimed | Expired | M51_T04_E441_actor_4_8 | Qualified_M51_T04_E441_actor_4_8 | |
+| RefreshClaimed | Expired | M51_T04_E441_actor_8_8 | Qualified_M51_T04_E441_actor_8_8 | |
 | RefreshClaimed | Absent | M51_T05_E441_actor_3_9 | Qualified_M51_T05_E441_actor_3_9 | |
-| RefreshClaimed | Absent | M51_T05_E441_actor_4_10 | Qualified_M51_T05_E441_actor_4_10 | |
+| RefreshClaimed | Absent | M51_T05_E441_actor_8_10 | Qualified_M51_T05_E441_actor_8_10 | |
 | Refreshing | Refreshing | M51_T06_E225_actor_5_11 | Qualified_M51_T06_E225_actor_5_11 | |
 | Refreshing | Published | M51_T07_E226_actor_6_12 | Qualified_M51_T07_E226_actor_6_12 | |
 | Refreshing | Superseded | M51_T08_E226_actor_6_13 | Qualified_M51_T08_E226_actor_6_13 | |
@@ -3618,11 +3420,6 @@ Pre: Qualified_M51_T24_E227_actor_9_87
 | Expired | Dirty | M51_T15_E230_actor_11_30 | Qualified_M51_T15_E230_actor_11_30 | |
 | Refreshing | Dirty | M51_T15_E230_actor_11_31 | Qualified_M51_T15_E230_actor_11_31 | |
 | Unavailable | Dirty | M51_T15_E230_actor_11_32 | Qualified_M51_T15_E230_actor_11_32 | |
-| RefreshClaimed | Dirty | M51_T15_E230_actor_12_33 | Qualified_M51_T15_E230_actor_12_33 | |
-| Fresh | Dirty | M51_T15_E230_actor_12_34 | Qualified_M51_T15_E230_actor_12_34 | |
-| Expired | Dirty | M51_T15_E230_actor_12_35 | Qualified_M51_T15_E230_actor_12_35 | |
-| Refreshing | Dirty | M51_T15_E230_actor_12_36 | Qualified_M51_T15_E230_actor_12_36 | |
-| Unavailable | Dirty | M51_T15_E230_actor_12_37 | Qualified_M51_T15_E230_actor_12_37 | |
 | Dirty | Verifying | M51_T16_E006_actor_5_38 | Qualified_M51_T16_E006_actor_5_38 | |
 | Dirty | Verifying | M51_T16_E008_actor_5_39 | Qualified_M51_T16_E008_actor_5_39 | |
 | Verifying | Published | M51_T17_E226_actor_6_40 | Qualified_M51_T17_E226_actor_6_40 | |
@@ -3676,7 +3473,7 @@ Pre: Qualified_M51_T24_E227_actor_9_87
 
 ## Representation and assessment limits
 
-Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision is pinned to approved dev-team main aba3ce767b18eb268c1bbbb18876d9297d0da7a9. Event SemanticIds follow the merged FR-1546 index at d17b591747af216e08640e344bb2626105a05607; actual per-kind declarations resolve where published. Peer issuer/consumer joins and inner owner codecs remain separately qualified. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
@@ -3691,7 +3488,6 @@ Authored 24 source decision rows, 10 states and 88 exact event/actor operating r
 - actor_1: Source layer for one run; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_2: Source layer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_3: Claim owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_4: claim clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_5: Provider adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_6: Source validator; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_7: Source adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
@@ -3699,6 +3495,7 @@ Authored 24 source decision rows, 10 states and 88 exact event/actor operating r
 - actor_9: Cache; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_10: Source clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_11: Authorized mutation adapter; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
-- actor_12: before a relevant mutation; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_13: Cache migration; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 - actor_14: Claim owner recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+
+Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.
