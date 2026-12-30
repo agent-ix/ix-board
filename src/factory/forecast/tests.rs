@@ -163,7 +163,8 @@ fn handoff_capacity_scenario_retains_the_booked_calendar() {
             from: 0,
             until: 30,
         }];
-        let (results, starts, _) = simulate_reserved(&jobs, &reserved, 0, 1, 4);
+        let simulated = simulate_reserved(&jobs, &reserved, 0, 1, 4);
+        let (results, starts) = (simulated.items, simulated.starts);
         assert_eq!(
             median(&results[&id("independent")]),
             if capacity == 1 { 40 } else { 10 }
@@ -520,7 +521,8 @@ fn landing_tests_serialize_only_in_the_same_repository() {
     "FR-091-AC-6",
     "FR-091-AC-8",
     "FR-091-AC-12",
-    "FR-091-AC-13"
+    "FR-091-AC-13",
+    "FR-100-AC-7"
 )]
 fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
     let status = json!({"lifecycle":"T","state":"Coding","since_ms":0});
@@ -567,6 +569,9 @@ fn thin_evidence_propagates_and_issue_keeps_the_original_record() {
         )
         .unwrap()
     );
+    assert!(issued.goals.is_empty() && issued.targets.is_empty());
+    let wire = serde_json::to_value(&issued).unwrap();
+    assert!(wire.get("goals").is_none() && wire.get("targets").is_none());
     assert_eq!(issued.seed, 7);
     assert_eq!(issued.runs, 1000);
     assert_eq!(
@@ -653,4 +658,165 @@ fn distinct_journeys_give_a_repeatable_distribution() {
         panic!("expected bootstrap quantiles")
     };
     assert_eq!((range.low_ms, range.median_ms, range.high_ms), (5, 10, 30));
+}
+
+/// Two workers' tickets that bring one deliverable, one that has no comparable history, and what
+/// stands on them.
+fn goals_of(
+    delivery: serde_json::Value,
+    jobs: &[Job],
+) -> (Vec<super::GoalForecast>, Vec<super::TargetForecast>) {
+    let status = |state: &str| json!({"lifecycle":"T","state":state,"since_ms":0});
+    let changes = ["A", "B", "C", "R"]
+        .map(|ticket| json!({"ticket":ticket, "repository":"o/r", "status":status("Coding")}));
+    let plan: Plan =
+        serde_json::from_value(json!({"changes":changes, "delivery":delivery})).unwrap();
+    let left = crate::plan::delivery::report(&plan, None, Some(0));
+    let simulated = super::schedule::simulate_reserved(jobs, &[], 0, 3, 1000);
+    super::goals::forecast(&left, &simulated.replays)
+}
+
+/// A job whose length is one of several.
+fn varied(name: &str, lengths: &[i64], choices: &[Vec<Demand>]) -> Job {
+    Job {
+        paths: Ok(lengths
+            .iter()
+            .map(|ms| {
+                vec![Step {
+                    ms: *ms,
+                    choices: choices.to_vec(),
+                }]
+            })
+            .collect()),
+        ..work(name, vec![vec![]])
+    }
+}
+
+fn delivered(targets: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "deliverables":[
+            {"name":"both", "title":"Both parts", "done_when":"they fit"},
+            {"name":"unknown", "title":"New work", "done_when":"it runs"},
+            {"name":"nobody", "title":"Unassigned", "done_when":"it runs"}
+        ],
+        "delivers":[
+            {"ticket":"A", "deliverable":"both", "part":"one"},
+            {"ticket":"B", "deliverable":"both", "part":"two"},
+            {"ticket":"C", "deliverable":"unknown"}
+        ],
+        "milestones":[
+            {"name":"first", "title":"First", "contents":[{"deliverable":"both"}],
+             "release":{"version":"1.0", "ticket":"R"}},
+            {"name":"second", "title":"Second", "contents":[{"deliverable":"both"}, {"deliverable":"unknown"}]},
+            {"name":"third", "title":"Third", "contents":[{"deliverable":"nobody"}],
+             "release":{"version":"2.0"}},
+            {"name":"fourth", "title":"Fourth", "contents":[{"deliverable":"both"}],
+             "release":{"version":"3.0"}}
+        ],
+        "targets":targets
+    })
+}
+
+fn uncertain() -> Vec<Job> {
+    let mut stuck = varied("C", &[10], &[vec![]]);
+    stuck.paths = Err(super::durations::missing("C in Coding", 1, 3));
+    let mut release = varied("R", &[5], &[vec![]]);
+    release.after = vec![("A".into(), Constraint::Dependency)];
+    vec![
+        varied("A", &[10, 20, 60], &[vec![]]),
+        varied("B", &[15, 30, 40], &[vec![]]),
+        stuck,
+        release,
+    ]
+}
+
+#[test]
+#[trace("FR-100-AC-1", "FR-100-AC-2", "FR-100-AC-5")]
+fn a_goal_ends_with_the_last_ticket_it_needs_in_each_replay() {
+    use super::GoalKind::{Deliverable, Milestone, Release};
+    let (goals, _) = goals_of(delivered(&json!([])), &uncertain());
+    assert_eq!(goals, goals_of(delivered(&json!([])), &uncertain()).0);
+    let of = |kind, name: &str| {
+        let goal = goals.iter().find(|g| g.kind == kind && g.name == name);
+        goal.unwrap_or_else(|| panic!("{name}")).clone()
+    };
+    let both = of(Deliverable, "both");
+    let Finish::Range { range, samples, .. } = &both.finish else {
+        panic!("{both:?}");
+    };
+    // The later of {10, 20, 60} and {15, 30, 40}: 15, 20, 30, 40 or 60, and 30 or more in seven of nine.
+    assert_eq!((range.low_ms, range.median_ms, range.high_ms), (15, 40, 60));
+    assert_eq!(*samples, 3);
+    assert_eq!(of(Milestone, "first").finish, both.finish);
+    // The release ticket waits for A alone, and the release still for B.
+    let Finish::Range { range, .. } = of(Release, "first").finish else {
+        panic!("a release with a ticket");
+    };
+    assert_eq!((range.low_ms, range.high_ms), (15, 65));
+
+    let reason = |kind, name| match of(kind, name).finish {
+        Finish::NoEstimate { reason, .. } => reason,
+        other => panic!("{name}: {other:?}"),
+    };
+    assert!(reason(Deliverable, "unknown").contains("C in Coding"));
+    assert!(reason(Milestone, "second").contains("C in Coding"));
+    assert!(reason(Milestone, "third").contains("nobody"));
+    assert!(reason(Release, "fourth").contains("3.0"));
+    assert!(matches!(
+        of(Milestone, "fourth").finish,
+        Finish::Range { .. }
+    ));
+}
+
+#[test]
+#[trace("FR-100-AC-3", "FR-100-AC-5")]
+fn a_target_has_the_share_of_the_replays_that_make_its_date() {
+    let at = |ms: i64| Timestamp::from_millis(ms).unwrap();
+    let targets = json!([
+        {"name":"early", "title":"Early", "on":{"milestone":"first"}, "by":at(14)},
+        {"name":"even", "title":"Even", "on":{"deliverable":"both"}, "by":at(30)},
+        {"name":"late", "title":"Late", "on":{"deliverable":"both"}, "by":at(60)},
+        {"name":"unknown", "title":"Unknown", "on":{"milestone":"second"}, "by":at(60)}
+    ]);
+    let (goals, chances) = goals_of(delivered(&targets), &uncertain());
+    let chance: Vec<_> = chances
+        .iter()
+        .map(|target| (target.name.as_str(), target.chance_basis_points))
+        .collect();
+    let even = chance[1].1.unwrap();
+    // Four of nine pairs end by 30.
+    assert!((4_000..4_900).contains(&even), "{even}");
+    assert_eq!(
+        chance,
+        [
+            ("early", Some(0)),
+            ("even", Some(even)),
+            ("late", Some(10_000)),
+            ("unknown", None)
+        ]
+    );
+    assert_eq!(goals, goals_of(delivered(&json!([])), &uncertain()).0);
+}
+
+#[test]
+#[trace("FR-100-AC-4")]
+fn a_goal_names_what_came_before_its_end() {
+    let lane = Demand {
+        index: 0,
+        amount: 1,
+        capacity: 1,
+        kind: Constraint::Lane,
+        name: "code".into(),
+    };
+    let on_lane = [vec![lane]];
+    let mut jobs = uncertain();
+    jobs[0] = varied("A", &[10, 20, 60], &on_lane);
+    jobs[1] = varied("B", &[15, 30, 40], &on_lane);
+    let (goals, _) = goals_of(delivered(&json!([])), &jobs);
+    let both = &goals[0];
+    assert_eq!(both.waits, [(Constraint::Lane, 10_000)].into());
+    // One worker does both, so they take their lengths together.
+    assert!(median(&both.finish) >= 50, "{both:?}");
+    let (free, _) = goals_of(delivered(&json!([])), &uncertain());
+    assert!(free[0].waits.is_empty());
 }

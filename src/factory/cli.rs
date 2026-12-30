@@ -1015,6 +1015,8 @@ mod operation_view_tests {
             .into(),
             chain: vec![],
             operations: vec![],
+            goals: vec![],
+            targets: vec![],
             scenario: None,
         };
         let operations = Issued {
@@ -1221,6 +1223,8 @@ mod operation_view_tests {
             order: vec![],
             items: Default::default(),
             chain: vec![],
+            goals: vec![],
+            targets: vec![],
             operations: vec![OperationForecast {
                 operation: op,
                 key: ItemId::new("operation-a").unwrap(),

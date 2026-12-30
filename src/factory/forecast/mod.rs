@@ -6,6 +6,7 @@
 pub(crate) mod archive;
 pub(crate) mod archive_store;
 mod durations;
+mod goals;
 mod issue;
 mod operations;
 mod resources;
@@ -16,6 +17,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
+pub use goals::{DeliveryForecast, GoalForecast, GoalKind, TargetForecast};
 pub(super) use issue::issue;
 use ix_trace_rs::implements;
 pub use score::{
@@ -51,7 +53,7 @@ pub struct Availability {
 }
 
 /// What delayed a stage on the binding chain.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Constraint {
     /// A predecessor, including a file conflict or landing order.
@@ -146,6 +148,12 @@ pub struct Issued {
     /// Operation-level placements in the same schedule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<OperationForecast>,
+    /// The deliverables, milestones and releases that are not there yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<GoalForecast>,
+    /// The targets on what is not there yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<TargetForecast>,
     /// Unissued alternative capacity inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<Scenario>,
@@ -370,12 +378,11 @@ pub(super) fn forecast_for_model(
     )
     .with_admissions(input.rules.of(FoldKind::Batch), change)
     .projection();
-    let (items, chain, operations, order) = if !operation_model || projection.operations.is_empty()
-    {
+    let (simulated, operations, order) = if !operation_model || projection.operations.is_empty() {
         let jobs = schedule::placement_order(&remaining, jobs, &BTreeMap::new());
         let order = jobs.iter().map(|job| job.id.clone()).collect();
-        let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
-        (items, chain, Vec::new(), order)
+        let simulated = schedule::simulate_reserved(&jobs, &[], as_of.millis(), seed, runs);
+        (simulated, Vec::new(), order)
     } else {
         let evidence = super::view::dispatch_evidence(&remaining, events, input.plan_revision)
             .at(as_of.millis());
@@ -388,22 +395,34 @@ pub(super) fn forecast_for_model(
             &evidence,
             jobs,
         )?;
-        let (mut items, starts, chain) = schedule::simulate_reserved(
+        let mut simulated = schedule::simulate_reserved(
             &planned.jobs,
             &planned.reserved,
             as_of.millis(),
             seed,
             runs,
         );
-        let operations = operations::results(planned.operations, &projection, &mut items, starts);
+        let starts = std::mem::take(&mut simulated.starts);
+        let operations = operations::results(
+            planned.operations,
+            &projection,
+            &mut simulated.items,
+            starts,
+        );
         let order = planned
             .jobs
             .iter()
             .map(|job| &job.id)
-            .filter(|id| items.contains_key(*id))
+            .filter(|id| simulated.items.contains_key(*id))
             .cloned()
             .collect();
-        (items, chain, operations, order)
+        (simulated, operations, order)
+    };
+    let (goals, targets) = if remaining.delivery.is_empty() {
+        Default::default()
+    } else {
+        let left = crate::plan::delivery::report(&remaining, change, Some(as_of.millis()));
+        goals::forecast(&left, &simulated.replays)
     };
     let mut record = Issued {
         format: if !operation_model {
@@ -426,9 +445,11 @@ pub(super) fn forecast_for_model(
         runs,
         resources: resources.report,
         order,
-        items,
-        chain,
+        items: simulated.items,
+        chain: simulated.chain,
         operations,
+        goals,
+        targets,
         scenario: if operation_model {
             scenario.cloned()
         } else {

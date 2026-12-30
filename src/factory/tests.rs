@@ -2487,6 +2487,69 @@ mod view_tests {
     }
 
     #[test]
+    #[trace("FR-100-AC-6")]
+    fn the_delivery_report_carries_the_newest_forecast_of_its_plan_revision() {
+        use crate::factory::event::ForecastIssued;
+        use crate::factory::forecast::{GoalKind, forecast};
+        use crate::factory::view::derive_with_history;
+        let world = world();
+        let mut plan = world.plan.clone();
+        plan.delivery = serde_json::from_value(json!({
+            "deliverables":[{"name":"base", "title":"Base", "done_when":"it is there"}],
+            "delivers":[{"ticket":"T-1", "deliverable":"base"}],
+            "targets":[{"name":"fair", "title":"Fair", "on":{"deliverable":"base"}, "by":"2026-01-02T00:00:00Z"}]
+        }))
+        .unwrap();
+        let input = Replay {
+            rules: &world.rules,
+            plan: &plan,
+            program: "p",
+            plan_revision: 9,
+            runner: &Guards,
+        };
+        let records =
+            [10, 20].map(|at| forecast(&input, &[], &[], secs(at), 17, 1000, (&[], None)).unwrap());
+        let log: Vec<_> = records
+            .iter()
+            .zip([10, 20])
+            .map(|(record, at)| {
+                event(
+                    &format!("issued-{at}"),
+                    at,
+                    Subject::Forecast(record.id.clone()),
+                    Payload::FactoryForecastIssued(ForecastIssued {
+                        items: record.items.keys().cloned().collect(),
+                    }),
+                )
+            })
+            .collect();
+        let read = |plan_revision, history: &[crate::factory::forecast::Issued]| {
+            let input = Replay {
+                plan_revision,
+                ..input
+            };
+            let view = derive_with_history(
+                &input,
+                &log,
+                Cut::default(),
+                &[Section::Delivery],
+                Ok(history),
+            );
+            data(&view.delivery).forecast.clone()
+        };
+        let found = read(9, &records).expect("the forecast of this revision");
+        assert_eq!((found.id, found.as_of), (records[1].id.clone(), secs(20)));
+        assert_eq!(found.goals, records[1].goals);
+        assert_eq!(found.goals[0].kind, GoalKind::Deliverable);
+        assert_eq!(found.targets[0].name, "fair");
+        assert!(read(10, &records).is_none(), "made for another revision");
+        assert!(
+            read(9, &records[..1]).is_none(),
+            "the newest is not on record"
+        );
+    }
+
+    #[test]
     #[trace("FR-091-AC-9", "FR-091-AC-10", "FR-091-AC-11")]
     fn forecast_scores_only_an_exact_post_cutoff_final_stay() {
         use crate::factory::event::ForecastIssued;

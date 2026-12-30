@@ -291,10 +291,35 @@ pub(super) fn placement_order(
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
-struct End {
-    at: i64,
-    chain: Vec<Binding>,
+pub(super) struct End {
+    pub at: i64,
+    pub chain: Vec<Binding>,
     started: Option<i64>,
+}
+
+/// What every replay gave, before it is summarized.
+pub(super) struct Replays {
+    pub runs: usize,
+    ends: BTreeMap<ItemId, Result<Row, Finish>>,
+}
+
+/// The ends of one item, in the order of the replays.
+pub(super) struct Row {
+    pub ends: Vec<End>,
+    pub samples: usize,
+}
+
+impl Replays {
+    /// The ends of an item, or why it has none.
+    pub(super) fn of(&self, item: &str) -> Result<&Row, Finish> {
+        self.ends
+            .iter()
+            .find(|(id, _)| id.as_str() == item)
+            .map_or_else(
+                || Err(missing(format!("{item} is not scheduled"), 0, 1)),
+                |(_, row)| row.as_ref().map_err(Clone::clone),
+            )
+    }
 }
 
 pub(super) struct Reserved {
@@ -476,45 +501,58 @@ fn draw(seed: &mut u64, count: usize) -> usize {
     usize::try_from((x ^ (x >> 31)) % u64::try_from(count).unwrap_or(1)).unwrap_or_default()
 }
 
-fn summary(mut ends: Vec<End>, samples: usize) -> Finish {
-    ends.sort_by_key(|e| e.at);
-    let last = ends.len().saturating_sub(1);
-    let Some(middle) = ends.get(last / 2) else {
-        return missing("no runs", 0, 1);
+/// The 10th, 50th and 90th percentile, and the end that is the median.
+pub(super) fn span<'a>(ends: &[&'a End]) -> Option<(Span, &'a End)> {
+    let mut ends = ends.to_vec();
+    ends.sort_by_key(|end| end.at);
+    let last = ends.len().checked_sub(1)?;
+    let middle = ends[last / 2];
+    let range = Span {
+        low_ms: ends[last / 10].at,
+        median_ms: middle.at,
+        high_ms: ends[last * 9 / 10].at,
     };
-    Finish::Range {
-        range: Span {
-            low_ms: ends[last / 10].at,
-            median_ms: middle.at,
-            high_ms: ends[last * 9 / 10].at,
-        },
-        samples,
-        chain: middle.chain.clone(),
-    }
+    Some((range, middle))
 }
 
-#[implements("FR-091-AC-6", "FR-091-AC-7")]
+fn summary(ends: &[End], samples: usize) -> Finish {
+    span(&ends.iter().collect::<Vec<_>>()).map_or_else(
+        || missing("no runs", 0, 1),
+        |(range, middle)| Finish::Range {
+            range,
+            samples,
+            chain: middle.chain.clone(),
+        },
+    )
+}
+
+/// The result of all replays.
+pub(super) struct Simulated {
+    pub items: BTreeMap<ItemId, Finish>,
+    pub starts: BTreeMap<ItemId, Span>,
+    pub chain: Vec<Binding>,
+    pub replays: Replays,
+}
+
+#[cfg(test)]
 pub(super) fn simulate(
     jobs: &[Job],
     now: i64,
     seed: u64,
     runs: u32,
 ) -> (BTreeMap<ItemId, Finish>, Vec<Binding>) {
-    let (results, _, chain) = simulate_reserved(jobs, &[], now, seed, runs);
-    (results, chain)
+    let simulated = simulate_reserved(jobs, &[], now, seed, runs);
+    (simulated.items, simulated.chain)
 }
 
+#[implements("FR-091-AC-6", "FR-091-AC-7")]
 pub(super) fn simulate_reserved(
     jobs: &[Job],
     reserved: &[Reserved],
     now: i64,
     mut seed: u64,
     runs: u32,
-) -> (
-    BTreeMap<ItemId, Finish>,
-    BTreeMap<ItemId, Span>,
-    Vec<Binding>,
-) {
+) -> Simulated {
     let mut finishes = BTreeMap::<ItemId, Vec<End>>::new();
     let mut failures = BTreeMap::new();
     let mut last = Vec::new();
@@ -564,8 +602,12 @@ pub(super) fn simulate_reserved(
         }
     }
     let mut starts = BTreeMap::new();
+    let mut items = BTreeMap::new();
+    let mut ends = BTreeMap::new();
     for job in jobs {
-        if failures.contains_key(&job.id) {
+        if let Some(reason) = failures.remove(&job.id) {
+            items.insert(job.id.clone(), reason.clone());
+            ends.insert(job.id.clone(), Err(reason));
             continue;
         }
         let samples = job.paths.as_ref().map_or(0, Vec::len);
@@ -582,12 +624,27 @@ pub(super) fn simulate_reserved(
                 },
             );
         }
-        failures.insert(job.id.clone(), summary(results, samples));
+        items.insert(job.id.clone(), summary(&results, samples));
+        ends.insert(
+            job.id.clone(),
+            Ok(Row {
+                ends: results,
+                samples,
+            }),
+        );
     }
     last.sort_by_key(|e| e.at);
     let chain = last
         .get(last.len().saturating_sub(1) / 2)
         .map(|e| e.chain.clone())
         .unwrap_or_default();
-    (failures, starts, chain)
+    Simulated {
+        items,
+        starts,
+        chain,
+        replays: Replays {
+            runs: runs as usize,
+            ends,
+        },
+    }
 }
