@@ -9,7 +9,7 @@ relationships:
 ---
 # [M48-ClosureFinalized] Original closure attempt finalized
 
-The Board commit ending this exact closure attempt names the applicable original clock instances and final case and tracker dispositions. The protected decision may verify an existing early close and carries the source receipt as evidence. Replay preserves the clock identities and cannot affect another attempt.
+The Board commit ending this exact closure attempt names its final case and tracker dispositions. The protected decision may verify an existing early close and carries the source receipt as evidence. The required `clock_record_ref` identifies the durable clock decision, which accounts for zero or more configured, matching original timers. Only a verified matching armed instance receives a cancellation. Replay preserves the phase, scope and clock decision.
 
 This is a Board-local committed result. It has no numbered catalogue allocation or public wire contract. Its occurrence projects the original common-envelope Timestamp; the owning reader compares the exact clock and authority in its referenced record.
 

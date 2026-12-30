@@ -9,7 +9,7 @@ relationships:
 ---
 # [M48-UnconfirmedRecorded] Original closure uncertainty recorded
 
-The Board commit first entering CloseUnconfirmed records the exact original protected intent, provider attempt lookup, case, ticket, state revision, cause, and unconfirmed-age clock instance. An original qualifying Runtime interruption or provider uncertainty can cause this commit. A repeated or diagnostic observation reuses the existing record and deadline.
+The Board commit first entering CloseUnconfirmed records the exact original protected intent, provider attempt lookup, case, ticket, state revision and cause. An original qualifying Runtime interruption or provider uncertainty can cause this commit. The required `clock_record_ref` names the durable projection decision for the unconfirmed-age policy. It records the exact original armed instance when configured, explicitly no instance when the policy is unset, or the owning unresolved policy observation. The committed state result is available in every case, and only a verified configured result can arm a timer. Replay returns the same phase and clock decision.
 
 This is a Board-local committed result. It has no numbered catalogue allocation or public wire contract. Its occurrence projects the original common-envelope Timestamp; the owning reader compares the exact clock and authority in its referenced record.
 

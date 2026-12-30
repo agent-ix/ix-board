@@ -9,7 +9,7 @@ relationships:
 ---
 # [M48-UnconfirmedResolved] Original closure uncertainty resolved
 
-The Board commit leaving CloseUnconfirmed names the exact original uncertainty instance, original attempt, attributable reconciliation and resulting disposition. It retires that instance's timer. A pending or unresolved E009 is not a qualifying outcome.
+The Board commit leaving CloseUnconfirmed names the exact original uncertainty record, attempt, attributable reconciliation and resulting disposition. The required `clock_record_ref` names the durable decision to retire the exact matching armed timer, to record that none was armed, or to preserve an unverified timer for its owning reconciliation. Phase settlement depends on the original effect outcome. A pending or unresolved E009 is not an effect settlement.
 
 This is a Board-local committed result. It has no numbered catalogue allocation or public wire contract. Its occurrence projects the original common-envelope Timestamp; the owning reader compares the exact clock and authority in its referenced record.
 
