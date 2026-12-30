@@ -780,6 +780,7 @@ pub(crate) fn run_with(
 }
 
 /// Run a parsed review command against Linear and the local repository.
+#[implements("FR-066-AC-13")]
 pub fn run(command: Command) -> ExitCode {
     let request_caller = match &command {
         Command::Post(args) => Some(post_caller(

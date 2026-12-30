@@ -1662,7 +1662,7 @@ impl LinearGraphQlSource {
 
     /// Sends one request. With a deadline, nothing is sent once it has expired and the
     /// request timeout is the lesser of the legacy timeout and the time remaining.
-    #[implements("FR-047-AC-9")]
+    #[implements("FR-047-AC-9", "FR-066-AC-13")]
     pub(crate) fn request_within<T: DeserializeOwned, V: Serialize>(
         &self,
         deadline: Option<&Deadline<'_>>,
