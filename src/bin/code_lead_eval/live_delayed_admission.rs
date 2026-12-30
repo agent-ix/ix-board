@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FIXTURE_TICKET, LiveArgs, find_executable, lane_parts, output_json, path_arg, read_text,
-    shell_word, wait_driver, write_once,
+    FIXTURE_TICKET, LiveArgs, find_executable, lane_parts, output_json, read_text, wait_driver,
+    write_once,
 };
-use crate::code_lead_eval::{c1, live_history::parse_time, live_lane};
+use crate::code_lead_eval::{c1, live_lane, live_wait::fixture_build};
 use relay_work_wire::Snapshot;
 
 const PRIVATE_NAME: &str = "private-ix-build";
@@ -472,130 +472,6 @@ pub(super) fn preflight_command(evaluator: &str, lane: &str) -> String {
     format!("{evaluator} fixture-queue-check --lane {lane}")
 }
 
-struct QueuePreflight<'a> {
-    command: String,
-    board: &'a Path,
-    state: &'a Path,
-    checkout: &'a Path,
-    lane: &'a str,
-    sentinel: &'a str,
-}
-
-impl QueuePreflight<'_> {
-    fn read(
-        &self,
-        rollout: &str,
-        session: &str,
-        since: i64,
-        (original_turn, queued_at): (&str, i64),
-        status: &Value,
-    ) -> Result<Option<Value>, String> {
-        let mut turn = None;
-        let mut verified = None;
-        for line in rollout.lines() {
-            let record: Value = serde_json::from_str(line)
-                .map_err(|_| "native queued preflight rollout is malformed")?;
-            let event = &record["payload"];
-            if record["type"] == "session_meta" && event["id"] != session {
-                return Err("queued preflight belongs to a different native thread".into());
-            }
-            if record["type"] == "event_msg" && event["type"] == "task_started" {
-                turn = parse_time(&record)
-                    .filter(|at| *at >= since)
-                    .zip(event["turn_id"].as_str().map(str::to_owned));
-            }
-            let Some((turn_started, turn_id)) = &turn else {
-                continue;
-            };
-            if original_turn != turn_id.as_str() {
-                continue;
-            }
-            let item = &event["item"];
-            if record["type"] != "event_msg"
-                || event["type"] != "item_completed"
-                || event["thread_id"] != session
-                || event["turn_id"] != *turn_id
-                || item["type"] != "CommandExecution"
-                || item["source"] != "unified_exec_startup"
-                || !matches!(item["command"].as_array().map(Vec::as_slice),
-                    Some([shell, option, command]) if shell == "/bin/bash" && option == "-c" && command == &self.command)
-            {
-                continue;
-            }
-            let completed_at = event["completed_at_ms"]
-                .as_i64()
-                .ok_or("native queued preflight has no command completion timestamp")?;
-            // A single native tool call may run both commands. The independent
-            // enqueue timestamp bounds the preflight, including at millisecond precision.
-            if completed_at > queued_at {
-                continue;
-            }
-            let id = item["id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or("queued preflight has no native command identity")?;
-            if item["status"] != "completed" || item["exit_code"] != 0 {
-                return Err("stock native queue preflight did not complete successfully".into());
-            }
-            let cwd = item["cwd"]
-                .as_str()
-                .and_then(|cwd| reqwest::Url::parse(cwd).ok())
-                .and_then(|cwd| cwd.to_file_path().ok());
-            if cwd.as_deref() != Some(self.checkout) {
-                return Err(
-                    "stock native queued preflight ran outside its verified checkout".into(),
-                );
-            }
-            let started_at = event["started_at_ms"]
-                .as_i64()
-                .filter(|at| (*turn_started..=completed_at).contains(at))
-                .ok_or("native queued preflight has contradictory command timestamps")?;
-            let recorded_at = parse_time(&record)
-                .filter(|at| *at >= completed_at)
-                .ok_or("native queued preflight completion is outside the producer record")?;
-            let receipt: Value = serde_json::from_str(
-                item["aggregated_output"]
-                    .as_str()
-                    .ok_or("native queued preflight has no command output")?,
-            )
-            .map_err(|_| "native queued preflight output is malformed")?;
-            if receipt["kind"] != PREFLIGHT_KIND
-                || receipt["lane"] != self.lane
-                || receipt["host"] != status["host"]
-                || receipt["state_path"].as_str().map(Path::new) != Some(self.state)
-                || receipt["store_id"] != status["store_id"]
-                || receipt["occupied_units"] != SLOT_UNITS
-                || receipt["sentinel_request_id"] != self.sentinel
-                || !receipt["observed_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| (*turn_started..=completed_at).contains(&at))
-            {
-                return Err(
-                    "native queued preflight returned a different queue, slot, or observation time"
-                        .into(),
-                );
-            }
-            if receipt["resolved_board"].as_str().map(Path::new) != Some(self.board) {
-                return Err(format!(
-                    "stock native queued preflight resolved ix-board to {}, expected {}",
-                    receipt["resolved_board"],
-                    self.board.display()
-                ));
-            }
-            if verified.is_some() {
-                return Err(
-                    "native turn contains competing private queue preflight records".into(),
-                );
-            }
-            verified = Some(json!({"native_thread":session,"native_turn":turn_id,
-                "native_command_id":id,"command_started_at_ms":started_at,
-                "command_completed_at_ms":completed_at,"observed_at_ms":recorded_at,
-                "resolved_board":receipt["resolved_board"],"preflight":receipt}));
-        }
-        Ok(verified)
-    }
-}
-
 pub(super) fn queued_at(row: &Value) -> Result<i64, String> {
     if row["suspect"] != false
         || row["lifecycle_state"] != "queued"
@@ -618,39 +494,21 @@ pub(super) fn observe(
     work: &Snapshot,
     since: i64,
     watcher: &Path,
-    board: &Path,
     table: impl FnOnce(&str) -> std::io::Result<Output>,
 ) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut observed = None;
     let mut accepted = None;
-    let expected = board
-        .canonicalize()
-        .map_err(|_| "pinned Board cannot be resolved")?;
-    let evaluator = env::current_exe()
-        .map_err(|error| format!("resolve the running fixture evaluator: {error}"))?;
-    let checkout = run
-        .join("qualification-checkout")
-        .canonicalize()
-        .map_err(|error| format!("resolve stock native preflight checkout: {error}"))?;
-    let preflight = QueuePreflight {
-        command: preflight_command(&shell_word(path_arg(&evaluator)?), &args.lane),
-        board: &expected,
-        state: &queue.state,
-        checkout: &checkout,
-        lane: &args.lane,
-        sentinel: queue
-            .sentinel
-            .as_deref()
-            .ok_or("private slot sentinel has no verified request")?,
-    };
     let session = &work.binding.session;
     let poll = Duration::from_millis(args.interval_ms.min(1_000));
-    let (request, queued, held_through, submission_turn) = loop {
+    let (request, queued, held_through) = loop {
         if Instant::now() >= deadline {
-            return Err(
-                "delayed fixture did not observe the exact request queued for 90 seconds".into(),
-            );
+            return Err(if observed.is_none() {
+                "the disposable delayed run contains no lane-owned exact-ticket build request"
+                    .into()
+            } else {
+                "delayed fixture did not observe the exact request queued for 90 seconds".into()
+            });
         }
         let rollout = read_text(&args.rollout, "private native rollout")?;
         let rollout = wait_driver::whole_lines(&rollout);
@@ -661,32 +519,25 @@ pub(super) fn observe(
                     .into(),
             );
         }
-        let Some(submission) = submitted(
-            rollout,
-            session,
-            since,
-            &status,
-            &args.lane,
-            &args.ticket,
-            None,
-        )?
-        else {
+        let Some(selected) = fixture_build(&status, &args.lane, &args.ticket, since)? else {
+            if observed.is_some() {
+                return Err(
+                    "the exact delayed fixture request disappeared from the private inventory"
+                        .into(),
+                );
+            }
             thread::sleep(poll);
             continue;
         };
-        let request = &submission.request_id;
-        let Some(build) = c1::attributed_build(&status, request, &args.lane, &args.ticket)? else {
-            return Err(
-                "native request receipt has no exact owner/ticket row in the private queue".into(),
-            );
-        };
+        let request = selected.id;
+        let build = selected.row;
         let queued = queued_at(build)?;
         let seen = status["observed_at_ms"]
             .as_i64()
             .filter(|at| *at >= queued)
             .ok_or("private ix-build status has no valid queue observation time")?;
-        let identity = observed.get_or_insert_with(|| (request.clone(), queued, Instant::now()));
-        if identity.0 != *request || identity.1 != queued || build["units"] != SLOT_UNITS {
+        let identity = observed.get_or_insert_with(|| (request.to_owned(), queued, Instant::now()));
+        if identity.0 != request || identity.1 != queued || build["units"] != SLOT_UNITS {
             return Err("private queued request identity or reservation changed".into());
         }
         if !run.join("delayed-queued-first.json").exists() {
@@ -699,16 +550,13 @@ pub(super) fn observe(
                         && event["host"] == queue.machine
                         && event["owner"] == args.lane
                         && event["ticket"] == args.ticket
-                        && event["request_id"] == *request
+                        && event["request_id"] == request
                         && event["state"] == "queued"
                         && event["observed_at_ms"].as_i64() == Some(queued)
                 })
             {
                 return Err("private ix-build did not retain its exact queued transition".into());
             }
-            let native_probe = preflight.read(rollout, session, since, (&submission.turn_id, queued), &status)?
-                .ok_or("native delayed build submission has no matching stock queue and Board preflight")?;
-            retain(run, "native-board-resolution.json", &native_probe)?;
             retain(run, "delayed-queued-first.json", &status)?;
         }
         let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
@@ -719,24 +567,27 @@ pub(super) fn observe(
             work,
             &digest,
             queued,
-        )? && let Some(close) = closed_during_queue(&submission, &candidate, queued, seen)
-            && c1::completed_wait_for_job(rollout, session, since, &digest[..16])?
-                .0
-                .is_some_and(|wait| wait.ticket == args.ticket && wait.wake == candidate["wake"])
+        )? && let Some(wait) =
+            c1::completed_wait_for_job(rollout, session, since, &digest[..16])?.0
+            && wait.ticket == args.ticket
+            && wait.wake == candidate["wake"]
         {
-            let proof = json!({"closed_at_ms":close,"watcher_registration":candidate});
-            if accepted.as_ref().is_some_and(|earlier: &Value| {
-                earlier["watcher_registration"]["accepted_stop"] != candidate["accepted_stop"]
-            }) {
-                return Err("private queued wait has conflicting accepted Stop IDs".into());
+            let (turn, closed) = c1::verify_queued_fixture_turn(&wait, session, queued)?;
+            if closed_during_queue(closed, &candidate, queued, seen) {
+                let proof = json!({"native_turn":turn,"closed_at_ms":closed,"watcher_registration":candidate});
+                if accepted.as_ref().is_some_and(|earlier: &Value| {
+                    earlier["watcher_registration"]["accepted_stop"] != candidate["accepted_stop"]
+                }) {
+                    return Err("private queued wait has conflicting accepted Stop IDs".into());
+                }
+                accepted = Some(proof);
             }
-            accepted = Some(proof);
         }
         if queued_long_enough(seen, queued, build["queued_seconds"].as_f64())
             && identity.2.elapsed() >= Duration::from_millis(HOLD_MS as u64)
         {
             retain(run, "delayed-queued-before-release.json", &status)?;
-            break (request.clone(), queued, seen, submission.turn_id);
+            break (request.to_owned(), queued, seen);
         }
         thread::sleep(poll);
     };
@@ -746,27 +597,19 @@ pub(super) fn observe(
         run,
         "delayed-frozen-request.json",
         &json!({
-            "request":request,"session":session,"submission_turn":submission_turn,
+            "request":request,"session":session,"fixture_started_at_ms":since,
             "queued_at_ms":queued,"queued_through_ms":held_through,"released_at_ms":released_at,
             "queued_stop_candidate":accepted
         }),
     )?;
-    let terminal = wait_terminal(queue, args, run, &request, queued, released_at, poll);
+    let terminal = wait_terminal(queue, args, run, &request, queued, since, released_at, poll);
     let terminal_error = terminal.as_ref().err().map(String::as_str);
     let terminal = terminal.as_ref().ok();
     let rollout = read_text(&args.rollout, "private native rollout")?;
-    let status = queue.status()?;
-    let submission = submitted(
-        wait_driver::whole_lines(&rollout),
-        session,
-        since,
-        &status,
-        &args.lane,
-        &args.ticket,
-        Some(&submission_turn),
-    )?
-    .filter(|run| run.request_id == request && run.turn_id == submission_turn)
-    .ok_or("exact native submission turn did not survive delayed admission")?;
+    let submission = c1::fixture_turn_at(wait_driver::whole_lines(&rollout), session, queued)?;
+    let submission_turn = submission
+        .as_ref()
+        .map_or("unavailable", |turn| turn.turn_id.as_str());
     let result = if accepted.is_some() && terminal.is_some() {
         let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
         let deadline = Instant::now() + Duration::from_secs(45);
@@ -791,6 +634,12 @@ pub(super) fn observe(
             "the private build did not reach a verified terminal result in bounds".into()
         })
     };
+    let status = queue.status()?;
+    if !fixture_build(&status, &args.lane, &args.ticket, since)?
+        .is_some_and(|build| build.id == request && build.queued_at_ms == queued)
+    {
+        return Err("the frozen delayed request changed before fixture completion".into());
+    }
     let observed_terminal = terminal.map_or("terminal=unavailable".to_owned(), |row| {
         format!(
             "admitted_at_ms={} running_at_ms={} terminal={} finished_at_ms={}",
@@ -817,8 +666,8 @@ pub(super) fn observe(
     }
     summary.push_str(&format!(
         "original_native_turn_completed_at_ms={} waiting_attempted={}\n",
-        json!(submission.completed_at_ms),
-        submission.waiting_attempted
+        json!(submission.as_ref().and_then(|turn| turn.completed_at_ms)),
+        json!(submission.as_ref().map(|turn| turn.waiting_attempted))
     ));
     if let Some(error) = terminal_error {
         summary.push_str(&format!("ix-build terminal evidence {error}\n"));
@@ -828,53 +677,18 @@ pub(super) fn observe(
     result
 }
 
-fn submitted(
-    rollout: &str,
-    session: &str,
-    since: i64,
-    status: &Value,
-    lane: &str,
-    ticket: &str,
-    original_turn: Option<&str>,
-) -> Result<Option<c1::SubmissionRun>, String> {
-    let mut first = None;
-    for run in c1::submitted_wait_runs(rollout, session)?
-        .into_iter()
-        .filter(|run| {
-            run.started_at_ms >= since && original_turn.is_none_or(|turn| run.turn_id == turn)
-        })
-    {
-        if c1::attributed_build(status, &run.request_id, lane, ticket)?.is_none() {
-            continue;
-        }
-        if first.replace(run).is_some() {
-            return Err("delayed fixture has competing native build submissions".into());
-        }
-    }
-    Ok(first)
-}
-
 fn queued_long_enough(seen: i64, queued: i64, provider_seconds: Option<f64>) -> bool {
     seen.saturating_sub(queued) >= HOLD_MS
         && provider_seconds.is_some_and(|seconds| seconds >= HOLD_MS as f64 / 1_000.0)
 }
 
-fn closed_during_queue(
-    run: &c1::SubmissionRun,
-    candidate: &Value,
-    queued: i64,
-    through: i64,
-) -> Option<i64> {
-    let stop = candidate["accepted_stop"]["observed_at_ms"].as_i64()?;
-    let stream = candidate["accepted_stop"]["stream_id"].as_str()?;
-    let closed = run.completed_at_ms?;
-    (!stream.is_empty()
-        && run.waiting_attempted
-        && queued <= run.submitted_at_ms
-        && run.submitted_at_ms <= stop
-        && stop <= closed
-        && closed <= through)
-        .then_some(closed)
+fn closed_during_queue(closed: i64, candidate: &Value, queued: i64, through: i64) -> bool {
+    let stop = &candidate["accepted_stop"];
+    stop["stream_id"].as_str().is_some_and(|id| !id.is_empty())
+        && stop["observed_at_ms"]
+            .as_i64()
+            .is_some_and(|at| (queued..=closed).contains(&at))
+        && closed <= through
 }
 
 fn wait_terminal(
@@ -883,6 +697,7 @@ fn wait_terminal(
     run: &Path,
     request: &str,
     queued: i64,
+    since: i64,
     released: i64,
     poll: Duration,
 ) -> Result<Value, String> {
@@ -890,9 +705,10 @@ fn wait_terminal(
     let mut retained_admission = false;
     while Instant::now() < deadline {
         let status = queue.status()?;
-        let row = c1::attributed_build(&status, request, &args.lane, &args.ticket)?
+        let selected = fixture_build(&status, &args.lane, &args.ticket, since)?
             .ok_or("exact delayed build is no longer in the private history")?;
-        if row["suspect"] != false || row["queued_at_ms"].as_i64() != Some(queued) {
+        let row = selected.row;
+        if selected.id != request || selected.queued_at_ms != queued || row["suspect"] != false {
             return Err("exact delayed build has suspect or contradictory queue evidence".into());
         }
         if let Some(admitted) = row["admitted_at_ms"].as_i64() {
@@ -944,26 +760,14 @@ mod tests {
         assert_eq!(queued_at(&build), Ok(100));
         build["admitted_at_ms"] = json!(90100);
         assert!(queued_at(&build).is_err());
-        let mut run = c1::SubmissionRun {
-            request_id: "private:r2".into(),
-            call_id: "call".into(),
-            turn_id: "turn".into(),
-            submitted_at_ms: 120,
-            started_at_ms: 90,
-            completed_at_ms: Some(160),
-            observed_through_ms: 160,
-            waiting_attempted: true,
-        };
         let mut wake = json!({"accepted_stop":{"stream_id":"150-0","observed_at_ms":150}});
-        assert_eq!(closed_during_queue(&run, &wake, 100, 90100), Some(160));
+        assert!(closed_during_queue(160, &wake, 100, 90100));
         wake["accepted_stop"]["observed_at_ms"] = json!(90101);
-        assert_eq!(closed_during_queue(&run, &wake, 100, 90100), None);
-        run.completed_at_ms = Some(90101);
+        assert!(!closed_during_queue(160, &wake, 100, 90100));
         wake["accepted_stop"]["observed_at_ms"] = json!(150);
-        assert_eq!(closed_during_queue(&run, &wake, 100, 90100), None);
-        run.completed_at_ms = Some(160);
+        assert!(!closed_during_queue(90101, &wake, 100, 90100));
         wake["accepted_stop"] = Value::Null;
-        assert_eq!(closed_during_queue(&run, &wake, 100, 90100), None);
+        assert!(!closed_during_queue(160, &wake, 100, 90100));
     }
 
     #[test]
@@ -986,132 +790,5 @@ mod tests {
         assert_eq!(sentinel_receipt(line.trim_end(), state), Ok(None));
         assert!(sentinel_receipt(&format!("{line}{line}"), state).is_err());
         assert!(sentinel_receipt(&line, Path::new("/default/state")).is_err());
-    }
-
-    #[test]
-    fn native_preflight_in_the_submitting_tool_call_must_complete_by_enqueue() {
-        let lane = "titan:swm1500-check:lead";
-        let state = Path::new("/fixture/private-ix-build/state");
-        let board = Path::new("/approved/ix-board");
-        let checkout = Path::new("/fixture/qualification-checkout");
-        let command = preflight_command("'/fixture/ix-board-lead-eval'", lane);
-        let probe = QueuePreflight {
-            command: command.clone(),
-            board,
-            state,
-            checkout,
-            lane,
-            sentinel: "store:r1",
-        };
-        let status = json!({"host":"titan","store_id":"store"});
-        let receipt = json!({"kind":PREFLIGHT_KIND,"lane":lane,"host":"titan",
-            "state_path":state,"store_id":"store","sentinel_request_id":"store:r1","occupied_units":4,
-            "observed_at_ms":250,"resolved_board":board});
-        let completed = json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00.300Z",
-            "payload":{"type":"item_completed","thread_id":"thread","turn_id":"turn",
-                "started_at_ms":300,"completed_at_ms":300,"item":{"type":"CommandExecution",
-                    "id":"exec-queue-probe","command":["/bin/bash","-c",command],
-                    "cwd":"file:///fixture/qualification-checkout","source":"unified_exec_startup",
-                    "status":"completed","exit_code":0,"aggregated_output":format!("{receipt}\n")}}});
-        let rollout = |native: Vec<Value>| {
-            let mut rows = vec![
-                json!({"type":"session_meta","payload":{"id":"thread"}}),
-                json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00.100Z","payload":{"type":"task_started","turn_id":"turn"}}),
-                json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.200Z","payload":{
-                    "type":"custom_tool_call","name":"exec","call_id":"submit",
-                    "input":"const preflight = await tools.exec_command(...); if (preflight.exit_code === 0) text(await tools.exec_command(...));"}}),
-            ];
-            rows.extend(native);
-            rows.push(json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.600Z","payload":{
-                "type":"custom_tool_call_output","call_id":"submit","output":[{"type":"input_text","text":receipt.to_string()}]}}));
-            rows.into_iter()
-                .map(|row| row.to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let evaluate = |native: Vec<Value>, enqueued| {
-            probe.read(&rollout(native), "thread", 100, ("turn", enqueued), &status)
-        };
-        let proof = evaluate(vec![completed.clone()], 300).unwrap().unwrap();
-        assert_eq!(proof["resolved_board"], json!(board));
-        assert_eq!(proof["native_command_id"], "exec-queue-probe");
-        assert!(evaluate(vec![completed.clone()], 290).unwrap().is_none());
-        assert!(evaluate(vec![], 450).unwrap().is_none());
-
-        let mut changed_path = completed.clone();
-        changed_path["payload"]["item"]["command"][2] = json!(format!("PATH=/incorrect {command}"));
-        assert!(evaluate(vec![changed_path], 450).unwrap().is_none());
-
-        let mut wrong_board = completed.clone();
-        let mut wrong_receipt = receipt.clone();
-        wrong_receipt["resolved_board"] = json!("/wrong/ix-board");
-        wrong_board["payload"]["item"]["aggregated_output"] = json!(wrong_receipt.to_string());
-        assert!(evaluate(vec![wrong_board], 450).is_err());
-
-        let mut failed = completed.clone();
-        failed["payload"]["item"]["exit_code"] = json!(1);
-        assert!(evaluate(vec![failed.clone()], 450).is_err());
-
-        failed["timestamp"] = json!("1970-01-01T00:00:00.500Z");
-        failed["payload"]["started_at_ms"] = json!(500);
-        failed["payload"]["completed_at_ms"] = json!(500);
-        failed["payload"]["item"]["id"] = json!("later-read");
-        let proof = evaluate(vec![completed.clone(), failed], 450)
-            .unwrap()
-            .unwrap();
-        assert_eq!(proof["native_command_id"], "exec-queue-probe");
-
-        let mut other_turn = completed;
-        other_turn["payload"]["turn_id"] = json!("other-turn");
-        assert!(evaluate(vec![other_turn], 450).unwrap().is_none());
-    }
-
-    #[test]
-    fn original_turn_lookup_ignores_a_later_native_readback_of_the_same_request() {
-        let request = "private:r2";
-        let lane = "titan:swm1500-fixture:lead";
-        let mut records = vec![json!({"type":"session_meta","payload":{"id":"thread"}})];
-        for (turn, start, returned, end) in [
-            (
-                "original",
-                "2026-12-30T09:00:00Z",
-                "2026-12-30T09:00:01Z",
-                "2026-12-30T09:00:10Z",
-            ),
-            (
-                "wake",
-                "2026-12-30T09:04:00Z",
-                "2026-12-30T09:04:01Z",
-                "2026-12-30T09:04:10Z",
-            ),
-        ] {
-            records.extend([
-                json!({"timestamp":start,"type":"event_msg","payload":{"type":"task_started","turn_id":turn}}),
-                json!({"type":"response_item","payload":{"type":"function_call","call_id":turn}}),
-                json!({"timestamp":returned,"type":"response_item","payload":{"type":"function_call_output","call_id":turn,"output":format!("request={request}")}}),
-                json!({"timestamp":end,"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}),
-            ]);
-        }
-        let rollout = records
-            .into_iter()
-            .map(|row| row.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let status =
-            json!({"requests":[{"request_id":request,"ticket":FIXTURE_TICKET,"owner":lane}]});
-        assert!(submitted(&rollout, "thread", 0, &status, lane, FIXTURE_TICKET, None).is_err());
-        let original = submitted(
-            &rollout,
-            "thread",
-            0,
-            &status,
-            lane,
-            FIXTURE_TICKET,
-            Some("original"),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(original.turn_id, "original");
-        assert_eq!(original.request_id, request);
     }
 }

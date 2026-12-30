@@ -75,6 +75,9 @@ enum Command {
         /// Require the native wait to close before exact build admission.
         #[arg(long, requires = "wait_request", hide = true)]
         queued_wait: bool,
+        /// Bound independent request selection to a disposable fixture run.
+        #[arg(long, requires = "wait_request", hide = true)]
+        fixture_started_at_ms: Option<i64>,
         /// Freeze C2–C3 to this captured relay original ID.
         #[arg(long)]
         wake_original: Option<String>,
@@ -632,6 +635,7 @@ fn run(cli: Cli) -> ExitCode {
             watcher_log,
             wait_request,
             queued_wait,
+            fixture_started_at_ms,
             wake_original,
             samples,
             interval_ms,
@@ -655,6 +659,7 @@ fn run(cli: Cli) -> ExitCode {
                 timeout_ms,
                 wait_request: wait_request.as_deref(),
                 queued_wait,
+                fixture_started_at_ms,
                 wake_original: wake_original.as_deref(),
             },
         );

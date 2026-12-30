@@ -19,6 +19,8 @@ use super::{
     journal,
 };
 
+const FIXTURE_TICKET: &str = "SWM-1500";
+
 pub(super) struct Observation {
     pub(super) work: Snapshot,
     pub(super) files: RoleFiles,
@@ -102,6 +104,86 @@ pub(super) fn request_digest(request: &str) -> Result<String, String> {
         return Err("frozen ix-build request ID is malformed".into());
     }
     Ok(format!("{:x}", Sha256::digest(request.as_bytes())))
+}
+
+#[derive(Debug)]
+pub(crate) struct FixtureBuild<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) queued_at_ms: i64,
+    pub(crate) row: &'a Value,
+}
+
+/// Freeze one request from the independent host inventory for this fixture run.
+pub(crate) fn fixture_build<'a>(
+    status: &'a Value,
+    lane: &str,
+    ticket: &str,
+    started_at_ms: i64,
+) -> Result<Option<FixtureBuild<'a>>, String> {
+    let observed = status["observed_at_ms"]
+        .as_i64()
+        .ok_or("ix-build status has no producer observation time")?;
+    let rows = status["requests"]
+        .as_array()
+        .ok_or("ix-build status has no request inventory")?;
+    let mut matches = rows.iter().filter_map(|row| {
+        let queued = row["queued_at_ms"].as_i64()?;
+        (row["owner"] == lane
+            && row["ticket"] == ticket
+            && (started_at_ms..=observed).contains(&queued))
+        .then_some((row, queued))
+    });
+    let Some((row, queued_at_ms)) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err("fixture run has competing lane-owned exact-ticket ix-build requests".into());
+    }
+    let id = row["request_id"]
+        .as_str()
+        .ok_or("fixture build has no exact request ID")?;
+    request_digest(id)?;
+    Ok(Some(FixtureBuild {
+        id,
+        queued_at_ms,
+        row,
+    }))
+}
+
+pub(super) fn verify_fixture_request<'a>(
+    observation: &Observation,
+    program: &str,
+    lane: &str,
+    started: i64,
+    expected: Option<&str>,
+    status: &'a Value,
+) -> Result<FixtureBuild<'a>, String> {
+    let scope = observation
+        .work
+        .scope
+        .as_ref()
+        .ok_or("verified fixture has no assignment")?;
+    if !private_fixture(program, lane, scope) || started < scope.set_at_ms {
+        return Err("independent fixture build selection requires the current private single-ticket assignment".into());
+    }
+    let selected = fixture_build(status, lane, FIXTURE_TICKET, started)?
+        .ok_or("the fixture run contains no lane-owned exact-ticket ix-build request")?;
+    if expected != Some(selected.id) {
+        return Err(
+            "frozen fixture request disagrees with the independent ix-build inventory".into(),
+        );
+    }
+    Ok(selected)
+}
+
+fn private_fixture(program: &str, lane: &str, scope: &LaneScope) -> bool {
+    program.starts_with("AIDLC_SW1500_")
+        && lane
+            .split(':')
+            .nth(1)
+            .is_some_and(|workspace| workspace.starts_with("swm1500-"))
+        && scope.refs.len() == 1
+        && assigned(scope, FIXTURE_TICKET)
 }
 
 pub(super) struct Anchor {
@@ -391,27 +473,24 @@ pub(super) fn terminal_in_submission_turn(
     program: &str,
     lane: &str,
     request: &str,
+    fixture_status: Option<&Value>,
 ) -> Result<Option<String>, String> {
     let scope = observation
         .work
         .scope
         .as_ref()
         .ok_or("verified lane scope is unavailable")?;
-    let [reference] = scope.refs.as_slice() else {
-        return Ok(None);
-    };
-    if !program.starts_with("AIDLC_SW1500_")
-        || !lane
-            .split(':')
-            .nth(1)
-            .is_some_and(|workspace| workspace.starts_with("swm1500-"))
-        || reference.kind != ScopeRefKind::Ticket
-        || reference.id != "SWM-1500"
-    {
+    if !private_fixture(program, lane, scope) {
         return Ok(None);
     }
-    let status = live_lane::build_status()?;
-    let Some(build) = c1::attributed_build(&status, request, lane, &reference.id)? else {
+    let current;
+    let status = if let Some(status) = fixture_status {
+        status
+    } else {
+        current = live_lane::build_status()?;
+        &current
+    };
+    let Some(build) = c1::attributed_build(status, request, lane, FIXTURE_TICKET)? else {
         return Ok(None);
     };
     let Some(terminal) = build["lifecycle_state"]
@@ -420,6 +499,36 @@ pub(super) fn terminal_in_submission_turn(
     else {
         return Ok(None);
     };
+    if fixture_status.is_some() {
+        let Some(turn) = c1::fixture_turn_at(
+            &observation.parent,
+            &observation.work.binding.session,
+            queued,
+        )?
+        else {
+            return Ok(None);
+        };
+        if turn.waiting_attempted {
+            return Err("original native build turn attempted a waiting declaration without an accepted wait".into());
+        }
+        if build["suspect"] != false
+            || scope.set_at_ms > turn.started_at_ms
+            || queued > running
+            || running > finished
+            || finished > turn.observed_through_ms
+        {
+            return Ok(None);
+        }
+        journal::verify_no_wait_stop(
+            program,
+            &observation.work.binding,
+            turn.started_at_ms..=turn.observed_through_ms,
+        )?;
+        return Ok(Some(format!(
+            "request={request} terminal={terminal} finished_at_ms={finished} before any accepted wait in native thread={} turn={} attribution=independent_fixture_queue",
+            observation.work.binding.session, turn.turn_id
+        )));
+    }
     let Some((queued, running, finished)) = build["queued_at_ms"]
         .as_i64()
         .zip(build["running_at_ms"].as_i64())
@@ -444,7 +553,7 @@ pub(super) fn terminal_in_submission_turn(
         .iter()
         .filter(|other| other.turn_id == run.turn_id && other.request_id != request)
     {
-        if c1::attributed_build(&status, &other.request_id, lane, &reference.id)?.is_some() {
+        if c1::attributed_build(status, &other.request_id, lane, FIXTURE_TICKET)?.is_some() {
             return Err(
                 "native submission turn contains competing exact-ticket request IDs".into(),
             );
@@ -458,7 +567,7 @@ pub(super) fn terminal_in_submission_turn(
     }
     let observed = run.completed_at_ms.unwrap_or(run.observed_through_ms);
     if build["owner"] != lane
-        || build["ticket"] != reference.id
+        || build["ticket"] != FIXTURE_TICKET
         || build["suspect"] != false
         || scope.set_at_ms > run.started_at_ms
         || run.started_at_ms > queued
@@ -485,6 +594,44 @@ pub(super) fn terminal_in_submission_turn(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fixture_build_selects_only_the_independent_lane_ticket_and_queue_window() {
+        let lane = "titan:swm1500-native:lead";
+        let row = |id, owner, ticket, queued| json!({"request_id":id,"owner":owner,"ticket":ticket,"queued_at_ms":queued});
+        let mut inventory = json!({"observed_at_ms":500,"requests":[
+            row("store:r1",lane,FIXTURE_TICKET,99),
+            row("store:r2","titan:swm1500-native:sentinel",FIXTURE_TICKET,100),
+            row("store:r3",lane,"SWM-OTHER",200),
+            row("store:r4",lane,FIXTURE_TICKET,501),
+        ]});
+        assert!(
+            fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
+                .unwrap()
+                .is_none()
+        );
+        inventory["requests"].as_array_mut().unwrap().push(row(
+            "store:r5",
+            lane,
+            FIXTURE_TICKET,
+            250,
+        ));
+        let exact = fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!((exact.id, exact.queued_at_ms), ("store:r5", 250));
+        inventory["requests"].as_array_mut().unwrap().push(row(
+            "store:r6",
+            lane,
+            FIXTURE_TICKET,
+            400,
+        ));
+        assert!(
+            fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
+                .unwrap_err()
+                .contains("competing")
+        );
+    }
 
     #[test]
     fn request_lookup_rejects_missing_duplicate_or_unrelated_records() {

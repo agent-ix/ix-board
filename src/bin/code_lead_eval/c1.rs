@@ -182,6 +182,43 @@ pub(crate) fn wait_proof_with_sources(
             .map(|start| start..=native.completed_at_ms),
     )?);
     let request_id = attributed_request(candidates, status, lane, ticket)?;
+    prove_registered_wait(program, lane, ticket, session, board, native, request_id)
+}
+
+/// Check a disposable wait after its one request was selected by the build producer.
+pub(crate) fn wait_proof_for_fixture(
+    program: &str,
+    lane: &str,
+    session: &str,
+    board: &Value,
+    completed: &CompletedWait<'_>,
+    request: &str,
+    queued_at: i64,
+) -> Result<WaitProof, String> {
+    if board["program"] != program {
+        return Err("Board program mismatch".into());
+    }
+    let native = fixture_waiting_turn(completed, session, queued_at)?;
+    prove_registered_wait(
+        program,
+        lane,
+        &completed.ticket,
+        session,
+        board,
+        native,
+        request.into(),
+    )
+}
+
+fn prove_registered_wait(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    native: Native,
+    request_id: String,
+) -> Result<WaitProof, String> {
     let registered = registered(program, lane, ticket, board, &native, &request_id)?;
     let (stop_attempt, stop_at) = accepted_stop(
         program,
@@ -453,42 +490,34 @@ pub(crate) struct CompletedWait<'a> {
     pub(crate) prefix: &'a str,
 }
 
-/// Reuse the exact C1 producer join for a queued wait before checking its different Stop authority.
-pub(crate) fn verify_queued_submission(
+fn fixture_waiting_turn(
     completed: &CompletedWait<'_>,
-    submission: &SubmissionRun,
     session: &str,
-    lane: &str,
-    children: &[String],
-    status: &Value,
-) -> Result<(), String> {
-    let native = native_turn(completed.prefix, session, &completed.ticket)?;
+    queued_at: i64,
+) -> Result<Native, String> {
+    let native = native_turn_records(completed.prefix, session, &completed.ticket, false)?;
     if !native.waiting
-        || native.turn_id != submission.turn_id
-        || Some(native.completed_at_ms) != submission.completed_at_ms
         || native.job.as_deref() != Some(&completed.job)
         || native.wake.as_deref() != Some(&completed.wake)
+        || !native
+            .started_at_ms
+            .is_some_and(|start| (start..=native.final_at_ms).contains(&queued_at))
+        || native.final_at_ms > native.completed_at_ms
     {
         return Err(
-            "queued wait does not match the exact original native role, HALT and closed turn"
-                .into(),
+            "fixture enqueue does not match the original native role, HALT and closed turn".into(),
         );
     }
-    let mut candidates = native.request_ids;
-    candidates.extend(child_submissions(
-        children,
-        session,
-        native
-            .started_at_ms
-            .map(|start| start..=native.completed_at_ms),
-    )?);
-    let exact = attributed_request(candidates, status, lane, &completed.ticket)?;
-    if exact != submission.request_id {
-        return Err(
-            "frozen queued request is not the unique attributable native build receipt".into(),
-        );
-    }
-    Ok(())
+    Ok(native)
+}
+
+pub(crate) fn verify_queued_fixture_turn(
+    completed: &CompletedWait<'_>,
+    session: &str,
+    queued_at: i64,
+) -> Result<(String, i64), String> {
+    let native = fixture_waiting_turn(completed, session, queued_at)?;
+    Ok((native.turn_id, native.completed_at_ms))
 }
 
 pub(crate) fn latest_completed_wait<'a>(
@@ -635,6 +664,54 @@ pub(crate) fn submitted_wait_runs(
     rollout: &str,
     session: &str,
 ) -> Result<Vec<SubmissionRun>, String> {
+    let mut results = Vec::new();
+    for (turn, end) in read_submission_turns(rollout, session, true)? {
+        turn.finish(
+            end.and_then(|(at, completed)| completed.then_some(at)),
+            &mut results,
+        );
+    }
+    Ok(results)
+}
+
+pub(crate) struct FixtureTurn {
+    pub(crate) turn_id: String,
+    pub(crate) started_at_ms: i64,
+    pub(crate) completed_at_ms: Option<i64>,
+    pub(crate) observed_through_ms: i64,
+    pub(crate) waiting_attempted: bool,
+}
+
+/// Identify the root turn containing the producer's enqueue time without reading command receipts.
+pub(crate) fn fixture_turn_at(
+    rollout: &str,
+    session: &str,
+    queued_at: i64,
+) -> Result<Option<FixtureTurn>, String> {
+    let turns = read_submission_turns(rollout, session, false)?;
+    let mut matches = turns.into_iter().filter(|(turn, end)| {
+        (turn.started_at_ms..=end.map_or(turn.observed_through_ms, |(at, _)| at))
+            .contains(&queued_at)
+    });
+    let turn = matches.next().map(|(turn, end)| FixtureTurn {
+        turn_id: turn.id,
+        started_at_ms: turn.started_at_ms,
+        completed_at_ms: end
+            .and_then(|(at, completed)| (completed && turn.final_seen).then_some(at)),
+        observed_through_ms: turn.observed_through_ms,
+        waiting_attempted: turn.waiting_attempted,
+    });
+    if matches.next().is_some() {
+        return Err("fixture enqueue timestamp is ambiguous between native root turns".into());
+    }
+    Ok(turn)
+}
+
+fn read_submission_turns(
+    rollout: &str,
+    session: &str,
+    read_receipts: bool,
+) -> Result<Vec<(SubmissionTurn, Option<(i64, bool)>)>, String> {
     let mut bound = false;
     let mut active: Option<SubmissionTurn> = None;
     let mut results = Vec::new();
@@ -693,13 +770,14 @@ pub(crate) fn submitted_wait_runs(
                 if at < turn.started_at_ms || at < turn.observed_through_ms {
                     return Err("native build root closure precedes its activity".into());
                 }
-                let complete = (payload["type"] == "task_complete").then_some(at);
-                active
-                    .take()
-                    .expect("active turn was present")
-                    .finish(complete, &mut results);
+                results.push((
+                    active.take().expect("active turn was present"),
+                    Some((at, payload["type"] == "task_complete")),
+                ));
             }
-            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+            (Some("response_item"), Some("function_call" | "custom_tool_call"))
+                if read_receipts =>
+            {
                 if let Some(receipt) = tool::Receipt::for_call(payload) {
                     let id = payload["call_id"]
                         .as_str()
@@ -709,7 +787,9 @@ pub(crate) fn submitted_wait_runs(
                     }
                 }
             }
-            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output"))
+                if read_receipts =>
+            {
                 if let Some(id) = payload["call_id"].as_str()
                     && let Some(receipt) = turn.calls.get(id)
                 {
@@ -746,12 +826,21 @@ pub(crate) fn submitted_wait_runs(
         return Err("native build rollout has no matching session header".into());
     }
     if let Some(turn) = active {
-        turn.finish(None, &mut results);
+        results.push((turn, None));
     }
     Ok(results)
 }
 
 fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
+    native_turn_records(rollout, session, ticket, true)
+}
+
+fn native_turn_records(
+    rollout: &str,
+    session: &str,
+    ticket: &str,
+    read_receipts: bool,
+) -> Result<Native, String> {
     let mut session_ok = false;
     let mut active: Option<(String, BTreeSet<String>, Option<String>, Option<i64>)> = None;
     let mut started_at_ms = None;
@@ -777,10 +866,11 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                     .map(|id| (id.into(), BTreeSet::new(), None, None));
             }
             Some("response_item")
-                if matches!(
-                    p["type"].as_str(),
-                    Some("function_call" | "custom_tool_call")
-                ) =>
+                if read_receipts
+                    && matches!(
+                        p["type"].as_str(),
+                        Some("function_call" | "custom_tool_call")
+                    ) =>
             {
                 if let (Some((turn, ..)), Some(call), Some(receipt)) =
                     (&active, p["call_id"].as_str(), tool::Receipt::for_call(p))
@@ -789,10 +879,11 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                 }
             }
             Some("response_item")
-                if matches!(
-                    p["type"].as_str(),
-                    Some("function_call_output" | "custom_tool_call_output")
-                ) =>
+                if read_receipts
+                    && matches!(
+                        p["type"].as_str(),
+                        Some("function_call_output" | "custom_tool_call_output")
+                    ) =>
             {
                 if let (Some((turn, request, ..)), Some(call)) =
                     (&mut active, p["call_id"].as_str())
@@ -1089,6 +1180,35 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[test]
+    fn fixture_enqueue_binds_to_the_native_turn_and_wait_without_tool_receipts() {
+        let job = "f1bba4e92b8bc212";
+        let source = [
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            json!({"timestamp":"1970-01-01T00:00:00.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","input":"opaque"}}),
+            json!({"timestamp":"1970-01-01T00:00:00.350Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":format!(
+                "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\"}}\nHALT {{\"ticket\":\"SWM-1500\",\"state\":\"waiting\",\"job\":\"{job}\",\"wake\":\"exact-wake\"}}"
+            )}]}}),
+            json!({"timestamp":"1970-01-01T00:00:00.400Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}),
+            json!({"timestamp":"1970-01-01T00:00:00.500Z","type":"event_msg","payload":{"type":"task_started","turn_id":"wake-turn"}}),
+        ].into_iter().map(|value| value.to_string()).collect::<Vec<_>>().join("\n");
+        let turn = fixture_turn_at(&source, "thread", 200).unwrap().unwrap();
+        assert_eq!(turn.turn_id, "turn");
+        assert_eq!(turn.completed_at_ms, Some(400));
+        assert!(turn.waiting_attempted);
+        assert!(fixture_turn_at(&source, "thread", 450).unwrap().is_none());
+        let wait = completed_wait_for_job(&source, "thread", 100, job)
+            .unwrap()
+            .0
+            .unwrap();
+        assert_eq!(
+            verify_queued_fixture_turn(&wait, "thread", 200),
+            Ok(("turn".into(), 400))
+        );
+        assert!(verify_queued_fixture_turn(&wait, "thread", 375).is_err());
+    }
 
     #[test]
     #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-062-AC-2")]
