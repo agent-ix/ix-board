@@ -35,8 +35,8 @@ The decision SHALL expose a typed state with these meanings:
 |-------|---------|-----------------|
 | Available | The requested operation fits every applicable guard after pending charges and debt. Server headroom can still be unknown. | A reservation, observation, settlement, configuration change, or deadline can change eligibility. |
 | LocalWindowHeld | No live server observation exists for the dimension, and the requested operation exceeds the local fallback allocation. | The fixed local window deadline or a new server observation, unless another independent hold remains. |
-| ServerReserveHeld | A live request, complexity, or endpoint observation leaves insufficient remaining quota after reserve and outstanding charges. | The owning observation's expiry or admissible new evidence, unless another independent hold remains. |
-| OperatorShareHeld | The operation would be admitted for an operator call, but a background call would take quota kept for operator calls. | The owning observation's expiry, admissible new evidence, or the local window deadline, unless another independent hold remains. |
+| ServerReserveHeld | A live request, complexity, or endpoint observation leaves insufficient remaining quota after reserve and outstanding charges. | The time the credited refill clears the hold, the owning observation's expiry, or admissible new evidence, unless another independent hold remains. |
+| OperatorShareHeld | The operation would be admitted for an operator call, but a background call would take quota kept for operator calls. | The time the credited refill clears the hold, the owning observation's expiry, admissible new evidence, or the local window deadline, unless another independent hold remains. |
 | ServerBackoff | An actual HTTP 429 or GraphQL RATELIMITED cooldown is active. | The persisted latest applicable retry-until. |
 | EvidenceUnavailable | Required persisted state or observation provenance is invalid and cannot be conservatively recovered. | Repair or replacement of that evidence; no invented retry deadline. |
 | RequestRejected | The request estimate or configuration is invalid, or a single request exceeds its allowed ceiling. | A valid request or configuration; waiting alone does not fix it. |
@@ -60,8 +60,9 @@ usage or from expiry of one blocker.
 ### Server-gated admission and the operator share
 
 For each dimension with a live server observation, admission SHALL be decided by
-that observation alone: the observed remaining value, minus the charges outstanding
-since it, SHALL stay at or above the declared reserve after the request. Local
+that observation alone: the observed remaining value, plus the refill credited since
+the observation, minus the charges outstanding since it, SHALL stay at or above the
+declared reserve after the request. Local
 window usage SHALL NOT hold a dimension that has a live server observation. All
 hosts and tools that spend the same Linear allowance are thereby counted by the
 server's own number, and no host is held by a fixed slice of it.
@@ -74,7 +75,8 @@ Every request SHALL belong to one of two classes, derived from its recorded call
 command by one explicit list in code:
 
 - An operator call is a command that a person or a coordinator runs by hand, such as
-  `fleet assign`, `scope`, `program`, `lead case-adopt`, `coordinator check` and
+  `fleet assign`, `fleet status`, `fleet capacity`, `scope`, `program`,
+  `lead case-adopt`, `lead recover`, `coordinator check`, `agents`, `factory`, `auth` and
   the review readbacks (`review gate`, `review stats`, `review approval`).
 - Every other call is a background call. This includes `plan controller`, `flow`,
   `review post`, `review merge-ready`, `cadence`, `coordinator hook`, and any command
@@ -87,6 +89,23 @@ A background call SHALL be refused with OperatorShareHeld when it would take quo
 inside that share. An operator call SHALL be admitted down to the reserve, or to the
 full local allocation in the fallback. The operator share SHALL NOT weaken server
 backoff, evidence, or request-ceiling refusals for either class.
+
+### Credited refill
+
+Linear's limit is a leaky bucket that refills continuously; its reset header is about
+one window after every answer and does not say when quota returns. For a live
+observation with a known capacity and observation time, the gate SHALL credit a refill of
+`capacity * elapsed / window`, per dimension with that dimension's own capacity. The
+window SHALL be the observed reset minus the observation time, or the configured
+fallback window when the response carried no reset. The refill SHALL NOT raise the
+credited remaining above the capacity. Legacy evidence without an observation time, and
+an observation without a known capacity, SHALL receive no refill.
+
+A server reserve hold or operator share hold SHALL end at the earliest time at which the
+credited refill covers the threshold and the outstanding charges, and its blocker SHALL
+carry that time as its deadline. When the refill cannot clear it below the capacity, the
+deadline SHALL be the observation's expiry. The gate SHALL NOT send a request to learn
+whether a hold has ended.
 
 ### Paired observations and bounded recovery
 
@@ -136,7 +155,12 @@ status evaluation after evidence expires.
 The gate SHALL preserve durable single-use reservation ownership, actual-cost
 settlement, pending charges, excess-cost debt, conservative abandoned-reservation
 charges, replay rejection, wrong-store rejection, and separation of local and
-server generations. Restart and migration SHALL NOT reset those obligations or
+server generations. A reservation without a recorded answer SHALL stay charged for one
+quota window after it was made. After that the gate SHALL retire it: it SHALL remove the
+reservation's charge from live observations and SHALL NOT charge it to later ones, and a
+later completion of it SHALL change no accounting. A reservation from a client that
+recorded no time is retired when its local window ended at least one whole window ago.
+Restart and migration SHALL NOT reset those obligations or
 convert ambiguous legacy evidence into known headroom. Legacy unpaired evidence
 SHALL retain its existing restrictive deadline without extending it, or fail with
 EvidenceUnavailable when that deadline cannot be recovered safely.
@@ -186,9 +210,9 @@ fallback governs. The caller list SHALL show the class of every caller.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-032-AC-1 | With request remaining 250, request reserve 500, local requests/complexity zero, no cooldown, and a future paired reset, real persisted admission sends zero calls and returns ServerReserveHeld with requests dimension and the paired deadline. SDK fallback and cache-status JSON/text expose that reason; rate_limit_until has no active cooldown. | Test |
+| FR-032-AC-1 | With request remaining 250, request reserve 500, local requests/complexity zero, no cooldown, and a future paired reset, real persisted admission sends zero calls and returns ServerReserveHeld with requests dimension and the deadline at which the credited refill clears it. SDK fallback and cache-status JSON/text expose that reason; rate_limit_until has no active cooldown. | Test |
 | FR-032-AC-2 | Fixture decisions independently exercise every state, simultaneous local/server/backoff holds, both capacity dimensions, endpoint constraints, unknown evidence, and an oversized single request. Primary-state precedence and every blocker/deadline match the contract; the earliest transition is not labeled a guarantee of admission. | Test |
-| FR-032-AC-3 | With a 501-request admission threshold and two observations of equal time or overlapping requests, remaining 250 expiring at T1 and remaining 1000 expiring at T2 block before T1 and retire only the old constraint exactly at T1, without carrying 250 to T2. Replacing 1000 with 400 keeps the newer hold until T2. Reversing arrival order never bypasses a live constraint or resurrects it after expiry. An observation whose request was reserved after the earlier observation replaces it, whether its remaining value is higher or lower. | Test |
+| FR-032-AC-3 | With a 501-request admission threshold and two observations of equal time or overlapping requests, remaining 250 expiring at T1 and remaining 1000 expiring at T2 block until the credited refill of the lower one clears the threshold, and retire only the old constraint exactly at T1, without carrying 250 to T2. With 400 in place of 1000 the later of the two refill times ends the hold. Reversing arrival order never bypasses a live constraint or resurrects it after expiry. An observation whose request was reserved after the earlier observation replaces it, whether its remaining value is higher or lower. | Test |
 | FR-032-AC-4 | Reset-only, remaining-only, limit-only, missing, malformed, past-reset, equal-time, and out-of-order fixture headers never splice one response's low remaining onto another's later reset. Specifically, remaining 250 with reset T1 arriving after T1 never becomes a new fallback-hour hold. Repeated moving resets cannot extend a retained constraint; missing-reset evidence expires at its fixed fallback bound. Retired evidence is unknown, not invented positive remaining. | Test |
 | FR-032-AC-5 | A deterministic clock-driven sequence spans at least three local windows and three server observation expiries while requests, varying actual-cost settlements, and moving reset headers continue. Local usage resets only at fixed local deadlines; every admission satisfies all applicable live constraints; expired low evidence does not cause an indefinite hold, and local zero never proves remote availability. | Test |
 | FR-032-AC-6 | Real SQLite reopen/crash-recovery and concurrent-gate fixtures preserve active holds, paired observation ownership, pending/debt charges and single-use reservations. Late settlement across each kind of generation boundary, duplicated settlement, wrong-store tokens, legacy unpaired rows, corrupt provenance, and backward clock movement cannot refund or admit incorrectly. | Test |
@@ -196,10 +220,12 @@ fallback governs. The caller list SHALL show the class of every caller.
 | FR-032-AC-8 | A WorkspaceSource/local-HTTP integration returns a complete compatible stale snapshot on each typed quota refusal, preserving source-fetch age and successful sync markers. A source error and lock refusal remain distinct outcomes; a bounded read returns its typed refusal without stale data; absent legacy outcome metadata is unknown without message parsing. | Test |
 | FR-032-AC-9 | An external consumer fixture compiles unchanged legacy public struct literals and existing read calls while another consumer obtains typed outcomes through the additive API. Changing human failure-message wording does not change either consumer's typed classification; old serialized metadata without the new outcome retains documented unknown behavior. | Test |
 | FR-032-AC-10 | A deterministic sequence/model test drives production admission, persistence reopen, observations, reservations, and settlement using a controlled clock and real storage. Its independent oracle asserts the safety and bounded-expiry properties above after each event, records reproducible failing sequences, and includes generated or enumerated interleavings rather than merely echoing the production evaluator. All tests use fixture sources/local HTTP and make no real Linear API calls. | Test |
-| FR-032-AC-11 | With 5,000 server capacity, reserve 250, local usage at or above the 2,250 fallback allocation and a live observation above the reserve, both caller classes are admitted. An operator call is refused only when the observed remaining minus the charges since it cannot cover the reserve and the request, and the refusal is ServerReserveHeld. | Test |
+| FR-032-AC-11 | With 5,000 server capacity, reserve 250, local usage at or above the 2,250 fallback allocation and a live observation above the reserve, both caller classes are admitted. An operator call is refused only when the observed remaining plus the credited refill minus the charges since it cannot cover the reserve and the request, and the refusal is ServerReserveHeld. | Test |
 | FR-032-AC-12 | With the background share exhausted (5,000 capacity, reserve 250, operator share 500, effective remaining 750), a background call is refused with OperatorShareHeld and an operator call is admitted, down to the reserve of 250. Background calls alone cannot bring the effective remaining below 750. | Test |
 | FR-032-AC-13 | With no observation, or after the last one has expired, admission uses the local fallback allocation: background calls stop at the allocation minus the operator share, operator calls stop at the full allocation, and `cache status` names the fallback and the missing server observation. | Test |
-| FR-032-AC-14 | One code list classifies every caller command. The named operator commands are operator calls; `plan.controller`, `flow.check`, `review.post`, `review.merge-ready`, cadence labels and unknown commands are background calls. `cache status` shows the class of every caller and, for each class, the deciding gate with its numbers, in JSON and text. An operator share outside `0 < share <= 0.5` fails before network access. | Test |
+| FR-032-AC-14 | One code list classifies every caller command. The named operator commands are operator calls; `plan.controller`, `flow.check`, `review.post`, `review.merge-ready`, cadence labels and unknown commands are background calls. `cache status` shows the class of every caller and, for each class, the deciding gate with its numbers, in JSON and text. The operator share is read from the configuration file and from the environment, which wins; a value outside `0 < share <= 0.5` fails before network access. | Test |
+| FR-032-AC-15 | With 5,000 capacity and an answer of 250 remaining whose reset is one hour later, an operator call is refused until the refill covers one request and admitted from that time, long before the reset; a background call is admitted when the refill covers the operator share. Complexity refills at its own capacity, a shorter observed window refills faster, and the credited remaining never exceeds the capacity. | Test |
+| FR-032-AC-16 | Reservations without a recorded answer that alone hold every caller stay charged for one quota window and are then retired, so neither the live nor the next observation charges them. A late completion of a retired reservation succeeds and changes no accounting. Untimed reservations of an older client are retired by their local generation. | Test |
 
 ## Dependencies
 
