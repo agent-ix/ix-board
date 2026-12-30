@@ -203,12 +203,13 @@ fn sole_open_pr<'a>(
     issue: &'a Issue,
     pulls: &Pulls,
     now: i64,
-) -> Result<&'a crate::PullRequestFact, &'static str> {
+) -> Result<Option<&'a crate::PullRequestFact>, &'static str> {
     if issue.state_type != WorkflowStateType::Started {
         return Err("multiple PRs require a scoped request");
     }
     let mut seen = BTreeSet::new();
     let mut open = None;
+    let mut draft = false;
     for pr in &issue.pull_requests {
         let suffix = format!("/{}/pull/{}", pr.repo, pr.number);
         if pr.number == 0
@@ -235,10 +236,14 @@ fn sole_open_pr<'a>(
             return Err("conflicting PR draft status");
         }
         match (pr.status, fact.state.as_str()) {
-            (PullRequestStatus::Draft | PullRequestStatus::Open, "OPEN") if pr.draft => {
-                return Err("linked PR is still a draft");
+            (PullRequestStatus::Draft | PullRequestStatus::Open, "OPEN")
+                if pr.draft && (open.is_none() && !draft) =>
+            {
+                draft = true;
             }
-            (PullRequestStatus::Open, "OPEN") if open.is_none() => open = Some(pr),
+            (PullRequestStatus::Open, "OPEN") if !pr.draft && open.is_none() && !draft => {
+                open = Some(pr);
+            }
             _ => return Err("ambiguous or conflicting linked PRs"),
         }
     }
@@ -250,13 +255,21 @@ fn sole_open_pr<'a>(
             return Err("duplicate or unverified PR attachment");
         }
     }
-    open.ok_or("multiple PRs require a scoped request")
+    Ok(open)
 }
 
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
-fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'static str> {
-    let pr = sole_open_pr(issue, pulls, now)?;
-    pull_task(issue, pr, pulls, now)?.ok_or("open PR has no confirmed next duty")
+fn open_among_history(
+    issue: &Issue,
+    pulls: &Pulls,
+    now: i64,
+) -> Result<Option<Task>, &'static str> {
+    let Some(pr) = sole_open_pr(issue, pulls, now)? else {
+        return Ok(None);
+    };
+    pull_task(issue, pr, pulls, now)?
+        .map(Some)
+        .ok_or("open PR has no confirmed next duty")
 }
 
 fn project_active(issue: &Issue, snapshot: &WorkspaceSnapshot) -> bool {
@@ -324,7 +337,7 @@ pub(super) fn codex_ticket_current(
     match issue.pull_requests.as_slice() {
         [] => true,
         [pr] => pull_task(issue, pr, pulls, now).is_ok(),
-        _ => sole_open_pr(issue, pulls, now).is_ok(),
+        _ => sole_open_pr(issue, pulls, now).is_ok_and(|pr| pr.is_some()),
     }
 }
 
@@ -344,7 +357,7 @@ fn delivery(
     mut tasks: Vec<Task>,
 ) -> Result<Vec<Task>, &'static str> {
     if issue.pull_requests.len() > 1 {
-        return open_among_history(issue, pulls, now).map(|task| vec![task]);
+        return open_among_history(issue, pulls, now).map(|task| task.into_iter().collect());
     }
     if let Some(pr) = issue.pull_requests.first()
         && let Some(task) = pull_task(issue, pr, pulls, now)?

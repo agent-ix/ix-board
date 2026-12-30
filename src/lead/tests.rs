@@ -588,9 +588,36 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
             _ => unreachable!(),
         }
         let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
-        assert_eq!(report.status, "UNKNOWN", "{case}");
+        if matches!(case, "draft" | "all merged") {
+            assert_eq!(report.status, "NO_START", "{case}");
+        } else {
+            assert_eq!(report.status, "UNKNOWN", "{case}");
+        }
         assert!(report.next.is_none(), "{case}");
     }
+}
+
+#[test]
+#[trace("FR-057-AC-5", "FR-057-AC-15")]
+fn historical_prs_do_not_block_a_confirmed_duty_on_another_ticket() {
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let historical = data.issues[1].pull_requests.last().unwrap();
+    let historical_url = historical.url.clone();
+    data.issues[1].pull_requests.last_mut().unwrap().status = crate::PullRequestStatus::Merged;
+    pulls.get_mut(&historical_url).unwrap().state = "MERGED".into();
+
+    let (_, _, other, mut other_pulls) = pr_fixture(5800);
+    let other_pr = other.issues[1].pull_requests[0].clone();
+    let other_url = other_pr.url.clone();
+    data.issues[2].state_type = WorkflowStateType::Started;
+    data.issues[2].pull_requests = vec![other_pr];
+    data.issues[2].attachment_urls = vec![other_url.clone()];
+    other_pulls.get_mut(&other_url).unwrap().review = Some("CHANGES_REQUESTED".into());
+    pulls.extend(other_pulls);
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.next.as_deref(), Some("QSL-3"));
+    assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
 }
 
 #[test]
@@ -598,9 +625,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
 fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
     let (program, work, mut data, mut pulls) = delivery_with_history();
     let pr = data.issues[1].pull_requests.last_mut().unwrap();
-    pr.status = crate::PullRequestStatus::Draft;
-    pr.draft = true;
-    pulls.get_mut(&pr.url).unwrap().draft = true;
+    pulls.get_mut(&pr.url).unwrap().at -= 60_000;
     let context = crate::halt::Context {
         program: "QSL",
         lane: LANE,
@@ -610,7 +635,7 @@ fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
     for (result, expected) in [
         (
             decide(LANE, &program, &work, &data, NOW, &pulls),
-            "QSL-2: linked PR is still a draft",
+            "QSL-2: missing or stale GitHub head",
         ),
         (
             Err("tracker cache unavailable"),
@@ -708,16 +733,14 @@ fn registered_stop_refuses_a_verified_wait_while_an_independent_move_is_pending(
             });
     assert_eq!(refusal, Some(format!("Halt refused. {reason}")));
 
-    let pr = data.issues[1].pull_requests.last_mut().unwrap();
-    pr.status = crate::PullRequestStatus::Draft;
-    pr.draft = true;
-    pulls.get_mut(&pr.url).unwrap().draft = true;
+    let pr = data.issues[1].pull_requests.last().unwrap();
+    pulls.get_mut(&pr.url).unwrap().at -= 60_000;
     let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     assert!(
         report
             .gaps
             .iter()
-            .any(|gap| gap.contains("QSL-2: linked PR is still a draft"))
+            .any(|gap| gap.contains("QSL-2: missing or stale GitHub head"))
     );
     assert!(independent_wait_obligation(&report, &event.halt).is_none());
 }
