@@ -46,6 +46,19 @@ enum Command {
     },
     #[command(hide = true)]
     FixtureHoldSlot { release: PathBuf },
+    #[command(hide = true)]
+    FixtureNativeWatcher {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        board: PathBuf,
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        lane: String,
+        #[arg(long)]
+        log: PathBuf,
+    },
     /// Generate private Board conformance checks from an explicit KB policy file.
     GenerateGuardrailChecks {
         /// Exact lifecycle-lead-stop/1 JSON export.
@@ -585,6 +598,23 @@ fn run(cli: Cli) -> ExitCode {
         }
         Command::FixtureHoldSlot { release } => {
             return match code_lead_eval::live::hold_slot(&release) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Command::FixtureNativeWatcher {
+            socket,
+            board,
+            program,
+            lane,
+            log,
+        } => {
+            return match code_lead_eval::live::run_native_watcher(
+                &socket, &board, &program, &lane, &log,
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(reason) => {
                     eprintln!("{reason}");
