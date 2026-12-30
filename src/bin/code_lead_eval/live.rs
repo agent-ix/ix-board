@@ -25,6 +25,8 @@ use super::lifecycle::{
 mod declared_wait;
 #[path = "live_delayed_admission.rs"]
 mod delayed_admission;
+#[path = "live_fleet_directory.rs"]
+mod fleet_directory;
 #[path = "live_hook_trust.rs"]
 mod hook_trust;
 #[path = "native_plan.rs"]
@@ -880,6 +882,8 @@ fn run_fixture_providers(
             if let Some(drain) = &fleet_drain {
                 watcher
                     .authorize_declared(timeout, || {
+                        drain.wait_for_directory(&herdr, &redis, &args.lane, &lead_layout.pane_id,
+                            &watcher_lane, &watcher_layout.pane_id)?;
                         let pid = ordinary_watcher.take()
                             .ok_or("private ordinary Relay watcher missing before Fleet assignment")?
                             .retire()?;

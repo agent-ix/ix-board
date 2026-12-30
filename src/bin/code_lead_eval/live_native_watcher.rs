@@ -24,6 +24,7 @@ const START_DECLARED: u8 = 4;
 const SETUP_FAILED: u8 = 5;
 const FLEET_QUEUED: u8 = 6;
 const FLEET_DRAINED: u8 = 7;
+const FLEET_FENCED: u8 = 8;
 const POLL: Duration = Duration::from_millis(50);
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 
@@ -124,7 +125,6 @@ impl NativeWatcher {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    fence()?;
                     stream
                         .set_read_timeout(Some(ready))
                         .map_err(|error| error.to_string())?;
@@ -138,6 +138,12 @@ impl NativeWatcher {
                         .map_err(|error| format!("authorize private native watcher: {error}"))?;
                     let mut response = [0];
                     let read = (|| {
+                        if start == START_DECLARED {
+                            fence()?;
+                            control.write_all(&[FLEET_FENCED]).map_err(|error| {
+                                format!("authorize the fenced native Fleet setup: {error}")
+                            })?;
+                        }
                         control.read_exact(&mut response).map_err(|error| {
                             format!("wait for private native watcher startup: {error}")
                         })?;
@@ -255,6 +261,12 @@ pub(crate) fn run(
         .ok_or("native watcher has no exact run directory")?;
     let mut setup = if declared {
         match super::declared_wait::capture_result(root, || {
+            await_fleet_step(
+                &mut control,
+                FLEET_FENCED,
+                Duration::from_secs(60),
+                "verified ordinary-delivery fence",
+            )?;
             super::declared_wait::Enrollment::establish(root, board, program, lane, || {
                 await_fleet_drain(&mut control)
             })
@@ -311,19 +323,33 @@ fn board_recovery(board: &Path, program: &str, lane: &str) -> Command {
 
 fn await_fleet_drain(control: &mut UnixStream) -> Result<(), String> {
     control
-        .set_read_timeout(Some(Duration::from_secs(45)))
-        .map_err(|error| format!("bound native Fleet drain: {error}"))?;
-    control
         .write_all(&[FLEET_QUEUED])
         .map_err(|error| format!("announce authenticated Fleet assignment: {error}"))?;
+    await_fleet_step(
+        control,
+        FLEET_DRAINED,
+        Duration::from_secs(45),
+        "exact native Fleet inbox drain",
+    )
+}
+
+fn await_fleet_step(
+    control: &mut UnixStream,
+    expected: u8,
+    bound: Duration,
+    label: &str,
+) -> Result<(), String> {
+    control
+        .set_read_timeout(Some(bound))
+        .map_err(|error| format!("bound {label}: {error}"))?;
     let mut response = [0];
     let result = control.read_exact(&mut response);
     control
         .set_read_timeout(Some(POLL))
         .map_err(|error| error.to_string())?;
-    result.map_err(|error| format!("wait for exact native Fleet inbox drain: {error}"))?;
-    if response != [FLEET_DRAINED] {
-        return Err("private evaluator did not confirm its native Fleet drain".into());
+    result.map_err(|error| format!("wait for {label}: {error}"))?;
+    if response != [expected] {
+        return Err(format!("private evaluator did not confirm its {label}"));
     }
     Ok(())
 }
@@ -532,6 +558,13 @@ mod tests {
         let expected_drain = drained.clone();
         let provider = thread::spawn(move || {
             let (mut control, declared) = authorized_start(&socket).unwrap();
+            await_fleet_step(
+                &mut control,
+                FLEET_FENCED,
+                Duration::from_secs(5),
+                "verified ordinary-delivery fence",
+            )
+            .unwrap();
             assert!(declared && expected_fence.load(Ordering::SeqCst));
             await_fleet_drain(&mut control).unwrap();
             assert!(expected_drain.load(Ordering::SeqCst));

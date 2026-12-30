@@ -979,6 +979,27 @@ pub(super) struct FleetDrain {
 }
 
 impl FleetDrain {
+    pub(super) fn wait_for_directory(
+        &self,
+        herdr: &PrivateHerdr,
+        redis: &PrivateRedis,
+        lead_lane: &str,
+        lead_pane: &str,
+        observer_lane: &str,
+        observer_pane: &str,
+    ) -> Result<(), String> {
+        super::fleet_directory::wait_for_publication(
+            &self.root,
+            herdr,
+            redis,
+            lead_lane,
+            lead_pane,
+            &self.session,
+            observer_lane,
+            observer_pane,
+        )
+    }
+
     pub(super) fn prepare(
         root: &Path,
         rollout: &Path,
@@ -1075,6 +1096,7 @@ impl FleetDrain {
         {
             return Err("stock shell no longer belongs to the verified Fleet recipient".into());
         }
+        super::fleet_directory::verify_before_pop(&self.root, herdr, redis, pane, &self.session)?;
         command(&["pane", "run", pane, &self.command])?;
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
