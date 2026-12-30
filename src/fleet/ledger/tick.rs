@@ -473,6 +473,11 @@ impl Ledger {
         prune(&tx, run_ms.saturating_sub(retention))?;
         tx.commit()?;
         Ok(TickOutput {
+            lost_sources: crate::fleet::tick::LostSource::from_defects(
+                &report.defects,
+                &first_seen,
+                run_ms,
+            ),
             recovery: Vec::new(),
             schema_version: TICK_SCHEMA_VERSION,
             tick_id,
@@ -804,6 +809,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    #[trace("FR-038-AC-36")]
+    #[test]
+    fn a_tick_names_each_lost_source_with_its_age() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ledger.sqlite3");
+        let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
+        let settings = TickSettings::default();
+        let orders = StandingOrders::Missing;
+        let observed = BTreeMap::new();
+        let facts = TickFacts::default();
+        let mut tick = |run_ms| {
+            let mut report = FleetReport {
+                open_prs_observed_ms: None,
+                schema_version: 1,
+                evidence_complete: true,
+                run_ms,
+                rows: Vec::new(),
+                hosts: Vec::new(),
+                defects: Vec::new(),
+                notices: Vec::new(),
+                host_busy: BTreeMap::new(),
+                relay_unavailable: false,
+            };
+            report.add_unreadable_source(
+                crate::fleet::UnscopedSource::RelayActionSends,
+                "recording gap".to_owned(),
+            );
+            ledger
+                .commit_tick(&TickCommit {
+                    report: &report,
+                    settings: &settings,
+                    facts: &facts,
+                    orders: &orders,
+                    session: None,
+                    observed: &observed,
+                })
+                .unwrap()
+        };
+        tick(10_000);
+        let output = tick(310_000);
+        assert_eq!(output.lost_sources.len(), 1);
+        let text = output.render_text();
+        assert!(
+            text.contains("lost source relay:action_sends age=300s affects=none: recording gap"),
+            "{text}"
+        );
     }
 
     #[trace("FR-038-AC-24")]

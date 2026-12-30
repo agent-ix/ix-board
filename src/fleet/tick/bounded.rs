@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 enum Reading {
-    Assignments(Result<BTreeMap<String, Vec<String>>, Unread>),
+    Assignments(Result<AssignmentRead, Unread>),
     Busy(Result<BTreeMap<String, f64>, Unread>),
     Prs(Result<LanePrRead, Unread>),
     Ready(Result<ReadyWork, Unread>),
@@ -95,7 +95,9 @@ impl TickFacts {
             );
             match reading {
                 Reading::Assignments(value) => {
-                    facts.assignments = take(source, value, &mut facts.unavailable)
+                    if let Some(read) = take(source, value, &mut facts.unavailable) {
+                        facts.take_assignments(read);
+                    }
                 }
                 Reading::Busy(value) => {
                     facts.host_busy = take(source, value, &mut facts.unavailable)
@@ -162,11 +164,8 @@ mod tests {
 
     struct SlowPrs(Arc<(Mutex<bool>, Condvar)>);
     impl TickSources for SlowPrs {
-        fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
-            Ok(BTreeMap::from([(
-                "host-a:team:lane".into(),
-                vec!["DEV-1".into()],
-            )]))
+        fn assignments(&self) -> Result<super::super::AssignmentRead, Unread> {
+            Ok(BTreeMap::from([("host-a:team:lane".into(), vec!["DEV-1".into()])]).into())
         }
         fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
             Ok(BTreeMap::from([("host-a".into(), 0.5)]))

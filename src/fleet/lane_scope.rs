@@ -5,6 +5,7 @@
 //! takes a [`Scope`] or the ticket lists derived from it, so the relay surface stays here.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::work_scope::Scope;
 use ix_trace_rs::implements;
@@ -36,6 +37,111 @@ pub fn read_all(relay: &mut Relay) -> Result<BTreeMap<String, Scope>, String> {
         .into_iter()
         .map(|(lane, scope)| (lane.to_lowercase(), Scope::from(scope)))
         .collect())
+}
+
+/// Lane scopes read with each record decided on its own.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeRead {
+    /// Every scope that was read, keyed by lower-case lane address.
+    pub scopes: BTreeMap<String, Scope>,
+    /// Lanes whose record could not be read, with why. Their ownership is unknown, not empty.
+    pub unread: BTreeMap<String, String>,
+}
+
+/// Where the relay holds its records: what reading the scope records one by one needs beyond
+/// the relay connection, which gives no access to a record it cannot decode.
+#[derive(Clone, Debug)]
+pub struct ScopeStore {
+    url: String,
+    prefix: String,
+}
+
+impl ScopeStore {
+    /// The store at `url` under the relay key `prefix`.
+    #[must_use]
+    pub fn new(url: impl Into<String>, prefix: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            prefix: prefix.into(),
+        }
+    }
+
+    /// The store named by the standard ix-relay settings.
+    ///
+    /// # Errors
+    ///
+    /// The settings cannot be read.
+    pub fn configured() -> Result<Self, String> {
+        let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default())
+            .map_err(|error| error.to_string())?;
+        Ok(Self::new(
+            settings.url.value.clone(),
+            settings.prefix.value.clone(),
+        ))
+    }
+
+    /// Every record of the scope hash, undecoded, in one read.
+    #[implements("FR-034-AC-54")]
+    fn records(&self, timeout: Duration) -> redis::RedisResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut connection =
+            redis::Client::open(self.url.as_str())?.get_connection_with_timeout(timeout)?;
+        connection.set_read_timeout(Some(timeout))?;
+        connection.set_write_timeout(Some(timeout))?;
+        redis::cmd("HGETALL")
+            .arg(format!("{}lane:scope", self.prefix))
+            .query(&mut connection)
+    }
+}
+
+/// Every lane scope, with one record that does not decode costing only its own lane: when the
+/// whole read fails to decode, the records are read once more and each is decoded on its own.
+/// Every lane the relay holds a record for is then either read or named unread.
+///
+/// # Errors
+///
+/// The relay could not be read. A timeout or any failure other than a record that does not
+/// decode is not retried.
+#[implements("FR-034-AC-54")]
+pub fn read_isolated(
+    relay: &mut Relay,
+    store: &ScopeStore,
+    timeout: Duration,
+) -> Result<ScopeRead, String> {
+    let whole = match relay.lane_scopes() {
+        Ok(scopes) => {
+            return Ok(ScopeRead {
+                scopes: scopes
+                    .into_iter()
+                    .map(|(lane, scope)| (lane.to_lowercase(), Scope::from(scope)))
+                    .collect(),
+                unread: BTreeMap::new(),
+            });
+        }
+        Err(error @ relay_core::Error::Decode { .. }) => format!("relay lane scopes: {error}"),
+        Err(error) => return Err(format!("relay lane scopes: {error}")),
+    };
+    let records = store
+        .records(timeout)
+        .map_err(|error| format!("{whole}; reading the records one by one: {error}"))?;
+    if records.is_empty() {
+        return Err(whole);
+    }
+    let mut read = ScopeRead::default();
+    for (lane, record) in records {
+        let lane = String::from_utf8_lossy(&lane).to_lowercase();
+        match serde_json::from_slice::<relay_core::LaneScope>(&record) {
+            Ok(scope) => {
+                read.scopes.insert(lane, Scope::from(scope));
+            }
+            Err(error) => {
+                read.unread.insert(
+                    lane,
+                    format!("relay lane scope: record did not decode: {error}"),
+                );
+            }
+        }
+    }
+    Ok(read)
 }
 
 /// One lane's scope.

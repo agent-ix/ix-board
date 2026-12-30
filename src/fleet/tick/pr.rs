@@ -602,26 +602,7 @@ pub(super) fn read_live(
     let mut source_unavailable = Vec::new();
     let mut block_lanes = BTreeMap::<String, Vec<String>>::new();
     let assignments = match read_current_assignments(timeout) {
-        Ok(scopes) => {
-            let mut lists = BTreeMap::new();
-            for (lane, scope) in scopes
-                .into_iter()
-                .filter(|(lane, _)| config.on_roster(lane))
-            {
-                if let Some(slug) = scope
-                    .description
-                    .as_deref()
-                    .and_then(crate::block::BlockSlug::from_description)
-                {
-                    block_lanes
-                        .entry(slug.as_str().to_owned())
-                        .or_default()
-                        .push(lane.clone());
-                }
-                lists.insert(lane, scope.tickets());
-            }
-            lists
-        }
+        Ok(read) => owned_lists(config, read, &mut block_lanes, &mut source_unavailable),
         Err(error) => {
             source_unavailable.push(PrUnavailable {
                 lane: None,
@@ -726,12 +707,54 @@ pub(super) fn read_live(
     Ok(read)
 }
 
+/// The roster lanes' ticket lists and Block lanes from one scope read. A lane whose scope was
+/// not read is named unavailable, so that its open pull request actions are kept.
+#[implements("FR-041-AC-25", "FR-034-AC-54")]
+fn owned_lists(
+    config: &crate::fleet::FleetConfig,
+    read: crate::fleet::lane_scope::ScopeRead,
+    block_lanes: &mut BTreeMap<String, Vec<String>>,
+    unavailable: &mut Vec<PrUnavailable>,
+) -> BTreeMap<String, Vec<String>> {
+    for (lane, reason) in read.unread {
+        if config.on_roster(&lane) {
+            unavailable.push(PrUnavailable {
+                lane: Some(lane),
+                ticket: None,
+                pr: None,
+                source_basis: "relay_assignment_lists".to_owned(),
+                reason,
+            });
+        }
+    }
+    let mut lists = BTreeMap::new();
+    for (lane, scope) in read
+        .scopes
+        .into_iter()
+        .filter(|(lane, _)| config.on_roster(lane))
+    {
+        if let Some(slug) = scope
+            .description
+            .as_deref()
+            .and_then(crate::block::BlockSlug::from_description)
+        {
+            block_lanes
+                .entry(slug.as_str().to_owned())
+                .or_default()
+                .push(lane.clone());
+        }
+        lists.insert(lane, scope.tickets());
+    }
+    lists
+}
+
 #[implements("FR-041-AC-25")]
 fn read_current_assignments(
     timeout: Duration,
-) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
+) -> Result<crate::fleet::lane_scope::ScopeRead, String> {
     let mut relay = crate::fleet::lane_scope::connect(timeout)?;
-    crate::fleet::lane_scope::read_all(&mut relay)
+    let store = crate::fleet::lane_scope::ScopeStore::configured()?;
+    crate::fleet::lane_scope::read_isolated(&mut relay, &store, timeout)
 }
 
 #[cfg(test)]
@@ -1367,5 +1390,27 @@ mod tests {
             .collect::<Vec<_>>();
         owned.sort_unstable();
         assert_eq!(owned, [("host-a:p:block", "1"), ("host-a:p:ticket", "2")]);
+    }
+
+    #[test]
+    #[trace("FR-041-AC-25", "FR-034-AC-54")]
+    fn a_lane_with_an_unread_scope_is_named_unavailable_for_its_pull_requests() {
+        let read = crate::fleet::lane_scope::ScopeRead {
+            scopes: BTreeMap::from([("h:w:1".to_owned(), Default::default())]),
+            unread: BTreeMap::from([("h:w:3".to_owned(), "did not decode".to_owned())]),
+        };
+        let mut unavailable = Vec::new();
+        let lists = owned_lists(
+            &crate::fleet::FleetConfig::default(),
+            read,
+            &mut BTreeMap::new(),
+            &mut unavailable,
+        );
+        assert_eq!(lists.keys().collect::<Vec<_>>(), ["h:w:1"]);
+        let named: Vec<_> = unavailable
+            .iter()
+            .map(|u| (u.lane.as_deref(), u.source_basis.as_str()))
+            .collect();
+        assert_eq!(named, [(Some("h:w:3"), "relay_assignment_lists")]);
     }
 }
