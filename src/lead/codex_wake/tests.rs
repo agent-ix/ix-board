@@ -300,6 +300,38 @@ fn terminal_build_without_wait_skips_but_accepted_wait_keeps_full_reconciliation
     assert!(!may_skip_terminal_build(Some(&stop)));
 }
 
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn build_wake_scope_uses_current_assignment_and_bound_lane_request_only() {
+    let fixture = Fixture::delivery(Some("coder"));
+    let report = fixture.classify("running");
+    let entry = fixture
+        .program
+        .lanes
+        .iter()
+        .find(|entry| entry.address.eq_ignore_ascii_case(LANE))
+        .unwrap();
+    assert_eq!(
+        super::super::duty::build_wake_tickets(&report, entry),
+        [TICKET.to_owned()].into()
+    );
+    assert!(super::super::duty::build_wake_ticket_current(
+        &report, entry, TICKET
+    ));
+
+    let mut request_cleared = entry.clone();
+    request_cleared.binding.as_mut().unwrap().request = None;
+    assert!(!super::super::duty::build_wake_ticket_current(
+        &report,
+        &request_cleared,
+        TICKET
+    ));
+
+    let mut changed_scope = report;
+    changed_scope.scope_set_at_ms += 1;
+    assert!(super::super::duty::build_wake_tickets(&changed_scope, entry).is_empty());
+}
+
 fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
     let wake = RegisteredWake::new(lease, None, None);
     StopRecord {

@@ -77,6 +77,64 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 }
 
 #[test]
+#[trace("FR-057-AC-16", "FR-057-AC-18", "FR-058-AC-2")]
+fn expired_cache_produces_only_exact_build_wait_facts() {
+    let (program, mut work, mut data) = fixture();
+    work.scope.as_mut().unwrap().set_at_ms = NOW - 3000;
+    data.fetched_at = 1;
+    data.issues.retain(|issue| issue.identifier != "QSL-3");
+    let mut sample = native::fixture(&work, vec![]);
+    sample.builds = Some(sources::tests::status_for(
+        LANE,
+        "QSL-3",
+        "running",
+        NOW - 2000,
+        "exact-attempt",
+    ));
+    let pulls = evidence::Pulls::new();
+    let records = reviews::Records::default();
+    let evaluate = |snapshot: &WorkspaceSnapshot, mode| {
+        decide_with_workers_mode(
+            LANE,
+            &program,
+            &work,
+            snapshot,
+            NOW,
+            (&pulls, &records),
+            Some(&sample),
+            mode,
+        )
+    };
+    assert_eq!(
+        evaluate(&data, EvaluationMode::Fresh).unwrap_err(),
+        "stale or future snapshot"
+    );
+    for mode in [EvaluationMode::BuildWait, EvaluationMode::BuildWake] {
+        let report = evaluate(&data, mode).unwrap();
+        assert!(report.codex_delivery_known);
+        assert_eq!(report.assigned, ["QSL-1", "QSL-3", "QSL-2"]);
+        assert!(report.next.is_none() && report.action.is_none() && report.pending.is_empty());
+        assert_eq!(report.wake_tickets, BTreeSet::from(["QSL-3".into()]));
+
+        let facts = build_wait_facts(&report, &program, &work, "QSL-3", NOW);
+        assert_eq!(facts.since_ms, NOW - 3000);
+        assert_eq!(facts.codex.as_ref().unwrap().recipient, work.binding);
+        assert_eq!(facts.tickets.len(), 1);
+        let ticket = &facts.tickets["QSL-3"];
+        assert!(ticket.done.is_empty() && ticket.blockers.is_empty());
+        assert!(ticket.builds_available);
+        assert_eq!(ticket.running_attempts.len(), 1);
+        assert_eq!(ticket.running_attempts[0].queued_at_ms, NOW - 2000);
+        assert_eq!(ticket.codex_epoch_ms, Some(NOW - 3000));
+    }
+    data.fetched_at = NOW / 1000 + 1;
+    assert_eq!(
+        evaluate(&data, EvaluationMode::BuildWait).unwrap_err(),
+        "stale or future snapshot"
+    );
+}
+
+#[test]
 #[trace("FR-057-AC-16", "FR-057-AC-2", "FR-004-AC-5")]
 fn lead_cache_selects_newest_matching_snapshot_without_weakening_age_limits() {
     let (program, work, data) = fixture();

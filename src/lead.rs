@@ -337,6 +337,28 @@ fn decide_with_workers(
     evidence: (&evidence::Pulls, &reviews::Records),
     native: Option<&native::Evidence>,
 ) -> Result<Report, &'static str> {
+    decide_with_workers_mode(
+        lane,
+        program,
+        work,
+        snapshot,
+        now,
+        evidence,
+        native,
+        EvaluationMode::Fresh,
+    )
+}
+
+fn decide_with_workers_mode(
+    lane: &str,
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    evidence: (&evidence::Pulls, &reviews::Records),
+    native: Option<&native::Evidence>,
+    mode: EvaluationMode,
+) -> Result<Report, &'static str> {
     let mut roster = program
         .lanes
         .iter()
@@ -351,10 +373,14 @@ fn decide_with_workers(
         return Err("ambiguous or conflicting session");
     }
     if !fresh_ms(now, work.observed_at_ms, 10_000)
-        || !(0..=crate::CACHE_TTL_SECONDS)
-            .contains(&(now / 1000).saturating_sub(snapshot.fetched_at))
+        || snapshot.fetched_at > now / 1000
+        || (mode == EvaluationMode::Fresh && !tracker_is_fresh(snapshot, now / 1000))
+        || (mode != EvaluationMode::Fresh && snapshot.fetched_at <= 0)
     {
         return Err("stale or future snapshot");
+    }
+    if mode != EvaluationMode::Fresh && work.binding.kind != "codex" {
+        return Err("build-wait evaluation requires a verified Codex session");
     }
     let scope = work.scope.as_ref().ok_or(if work.paused.is_some() {
         "lane paused"
@@ -377,40 +403,46 @@ fn decide_with_workers(
         .map(|item| item.id.to_ascii_uppercase())
         .collect();
     let ids: BTreeSet<_> = assigned.iter().cloned().collect();
-    let members = program
-        .scope
-        .as_ref()
-        .ok_or("missing program scope")?
-        .members(snapshot);
-    if ids.len() != assigned.len() || !ids.is_subset(&members) {
+    let program_scope = program.scope.as_ref().ok_or("missing program scope")?;
+    if ids.len() != assigned.len()
+        || (mode == EvaluationMode::Fresh && !ids.is_subset(&program_scope.members(snapshot)))
+    {
         return Err("duplicate, missing or foreign tickets");
     }
     let mut completed = 0;
     let mut canceled = 0;
     let mut active = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    for issue in snapshot
-        .issues
-        .iter()
-        .filter(|i| ids.contains(&i.identifier.to_ascii_uppercase()))
-    {
-        let ticket = issue.identifier.to_ascii_uppercase();
-        if !seen.insert(ticket.clone()) {
-            return Err("ambiguous tracker ticket");
-        }
-        match issue.state_type {
-            WorkflowStateType::Completed => completed += 1,
-            WorkflowStateType::Canceled | WorkflowStateType::Duplicate => canceled += 1,
-            WorkflowStateType::Started => {
-                active.insert(ticket);
+    if mode == EvaluationMode::Fresh {
+        for issue in snapshot
+            .issues
+            .iter()
+            .filter(|i| ids.contains(&i.identifier.to_ascii_uppercase()))
+        {
+            let ticket = issue.identifier.to_ascii_uppercase();
+            if !seen.insert(ticket.clone()) {
+                return Err("ambiguous tracker ticket");
             }
-            _ => {}
+            match issue.state_type {
+                WorkflowStateType::Completed => completed += 1,
+                WorkflowStateType::Canceled | WorkflowStateType::Duplicate => canceled += 1,
+                WorkflowStateType::Started => {
+                    active.insert(ticket);
+                }
+                _ => {}
+            }
+        }
+        if seen != ids {
+            return Err("missing tracker ticket");
         }
     }
-    if seen != ids {
-        return Err("missing tracker ticket");
-    }
-    let reconciled = workers::reconcile(work, native, now, &ids, snapshot);
+    let reconciled = workers::reconcile_with_scope(
+        work,
+        native,
+        now,
+        &ids,
+        (mode == EvaluationMode::Fresh).then_some(snapshot),
+    );
     let occupied = reconciled.occupied();
     let work = &reconciled.work;
     let mut executing = reconciled.executing;
@@ -489,7 +521,20 @@ fn decide_with_workers(
     report.codex_delivery_known =
         report.native_complete && !reconciled.uncertain && report.binding.kind == "codex";
     if report.codex_delivery_known {
-        report.wake_tickets = duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now);
+        report.wake_tickets = if mode == EvaluationMode::Fresh {
+            duty::codex_wake_tickets(&report, entry, snapshot, evidence.0, now)
+        } else {
+            duty::build_wake_tickets(&report, entry)
+        };
+    }
+    if mode != EvaluationMode::Fresh {
+        report.executing = executing;
+        report.status = if report.codex_delivery_known {
+            "IN_FLIGHT"
+        } else {
+            "UNKNOWN"
+        };
+        return Ok(report);
     }
     duty::collect(
         &mut report,
@@ -674,6 +719,10 @@ const TRACKER_REFRESH: Duration = Duration::from_secs(4);
 /// How long an explicit check may spend refreshing PR head records.
 const PR_PREFETCH: Duration = Duration::from_secs(4);
 
+fn tracker_is_fresh(snapshot: &WorkspaceSnapshot, now_secs: i64) -> bool {
+    (0..=crate::CACHE_TTL_SECONDS).contains(&now_secs.saturating_sub(snapshot.fetched_at))
+}
+
 /// The tracker snapshot a check decides on. A non-Stop check outside fleet recovery refreshes
 /// an absent snapshot or one older than the cache TTL once within [`TRACKER_REFRESH`]; Stop
 /// and recovery make no tracker request. A failed refresh keeps the cached snapshot, which the
@@ -687,7 +736,7 @@ fn fresh_snapshot<S: crate::WorkspaceSource, C: crate::Clock>(
 ) -> Result<WorkspaceSnapshot, &'static str> {
     let current = cached
         .as_ref()
-        .is_ok_and(|s| (0..=crate::CACHE_TTL_SECONDS).contains(&now.saturating_sub(s.fetched_at)));
+        .is_ok_and(|snapshot| tracker_is_fresh(snapshot, now));
     if no_request || current {
         return cached;
     }
@@ -736,6 +785,37 @@ pub(super) fn inspect_with_native(
     halt_mode: Option<HaltMode<'_>>,
     event: &mut Option<Event>,
 ) -> Result<Report, &'static str> {
+    inspect_with_native_mode(
+        target,
+        stop,
+        row,
+        snapshot_override,
+        snapshot_age_secs,
+        halt_mode,
+        event,
+        EvaluationMode::Fresh,
+    )
+}
+
+/// Controls whether evaluation may consume an expired, complete cache snapshot.
+/// Build-wait evaluation is restricted to identity, scope and live lease facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EvaluationMode {
+    Fresh,
+    BuildWait,
+    BuildWake,
+}
+
+pub(super) fn inspect_with_native_mode(
+    target: &Target,
+    stop: bool,
+    row: Option<&crate::fleet::LaneRow>,
+    snapshot_override: Option<&WorkspaceSnapshot>,
+    snapshot_age_secs: &mut Option<i64>,
+    halt_mode: Option<HaltMode<'_>>,
+    event: &mut Option<Event>,
+    evaluation_mode: EvaluationMode,
+) -> Result<Report, &'static str> {
     let require_halt = halt_mode.is_some();
     if stop {
         if !require_halt {
@@ -767,6 +847,15 @@ pub(super) fn inspect_with_native(
     }
     let mut relay = connect_within(Duration::from_secs(1)).map_err(|_| "relay unavailable")?;
     let program = fetch(&mut relay, &target.program).map_err(|_| "program unavailable")?;
+    let initial_work = (evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none())
+        .then(|| read_work(target, event.as_ref()))
+        .transpose()?;
+    let receipt_check = initial_work.as_ref().is_some_and(|work| {
+        work.binding.kind == "codex"
+            && work.scope.as_ref().is_some_and(|scope| {
+                codex_wake::recipient_has_saved_wait(target, &work.binding.session, scope.set_at_ms)
+            })
+    });
     let mut service = LinearGraphQlSource::from_env()
         .and_then(ReadService::open_default)
         .map_err(|_| "tracker cache unavailable")?;
@@ -775,7 +864,8 @@ pub(super) fn inspect_with_native(
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         });
-    let snapshot = if let Some(snapshot) = snapshot_override {
+    let mut refreshed_before_probe = false;
+    let mut snapshot = if let Some(snapshot) = snapshot_override {
         std::borrow::Cow::Borrowed(snapshot)
     } else {
         let snapshot = if row.is_some() {
@@ -790,15 +880,19 @@ pub(super) fn inspect_with_native(
             )?
         }
         .ok_or("empty tracker cache");
-        std::borrow::Cow::Owned(fresh_snapshot(
-            &mut service,
-            snapshot,
-            stop || row.is_some(),
-            clock,
-        )?)
+        let no_request =
+            stop || row.is_some() || receipt_check || evaluation_mode != EvaluationMode::Fresh;
+        refreshed_before_probe = !no_request
+            && !snapshot
+                .as_ref()
+                .is_ok_and(|snapshot| tracker_is_fresh(snapshot, clock));
+        std::borrow::Cow::Owned(fresh_snapshot(&mut service, snapshot, no_request, clock)?)
     };
     *snapshot_age_secs = Some(clock.saturating_sub(snapshot.fetched_at));
-    let work = read_work(target, event.as_ref())?;
+    let mut work = match initial_work {
+        Some(work) if !refreshed_before_probe => work,
+        _ => read_work(target, event.as_ref())?,
+    };
     let local = if native::needs_observation(&work) {
         match row {
             Some(row) => native::from_row(row, &work),
@@ -834,11 +928,62 @@ pub(super) fn inspect_with_native(
     if work.paused.is_none() && work.scope.is_some() && native.is_none() {
         return Err("verified native lifecycle unavailable");
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "invalid clock")?;
-    let now = i64::try_from(now.as_millis()).map_err(|_| "invalid clock")?;
-    let mut report = if stop {
+    let mut now = crate::work_scope::now_ms();
+    if receipt_check {
+        if let Ok(mut report) = decide_with_workers_mode(
+            &target.lane,
+            program.scope(),
+            &work,
+            &snapshot,
+            now,
+            (&evidence::Pulls::new(), &reviews::Records::default()),
+            native,
+            EvaluationMode::BuildWake,
+        ) {
+            report.program_revision = program.revision();
+            if let Some(entry) = program
+                .scope()
+                .lanes
+                .iter()
+                .find(|entry| entry.address.eq_ignore_ascii_case(&report.lane))
+                && let Some(task) = codex_wake::read_recipient(&report, |ticket| {
+                    duty::build_wake_ticket_current(&report, entry, ticket)
+                })
+            {
+                report.recipient_wake = Some(task);
+                return Ok(report);
+            }
+        }
+        // No verified build receipt. Any ordinary ticket decision still
+        // requires fresh tracker data.
+        if !tracker_is_fresh(&snapshot, now / 1000) {
+            snapshot = std::borrow::Cow::Owned(fresh_snapshot(
+                &mut service,
+                Ok(snapshot.into_owned()),
+                false,
+                now / 1000,
+            )?);
+            let current = read_work(target, event.as_ref())?;
+            if current.binding != work.binding || current.scope != work.scope {
+                return Err("assignment changed during lead check");
+            }
+            work = current;
+            now = crate::work_scope::now_ms();
+            *snapshot_age_secs = Some((now / 1000).saturating_sub(snapshot.fetched_at));
+        }
+    }
+    let mut report = if evaluation_mode != EvaluationMode::Fresh {
+        decide_with_workers_mode(
+            &target.lane,
+            program.scope(),
+            &work,
+            &snapshot,
+            now,
+            (&evidence::Pulls::new(), &reviews::Records::default()),
+            native,
+            evaluation_mode,
+        )?
+    } else if stop {
         evaluate_with_workers(&target.lane, program.scope(), &work, &snapshot, now, native)?
     } else {
         // An explicit check refreshes what it decides on, then reads it under the decision rule.
@@ -884,6 +1029,40 @@ pub(super) fn inspect_with_native(
         report
     };
     report.program_revision = program.revision();
+    if evaluation_mode == EvaluationMode::BuildWait {
+        let waiting = event
+            .as_ref()
+            .and_then(|event| event.halt.codex_waiting_ticket())
+            .ok_or("a single Codex build wait declaration is required")?;
+        if report.codex_delivery_known
+            && let Some(entry) = program
+                .scope()
+                .lanes
+                .iter()
+                .find(|entry| entry.address.eq_ignore_ascii_case(&report.lane))
+            && duty::build_wake_ticket_current(&report, entry, &waiting)
+        {
+            let mut facts = build_wait_facts(&report, program.scope(), &work, &waiting, now);
+            if tracker_is_fresh(&snapshot, now / 1000)
+                && let Ok(current) = evaluate_with_workers(
+                    &target.lane,
+                    program.scope(),
+                    &work,
+                    &snapshot,
+                    now,
+                    native,
+                )
+            {
+                facts.dependency_held_request = current.dependency_held_request;
+                // Only the Stop gate sees these freshly verified obligations.
+                report.next = current.next;
+                report.action = current.action;
+                report.pending = current.pending;
+            }
+            report.halt = Some(facts);
+        }
+        return Ok(report);
+    }
     if require_halt && report.status != "UNKNOWN" {
         if let Some(child) = event.as_ref().filter(|event| event.child_role().is_some()) {
             let Some(native) = native else {
@@ -927,6 +1106,56 @@ pub(super) fn inspect_with_native(
         ));
     }
     Ok(report)
+}
+
+#[implements("FR-057-AC-18", "FR-058-AC-2")]
+fn build_wait_facts(
+    report: &Report,
+    program: &ProgramScope,
+    work: &Snapshot,
+    ticket: &str,
+    now: i64,
+) -> crate::halt::Facts {
+    let mut item = crate::halt::TicketFacts::default();
+    record_build_facts(&mut item, report, ticket, true, now);
+    crate::halt::Facts {
+        since_ms: report.scope_set_at_ms,
+        tickets: [(ticket.to_owned(), item)].into(),
+        codex: Some(crate::halt::CodexStop {
+            recipient: work.binding.clone(),
+            program_revision: report.program_revision,
+            coordinator: program.coordinator.clone(),
+        }),
+        ..Default::default()
+    }
+}
+
+fn record_build_facts(
+    facts: &mut crate::halt::TicketFacts,
+    report: &Report,
+    ticket: &str,
+    codex: bool,
+    now: i64,
+) {
+    let builds = report
+        .builds
+        .iter()
+        .flatten()
+        .filter(|build| build.ticket == ticket);
+    facts.builds.extend(
+        builds
+            .clone()
+            .filter(|build| build.finished.is_none())
+            .map(|build| build.attempt().to_owned()),
+    );
+    facts.builds_available = report.builds.is_some();
+    if codex {
+        let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
+        facts.codex_epoch_ms = Some(epoch);
+        facts.running_attempts = builds
+            .filter_map(|build| build.running_attempt(epoch, now))
+            .collect();
+    }
 }
 
 #[implements("FR-057-AC-18")]
@@ -978,26 +1207,7 @@ fn halt_facts(
             item.blockers
                 .insert("OPERATOR-PAUSE".into(), format!("pause:{}", pause.at_ms));
         }
-        item.builds.extend(
-            report
-                .builds
-                .iter()
-                .flatten()
-                .filter(|build| build.ticket == *ticket && build.finished.is_none())
-                .map(|build| build.attempt().to_owned()),
-        );
-        item.builds_available = report.builds.is_some();
-        if facts.codex.is_some() {
-            let epoch = report.epochs.since(ticket, report.scope_set_at_ms);
-            item.codex_epoch_ms = Some(epoch);
-            item.running_attempts = report
-                .builds
-                .iter()
-                .flatten()
-                .filter(|build| build.ticket == *ticket)
-                .filter_map(|build| build.running_attempt(epoch, now))
-                .collect();
-        }
+        record_build_facts(item, report, ticket, facts.codex.is_some(), now);
         if !issue.attachments_complete {
             item.completion_unavailable = matches!(report.role, "code-lead" | "reviewer");
             continue;
@@ -1192,8 +1402,24 @@ impl ScopedStop<'_> {
             raw_event,
             managed_code_lead: self.managed_code_lead(),
         };
-        let result =
-            inspect_with_native(self.target, true, None, None, &mut None, Some(mode), event);
+        let evaluation_mode = if event
+            .as_ref()
+            .is_some_and(|event| event.main_stop() && event.halt.codex_waiting_ticket().is_some())
+        {
+            EvaluationMode::BuildWait
+        } else {
+            EvaluationMode::Fresh
+        };
+        let result = inspect_with_native_mode(
+            self.target,
+            true,
+            None,
+            None,
+            &mut None,
+            Some(mode),
+            event,
+            evaluation_mode,
+        );
         if matches!(result, Err("ineligible event")) {
             return json!({});
         }

@@ -17,7 +17,8 @@ use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Report, Target, duty::Task, fresh_ms, inspect_with_native, recovery, sources::RunningAttempt,
+    EvaluationMode, Report, Target, duty::Task, fresh_ms, inspect_with_native_mode, recovery,
+    sources::RunningAttempt,
 };
 use crate::{
     fleet::{FleetReport, LaneRow, live::caller_lane},
@@ -150,11 +151,15 @@ struct AcceptedWait {
 
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
 fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
+    accepted_wait_for_scope(record, report.scope_set_at_ms)
+}
+
+fn accepted_wait_for_scope(record: &StopRecord, scope_set_at_ms: i64) -> Option<AcceptedWait> {
     let audit = &record.decision;
     let facts = &audit["facts"];
     if audit["outcome"] != "allowed"
         || audit["action"] != "allow"
-        || facts["assignment"]["since_ms"].as_i64() != Some(report.scope_set_at_ms)
+        || facts["assignment"]["since_ms"].as_i64() != Some(scope_set_at_ms)
     {
         return None;
     }
@@ -186,6 +191,24 @@ fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
         });
     let wait = waits.next()?;
     waits.next().is_none().then_some(wait)
+}
+
+pub(super) fn recipient_has_saved_wait(
+    target: &Target,
+    session: &str,
+    scope_set_at_ms: i64,
+) -> bool {
+    saved_stop(&StopContext {
+        program: &target.program,
+        lane: &target.lane,
+        session,
+        child: None,
+    })
+    .ok()
+    .flatten()
+    .as_ref()
+    .and_then(|record| accepted_wait_for_scope(record, scope_set_at_ms))
+    .is_some()
 }
 
 fn saved_wait(report: &Report) -> Result<Option<AcceptedWait>, &'static str> {
@@ -335,11 +358,11 @@ impl Watch {
                 );
             }
         }
-        let Some(snapshot) = recovery::codex_tracker_snapshot(&[row]) else {
+        let Some(snapshot) = recovery::codex_cached_tracker_snapshot(&[row]) else {
             return recovery::RecoveryRow::state(
                 lane,
                 "UNKNOWN",
-                Some("bounded tracker refresh failed"),
+                Some("complete tracker cache unavailable"),
             );
         };
         let result = self
@@ -367,7 +390,7 @@ impl Watch {
             program: program.name().into(),
             lane: row.lane.clone(),
         };
-        let report = inspect_with_native(
+        let report = inspect_with_native_mode(
             &target,
             false,
             Some(row),
@@ -375,17 +398,11 @@ impl Watch {
             &mut None,
             None,
             &mut None,
+            EvaluationMode::BuildWake,
         )?;
         let now = crate::work_scope::now_ms();
         if report.program_revision != program.revision() {
             return Err("Codex wake program revision changed");
-        }
-        if !recovery::tracker_snapshot_is_suitable(
-            snapshot,
-            report.scope_set_at_ms,
-            crate::coordinator::now_ms(),
-        ) {
-            return Err("tracker snapshot unavailable for the current assignment");
         }
         if !report.native_complete || report.binding.kind != "codex" {
             return Err("verified Codex native lifecycle unavailable");

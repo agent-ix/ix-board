@@ -366,15 +366,17 @@ fn conflict(
     ticket: &str,
     report: &Assignment,
     ids: &BTreeSet<String>,
-    snapshot: &WorkspaceSnapshot,
+    tracker: Option<&WorkspaceSnapshot>,
     now: i64,
 ) -> Option<&'static str> {
     if !ids.contains(ticket) {
         Some("worker ticket outside assignment")
     } else if !fresh_ms(now, report.reported_at_ms, REPORT_AGE_MS) {
         Some("stale or future worker report")
-    } else if !snapshot.issues.iter().any(|issue| {
-        issue.identifier.eq_ignore_ascii_case(ticket) && crate::model::issue_is_open(issue)
+    } else if tracker.is_some_and(|snapshot| {
+        !snapshot.issues.iter().any(|issue| {
+            issue.identifier.eq_ignore_ascii_case(ticket) && crate::model::issue_is_open(issue)
+        })
     }) {
         Some("worker ticket closed")
     } else if report.role.eq_ignore_ascii_case("lead")
@@ -399,6 +401,18 @@ pub(super) fn reconcile(
     now: i64,
     ids: &BTreeSet<String>,
     snapshot: &WorkspaceSnapshot,
+) -> Projection {
+    reconcile_with_scope(work, native, now, ids, Some(snapshot))
+}
+
+/// Build checks reconcile live workers against the registered lane scope.
+/// Ticket state is consulted only when projecting tracker-derived duties.
+pub(super) fn reconcile_with_scope(
+    work: &Snapshot,
+    native: Option<&Evidence>,
+    now: i64,
+    ids: &BTreeSet<String>,
+    tracker: Option<&WorkspaceSnapshot>,
 ) -> Projection {
     let requested = native.is_some();
     let native = native.filter(|evidence| evidence.matches(work, now));
@@ -493,7 +507,7 @@ pub(super) fn reconcile(
             }
             Err(reason) => {
                 executing.insert(ticket.clone());
-                let Some(gap) = conflict(&ticket, row, ids, snapshot, now).or_else(|| {
+                let Some(gap) = conflict(&ticket, row, ids, tracker, now).or_else(|| {
                     (reason == "conflicting native worktree ticket")
                         .then_some("worker attribution conflict")
                 }) else {
@@ -531,20 +545,23 @@ pub(super) fn reconcile(
         block_only: BTreeSet::new(),
     };
     if let Some(sample) = native.filter(|_| !unavailable) {
-        let open = ids
-            .iter()
-            .filter(|id| {
-                snapshot.issues.iter().any(|i| {
-                    i.identifier.eq_ignore_ascii_case(id) && crate::model::issue_is_open(i)
+        let open = tracker.map(|snapshot| {
+            ids.iter()
+                .filter(|id| {
+                    snapshot.issues.iter().any(|i| {
+                        i.identifier.eq_ignore_ascii_case(id) && crate::model::issue_is_open(i)
+                    })
                 })
-            })
-            .cloned()
-            .collect();
-        projection.observe(sample, now, ids, &open, &reported);
-        for ticket in projection.executing.intersection(ids) {
-            if !snapshot.issues.iter().any(|i| {
-                i.identifier.eq_ignore_ascii_case(ticket) && crate::model::issue_is_open(i)
-            }) {
+                .cloned()
+                .collect()
+        });
+        projection.observe(sample, now, ids, open.as_ref().unwrap_or(ids), &reported);
+        if let Some(open) = open {
+            for ticket in projection
+                .executing
+                .intersection(ids)
+                .filter(|ticket| !open.contains(*ticket))
+            {
                 projection.uncertain = true;
                 projection
                     .gaps

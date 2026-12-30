@@ -468,80 +468,42 @@ fn recover_one(
     result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
 }
 
-/// A Codex build observer may use the same fresh complete cache row as a lead Stop.
-/// A stale or conflicting row cannot authorize build delivery.
+/// Read only the last complete cached tracker row for a Codex build wake.
+/// Assignment and producer epochs are authenticated separately by the wake path;
+/// this cache contributes ancillary ticket facts and must never trigger refresh.
 #[implements("FR-058-AC-2", "FR-062-AC-3")]
-pub(super) fn codex_tracker_snapshot(selected: &[&LaneRow]) -> Option<crate::WorkspaceSnapshot> {
-    let newest = selected
+pub(super) fn codex_cached_tracker_snapshot(
+    selected: &[&LaneRow],
+) -> Option<crate::WorkspaceSnapshot> {
+    if !selected
         .iter()
-        .filter(|r| r.session_id.is_some() && r.pause.is_none())
-        .filter_map(|r| r.scope.as_ref().map(|s| s.set_at_ms))
-        .max()?;
-    let explicit = std::env::var_os("IX_BOARD_CACHE_PATH").is_some();
-    let fallback = crate::temporary_cache_path();
-    let mut service = crate::LinearGraphQlSource::from_env()
-        .and_then(crate::ReadService::open_default)
-        .ok()?;
-    if let Some(snapshot) = cached_codex_tracker_snapshot(
-        &service.cache,
-        explicit,
-        &fallback,
-        newest,
-        crate::coordinator::now_ms(),
-    )
-    .ok()?
+        .all(|row| row.session_id.is_some() && row.pause.is_none() && row.scope.is_some())
     {
-        return Some(snapshot);
-    }
-
-    let now_secs = crate::coordinator::now_ms() / 1000;
-    let first_suitable_second = newest
-        .div_euclid(1000)
-        .saturating_add(i64::from(newest.rem_euclid(1000) != 0));
-    if first_suitable_second > now_secs {
         return None;
     }
-    let max_age = now_secs
-        .saturating_sub(first_suitable_second)
-        .max(0)
-        .min(crate::CACHE_TTL_SECONDS) as u64;
-    let _ = service.workspace_snapshot_bounded(&crate::ReadPolicy {
-        max_age: Duration::from_secs(max_age),
-        deadline: Duration::from_secs(15),
-    });
-    cached_codex_tracker_snapshot(
+    let explicit = std::env::var_os("IX_BOARD_CACHE_PATH").is_some();
+    let fallback = crate::temporary_cache_path();
+    let service = crate::LinearGraphQlSource::from_env()
+        .and_then(crate::ReadService::open_default)
+        .ok()?;
+    cached_codex_build_snapshot(
         &service.cache,
         explicit,
         &fallback,
-        newest,
-        crate::coordinator::now_ms(),
+        crate::coordinator::now_ms() / 1000,
     )
     .ok()?
 }
 
-fn cached_codex_tracker_snapshot(
+fn cached_codex_build_snapshot(
     cache: &crate::cache::SnapshotCache,
     explicit: bool,
     fallback: &std::path::Path,
-    scope_set_at_ms: i64,
-    now_ms: i64,
+    now_secs: i64,
 ) -> Result<Option<crate::WorkspaceSnapshot>, &'static str> {
     Ok(cache
         .lead_snapshot(explicit, fallback)?
-        .filter(|snapshot| tracker_snapshot_is_suitable(snapshot, scope_set_at_ms, now_ms)))
-}
-
-pub(super) fn tracker_snapshot_is_suitable(
-    snapshot: &crate::WorkspaceSnapshot,
-    scope_set_at_ms: i64,
-    now_ms: i64,
-) -> bool {
-    snapshot
-        .fetched_at
-        .checked_mul(1000)
-        .is_some_and(|fetched_at_ms| fetched_at_ms >= scope_set_at_ms)
-        && (0..=crate::CACHE_TTL_SECONDS)
-            .contains(&(now_ms / 1000).saturating_sub(snapshot.fetched_at))
+        .filter(|snapshot| snapshot.fetched_at <= now_secs))
 }
 
 /// Scheduled and event callers use one selected lane set and one bounded tracker refresh.
@@ -964,67 +926,36 @@ mod tests {
     use ix_trace_rs::trace;
     use std::{
         collections::BTreeSet,
-        fs::OpenOptions,
         sync::Mutex,
         time::{SystemTime, UNIX_EPOCH},
     };
 
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-3")]
-    fn codex_tracker_reuses_a_suitable_shared_snapshot_while_refresh_is_locked() {
+    fn codex_build_wake_uses_stale_complete_cache_without_refresh_and_rejects_future() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("linear.sqlite3");
-        let mut cache = SnapshotCache::open(&path, "fixture-default").unwrap();
+        let cache = SnapshotCache::open(&path, "fixture-default").unwrap();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
         let mut snapshot = fixture().2;
-        snapshot.fetched_at = now - 1;
+        snapshot.fetched_at = now - crate::CACHE_TTL_SECONDS as i64 - 60;
         cache.replace(snapshot.fetched_at, &snapshot).unwrap();
 
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".refresh.lock");
-        let lock_path = std::path::PathBuf::from(lock_path);
-        let owner = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&lock_path)
-            .unwrap();
-        owner.lock().unwrap();
-
-        let scope_set_at_ms = (now - 1) * 1000 + 1;
-        assert!(
-            cached_codex_tracker_snapshot(
-                &cache,
-                true,
-                directory.path(),
-                scope_set_at_ms,
-                now * 1000,
-            )
+        let selected = cached_codex_build_snapshot(&cache, true, directory.path(), now)
             .unwrap()
-            .is_none(),
-            "same-second snapshot predates assignment"
-        );
-
-        snapshot.fetched_at = now;
-        cache.replace(snapshot.fetched_at, &snapshot).unwrap();
-        let selected = cached_codex_tracker_snapshot(
-            &cache,
-            true,
-            directory.path(),
-            scope_set_at_ms,
-            now * 1000,
-        )
-        .unwrap()
-        .expect("fresh complete shared row");
+            .expect("stale complete tracker row is ancillary to the build wait");
         assert_eq!(selected, snapshot);
 
-        let contender = std::fs::File::open(lock_path).unwrap();
-        assert!(matches!(
-            contender.try_lock(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
+        snapshot.fetched_at = now + 1;
+        cache.replace(snapshot.fetched_at, &snapshot).unwrap();
+        assert!(
+            cached_codex_build_snapshot(&cache, true, directory.path(), now)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1054,13 +985,7 @@ mod tests {
         fallback.replace(divergent.fetched_at, &divergent).unwrap();
 
         assert_eq!(
-            cached_codex_tracker_snapshot(
-                &shared,
-                false,
-                &fallback_path,
-                (now - 2) * 1000,
-                now * 1000,
-            ),
+            cached_codex_build_snapshot(&shared, false, &fallback_path, now),
             Err("conflicting tracker snapshots")
         );
     }
