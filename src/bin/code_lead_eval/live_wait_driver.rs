@@ -317,24 +317,25 @@ pub(super) fn observe(
     session: &str,
     since: i64,
     watcher: &Path,
-    mut table: impl FnMut(&str, Option<&str>) -> std::io::Result<Output>,
+    mut table: impl FnMut(&str, Option<(&str, i64)>) -> std::io::Result<Output>,
 ) -> Result<(), String> {
     let mut results = Vec::new();
     let ordinary_window = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
     if args.wait_check == Check::Short {
-        let request = freeze_short_request(args, root, session, since, watcher, ordinary_window)?;
+        let (request, queued) =
+            freeze_short_request(args, root, session, since, watcher, ordinary_window)?;
         write_once(
             &root.join("frozen-wait-request.json"),
-            json!({"request": request, "native_thread": session, "fixture_started_at_ms": since})
+            json!({"request": request, "native_thread": session, "fixture_started_at_ms": since, "queued_at_ms": queued})
                 .to_string()
                 .as_bytes(),
         )?;
-        let verdict = retain_table(root, "c1-c3", table("C1,C2,C3", Some(&request)));
+        let verdict = retain_table(root, "c1-c3", table("C1,C2,C3", Some((&request, queued))));
         let status = live_lane::build_status()?;
         let selection =
             match super::super::live_wait::fixture_build(&status, &args.lane, &args.ticket, since)?
             {
-                Some(build) if build.id == request => Ok(()),
+                Some(build) if build.matches(&request, queued) => Ok(()),
                 _ => Err("the frozen short request changed before fixture completion".into()),
             };
         return super::require_fixture_proof([verdict, selection]);
@@ -389,7 +390,7 @@ fn freeze_short_request(
     since: i64,
     watcher: &Path,
     window: Duration,
-) -> Result<String, String> {
+) -> Result<(String, i64), String> {
     let deadline = Instant::now() + window;
     let mut frozen = None;
     while Instant::now() < deadline {
@@ -417,7 +418,7 @@ fn freeze_short_request(
             if terminal_time(&frames, args, session, since, "succeeded", Some(&digest))
                 .is_some_and(|finished| continuation_input(rollout, finished))
             {
-                return Ok(identity.0);
+                return Ok(identity);
             }
             if build.row["suspect"] == false
                 && matches!(
@@ -430,7 +431,7 @@ fn freeze_short_request(
                     .as_i64()
                     .is_some_and(|finished| finished <= turn.observed_through_ms)
             {
-                return Ok(identity.0);
+                return Ok(identity);
             }
             frozen = Some(identity);
         } else if frozen.is_some() {
@@ -441,7 +442,6 @@ fn freeze_short_request(
         thread::sleep(Duration::from_millis(args.interval_ms));
     }
     frozen
-        .map(|(request, _)| request)
         .ok_or("the disposable short run contains no lane-owned exact-ticket build request".into())
 }
 

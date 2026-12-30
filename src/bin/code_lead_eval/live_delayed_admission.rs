@@ -494,7 +494,7 @@ pub(super) fn observe(
     work: &Snapshot,
     since: i64,
     watcher: &Path,
-    table: impl FnOnce(&str) -> std::io::Result<Output>,
+    table: impl FnOnce(&str, i64) -> std::io::Result<Output>,
 ) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut observed = None;
@@ -626,7 +626,7 @@ pub(super) fn observe(
             }
             thread::sleep(poll);
         }
-        wait_driver::retain_table(run, "delayed-native", table(&request))
+        wait_driver::retain_table(run, "delayed-native", table(&request, queued))
     } else {
         Err(if accepted.is_none() {
             "no authenticated waiting Stop and closed native turn were observed while the exact request was queued".into()
@@ -636,7 +636,7 @@ pub(super) fn observe(
     };
     let status = queue.status()?;
     if !fixture_build(&status, &args.lane, &args.ticket, since)?
-        .is_some_and(|build| build.id == request && build.queued_at_ms == queued)
+        .is_some_and(|build| build.matches(&request, queued))
     {
         return Err("the frozen delayed request changed before fixture completion".into());
     }
@@ -708,7 +708,7 @@ fn wait_terminal(
         let selected = fixture_build(&status, &args.lane, &args.ticket, since)?
             .ok_or("exact delayed build is no longer in the private history")?;
         let row = selected.row;
-        if selected.id != request || selected.queued_at_ms != queued || row["suspect"] != false {
+        if !selected.matches(request, queued) || row["suspect"] != false {
             return Err("exact delayed build has suspect or contradictory queue evidence".into());
         }
         if let Some(admitted) = row["admitted_at_ms"].as_i64() {

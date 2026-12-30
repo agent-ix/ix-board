@@ -113,6 +113,18 @@ pub(crate) struct FixtureBuild<'a> {
     pub(crate) row: &'a Value,
 }
 
+impl FixtureBuild<'_> {
+    pub(crate) fn matches(&self, request: &str, queued_at_ms: i64) -> bool {
+        self.id == request && self.queued_at_ms == queued_at_ms
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FixtureQueueWindow {
+    pub(crate) started_at_ms: i64,
+    pub(crate) queued_at_ms: i64,
+}
+
 /// Freeze one request from the independent host inventory for this fixture run.
 pub(crate) fn fixture_build<'a>(
     status: &'a Value,
@@ -142,6 +154,17 @@ pub(crate) fn fixture_build<'a>(
     let id = row["request_id"]
         .as_str()
         .ok_or("fixture build has no exact request ID")?;
+    let store = status["store_id"]
+        .as_str()
+        .filter(|store| !store.is_empty())
+        .ok_or("fixture build inventory has no exact store ID")?;
+    if !id.rsplit_once(":r").is_some_and(|(prefix, sequence)| {
+        prefix == store
+            && !sequence.is_empty()
+            && sequence.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err("fixture build has no full request ID in the observed ix-build store".into());
+    }
     request_digest(id)?;
     Ok(Some(FixtureBuild {
         id,
@@ -154,7 +177,7 @@ pub(super) fn verify_fixture_request<'a>(
     observation: &Observation,
     program: &str,
     lane: &str,
-    started: i64,
+    window: FixtureQueueWindow,
     expected: Option<&str>,
     status: &'a Value,
 ) -> Result<FixtureBuild<'a>, String> {
@@ -163,14 +186,14 @@ pub(super) fn verify_fixture_request<'a>(
         .scope
         .as_ref()
         .ok_or("verified fixture has no assignment")?;
-    if !private_fixture(program, lane, scope) || started < scope.set_at_ms {
+    if !private_fixture(program, lane, scope) || window.started_at_ms < scope.set_at_ms {
         return Err("independent fixture build selection requires the current private single-ticket assignment".into());
     }
-    let selected = fixture_build(status, lane, FIXTURE_TICKET, started)?
+    let selected = fixture_build(status, lane, FIXTURE_TICKET, window.started_at_ms)?
         .ok_or("the fixture run contains no lane-owned exact-ticket ix-build request")?;
-    if expected != Some(selected.id) {
+    if !expected.is_some_and(|request| selected.matches(request, window.queued_at_ms)) {
         return Err(
-            "frozen fixture request disagrees with the independent ix-build inventory".into(),
+            "frozen fixture request or queue time disagrees with the independent ix-build inventory".into(),
         );
     }
     Ok(selected)
@@ -499,6 +522,16 @@ pub(super) fn terminal_in_submission_turn(
     else {
         return Ok(None);
     };
+    let Some((queued, running, finished)) = build["queued_at_ms"]
+        .as_i64()
+        .zip(build["running_at_ms"].as_i64())
+        .zip(build["finished_at_ms"].as_i64())
+        .map(|((queued, running), finished)| (queued, running, finished))
+    else {
+        return Err(
+            "terminal ix-build request has no exact queue, running or completion time".into(),
+        );
+    };
     if fixture_status.is_some() {
         let Some(turn) = c1::fixture_turn_at(
             &observation.parent,
@@ -529,16 +562,6 @@ pub(super) fn terminal_in_submission_turn(
             observation.work.binding.session, turn.turn_id
         )));
     }
-    let Some((queued, running, finished)) = build["queued_at_ms"]
-        .as_i64()
-        .zip(build["running_at_ms"].as_i64())
-        .zip(build["finished_at_ms"].as_i64())
-        .map(|((queued, running), finished)| (queued, running, finished))
-    else {
-        return Err(
-            "terminal ix-build request has no exact queue, running or completion time".into(),
-        );
-    };
     let runs = c1::submitted_wait_runs(&observation.parent, &observation.work.binding.session)?;
     let mut matching = runs.iter().filter(|run| {
         run.request_id == request && (run.started_at_ms..=run.submitted_at_ms).contains(&queued)
@@ -599,7 +622,7 @@ mod tests {
     fn fixture_build_selects_only_the_independent_lane_ticket_and_queue_window() {
         let lane = "titan:swm1500-native:lead";
         let row = |id, owner, ticket, queued| json!({"request_id":id,"owner":owner,"ticket":ticket,"queued_at_ms":queued});
-        let mut inventory = json!({"observed_at_ms":500,"requests":[
+        let mut inventory = json!({"store_id":"store","observed_at_ms":500,"requests":[
             row("store:r1",lane,FIXTURE_TICKET,99),
             row("store:r2","titan:swm1500-native:sentinel",FIXTURE_TICKET,100),
             row("store:r3",lane,"SWM-OTHER",200),
@@ -620,6 +643,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((exact.id, exact.queued_at_ms), ("store:r5", 250));
+        assert!(exact.matches("store:r5", 250));
+        assert!(!exact.matches("store:r5", 251));
         inventory["requests"].as_array_mut().unwrap().push(row(
             "store:r6",
             lane,
@@ -630,6 +655,41 @@ mod tests {
             fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
                 .unwrap_err()
                 .contains("competing")
+        );
+    }
+
+    #[test]
+    fn fixture_build_requires_a_full_request_id_from_the_reported_store() {
+        let lane = "titan:swm1500-native:lead";
+        let mut inventory = json!({"store_id":"native-store","observed_at_ms":500,"requests":[
+            {"request_id":"native-store:r3","owner":lane,"ticket":FIXTURE_TICKET,"queued_at_ms":200}
+        ]});
+        assert_eq!(
+            fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
+                .unwrap()
+                .unwrap()
+                .id,
+            "native-store:r3"
+        );
+        for bad in [
+            "r3",
+            "another-store:r3",
+            "native-store:r",
+            "native-store:r3a",
+        ] {
+            inventory["requests"][0]["request_id"] = json!(bad);
+            assert!(
+                fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
+                    .unwrap_err()
+                    .contains("full request ID")
+            );
+        }
+        inventory["requests"][0]["request_id"] = json!("native-store:r3");
+        inventory["store_id"] = json!("");
+        assert!(
+            fixture_build(&inventory, lane, FIXTURE_TICKET, 100)
+                .unwrap_err()
+                .contains("store ID")
         );
     }
 

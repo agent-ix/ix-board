@@ -19,7 +19,7 @@ use super::{
 
 #[path = "live_wait_exact.rs"]
 mod exact;
-pub(crate) use exact::fixture_build;
+pub(crate) use exact::{FixtureQueueWindow, fixture_build};
 #[path = "live_wait_journal.rs"]
 mod journal;
 
@@ -31,15 +31,15 @@ pub(crate) fn evaluate(
     request: Option<&str>,
     original: Option<&str>,
     queued_only: bool,
-    fixture_started: Option<i64>,
+    fixture_window: Option<FixtureQueueWindow>,
 ) -> [Verdict; 3] {
     let result = if queued_only {
         request
-            .zip(fixture_started)
+            .zip(fixture_window)
             .ok_or_else(|| {
                 "queued-only verification needs the exact request and fixture start".into()
             })
-            .and_then(|(request, started)| {
+            .and_then(|(request, window)| {
                 evaluate_queued(
                     program,
                     lane,
@@ -47,7 +47,7 @@ pub(crate) fn evaluate(
                     verify_wake,
                     request,
                     original,
-                    started,
+                    window,
                 )
             })
     } else {
@@ -58,7 +58,7 @@ pub(crate) fn evaluate(
             verify_wake,
             request,
             original,
-            fixture_started,
+            fixture_window,
         )
     };
     match result {
@@ -78,7 +78,7 @@ fn evaluate_exact(
     verify_wake: bool,
     request: Option<&str>,
     original: Option<&str>,
-    fixture_started: Option<i64>,
+    fixture_window: Option<FixtureQueueWindow>,
 ) -> Result<[Verdict; 3], String> {
     let observation = exact::Observation::read(program, lane)?;
     let run = WaitRun {
@@ -92,10 +92,10 @@ fn evaluate_exact(
         .scope
         .as_ref()
         .ok_or("verified lane scope is unavailable")?;
-    let fixture_status = fixture_started
-        .map(|started| {
+    let fixture_status = fixture_window
+        .map(|window| {
             let status = live_lane::build_status()?;
-            exact::verify_fixture_request(&observation, program, lane, started, request, &status)?;
+            exact::verify_fixture_request(&observation, program, lane, window, request, &status)?;
             Ok::<_, String>(status)
         })
         .transpose()?;
@@ -158,7 +158,7 @@ fn evaluate_exact(
         &anchor.wake,
         completed.prefix,
     )?;
-    let (wait, attribution) = if fixture_started.is_some() {
+    let (wait, attribution) = if fixture_window.is_some() {
         let request = request.ok_or("fixture wait has no frozen request")?;
         (
             c1::wait_proof_for_fixture(
@@ -302,7 +302,7 @@ fn evaluate_queued(
     verify_wake: bool,
     request: &str,
     original: Option<&str>,
-    fixture_started: i64,
+    fixture_window: FixtureQueueWindow,
 ) -> Result<[Verdict; 3], String> {
     let observation = exact::Observation::read(program, lane)?;
     let scope = observation
@@ -316,7 +316,7 @@ fn evaluate_queued(
         &observation,
         program,
         lane,
-        fixture_started,
+        fixture_window,
         Some(request),
         &status,
     )?;
