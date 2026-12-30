@@ -89,6 +89,14 @@ function canonicalBinding using v(): Binding pure {
   Binding { assignmentId: 1, assignmentRevision: 1, issuedEpoch: 1, orderRevision: 1,
     caseRevision: 1, seatId: 1, generationId: 1, providerGeneration: 1, turnId: 1, messageId: 1, attemptId: 1 }
 }
+function clearMissedUptake using v(s: RecordState, currentDutyOwner: Boolean,
+  exactDutyScope: Boolean, verifiedReceipt: Integer): RecordState pure {
+  if s.coordinatorDuty and currentDutyOwner and exactDutyScope and verifiedReceipt > 0
+    and s.uptakeReceipt = verifiedReceipt
+  then RecordState { phase: s.phase, deliveryRoute: s.deliveryRoute, originalEpoch: s.originalEpoch, originalOrder: s.originalOrder, grantSpent: s.grantSpent,
+    uptakeReceipt: s.uptakeReceipt, consumptionReceipt: s.consumptionReceipt, activeReceipt: s.activeReceipt, coordinatorDuty: false }
+  else s
+}
 function exactBoundaries using v(): Boolean pure {
   let a: Binding = canonicalBinding() in
   let initialState: RecordState = begin() in
@@ -162,11 +170,21 @@ function uptakeClock using v(): Boolean pure {
     let due: RecordState = noteMissedUptake(issued,policy,elapsed,exactClockScope,coverage) in
     let late: RecordState = observeUptake(due,a,a,8,true,true) in
     let replay: RecordState = noteMissedUptake(due,policy,elapsed,exactClockScope,coverage) in
+    let adopted: RecordState = adoptIssued(late,false,true,true,11) in
+    let cleared: RecordState = clearMissedUptake(adopted,true,true,8) in
     issued.phase = Phase::Issued and due.phase = issued.phase and due.originalEpoch = issued.originalEpoch
       and due.originalOrder = issued.originalOrder and due.grantSpent = issued.grantSpent
       and due.coordinatorDuty = (policy = DuePolicy::Configured and elapsed and exactClockScope and coverage = ReceiptCoverage::VerifiedAbsent)
       and replay.coordinatorDuty = due.coordinatorDuty and late.uptakeReceipt = 8
       and noteMissedUptake(late,policy,elapsed,exactClockScope,coverage).coordinatorDuty = due.coordinatorDuty
+      and clearMissedUptake(due,true,true,0) = due
+      and clearMissedUptake(adopted,false,true,8) = adopted
+      and clearMissedUptake(adopted,true,false,8) = adopted
+      and clearMissedUptake(adopted,true,true,9) = adopted
+      and cleared.coordinatorDuty = false and cleared.phase = Phase::Adopted and cleared.activeReceipt = 11
+      and cleared.originalEpoch = adopted.originalEpoch and cleared.originalOrder = adopted.originalOrder
+      and cleared.grantSpent = adopted.grantSpent and cleared.uptakeReceipt = 8
+      and clearMissedUptake(cleared,true,true,8) = cleared
   ))))
 }
 function checkBindingUptake using v(): Boolean pure {
