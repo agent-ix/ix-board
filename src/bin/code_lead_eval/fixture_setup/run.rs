@@ -1048,18 +1048,18 @@ pub(super) fn supervise(input: &[u8], mode: &str) -> Result<()> {
 }
 
 pub(super) fn worker(mode: &str) -> Result<()> {
-    runtime::require_supervisor()?;
+    let supervisor = runtime::require_supervisor()?;
     if !matches!(mode, "run" | "dry" | "preflight" | "writable-readback") {
         return Err("unknown supervised fixture mode".into());
     }
     let launch: Launch = serde_json::from_reader(std::io::stdin().lock())?;
     let root = runtime::canonical_run_root(&launch.root)?;
     let wait = launch.wait.is_some();
-    let result = start_launch(launch, mode);
+    let result = start_launch(launch, mode, &supervisor);
     if !root.try_exists()? {
         return result;
     }
-    runtime::verify_worker_root(&root)?;
+    runtime::verify_worker_root(&root, &supervisor)?;
     let result = runtime::combine(result, runtime::verify_cleanup(&root));
     if let Err(error) = &result {
         let measured = if wait {
@@ -1080,7 +1080,11 @@ pub(super) fn worker(mode: &str) -> Result<()> {
     result
 }
 
-fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
+fn start_launch(
+    mut launch: Launch,
+    mode: &str,
+    supervisor: &runtime::RunnerIdentity,
+) -> Result<()> {
     let launch_preflight_only = mode == "preflight";
     if launch.scope_only
         || launch.fleet_preflight_only
@@ -1319,7 +1323,7 @@ fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
     let helper_sha256 = evidence::file_digest(&helper_source)
         .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
     fs::DirBuilder::new().mode(0o700).create(&root)?;
-    runtime::record_run_identity(&root)?;
+    runtime::record_supervised_run(&root, supervisor)?;
     for directory in [
         "t",
         "t/cc-socks",
