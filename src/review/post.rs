@@ -564,19 +564,6 @@ pub(crate) fn post(
         )));
     }
     let plan = plan(request, sr, &ticket.comments)?;
-    let cache_lock =
-        crate::flow::sources::ControllerReviewCacheLock::acquire(None).map_err(|error| {
-            refuse(
-                Code::Tracker,
-                format!("controller review cache lock failed: {error}"),
-            )
-        })?;
-    cache_lock.invalidate().map_err(|error| {
-        refuse(
-            Code::Tracker,
-            format!("controller review cache invalidation failed: {error}"),
-        )
-    })?;
     let comment_id = tracker
         .post_comment(&ticket.id, &plan.body)
         .map_err(|e| refuse(Code::Tracker, e))?;

@@ -143,16 +143,16 @@ fn unlisted(id: &str) -> String {
     format!("the state of blocking ticket {id} was not read: Linear does not list it")
 }
 
-/// The canceled tickets whose cancel time a fact needs, by native id: those of the changes and
-/// those that blocked them.
+/// The canceled tickets whose cancel time a fact needs, with the update time of each, by native
+/// id: those of the changes and those that blocked them.
 #[implements("FR-071-AC-5")]
 pub(super) fn cancelled_tickets(
     pull_requests: &[PullRequestRead],
     snapshot: &WorkspaceSnapshot,
-) -> BTreeSet<String> {
+) -> BTreeMap<String, Option<String>> {
     let issues = snapshot.issues.iter().collect::<Vec<_>>();
     let by_id = issues.iter().map(|issue| (&issue.id, *issue)).collect();
-    let mut found = BTreeSet::new();
+    let mut found = BTreeMap::new();
     for read in pull_requests {
         let own = tickets(&read.pr, &issues);
         let blocking = blockers(&own, &own, &by_id).into_iter().flatten();
@@ -161,7 +161,7 @@ pub(super) fn cancelled_tickets(
                 .copied()
                 .chain(blocking)
                 .filter(|issue| cancelled(issue))
-                .map(|issue| issue.id.0.clone()),
+                .map(|issue| (issue.id.0.clone(), issue.updated_at.clone())),
         );
     }
     found

@@ -724,7 +724,7 @@ fn a_cancelled_ticket_is_cancelled_and_not_closed() {
         let ids = read.snapshot.as_ref().unwrap().issues.iter();
         let times = ids
             .zip([210, 220])
-            .filter(|(issue, _)| needed.contains(&issue.id.0))
+            .filter(|(issue, _)| needed.contains_key(&issue.id.0))
             .map(|(issue, at)| (issue.id.0.clone(), DAY + at))
             .collect::<BTreeMap<_, _>>();
         read.cancel_times = source(times);
@@ -788,7 +788,7 @@ fn the_end_of_a_wait_is_read_or_missing_and_never_assumed() {
     let mut canceled = evidence(pull_request(42), vec![own.clone(), blocker]);
     assert!(one(&canceled).missing["wait_ended_at"].contains("PROG-2"));
     let needed = cancelled_tickets(&canceled.pull_requests, canceled.snapshot.as_ref().unwrap());
-    assert_eq!(needed.iter().collect::<Vec<_>>(), ["PROG-2"]);
+    assert_eq!(needed.keys().collect::<Vec<_>>(), ["PROG-2"]);
     canceled.cancel_times = source(BTreeMap::from([("PROG-2".into(), DAY + 300)]));
     assert_eq!(time(&one(&canceled), "wait_ended_at"), Some(300));
     // It was canceled before the pull request was opened.

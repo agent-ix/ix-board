@@ -26,6 +26,7 @@ pub mod pack;
 mod path_evidence;
 pub mod replay;
 pub mod report;
+pub(crate) mod review_evidence;
 pub mod round;
 pub(crate) mod samples;
 pub(crate) mod sources;
