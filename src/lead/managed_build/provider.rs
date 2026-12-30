@@ -80,7 +80,14 @@ impl BuildTool {
             ])
             .args(&args.command);
         let receipt = crate::agents::run_with_output_limit(&mut command, None, TIMEOUT, 4096)
-            .map_err(|_| UNKNOWN)?;
+            .map_err(|error| match error {
+                crate::agents::AgentsError::CommandFailed {
+                    exit_code: Some(2),
+                    stderr,
+                    ..
+                } if namespace_refusal(&stderr) => "build_start_request_ineligible",
+                _ => UNKNOWN,
+            })?;
         acceptance(&receipt).map(str::to_owned)
     }
 
@@ -157,6 +164,15 @@ fn exact_word(text: &str) -> Option<&str> {
         .then_some(text)
 }
 
+fn namespace_refusal(stderr: &str) -> bool {
+    // ix-build checks the installed host namespace before enqueue. Other
+    // nonzero exits can follow enqueue and cannot establish a refusal.
+    stderr.strip_prefix("ix-build: IB_INVALID_REQUEST request=unadmitted-")
+        .and_then(|record| record.split_once(" limit=policy.valid_request=true measured=unavailable "))
+        .is_some_and(|(id, detail)| exact_word(id).is_some()
+            && detail == "(Request: submit requires the verified host PID namespace; use ix-build run in a sandbox or when the host namespace cannot be verified) killed=not-started/command")
+}
+
 fn trusted_executable(path: &Path) -> Result<fs::Metadata, String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| UNKNOWN)?;
     let mode = metadata.permissions().mode();
@@ -176,7 +192,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("FR-057-AC-28")]
+    #[trace("FR-057-AC-29")]
     fn receipt_acceptance_cannot_select_a_request_from_extra_output() {
         assert_eq!(
             acceptance("request=raw-store:r42\n").unwrap(),
@@ -191,5 +207,11 @@ mod tests {
             UNKNOWN
         );
         assert_eq!(acceptance("request=multi word\n").unwrap_err(), UNKNOWN);
+        assert!(namespace_refusal(
+            "ix-build: IB_INVALID_REQUEST request=unadmitted-2-10 limit=policy.valid_request=true measured=unavailable (Request: submit requires the verified host PID namespace; use ix-build run in a sandbox or when the host namespace cannot be verified) killed=not-started/command"
+        ));
+        assert!(!namespace_refusal(
+            "ix-build: IB_INVALID_REQUEST request=unadmitted-2-10 limit=policy.valid_request=true measured=unavailable (Request: worker could not start after enqueue) killed=not-started/command"
+        ));
     }
 }

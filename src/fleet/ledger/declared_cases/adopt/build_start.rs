@@ -99,7 +99,7 @@ mod live {
     }
 
     impl CaseStore {
-        #[implements("FR-057-AC-28")]
+        #[implements("FR-057-AC-29")]
         pub(crate) fn start_managed_build(
             &mut self,
             policy: &Policy,
@@ -362,7 +362,22 @@ mod tests {
     }
 
     fn assigned(policy: &Policy) -> (tempfile::TempDir, CaseStore, CaseRecord) {
-        let (program, work, assignment) = fixture();
+        assigned_subject(policy, LANE, TICKET)
+    }
+
+    fn assigned_subject(
+        policy: &Policy,
+        lane: &str,
+        ticket: &str,
+    ) -> (tempfile::TempDir, CaseStore, CaseRecord) {
+        let (program, mut work, mut assignment) = fixture();
+        let mut scope = program.scope().clone();
+        scope.lanes[0].address = lane.into();
+        scope.scope.as_mut().unwrap().refs[0].id = ticket.into();
+        let program = ProgramDefinition::new(program.revision(), scope);
+        work.binding.address = lane.into();
+        work.scope.as_mut().unwrap().refs[0].id = ticket.into();
+        assignment.tickets = [(ticket.into(), assignment.set_at_ms)].into();
         let native = native::fixture(&work, Vec::new());
         let target = read_target(&work, &native, &assignment);
         let directory = protected_directory();
@@ -373,8 +388,8 @@ mod tests {
                 &program,
                 COORDINATOR,
                 &Request {
-                    lane: LANE,
-                    ticket: TICKET,
+                    lane,
+                    ticket,
                     state: "Assigned",
                     evidence: &["relay:exact-assignment".into()],
                 },
@@ -385,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-28", "FR-058-AC-2")]
+    #[trace("FR-057-AC-29", "FR-058-AC-2")]
     fn assigned_to_building_binds_the_exact_request_and_can_register_its_wait() {
         let policy = declared_policy::embedded().unwrap();
         if !policy.has_managed_build_start() {
@@ -489,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-28")]
+    #[trace("FR-057-AC-29")]
     fn uncertainty_terminal_and_changed_authority_leave_one_assigned_revision() {
         let policy = declared_policy::embedded().unwrap();
         if !policy.has_managed_build_start() {
@@ -547,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-28")]
+    #[trace("FR-057-AC-29")]
     fn lost_local_projection_recovers_the_published_observation_after_terminal() {
         let policy = declared_policy::embedded().unwrap();
         if !policy.has_managed_build_start() {
@@ -633,24 +648,20 @@ mod tests {
 
     #[test]
     #[ignore = "runs a real build request in an explicitly private ix-build provider"]
-    #[trace("FR-057-AC-28", "FR-058-AC-2")]
+    #[trace("FR-057-AC-29", "FR-058-AC-2")]
     fn normal_adapter_joins_a_real_private_provider_accepted_request() {
         let policy = declared_policy::embedded().unwrap();
         assert!(policy.has_managed_build_start());
         let executable = PathBuf::from(std::env::var_os("IX_BOARD_PRIVATE_BUILD_TOOL").unwrap());
-        let state = PathBuf::from(std::env::var_os("IX_BUILD_STATE").unwrap())
+        let worktree = PathBuf::from(std::env::var_os("IX_BOARD_PRIVATE_BUILD_WORKTREE").unwrap())
             .canonicalize()
             .unwrap();
-        let config = PathBuf::from(std::env::var_os("IX_BUILD_CONFIG").unwrap())
-            .canonicalize()
-            .unwrap();
-        let worktree = state.parent().unwrap();
-        assert!(
-            worktree.starts_with("/mnt/build/aidlc-swm-1389") && config.parent() == Some(worktree)
-        );
-        let (_directory, mut store, case) = assigned(policy);
+        assert!(worktree.starts_with("/mnt/build/aidlc-swm-1389"));
+        let lane = format!("titan:aidlc-build-control:run-{}", std::process::id());
+        let ticket = "SWM-1510";
+        let (_directory, mut store, case) = assigned_subject(policy, &lane, ticket);
         let (provider, submit, request) =
-            crate::lead::private_test_provider(&executable, worktree, LANE, TICKET).unwrap();
+            crate::lead::private_test_provider(&executable, &worktree, &lane, ticket).unwrap();
         let observed = Cell::new(None);
         let built = store
             .start_managed_build(
