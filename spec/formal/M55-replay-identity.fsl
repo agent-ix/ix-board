@@ -1,0 +1,50 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+record Slot {
+  seen: Boolean;
+  payload: Int[0,2];
+  eligibleAtCut: Boolean;
+  moves: Int[0,3];
+  conflict: Boolean;
+}
+function empty using v(): Slot pure {
+  Slot {seen:false,payload:0,eligibleAtCut:false,moves:0,conflict:false}
+}
+function append using v(s: Slot, payload: Int[0,2], eligible: Boolean): Slot pure {
+  if not s.seen then Slot {seen:true,payload:payload,eligibleAtCut:eligible,moves:0,conflict:false}
+  else if s.payload = payload then s
+  else Slot {seen:s.seen,payload:s.payload,eligibleAtCut:s.eligibleAtCut,moves:s.moves,conflict:true}
+}
+function applyMove using v(s: Slot): Slot pure {
+  if s.seen and s.eligibleAtCut and s.moves = 0 then
+    Slot {seen:s.seen,payload:s.payload,eligibleAtCut:s.eligibleAtCut,moves:1,conflict:s.conflict}
+  else s
+}
+function mutantFold using v(s: Slot): Slot pure {
+  if s.seen and s.eligibleAtCut and s.moves < 3 then
+    Slot {seen:s.seen,payload:s.payload,eligibleAtCut:s.eligibleAtCut,moves:s.moves + 1,conflict:s.conflict}
+  else s
+}
+function checkReplay using v(): Boolean pure {
+  let values: Sequence<Int[0,2]>[3,3] = sequence[0,1,2] in
+  let flags: Sequence<Boolean>[2,2] = sequence[false,true] in
+  forall(p in values: forall(q in values: forall(eligible in flags: forall(interrupted in flags:
+    let appended: Slot = append(empty(),p,eligible) in
+    let initialPass: Slot = (if interrupted then appended else applyMove(appended)) in
+    let recovered: Slot = applyMove(append(initialPass,p,not eligible)) in
+    let replayed: Slot = applyMove(append(recovered,p,not eligible)) in
+    let conflicting: Slot = append(replayed,q,not eligible) in
+    replayed.seen and replayed.payload = p
+      and replayed.eligibleAtCut = eligible
+      and replayed.moves = (if eligible then 1 else 0)
+      and recovered.moves = replayed.moves
+      and conflicting.payload = p and conflicting.moves = replayed.moves
+      and (conflicting.conflict = (p != q))
+  ))))
+}
+function negativeDuplicateMove using v(): Boolean pure {
+  let original: Slot = append(empty(),1,true) in
+  let repeated: Slot = mutantFold(mutantFold(original)) in
+  repeated.moves <= 1
+}
+function checkAll using v(): Boolean pure { checkReplay() }
