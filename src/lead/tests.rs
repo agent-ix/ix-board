@@ -9,35 +9,22 @@ use serde_json::from_value;
 #[test]
 #[trace("FR-057-AC-18")]
 fn configured_codex_role_stop_uses_only_the_remaining_hook_budget() {
-    let target = Target {
-        program: "AIDLC".into(),
-        lane: "titan:dev:aidlc-process".into(),
-    };
-    let configured = |assignment_harness, role| ScopedStop {
-        target: &target,
-        authority: None,
-        assignment_file: None,
-        assignment_harness,
-        role,
-    };
-
     assert_eq!(
-        configured(
-            Some(AssignmentHarness::Codex),
-            Some(crate::role_state::Role::CodeLead)
-        )
-        .timeout(),
-        Duration::from_secs(7)
+        managed_code_lead_stop(Some(crate::role_state::Role::CodeLead), false, true),
+        true
     );
     assert_eq!(
-        configured(
-            Some(AssignmentHarness::Claude),
-            Some(crate::role_state::Role::CodeLead)
-        )
-        .timeout(),
-        STOP_TIMEOUT
+        managed_code_lead_stop(Some(crate::role_state::Role::CodeLead), false, false),
+        false
     );
-    assert_eq!(configured(None, None).timeout(), STOP_TIMEOUT);
+    assert_eq!(
+        managed_code_lead_stop(Some(crate::role_state::Role::CodeLead), true, true),
+        false
+    );
+    assert_eq!(
+        managed_code_lead_stop(Some(crate::role_state::Role::Coder), false, true),
+        false
+    );
 }
 
 pub(super) const LANE: &str = "draco:QSL:code";

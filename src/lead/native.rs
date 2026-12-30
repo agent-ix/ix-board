@@ -23,11 +23,14 @@ fn probe_timeout(
     kind: HarnessKind,
     stop: bool,
     local: bool,
+    managed_code_lead_stop: bool,
     remaining: Option<Duration>,
 ) -> Duration {
     let configured = if kind == HarnessKind::Codex && local {
-        if stop {
+        if stop && managed_code_lead_stop {
             CODEX_ROLE_STOP_PROBE_TIMEOUT
+        } else if stop {
+            OTHER_STOP_PROBE_TIMEOUT
         } else {
             CODEX_ROLE_CHECK_PROBE_TIMEOUT
         }
@@ -290,7 +293,12 @@ pub(crate) fn needs_observation(work: &Snapshot) -> bool {
 }
 
 #[implements("FR-057-AC-9")]
-pub(crate) fn observe(work: &Snapshot, stop: bool, deadline: Option<Instant>) -> Option<Evidence> {
+pub(crate) fn observe(
+    work: &Snapshot,
+    stop: bool,
+    managed_code_lead_stop: bool,
+    deadline: Option<Instant>,
+) -> Option<Evidence> {
     let binding = &work.binding;
     let kind = match binding.kind.as_str() {
         "codex" => HarnessKind::Codex,
@@ -298,12 +306,15 @@ pub(crate) fn observe(work: &Snapshot, stop: bool, deadline: Option<Instant>) ->
         _ => return None,
     };
     let start = Instant::now();
+    #[cfg(target_os = "linux")]
     let local_codex = kind == HarnessKind::Codex
         && relay_core::machine_name()
             .ok()
             .is_some_and(|machine| machine.as_str().eq_ignore_ascii_case(&binding.machine));
+    #[cfg(not(target_os = "linux"))]
+    let local_codex = false;
     let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-    let timeout = probe_timeout(kind, stop, local_codex, remaining);
+    let timeout = probe_timeout(kind, stop, local_codex, managed_code_lead_stop, remaining);
     let host =
         host_for(&binding.machine, stop)?.with_timeout(timeout.saturating_sub(start.elapsed()));
     let request = ProbeRequest {
@@ -377,23 +388,33 @@ mod tests {
     #[trace("FR-057-AC-9")]
     fn swm1474_verified_local_codex_gets_a_bounded_native_read_budget() {
         assert_eq!(
-            probe_timeout(HarnessKind::Codex, true, true, None),
+            probe_timeout(HarnessKind::Codex, true, true, true, None),
             Duration::from_secs(6)
         );
         assert_eq!(
-            probe_timeout(HarnessKind::Codex, false, true, None),
+            probe_timeout(HarnessKind::Codex, false, true, false, None),
             Duration::from_secs(9)
         );
         assert_eq!(
-            probe_timeout(HarnessKind::Codex, true, false, None),
+            probe_timeout(HarnessKind::Codex, true, true, false, None),
             Duration::from_millis(1500)
         );
         assert_eq!(
-            probe_timeout(HarnessKind::Claude, true, true, None),
+            probe_timeout(HarnessKind::Codex, true, false, true, None),
             Duration::from_millis(1500)
         );
         assert_eq!(
-            probe_timeout(HarnessKind::Codex, true, true, Some(Duration::from_secs(3))),
+            probe_timeout(HarnessKind::Claude, true, true, true, None),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            probe_timeout(
+                HarnessKind::Codex,
+                true,
+                true,
+                true,
+                Some(Duration::from_secs(3))
+            ),
             Duration::from_millis(2750)
         );
     }
