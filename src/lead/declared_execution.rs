@@ -5,7 +5,9 @@
 
 use std::io::Read;
 use std::process::ExitCode;
+use std::time::Duration;
 
+use ix_trace_rs::implements;
 use serde::Serialize;
 use serde_json::json;
 
@@ -269,7 +271,7 @@ fn input() -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
-fn verified_assignment(
+fn interactive_repair_assignment(
     target: &Target,
 ) -> Result<(relay_work_wire::Snapshot, epochs::Epochs), &'static str> {
     let (_, caller) = crate::fleet::live::relay_time_and_caller(std::time::Duration::from_secs(1))
@@ -280,6 +282,14 @@ fn verified_assignment(
     {
         return Err("declared child dispatch requires the genuine target-lane caller");
     }
+    let work = current_lane_assignment(target)?;
+    crate::agents::lead_eval::child_dispatch_granted(&target.program, &work.binding)
+        .map_err(|_| "declared child dispatch is not granted by the exact native role manifest")?;
+    let epoch = assignment_epoch(&work)?;
+    Ok((work, epoch))
+}
+
+fn current_lane_assignment(target: &Target) -> Result<relay_work_wire::Snapshot, &'static str> {
     let caller_raw = crate::agents::run_with_output_limit(
         std::process::Command::new("agent-msg").args(["work", "snapshot"]),
         None,
@@ -289,7 +299,7 @@ fn verified_assignment(
     .map_err(|_| "current caller work snapshot unavailable")?;
     let caller_work: relay_work_wire::Snapshot =
         serde_json::from_str(&caller_raw).map_err(|_| "current caller work snapshot invalid")?;
-    if caller_work.version != 3
+    if caller_work.version != relay_work_wire::SNAPSHOT_VERSION
         || !crate::lead::fresh_ms(
             crate::work_scope::now_ms(),
             caller_work.observed_at_ms,
@@ -306,13 +316,80 @@ fn verified_assignment(
     if work.binding != caller_work.binding || work.scope != caller_work.scope {
         return Err("target assignment differs from the genuine caller work snapshot");
     }
-    crate::agents::lead_eval::child_dispatch_granted(&target.program, &work.binding)
-        .map_err(|_| "declared child dispatch is not granted by the exact native role manifest")?;
-    let epoch = epochs::Epochs::read(&work).ok_or("declared child assignment epoch unavailable")?;
-    if epoch.assignment_revision(&work).is_none() {
+    Ok(work)
+}
+
+fn assignment_epoch(work: &relay_work_wire::Snapshot) -> Result<epochs::Epochs, &'static str> {
+    let epoch = epochs::Epochs::read(work).ok_or("declared child assignment epoch unavailable")?;
+    if epoch.assignment_revision(work).is_none() {
         return Err("declared child assignment revision is incomplete");
     }
-    Ok((work, epoch))
+    Ok(epoch)
+}
+
+#[implements("FR-057-AC-24")]
+fn native_callback_assignment(
+    target: &Target,
+) -> Result<
+    (
+        relay_work_wire::Snapshot,
+        epochs::Epochs,
+        crate::agents::lead_eval::NativeChildHookCaller,
+    ),
+    &'static str,
+> {
+    use relay_core::config::{CoreFlags, load_core};
+
+    let settings = load_core(CoreFlags::default())
+        .map_err(|_| "native callback relay settings unavailable")?;
+    let address: relay_core::Address = target
+        .lane
+        .parse()
+        .map_err(|_| "native callback requires an exact target lane")?;
+    if address.server() != settings.machine.value.as_str()
+        || address.tab().is_none()
+        || address.pane().is_some()
+    {
+        return Err("native callback requires an exact local target lane");
+    }
+    let work = current_lane_assignment(target)?;
+    let callback = crate::agents::lead_eval::child_hook_caller(&target.program, &work.binding)?;
+    let mut relay = relay_core::Relay::connect(&settings.url.value, Duration::from_secs(1))
+        .map_err(|_| "native callback relay registry unavailable")?
+        .with_prefix(settings.prefix.value);
+    let registrations = relay
+        .agents()
+        .map_err(|_| "native callback relay registry unavailable")?
+        .registrations;
+    let now_ms = relay
+        .lane_lists()
+        .map_err(|_| "native callback relay clock unavailable")?
+        .now_ms;
+    if !native_registration_matches(&registrations, &work.binding, now_ms) {
+        return Err("native callback has no exact fresh relay registration");
+    }
+    let epoch = assignment_epoch(&work)?;
+    callback.check_current()?;
+    Ok((work, epoch, callback))
+}
+
+fn native_registration_matches(
+    registrations: &[relay_core::Registration],
+    binding: &relay_work_wire::Binding,
+    now_ms: i64,
+) -> bool {
+    crate::relay_identity::verified_registration(registrations, &binding.address, now_ms)
+        .is_some_and(|registration| {
+            registration.machine.as_str() == binding.machine
+                && registration.kind == binding.kind
+                && registration
+                    .session_id
+                    .as_ref()
+                    .map(|session| session.as_str())
+                    == Some(binding.session.as_str())
+                && registration.herdr_pane.as_ref().map(|pane| pane.as_str())
+                    == Some(binding.pane.as_str())
+        })
 }
 
 pub(super) fn child_hook(target: Target) -> ExitCode {
@@ -326,8 +403,8 @@ pub(super) fn child_hook(target: Target) -> ExitCode {
     let phase = serde_json::from_slice::<serde_json::Value>(&raw)
         .ok()
         .and_then(|event| event["hook_event_name"].as_str().map(str::to_owned));
-    let result = verified_assignment(&target).and_then(|(work, epoch)| {
-        declared_child::handle_hook(&target.program, &work, &epoch, &raw)
+    let result = native_callback_assignment(&target).and_then(|(work, epoch, callback)| {
+        declared_child::handle_hook(&target.program, &work, &epoch, &callback, &raw)
     });
     match (phase.as_deref(), result) {
         (Some("PreToolUse"), Ok(_)) | (Some("PostToolUse"), Ok(_)) => {
@@ -369,7 +446,7 @@ fn pre_tool_denial(reason: &str) -> serde_json::Value {
 pub(super) fn declare_child_binding(args: DeclareChildBindingArgs) -> ExitCode {
     let result = (|| {
         let raw = input()?;
-        let (work, epoch) = verified_assignment(&Target {
+        let (work, epoch) = interactive_repair_assignment(&Target {
             program: args.program.clone(),
             lane: args.lane.clone(),
         })?;

@@ -25,6 +25,7 @@ use super::{
     epochs::{AssignmentRevision, Epochs},
     native,
 };
+use crate::agents::lead_eval::NativeChildHookCaller;
 use crate::program_registry;
 
 const FORMAT: &str = "aidlc-child-dispatch/1";
@@ -163,12 +164,13 @@ pub(super) fn handle_hook(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
+    callback: &NativeChildHookCaller,
     raw_event: &[u8],
 ) -> Result<Value, &'static str> {
     let event = parse_hook(raw_event)?;
     match event.hook_event_name.as_str() {
-        "PreToolUse" => prepare(program, work, epochs, raw_event),
-        "PostToolUse" => complete(program, work, epochs, raw_event).and_then(|binding| {
+        "PreToolUse" => prepare(program, work, epochs, callback, raw_event),
+        "PostToolUse" => complete(program, work, epochs, callback, raw_event).and_then(|binding| {
             serde_json::to_value(binding).map_err(|_| "declared child binding serialization failed")
         }),
         _ => Err("expected a native spawn PreToolUse or PostToolUse event"),
@@ -185,6 +187,7 @@ pub(super) fn prepare(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
+    callback: &NativeChildHookCaller,
     raw_event: &[u8],
 ) -> Result<Value, &'static str> {
     let event = parse_hook(raw_event)?;
@@ -204,6 +207,7 @@ pub(super) fn prepare(
         envelope_sha256,
     };
     let (prefix, mut conn) = connect()?;
+    callback.check_current()?;
     reserve(&mut conn, &prefix, &prepared)?;
     Ok(json!({"reserved":true,"envelope_sha256":prepared.envelope_sha256}))
 }
@@ -214,6 +218,7 @@ pub(super) fn complete(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
+    callback: &NativeChildHookCaller,
     raw_event: &[u8],
 ) -> Result<DeclaredBinding, &'static str> {
     let event = parse_hook(raw_event)?;
@@ -249,6 +254,7 @@ pub(super) fn complete(
         committed_at_ms: crate::work_scope::now_ms(),
     };
     let (prefix, mut conn) = connect()?;
+    callback.check_current()?;
     commit(&mut conn, &prefix, &prepared, &binding)?;
     Ok(binding)
 }
@@ -286,7 +292,7 @@ pub(super) fn repair(
 
 /// Read all declarations for the exact current parent assignment and reconcile
 /// them against complete native direct-child evidence.
-#[implements("FR-057-AC-22")]
+#[implements("FR-057-AC-22", "FR-057-AC-24")]
 pub(crate) fn project(
     program: &str,
     work: &Snapshot,
@@ -299,7 +305,7 @@ pub(crate) fn project(
     }
     let epochs = sample.epochs_for_declared_child(work)?;
     let (parent, assigned) = verified_parent(program, work, &epochs, false)?;
-    let assigned: BTreeSet<_> = assigned.into_iter().collect();
+    let assigned_ids: BTreeSet<_> = assigned.iter().collect();
     let mut current = Vec::new();
     let mut seen = BTreeSet::new();
     for worker in sample.workers.iter().filter(|worker| {
@@ -352,6 +358,7 @@ pub(crate) fn project(
         return Err("declared child ledger returned an incomplete child read");
     }
     let mut projection = Projection::default();
+    let mut rollout = None;
     for (worker, row) in current.into_iter().zip(rows) {
         let Some(row) = row else {
             if worker.state.is_active() {
@@ -369,10 +376,28 @@ pub(crate) fn project(
             || binding
                 .tickets
                 .iter()
-                .any(|ticket| !assigned.contains(ticket))
+                .any(|ticket| !assigned_ids.contains(ticket))
             || binding.tickets.iter().collect::<BTreeSet<_>>().len() != binding.tickets.len()
         {
             return Err("declared child declaration conflicts with the current assignment");
+        }
+        if binding.source == Source::NativeSpawn {
+            let (_, records) = match &mut rollout {
+                Some(rollout) => rollout,
+                None => {
+                    let files = crate::lead::eval_sources::parent_files(&work.binding).map_err(
+                        |_| "verified native parent rollout unavailable for child binding",
+                    )?;
+                    let records = read_parent_records(&files.parent)?;
+                    rollout.insert((files, records))
+                }
+            };
+            if !binding_confirmed(&binding, records, &assigned)? {
+                if worker.state.is_active() {
+                    projection.unbound_child_ids.push(worker.id.0.clone());
+                }
+                continue;
+            }
         }
         if worker.state.is_active() {
             projection.bindings.push(binding);
@@ -380,11 +405,47 @@ pub(crate) fn project(
             projection.terminal_bindings.push(binding);
         }
     }
+    if let Some((files, _)) = rollout {
+        let after = crate::lead::eval_sources::parent_files(&work.binding)
+            .map_err(|_| "verified native parent changed during child binding confirmation")?;
+        if after.parent != files.parent || after.socket != files.socket || after.home != files.home
+        {
+            return Err("verified native parent changed during child binding confirmation");
+        }
+    }
     projection
         .bindings
         .sort_by(|a, b| a.child_id.cmp(&b.child_id));
     projection.unbound_child_ids.sort();
     Ok(projection)
+}
+
+#[implements("FR-057-AC-24")]
+fn binding_confirmed(
+    binding: &DeclaredBinding,
+    records: &[Value],
+    assigned: &[String],
+) -> Result<bool, &'static str> {
+    let call = binding
+        .call
+        .as_ref()
+        .ok_or("stored native child binding has no call identity")?;
+    if call.session_id != binding.parent.binding.session {
+        return Err("stored native child binding has a different parent session");
+    }
+    let parsed = matching_parent_call(records, &call.turn_id, &call.tool_use_id)?;
+    let (dispatch, digest) = parse_envelope(&parsed.message, assigned)?;
+    if dispatch.kind != binding.kind
+        || dispatch.tickets != binding.tickets
+        || digest != binding.envelope_sha256
+    {
+        return Err("stored native child binding does not match its protected dispatch envelope");
+    }
+    match parsed.response {
+        Some(output) if returned_agent_id(&output)? == binding.child_id => Ok(true),
+        Some(_) => Err("stored native child binding does not match the protected spawn result"),
+        None => Ok(false),
+    }
 }
 
 fn parse_hook(bytes: &[u8]) -> Result<HookEvent, &'static str> {
@@ -644,7 +705,8 @@ fn verify_parent_call(
             .map_err(|_| "verified native parent rollout unavailable")?;
         let records = read_parent_records(&files.parent)?;
         let parsed = matching_parent_call(&records, &call.turn_id, &call.tool_use_id)?;
-        if parsed.message != message
+        if !parsed.active
+            || parsed.message != message
             || (require_unanswered && parsed.response.is_some())
             || parsed
                 .response
@@ -673,6 +735,7 @@ fn verify_parent_call(
 struct ParentCall {
     message: String,
     response: Option<String>,
+    active: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -717,7 +780,12 @@ fn matching_parent_call(
                 if payload["call_id"].as_str() == Some(expected_call) =>
             {
                 if let Some((_, output)) = matches.last_mut() {
-                    *output = payload["output"].as_str().map(str::to_owned);
+                    let raw = payload["output"]
+                        .as_str()
+                        .ok_or("protected spawn output is malformed")?;
+                    if output.replace(raw.to_owned()).is_some() {
+                        return Err("protected spawn output is ambiguous");
+                    }
                 }
             }
             _ => {}
@@ -729,6 +797,7 @@ fn matching_parent_call(
     Ok(ParentCall {
         message: message.clone(),
         response: response.clone(),
+        active: active_turn.as_deref() == Some(expected_turn),
     })
 }
 
@@ -1109,16 +1178,71 @@ mod tests {
             }),
         ];
         let call = matching_parent_call(&records, "turn-1", "call-1").unwrap();
+        assert!(call.active);
         assert!(call.response.is_none());
         assert_eq!(call.message, message);
         assert!(matching_parent_call(&records, "turn-2", "call-1").is_err());
         assert!(matching_parent_call(&records, "turn-1", "call-2").is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn native_callback_receipt_is_provisional_until_exact_protected_output() {
+        let assigned = assigned();
+        let message = envelope("delivery", &["SWM-1389"]);
+        let (dispatch, digest) = parse_envelope(&message, &assigned).unwrap();
+        let mut binding = DeclaredBinding {
+            schema: 1,
+            parent: Parent {
+                program: "AIDLC".into(),
+                binding: test_work().binding,
+                assignment: AssignmentRevision {
+                    revision: "1".into(),
+                    set_at_ms: 1,
+                    tickets: [("SWM-1389".into(), 1)].into(),
+                },
+            },
+            child_id: "01a2b3c4-d5e6-47f8-9012-3456789abcde".into(),
+            kind: dispatch.kind,
+            tickets: dispatch.tickets,
+            source: Source::NativeSpawn,
+            call: Some(Call {
+                session_id: "parent".into(),
+                turn_id: "turn-1".into(),
+                tool_use_id: "call-1".into(),
+            }),
+            envelope_sha256: digest,
+            committed_at_ms: 1,
+        };
+        let mut records = vec![
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent",
+                "arguments":json!({"message":message}).to_string()}}),
+        ];
+        assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(false));
+        let output = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1",
+            "output":json!({"agent_id":binding.child_id}).to_string()}});
+        records.push(output.clone());
+        records.push(
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}),
+        );
+        assert!(
+            !matching_parent_call(&records, "turn-1", "call-1")
+                .unwrap()
+                .active
+        );
+        assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(true));
+        binding.child_id = "01a2b3c4-d5e6-47f8-9012-3456789abcdf".into();
+        assert!(binding_confirmed(&binding, &records, &assigned).is_err());
+        records.push(output);
+        assert!(matching_parent_call(&records, "turn-1", "call-1").is_err());
+    }
+
     #[test]
     #[trace("FR-057-AC-22")]
     fn hook_tuple_requires_exact_live_parent_session_and_call_fields() {
-        let event: HookEvent = serde_json::from_value(json!({
+        let mut event: HookEvent = serde_json::from_value(json!({
             "hook_event_name":"PreToolUse","session_id":"parent","turn_id":"turn-1",
             "tool_use_id":"call-1","tool_name":"spawn_agent",
             "tool_input":{"message":envelope("audit", &["SWM-1389"])}
@@ -1126,6 +1250,8 @@ mod tests {
         .unwrap();
         let work = test_work();
         assert_eq!(call_from(&event, &work).unwrap().tool_use_id, "call-1");
+        event.session_id = "foreign".into();
+        assert!(call_from(&event, &work).is_err());
     }
 
     fn test_work() -> Snapshot {

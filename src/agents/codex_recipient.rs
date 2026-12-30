@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+use ix_trace_rs::implements;
 use relay_work_wire::Binding;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -11,9 +12,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const MAX_ENV_BYTES: u64 = 1024 * 1024;
+const MAX_HOOK_ANCESTORS: usize = 32;
 
 /// A held proc directory identifies one process even if its PID is recycled.
 pub(super) struct CodexProcess {
+    pid: u32,
     path: PathBuf,
     directory: File,
 }
@@ -22,7 +25,29 @@ impl CodexProcess {
     pub(super) fn open(binding: &Binding) -> Option<Self> {
         let path = PathBuf::from(format!("/proc/{}", binding.process_id));
         let directory = File::open(&path).ok()?;
-        Some(Self { path, directory })
+        Some(Self {
+            pid: binding.process_id,
+            path,
+            directory,
+        })
+    }
+
+    pub(super) fn start_ticks(&self) -> Option<u64> {
+        let stat = fs::read_to_string(format!("/proc/self/fd/{}/stat", self.directory.as_raw_fd()))
+            .ok()?;
+        relay_core::socket_status::start_time_from_stat(&stat)?
+            .parse()
+            .ok()
+    }
+
+    /// Require the current hook to descend from this held process incarnation.
+    #[implements("FR-057-AC-24")]
+    pub(super) fn owns_callback(&self, start_ticks: u64) -> bool {
+        self.still_current()
+            && self.start_ticks() == Some(start_ticks)
+            && has_ancestor(std::process::id(), self.pid, start_ticks, process_link)
+            && self.still_current()
+            && self.start_ticks() == Some(start_ticks)
     }
 
     pub(super) fn role_environment(
@@ -57,6 +82,54 @@ impl CodexProcess {
                 .is_ok_and(|after| before.dev() == after.dev() && before.ino() == after.ino())
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessLink {
+    parent: u32,
+    start_ticks: u64,
+}
+
+fn process_link(pid: u32) -> Option<ProcessLink> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    Some(ProcessLink {
+        parent: fields.split_whitespace().nth(1)?.parse().ok()?,
+        start_ticks: relay_core::socket_status::start_time_from_stat(&stat)?
+            .parse()
+            .ok()?,
+    })
+}
+
+fn has_ancestor(
+    caller: u32,
+    ancestor: u32,
+    ancestor_start: u64,
+    mut read: impl FnMut(u32) -> Option<ProcessLink>,
+) -> bool {
+    if caller == ancestor || ancestor == 0 || ancestor_start == 0 {
+        return false;
+    }
+    let mut pid = caller;
+    let mut chain = Vec::new();
+    for _ in 0..MAX_HOOK_ANCESTORS {
+        let Some(link) = read(pid) else {
+            return false;
+        };
+        if link.start_ticks < ancestor_start {
+            return false;
+        }
+        chain.push((pid, link));
+        if pid == ancestor {
+            return link.start_ticks == ancestor_start
+                && chain.into_iter().all(|(pid, link)| read(pid) == Some(link));
+        }
+        if link.parent == 0 || link.parent == pid {
+            return false;
+        }
+        pid = link.parent;
+    }
+    false
 }
 
 fn board_cache_from_environment(bytes: &[u8], owner_home: &Path) -> Result<PathBuf, &'static str> {
@@ -128,6 +201,49 @@ fn role_environment(bytes: &[u8], pane: &str) -> Result<Option<RoleEnvironment>,
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn native_callback_ancestry_requires_exact_current_kernel_generation() {
+        let link = |pid| match pid {
+            100 => Some(ProcessLink {
+                parent: 1,
+                start_ticks: 20,
+            }),
+            200 => Some(ProcessLink {
+                parent: 100,
+                start_ticks: 25,
+            }),
+            300 => Some(ProcessLink {
+                parent: 200,
+                start_ticks: 30,
+            }),
+            400 => Some(ProcessLink {
+                parent: 1,
+                start_ticks: 30,
+            }),
+            _ => None,
+        };
+        assert!(has_ancestor(200, 100, 20, link));
+        assert!(has_ancestor(300, 100, 20, link));
+        assert!(!has_ancestor(400, 100, 20, link));
+        assert!(!has_ancestor(500, 100, 20, link));
+        assert!(!has_ancestor(300, 100, 19, link));
+        assert!(!has_ancestor(100, 100, 20, link));
+        let mut child_reads = 0;
+        assert!(!has_ancestor(300, 100, 20, |pid| {
+            if pid == 300 {
+                child_reads += 1;
+                if child_reads == 2 {
+                    return Some(ProcessLink {
+                        parent: 1,
+                        start_ticks: 30,
+                    });
+                }
+            }
+            link(pid)
+        }));
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-058-AC-4")]
