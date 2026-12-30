@@ -107,7 +107,8 @@ attempt. Against the pinned Relay implementation, verify that rebinding
 changes only the recipient PID across consecutive replacements, that a
 refused or expired lease cannot wake, and that replay preserves the original
 expiry and delivery claim. The native end-to-end gate independently verifies
-the genuine Herdr attachment, one delivered wake, and recipient readback.
+the exact Herdr pane and native Codex session association, one delivered wake,
+and recipient readback.
 
 When the selected declared local Codex pane has no native session report,
 verify the protected native shell completion for its exact registered program,
