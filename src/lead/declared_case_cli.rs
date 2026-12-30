@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Explicit recorded adoption from a program coordinator's verified session.
+//! Explicit recorded adoption and close from verified native role sessions.
 
 use std::{
     process::ExitCode,
@@ -34,6 +34,18 @@ pub struct AdoptArgs {
     /// Traceable evidence identifier such as a URL or ix-build request.
     #[arg(long, required = true)]
     evidence: Vec<String>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Args)]
+pub struct CloseArgs {
+    #[command(flatten)]
+    target: Target,
+    /// Exact current case selected by the declared close decision.
+    #[arg(long)]
+    case_id: String,
+    #[arg(long)]
+    ticket: String,
 }
 
 #[implements("FR-057-AC-23")]
@@ -122,4 +134,154 @@ fn adopt(args: AdoptArgs) -> Result<Value, String> {
         "scope_revision": record.scope_revision, "actor": record.transition.actor,
         "operation": record.transition.operation
     }))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run_close(args: CloseArgs) -> ExitCode {
+    match close(args) {
+        Ok(receipt) => {
+            println!("{receipt}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            println!("{}", json!({"status":"UNKNOWN","reason":reason}));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn close(args: CloseArgs) -> Result<Value, String> {
+    use relay_core::CodexWakeRegistration;
+
+    let policy = declared_policy::embedded().map_err(|error| error.to_string())?;
+    let ticket = args.ticket.to_ascii_uppercase();
+    if !crate::work_scope::is_ticket_identifier(&ticket) {
+        return Err("case closure requires an exact ticket identifier".into());
+    }
+    let settings = crate::settings_value().map_err(|_| "Board settings unavailable")?;
+    let (fleet, program) = FleetConfig::for_program(
+        settings.as_ref(),
+        None,
+        Some(&args.target.program),
+        WhenRelayUnreachable::Refuse,
+    )
+    .map_err(|_| "registered program unavailable")?;
+    let program = program.ok_or("registered program unavailable")?;
+    if program
+        .scope()
+        .lanes
+        .iter()
+        .filter(|lane| lane.address.eq_ignore_ascii_case(&args.target.lane))
+        .count()
+        != 1
+    {
+        return Err("case closure target is not an exact registered program lane".into());
+    }
+    let timeout = Duration::from_secs(2);
+    let (_, caller) =
+        live::relay_time_and_caller(timeout).map_err(|_| "code lead identity unavailable")?;
+    let caller = caller
+        .filter(|caller| caller.eq_ignore_ascii_case(&args.target.lane))
+        .ok_or("case closure requires the verified target-lane caller")?;
+    let work = super::read_work_with_timeout(&args.target, None, timeout)?;
+    let (native_caller, declared) =
+        crate::agents::lead_eval::lead_stop_caller(program.name(), &work.binding)?;
+    if !declared {
+        return Err("the verified native code lead is outside the declared lifecycle".into());
+    }
+    let sample = native::observe(&work, false, false, Some(Instant::now() + timeout))
+        .ok_or("the current native code lead session could not be verified")?;
+    let assignment = super::epochs::read_assignment_revision(&work)
+        .ok_or("current target assignment revision unavailable")?;
+    let mut store = CaseStore::for_fleet(&fleet)?;
+    let view = store.project(
+        policy,
+        program.name(),
+        &args.target.lane,
+        &work,
+        &sample,
+        &assignment,
+        crate::work_scope::now_ms(),
+    )?;
+    let case = view
+        .cases
+        .iter()
+        .find(|case| case.case_id == args.case_id && case.ticket == ticket)
+        .ok_or("the exact case and ticket are outside the current native assignment")?;
+    let check_authority = || -> Result<(), String> {
+        native_caller.check_current()?;
+        let latest_work = super::read_work_with_timeout(&args.target, None, timeout)?;
+        if latest_work.binding != work.binding
+            || latest_work.scope != work.scope
+            || super::epochs::read_assignment_revision(&latest_work).as_ref() != Some(&assignment)
+        {
+            return Err("case closure native binding or assignment changed".into());
+        }
+        let mut relay = connect_within(timeout).map_err(|_| "program registry unavailable")?;
+        let latest =
+            fetch(&mut relay, program.name()).map_err(|_| "registered program unavailable")?;
+        if latest.revision() != program.revision() {
+            return Err("program authority changed during case closure".into());
+        }
+        let settings = relay_core::config::load_core(Default::default())
+            .map_err(|_| "case closure could not load the registered resume source")?;
+        let registration = relay_core::Relay::connect(&settings.url.value, timeout)
+            .map_err(|_| "case closure could not connect to the registered resume source")?
+            .with_prefix(settings.prefix.value)
+            .read_current_codex_wake(&case.lane)
+            .map_err(|_| "case closure could not verify the registered resume state")?;
+        let pending_resume = match registration {
+            Some(CodexWakeRegistration::V1(lease)) => {
+                lease.request.program == case.program
+                    && lease.request.ticket == case.ticket
+                    && lease.request.ticket_epoch_ms == case.assignment_epoch_ms
+            }
+            Some(CodexWakeRegistration::V2(lease)) => {
+                lease.request.program == case.program
+                    && lease.request.ticket == case.ticket
+                    && lease.request.ticket_epoch_ms == case.assignment_epoch_ms
+            }
+            None => false,
+        };
+        if pending_resume {
+            return Err("the current case still has a registered build resume".into());
+        }
+        Ok(())
+    };
+    let closed = store.close_exact_case(policy, case, &caller, check_authority, || {
+        verify_tracker_close(&ticket, program.scope().plan.change(&ticket).is_some())
+    })?;
+    Ok(json!({
+        "status":"CLOSED", "case_id":closed.case_id, "ticket":closed.ticket,
+        "program":closed.program, "lane":closed.lane, "revision":closed.revision,
+        "scope_revision":closed.scope_revision, "actor":closed.transition.actor,
+        "operation":closed.transition.operation
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_tracker_close(ticket: &str, planned_change: bool) -> Result<i64, String> {
+    use crate::{
+        read_bound::Deadline,
+        tracker::{BoundedLinear, LinearTracker},
+    };
+
+    let source = crate::LinearGraphQlSource::from_env()
+        .map(crate::LinearGraphQlSource::for_action)
+        .map_err(|error| error.to_string())?;
+    let deadline = Deadline::start(&crate::SystemClock, Duration::from_secs(5));
+    let tracker = LinearTracker(BoundedLinear(source, &deadline));
+    if !planned_change {
+        tracker.complete_with_date(ticket)?;
+    }
+    if !tracker.read_completion(ticket)? {
+        return Err(if planned_change {
+            "the program's authorized plan close has no completed tracker readback"
+        } else {
+            "the authorized tracker close has no completed readback"
+        }
+        .into());
+    }
+    Ok(crate::work_scope::now_ms())
 }
