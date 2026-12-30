@@ -1550,8 +1550,8 @@ fn run(command: Command) -> Result<Output, Error> {
                 .cloned()
                 .collect::<Vec<_>>();
             let repositories = repositories_for_scope(scope.as_ref(), &project_issues);
-            let evidence =
-                collect_github_evidence(repositories.iter().cloned()).map_err(Error::from)?;
+            let evidence = collect_github_evidence(repositories.iter().cloned(), &project_issues)
+                .map_err(Error::from)?;
             let now_epoch = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|error| Error::ProgramReview {

@@ -13,8 +13,12 @@ use relay_core::config::{CoreFlags, load_core};
 use relay_work_wire::LanePauseRecord;
 
 use crate::fleet::observed::Observed;
+use crate::fleet::pr_identity::contains_ticket;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, Sources, live};
 use crate::program_review::ProgramScope;
+use crate::reconcile::{
+    GithubCommand, ReconcileEvidence, ReconcilePullRequest, RepositoryReads, TicketBranches,
+};
 use crate::{LinearGraphQlSource, ReadPolicy, ReadService, WorkflowStateType};
 
 use super::{Binding, GuardError, Inventory, LaneObservation, Observation, Program};
@@ -289,7 +293,7 @@ pub(super) fn collect(
             .map_err(|_| GuardError::Source("inventory worker failed".into()))?;
         Ok::<_, GuardError>((report, inventory))
     })?;
-    let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
+    let snapshot = inventory_result.as_ref().ok().map(|read| &read.snapshot);
     // Source timeouts remain reportable UNKNOWN evidence while the worker uses its reserved time
     // to finish the report and commit it to the coordinator store.
     if let (Some(snapshot), Ok(_)) = (snapshot, source_remaining_timeout(started, timeout)) {
@@ -299,6 +303,7 @@ pub(super) fn collect(
             crate::coordinator::now_ms(),
             source_deadline(started, timeout),
         );
+        timing("prefetch", started.elapsed());
     }
     let annotation_timeout = annotation_remaining_timeout(started, timeout).unwrap_or_default();
     if !annotation_timeout.is_zero() {
@@ -309,6 +314,7 @@ pub(super) fn collect(
             annotation_timeout,
             crate::lead::Freshness::Decision,
         );
+        timing("annotate", started.elapsed());
     }
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
     for row in &report.rows {
@@ -316,18 +322,12 @@ pub(super) fn collect(
         if !lane_names.contains(&lane) || pauses.contains_key(&lane) {
             continue;
         }
-        let continuation_unknown = row.activity.as_ref().is_some_and(|activity| {
-            activity
-                .signals
-                .continuation
-                .as_ref()
-                .is_none_or(|continuation| continuation.status == "UNKNOWN")
-        });
-        if continuation_unknown {
-            faults.insert(
-                format!("annotation:{lane}"),
-                "coordinator continuation evidence is unavailable for this lane".into(),
-            );
+        if let Some(reason) = row
+            .activity
+            .as_ref()
+            .and_then(|activity| continuation_gap(activity.signals.continuation.as_ref()))
+        {
+            faults.insert(format!("annotation:{lane}"), reason);
         }
     }
     let observed_states = match (assignments.as_ref(), &lane_events) {
@@ -348,28 +348,37 @@ pub(super) fn collect(
         (&pauses, &scopes),
         &mut faults,
     );
+    let mut github_faults = BTreeMap::new();
     let inventory = match inventory_result {
-        Ok((inventory, snapshot)) => {
-            mark_out_of_scope(&mut lanes, &snapshot, local_now);
-            inventory
+        Ok(read) => {
+            mark_out_of_scope(&mut lanes, &read.snapshot, local_now);
+            github_faults = read.github_faults;
+            read.inventory
         }
         Err(error) => Inventory {
             observed_ms: local_now,
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
             member_tickets: BTreeSet::new(),
+            membership_read: false,
             actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
             evidence_complete: false,
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
-    if !inventory.evidence_complete && !inventory.unavailable.is_empty() {
-        faults.insert(
-            "inventory".into(),
-            bounded(&inventory.unavailable.join("; "), 1000),
-        );
+    // Each GitHub repository that could not be read is its own named source; `inventory` holds
+    // the other reasons.
+    let other_reasons = inventory
+        .unavailable
+        .iter()
+        .filter(|reason| !github_faults.values().any(|fault| fault == *reason))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if !inventory.evidence_complete && !other_reasons.is_empty() {
+        faults.insert("inventory".into(), bounded(&other_reasons.join("; "), 1000));
     }
+    faults.extend(github_faults);
     timing("total", started.elapsed());
     Ok(Observation {
         observed_ms: super::now_ms(),
@@ -508,6 +517,20 @@ fn scoped_faults(
         .collect()
 }
 
+/// Why a lane's continuation could not be established, naming the missing prerequisite.
+#[implements("FR-054-AC-27")]
+fn continuation_gap(continuation: Option<&crate::fleet::signals::Continuation>) -> Option<String> {
+    let missing = match continuation {
+        None => "the annotation window closed before this lane was read".to_owned(),
+        Some(continuation) if continuation.status == "UNKNOWN" => continuation.gaps.join("; "),
+        Some(_) => return None,
+    };
+    Some(bounded(
+        &format!("coordinator continuation evidence is unavailable for this lane: {missing}"),
+        1000,
+    ))
+}
+
 fn timing(stage: &str, elapsed: Duration) {
     if std::env::var_os("IX_BOARD_COORDINATOR_TIMINGS").is_some() {
         eprintln!(
@@ -609,51 +632,185 @@ pub(super) fn connect(timeout: Duration) -> Result<Relay, GuardError> {
         .map_err(|error| GuardError::Source(error.to_string()))
 }
 
+/// GitHub ownership evidence: open pull requests, and the branches naming a ready candidate.
+/// Pull request and branch coverage are kept apart, per repository.
+#[derive(Debug, Default)]
+struct GithubOwnership {
+    evidence: ReconcileEvidence,
+    /// Missing evidence by fault source, `github.pulls:<repository>` or
+    /// `github.branches:<repository>`, with the reason.
+    faults: BTreeMap<String, String>,
+    /// A repository could not be read, so no candidate is proven unowned.
+    unread_repository: bool,
+    /// Ready candidates whose branch search was cut off without an exact match.
+    undetermined: BTreeSet<String>,
+}
+
+impl GithubOwnership {
+    #[implements("FR-054-AC-2", "FR-054-AC-27")]
+    fn new(
+        pull_requests: RepositoryReads<Vec<ReconcilePullRequest>>,
+        branches: RepositoryReads<TicketBranches>,
+    ) -> Self {
+        let mut ownership = Self {
+            unread_repository: !(pull_requests.failed.is_empty() && branches.failed.is_empty()),
+            evidence: ReconcileEvidence {
+                pull_requests: pull_requests.read,
+                ..ReconcileEvidence::default()
+            },
+            ..Self::default()
+        };
+        for (kind, failed) in [
+            ("pulls", pull_requests.failed),
+            ("branches", branches.failed),
+        ] {
+            for (repository, reason) in failed {
+                ownership.faults.insert(
+                    format!("github.{kind}:{repository}").to_lowercase(),
+                    bounded(&reason, 1000),
+                );
+            }
+        }
+        for (repository, found) in branches.read {
+            if !found.undetermined.is_empty() {
+                let reason = format!(
+                    "branch ownership of {} is unverified: too many branches of {repository} contain the identifier",
+                    found.undetermined.join(", ")
+                );
+                ownership.faults.insert(
+                    format!("github.branches:{repository}").to_lowercase(),
+                    bounded(&reason, 1000),
+                );
+                ownership.undetermined.extend(found.undetermined);
+            }
+            ownership.evidence.branches.insert(repository, found.names);
+        }
+        ownership
+    }
+}
+
+struct InventoryRead {
+    inventory: Inventory,
+    snapshot: crate::WorkspaceSnapshot,
+    github_faults: BTreeMap<String, String>,
+}
+
 #[implements("FR-054-AC-2", "FR-054-AC-4")]
 fn inventory(
     scope: &ProgramScope,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
-) -> Result<(Inventory, crate::WorkspaceSnapshot), GuardError> {
-    inventory_with_sources(scope, assignments, timeout, &read_workspace, &|timeout| {
-        crate::reconcile::collect_open_github_evidence_within(
-            scope.repos.iter().map(|repo| repo.name.clone()),
-            timeout,
-        )
-        .map_err(|error| error.to_string())
+) -> Result<InventoryRead, GuardError> {
+    let deadline = Instant::now() + timeout;
+    inventory_with_sources(scope, assignments, timeout, &read_workspace, &|arguments| {
+        crate::reconcile::github_command_until(arguments, deadline)
     })
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
+/// Lists open pull requests while the workspace is read, then searches branches for the ready
+/// candidates that neither names an owner for.
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8", "FR-054-AC-10")]
 fn inventory_with_sources(
     scope: &ProgramScope,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
     workspace_read: &(impl Fn(Duration) -> Result<crate::WorkspaceSnapshot, GuardError> + Sync),
-    github_read: &(impl Fn(Duration) -> Result<crate::reconcile::ReconcileEvidence, String> + Sync),
-) -> Result<(Inventory, crate::WorkspaceSnapshot), GuardError> {
+    github: &GithubCommand<'_>,
+) -> Result<InventoryRead, GuardError> {
     let started = Instant::now();
-    let (snapshot, github) = std::thread::scope(|workers| {
-        let github_read = workers.spawn(|| {
-            let result = github_read(timeout);
-            timing("github", started.elapsed());
+    let repositories: BTreeSet<String> = scope.repos.iter().map(|repo| repo.name.clone()).collect();
+    let (snapshot, pull_requests) = std::thread::scope(|workers| {
+        let pull_read = workers.spawn(|| {
+            let result = crate::reconcile::read_open_pull_requests(&repositories, github);
+            timing("github_pull_requests", started.elapsed());
             result
         });
         let workspace = workspace_read(timeout);
         timing("workspace", started.elapsed());
-        let github = github_read
+        let pull_requests = pull_read
             .join()
             .map_err(|_| GuardError::Source("GitHub inventory worker failed".into()))?;
-        Ok::<_, GuardError>((workspace?, github))
+        Ok::<_, GuardError>((workspace?, pull_requests))
     })?;
-    evaluate_inventory(
-        scope,
-        &snapshot,
-        assignments,
-        github.as_ref().map_err(String::as_str),
-        super::now_ms(),
-    )
-    .map(|inventory| (inventory, snapshot))
+    let candidates = branch_candidates(scope, &snapshot, assignments, &pull_requests.read);
+    let branches = crate::reconcile::search_ticket_branches(&repositories, &candidates, github);
+    timing("github_branches", started.elapsed());
+    let ownership = GithubOwnership::new(pull_requests, branches);
+    let inventory = evaluate_inventory(scope, &snapshot, assignments, &ownership, super::now_ms())?;
+    Ok(InventoryRead {
+        inventory,
+        snapshot,
+        github_faults: ownership.faults,
+    })
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+fn has_open_pull_request(
+    issue: &crate::Issue,
+    pull_requests: &BTreeMap<String, Vec<ReconcilePullRequest>>,
+) -> bool {
+    pull_requests.values().flatten().any(|pr| {
+        contains_ticket(&pr.head_ref_name, &issue.identifier)
+            || contains_ticket(&pr.title, &issue.identifier)
+    })
+}
+
+/// A ready start that the workspace and assignments alone leave unowned.
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+fn unclaimed_start(issue: &crate::Issue, owned: &BTreeSet<String>) -> bool {
+    !owned.contains(&issue.identifier.to_uppercase())
+        && issue.state_type != WorkflowStateType::Started
+        && !issue.pull_requests.iter().any(|pr| {
+            matches!(
+                pr.status,
+                crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
+            )
+        })
+}
+
+fn owned_tickets(assignments: Option<&BTreeMap<String, Vec<String>>>) -> BTreeSet<String> {
+    assignments
+        .into_iter()
+        .flat_map(|lists| lists.values())
+        .flatten()
+        .map(|ticket| ticket.to_uppercase())
+        .collect()
+}
+
+/// The tickets whose branches decide ownership: ready starts that no assignment, state,
+/// attachment or open pull request already claims.
+#[implements("FR-054-AC-10", "FR-054-AC-27")]
+fn branch_candidates(
+    scope: &ProgramScope,
+    snapshot: &crate::WorkspaceSnapshot,
+    assignments: Option<&BTreeMap<String, Vec<String>>>,
+    pull_requests: &BTreeMap<String, Vec<ReconcilePullRequest>>,
+) -> Vec<String> {
+    if assignments.is_none() {
+        return Vec::new();
+    }
+    let members = scope.work_scope().members(snapshot);
+    // A queue that cannot be built is reported by the evaluation, which builds it again.
+    let Ok(delivery) = crate::delivery_queue(snapshot, &members) else {
+        return Vec::new();
+    };
+    let owned = owned_tickets(assignments);
+    delivery
+        .starts
+        .iter()
+        .filter_map(|candidate| {
+            snapshot
+                .issues
+                .iter()
+                .find(|issue| issue.identifier == candidate.identifier)
+        })
+        .filter(|issue| {
+            issue.attachments_complete
+                && unclaimed_start(issue, &owned)
+                && !has_open_pull_request(issue, pull_requests)
+        })
+        .map(|issue| issue.identifier.clone())
+        .collect()
 }
 
 /// Names, on each lane, an observed ticket that is outside the lane scope (FR-055).
@@ -702,7 +859,7 @@ fn evaluate_inventory(
     scope: &ProgramScope,
     snapshot: &crate::WorkspaceSnapshot,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
-    github: Result<&crate::reconcile::ReconcileEvidence, &str>,
+    github: &GithubOwnership,
     now: i64,
 ) -> Result<Inventory, GuardError> {
     let observed_ms = snapshot.fetched_at.saturating_mul(1000);
@@ -750,21 +907,9 @@ fn evaluate_inventory(
     // The queue excludes unresolved prerequisites; the shared warning pass above preserves
     // that uncertainty so exclusion cannot be mistaken for scope exhaustion.
     let delivery = crate::delivery_queue(snapshot, &members).map_err(GuardError::Source)?;
-    let github = match github {
-        Ok(evidence) => Some(evidence),
-        Err(error) => {
-            unavailable.push(bounded(error, 1000));
-            None
-        }
-    };
-    let common_ownership_known =
-        assignments.is_some() && github.is_some() && !scope.repos.is_empty();
-    let owned: BTreeSet<_> = assignments
-        .into_iter()
-        .flat_map(|lists| lists.values())
-        .flatten()
-        .map(|ticket| ticket.to_uppercase())
-        .collect();
+    unavailable.extend(github.faults.values().cloned());
+    let common_ownership_known = assignments.is_some() && !scope.repos.is_empty();
+    let owned = owned_tickets(assignments);
     let mut ready = Vec::new();
     for candidate in delivery.starts {
         let Some(issue) = scoped
@@ -783,28 +928,14 @@ fn evaluate_inventory(
         if !common_ownership_known {
             continue;
         }
-        let open_pr = github.as_ref().is_some_and(|evidence| {
-            evidence.pull_requests.values().flatten().any(|pr| {
-                contains_ticket(&pr.head_ref_name, &issue.identifier)
-                    || contains_ticket(&pr.title, &issue.identifier)
-            })
-        }) || issue.pull_requests.iter().any(|pr| {
-            matches!(
-                pr.status,
-                crate::PullRequestStatus::Open | crate::PullRequestStatus::Draft
-            )
-        });
-        let branch = github.as_ref().is_some_and(|evidence| {
-            evidence
-                .branches
-                .values()
-                .flatten()
-                .any(|branch| contains_ticket(branch, &issue.identifier))
-        });
-        if owned.contains(&issue.identifier.to_uppercase())
-            || issue.state_type == WorkflowStateType::Started
-            || open_pr
-        {
+        let open_pr = has_open_pull_request(issue, &github.evidence.pull_requests);
+        let branch = github
+            .evidence
+            .branches
+            .values()
+            .flatten()
+            .any(|branch| contains_ticket(branch, &issue.identifier));
+        if open_pr || !unclaimed_start(issue, &owned) {
             continue;
         }
         if branch
@@ -814,6 +945,10 @@ fn evaluate_inventory(
                 .any(|pr| pr.status == crate::PullRequestStatus::Unknown)
         {
             unavailable.push(format!("{} has unresolved branch/PR ownership; a branch alone does not prove a live worker", issue.identifier));
+            continue;
+        }
+        // An unread repository may hold the candidate's branch or pull request.
+        if github.unread_repository || github.undetermined.contains(&issue.identifier) {
             continue;
         }
         // A shared human assignee is not proof of ownership by a live worker.
@@ -852,21 +987,11 @@ fn evaluate_inventory(
         ready,
         open_tickets,
         member_tickets,
+        membership_read: true,
         actionable_tickets: delivery.actionable,
         terminal_tickets,
         evidence_complete: unavailable.is_empty(),
         unavailable,
-    })
-}
-
-fn contains_ticket(text: &str, ticket: &str) -> bool {
-    let text = text.to_uppercase();
-    let ticket = ticket.to_uppercase();
-    text.match_indices(&ticket).any(|(index, _)| {
-        let before = text[..index].chars().next_back();
-        let after = text[index.saturating_add(ticket.len())..].chars().next();
-        before.is_none_or(|ch| !ch.is_ascii_alphanumeric())
-            && after.is_none_or(|ch| !ch.is_ascii_alphanumeric())
     })
 }
 
@@ -879,7 +1004,6 @@ mod tests {
     use super::*;
     use crate::coordinator::{Config, ResultKind};
     use crate::program_review::RepositoryRef;
-    use crate::reconcile::ReconcileEvidence;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
     use ix_trace_rs::trace;
 
@@ -1002,6 +1126,7 @@ mod tests {
                 ready: Vec::new(),
                 open_tickets: BTreeMap::from([("SWM-101".into(), "Coding".into())]),
                 member_tickets: BTreeSet::from(["SWM-101".into()]),
+                membership_read: true,
                 actionable_tickets: BTreeSet::from(["SWM-101".into()]),
                 terminal_tickets: BTreeMap::new(),
                 evidence_complete: true,
@@ -1130,7 +1255,7 @@ mod tests {
                 &scope,
                 &snapshot,
                 Some(&assignments),
-                Ok(&ReconcileEvidence::default()),
+                &GithubOwnership::default(),
                 1_000_000,
             )
             .expect("inventory");
@@ -1151,7 +1276,7 @@ mod tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            Ok(&ReconcileEvidence::default()),
+            &GithubOwnership::default(),
             1_000_000,
         )
         .expect("complete inventory");
@@ -1159,28 +1284,75 @@ mod tests {
         assert_eq!(inventory.ready, ["SWM-101"]);
     }
 
-    #[test]
-    #[trace("FR-054-AC-2", "FR-054-AC-8")]
-    fn timed_out_github_evidence_keeps_the_source_reason_in_unknown_inventory() {
-        let (scope, snapshot, assignments) = fixture();
-        let inventory = evaluate_inventory(
-            &scope,
-            &snapshot,
-            Some(&assignments),
-            Err("GitHub pull request listing failed for agent-ix/reconcile-demo: gh timed out"),
-            1_000_000,
-        )
-        .expect("a source timeout remains reportable inventory");
-        assert!(!inventory.evidence_complete);
-        assert!(inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing") && reason.contains("timed out")
-        }));
+    const DEMO: &str = "agent-ix/reconcile-demo";
+    const SLOW: &str = "agent-ix/slow";
+
+    /// A GitHub that holds `branches` in every repository and filters refs on the server side,
+    /// as the GraphQL `refs(query:)` argument does. Listing all branches is refused.
+    fn fake_github(
+        branches: &[String],
+        arguments: &[String],
+        calls: &std::sync::atomic::AtomicUsize,
+    ) -> Result<Vec<u8>, String> {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if arguments
+            .iter()
+            .any(|argument| argument.ends_with("/pulls"))
+        {
+            return Ok(b"[]".to_vec());
+        }
+        assert_eq!(arguments[1], "graphql", "no branch listing: {arguments:?}");
+        let query = arguments
+            .iter()
+            .find_map(|argument| argument.strip_prefix("query="))
+            .expect("query argument");
+        let mut refs = serde_json::Map::new();
+        for (index, part) in query.split(",query:\"").skip(1).enumerate() {
+            let term = part.split('"').next().expect("search term").to_lowercase();
+            let mut matches = branches
+                .iter()
+                .filter(|branch| branch.to_lowercase().contains(&term));
+            let nodes = matches
+                .by_ref()
+                .take(100)
+                .map(|name| serde_json::json!({ "name": name }))
+                .collect::<Vec<_>>();
+            refs.insert(
+                format!("t{index}"),
+                serde_json::json!({
+                    "nodes": nodes,
+                    "pageInfo": { "hasNextPage": matches.next().is_some() },
+                }),
+            );
+        }
+        Ok(serde_json::json!({ "data": { "repository": refs } })
+            .to_string()
+            .into_bytes())
     }
 
-    #[cfg(unix)]
     #[test]
-    #[trace("FR-054-AC-2", "FR-054-AC-8")]
-    fn bounded_github_timeout_flows_through_inventory_into_the_cached_report() {
+    #[trace("FR-054-AC-27")]
+    fn an_unverified_lane_names_the_prerequisite_it_is_missing() {
+        let unknown = crate::fleet::signals::Continuation {
+            status: "UNKNOWN".into(),
+            gaps: vec!["tracker unavailable".into()],
+            ..Default::default()
+        };
+        assert!(
+            continuation_gap(Some(&unknown))
+                .is_some_and(|reason| reason.ends_with(": tracker unavailable"))
+        );
+        assert!(continuation_gap(None).is_some_and(|reason| reason.contains("annotation window")));
+        let known = crate::fleet::signals::Continuation {
+            status: "WAITING".into(),
+            ..Default::default()
+        };
+        assert_eq!(continuation_gap(Some(&known)), None);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-10", "FR-054-AC-27")]
+    fn a_repository_with_thousands_of_branches_is_searched_not_listed() {
         let (scope, snapshot, assignments) = fixture();
         let fetched_at = crate::coordinator::now_ms().div_euclid(1000);
         let workspace_read = |_: Duration| {
@@ -1188,93 +1360,142 @@ mod tests {
             snapshot.fetched_at = fetched_at;
             Ok(snapshot)
         };
-        let complete_github_read = |_: Duration| Ok(ReconcileEvidence::default());
-        let (complete_inventory, _) = inventory_with_sources(
-            &scope,
-            Some(&assignments),
-            Duration::from_secs(1),
-            &workspace_read,
-            &complete_github_read,
-        )
-        .expect("complete source evidence");
-        let github_read = |timeout: Duration| {
+        let mut branches = (0..6_801)
+            .map(|index| format!("stale/old-{index}"))
+            .collect::<Vec<_>>();
+        for held in [false, true] {
+            if held {
+                branches.push("old/swm-101-abandoned".into());
+            }
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let read = inventory_with_sources(
+                &scope,
+                Some(&assignments),
+                Duration::from_secs(5),
+                &workspace_read,
+                &|arguments| fake_github(&branches, arguments, &calls),
+            )
+            .expect("bounded ownership read");
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "one pull request listing and one branch search, whatever the branch count"
+            );
+            assert!(read.github_faults.is_empty());
+            assert_eq!(read.inventory.ready.is_empty(), held);
+            assert_eq!(read.inventory.evidence_complete, !held);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-8", "FR-054-AC-27")]
+    fn one_repository_timing_out_names_it_and_leaves_lanes_and_other_sources_verified() {
+        let (mut scope, snapshot, assignments) = fixture();
+        scope.repos.push(RepositoryRef {
+            name: SLOW.into(),
+            purpose: "ownership".into(),
+        });
+        let fetched_at = crate::coordinator::now_ms().div_euclid(1000);
+        let workspace_read = |_: Duration| {
+            let mut snapshot = snapshot.clone();
+            snapshot.fetched_at = fetched_at;
+            Ok(snapshot)
+        };
+        let demo_reads = std::sync::atomic::AtomicUsize::new(0);
+        let github = |arguments: &[String]| {
+            let slow = arguments
+                .iter()
+                .any(|argument| argument.contains(SLOW) || argument == "name=slow");
+            if !slow {
+                return fake_github(&[], arguments, &demo_reads);
+            }
             let mut command = std::process::Command::new("sleep");
             command.arg("30");
-            crate::agents::run_with_output_limit(&mut command, None, timeout, 8 * 1024 * 1024)
-                .map(|_| ReconcileEvidence::default())
-                .map_err(|error| format!("GitHub pull request listing failed: {error}"))
+            crate::agents::run_with_output_limit(
+                &mut command,
+                None,
+                Duration::from_millis(50),
+                1024,
+            )
+            .map(String::into_bytes)
+            .map_err(|error| error.to_string())
         };
-        let (mut inventory, _) = inventory_with_sources(
+        let read = inventory_with_sources(
             &scope,
             Some(&assignments),
-            Duration::from_millis(250),
+            Duration::from_secs(5),
             &workspace_read,
-            &github_read,
+            &github,
         )
         .expect("a bounded source failure remains an inventory observation");
-        assert!(!inventory.evidence_complete);
-        assert!(
-            inventory.unavailable.iter().any(|reason| {
-                reason.contains("GitHub pull request listing")
-                    && reason.contains("did not finish within")
-            }),
-            "unexpected bounded GitHub inventory result: {}",
-            inventory.unavailable.join("; ")
+        assert_eq!(demo_reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            read.github_faults.keys().collect::<Vec<_>>(),
+            [
+                &format!("github.branches:{SLOW}"),
+                &format!("github.pulls:{SLOW}")
+            ]
         );
+        assert!(read.github_faults.values().all(|reason| {
+            reason.contains(SLOW)
+                && reason.contains("did not finish within")
+                && !reason.contains(DEMO)
+        }));
+        assert!(!read.inventory.evidence_complete);
+        assert!(read.inventory.ready.is_empty());
 
         let directory = tempfile::tempdir().expect("scratch coordinator state");
-        let config = Config {
-            state_path: directory.path().join("guard.sqlite3"),
-        };
         let entry = Program {
             coordinator: "draco:refresh-test:plan".into(),
             scope: Box::new(scope.clone()),
             enforce: false,
         };
-        let observed_ms = crate::coordinator::now_ms();
-        inventory.observed_ms = observed_ms;
-        let lane_names = BTreeSet::from(["draco:qsl:code".into()]);
-        let lane_assignments = BTreeMap::from([("draco:qsl:code".into(), Vec::new())]);
-        let mut lane_faults = BTreeMap::new();
-        let lanes = lane_observations(
-            &lane_report(ClassKind::Working, observed_ms),
-            &lane_names,
-            Some(&lane_assignments),
-            &BTreeMap::new(),
-            (&BTreeMap::new(), &BTreeMap::new()),
-            &mut lane_faults,
-        );
-        assert!(lane_faults.is_empty());
-        let mut complete_observation = guard_observation(observed_ms, lanes.clone());
-        complete_observation.scope_revision = scope.report_revision();
-        complete_observation.inventory = complete_inventory;
-        complete_observation.assignment = scope.assignment;
-        let mut store = super::super::store::Store::open(&config.state_path)
+        let mut store = super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
             .expect("scratch coordinator cache");
-        let complete_report = store
-            .observe("qsl", &entry, complete_observation)
-            .expect("persist complete source evidence");
-        assert_eq!(complete_report.result, ResultKind::Waiting);
-
-        let mut observation = guard_observation(observed_ms, lanes);
-        observation.scope_revision = scope.report_revision();
-        observation.inventory = inventory;
-        observation.assignment = scope.assignment;
+        let observed_ms = crate::coordinator::now_ms();
+        let lanes_holding = |ticket: &str| {
+            let lanes = lane_observations(
+                &lane_report(ClassKind::Working, observed_ms),
+                &BTreeSet::from(["draco:qsl:code".into()]),
+                Some(&BTreeMap::from([(
+                    "draco:qsl:code".into(),
+                    vec![ticket.to_owned()],
+                )])),
+                &BTreeMap::new(),
+                (&BTreeMap::new(), &BTreeMap::new()),
+                &mut BTreeMap::new(),
+            );
+            let mut observation = guard_observation(observed_ms, lanes);
+            observation.scope_revision = scope.report_revision();
+            observation.inventory = read.inventory.clone();
+            observation.inventory.observed_ms = observed_ms;
+            observation.faults = read.github_faults.clone();
+            observation
+        };
         let report = store
-            .observe("qsl", &entry, observation)
-            .expect("persist UNKNOWN source evidence");
-        assert_eq!(report.result, ResultKind::Unknown);
+            .observe("qsl", &entry, lanes_holding("SWM-101"))
+            .expect("persist partial source evidence");
+        assert_eq!(report.result, ResultKind::Waiting);
         assert!(!report.evidence_complete);
-        assert!(report.inventory.unavailable.iter().any(|reason| {
-            reason.contains("GitHub pull request listing")
-                && reason.contains("did not finish within")
-        }));
-        let cached = store
-            .read(&entry.coordinator, "qsl")
-            .expect("read cached report")
-            .expect("cached UNKNOWN report");
-        assert_eq!(cached.result, ResultKind::Unknown);
-        assert!(!cached.evidence_complete);
+        assert!(report.lanes.iter().all(|lane| lane.unavailable.is_none()));
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .map(|finding| finding.lane.as_str())
+                .collect::<Vec<_>>(),
+            [
+                format!("github.branches:{SLOW}"),
+                format!("github.pulls:{SLOW}")
+            ]
+        );
+        // Workspace membership was read, so it is still checked while a repository is down.
+        let outside = store
+            .observe("qsl", &entry, lanes_holding("SWM-999"))
+            .expect("persist scope conflict");
+        assert_eq!(outside.result, ResultKind::Unknown);
+        assert!(outside.lanes[0].unavailable.is_some());
     }
 
     #[test]
@@ -1288,7 +1509,7 @@ mod tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            Ok(&ReconcileEvidence::default()),
+            &GithubOwnership::default(),
             1_000_000,
         )
         .expect("partial inventory");
@@ -1307,19 +1528,14 @@ mod tests {
     #[trace("FR-054-AC-2", "FR-054-AC-4")]
     fn abandoned_branch_is_ambiguous_ownership_not_no_work() {
         let (scope, snapshot, assignments) = fixture();
-        let mut github = ReconcileEvidence::default();
-        github.branches.insert(
+        let mut github = GithubOwnership::default();
+        github.evidence.branches.insert(
             "agent-ix/reconcile-demo".into(),
             vec!["old/swm-101-abandoned".into()],
         );
-        let inventory = evaluate_inventory(
-            &scope,
-            &snapshot,
-            Some(&assignments),
-            Ok(&github),
-            1_000_000,
-        )
-        .expect("partial inventory");
+        let inventory =
+            evaluate_inventory(&scope, &snapshot, Some(&assignments), &github, 1_000_000)
+                .expect("partial inventory");
         assert!(inventory.ready.is_empty());
         assert!(!inventory.evidence_complete);
         assert!(
@@ -1350,7 +1566,7 @@ mod tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            Ok(&ReconcileEvidence::default()),
+            &GithubOwnership::default(),
             1_000_000,
         )
         .expect("complete multi-team inventory");
@@ -1518,7 +1734,6 @@ mod rollout_tests {
     use super::*;
     use crate::fleet::activity::{Builds, Input, Observation as FactRead};
     use crate::fleet::contract::Fact;
-    use crate::reconcile::ReconcileEvidence;
     use ix_trace_rs::trace;
 
     /// Moves the fixture lane to the neutral host `host-a`.
@@ -1777,7 +1992,7 @@ mod rollout_tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            Ok(&ReconcileEvidence::default()),
+            &GithubOwnership::default(),
             1_000_000,
         )
         .expect("fresh scoped inventory");
@@ -1797,7 +2012,7 @@ mod rollout_tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            Ok(&ReconcileEvidence::default()),
+            &GithubOwnership::default(),
             1_000_000,
         )
         .expect("partial inventory");

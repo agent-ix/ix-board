@@ -76,6 +76,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
             member_tickets: BTreeSet::new(),
+            membership_read: false,
             actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
             evidence_complete: false,
