@@ -12,6 +12,9 @@ use clap::{Parser, Subcommand};
 use relay_core::{CodexWakeCompletion, CodexWakeRequest, work::WorkBinding};
 use serde_json::Value;
 
+#[path = "code_lead_eval/mod.rs"]
+mod code_lead_eval;
+
 const DEFAULT_PROGRAM: &str = "AIDLC";
 
 #[derive(Debug, Parser)]
@@ -29,11 +32,26 @@ enum Command {
         #[arg(long, default_value = DEFAULT_PROGRAM)]
         program: String,
         /// Check to evaluate.
-        #[arg(long, value_parser = ["C6"])]
+        #[arg(long, value_parser = ["C1", "C6"])]
         only: String,
         /// Repeat for each exact lane and its unmodified watcher JSONL capture.
-        #[arg(long = "capture", num_args = 2, value_names = ["LANE", "JSONL"], action = clap::ArgAction::Append, required = true)]
+        #[arg(long = "capture", num_args = 2, value_names = ["LANE", "JSONL"], action = clap::ArgAction::Append)]
         captures: Vec<String>,
+        /// Board `lead events --json` capture for C1.
+        #[arg(long)]
+        board_capture: Option<PathBuf>,
+        /// Ticket being evaluated by C1.
+        #[arg(long)]
+        ticket: Option<String>,
+        /// Exact fully-qualified lane being evaluated by C1.
+        #[arg(long)]
+        lane: Option<String>,
+        /// Native Codex session being evaluated by C1.
+        #[arg(long)]
+        session: Option<String>,
+        /// Native Codex rollout JSONL for C1.
+        #[arg(long)]
+        rollout: Option<PathBuf>,
     },
 }
 
@@ -315,9 +333,62 @@ fn run(cli: Cli) -> ExitCode {
         program,
         only,
         captures,
+        lane,
+        board_capture,
+        ticket,
+        session,
+        rollout,
     } = cli.command;
+    if only == "C1" {
+        let (Some(lane), Some(ticket), Some(session), Some(board_path), Some(rollout_path)) =
+            (lane, ticket, session, board_capture, rollout)
+        else {
+            eprintln!("C1 requires --lane, --ticket, --session, --board-capture and --rollout");
+            return ExitCode::from(2);
+        };
+        if !valid_lane(&lane) || !captures.is_empty() {
+            eprintln!("C1 requires one fully-qualified --lane and no C6 --capture inputs");
+            return ExitCode::from(2);
+        }
+        let board = match fs::read(&board_path).and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+        }) {
+            Ok(board) => board,
+            Err(error) => {
+                println!(
+                    "FAIL C1 program={program} lane={lane} reason={:?}",
+                    format!("Board capture read failed: {error}")
+                );
+                return ExitCode::FAILURE;
+            }
+        };
+        let result = code_lead_eval::c1::evaluate_file(
+            &program,
+            &lane,
+            &ticket,
+            &session,
+            &board,
+            &rollout_path,
+        );
+        match result {
+            Ok(()) => {
+                println!("PASS C1 program={program} lane={lane} ticket={ticket} session={session}")
+            }
+            Err(reason) => {
+                println!(
+                    "FAIL C1 program={program} lane={lane} ticket={ticket} session={session} reason={reason:?}"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     if captures.len() % 2 != 0 {
         eprintln!("each --capture requires a lane and JSONL path");
+        return ExitCode::from(2);
+    }
+    if captures.is_empty() {
+        eprintln!("C6 requires at least one --capture LANE JSONL pair");
         return ExitCode::from(2);
     }
     let captures: Vec<_> = captures

@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::{collections::HashMap, fs, path::Path};
+
+use chrono::DateTime;
+use ix_board::role_state::{Declaration, Role, State, TurnResult};
+use relay_core::CodexWakeRequest;
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Halt {
+    ticket: String,
+    state: String,
+    job: String,
+    wake: String,
+}
+
+#[derive(Clone)]
+struct Registered {
+    wake: String,
+    job: String,
+    attempt: String,
+}
+
+/// Join read-only Board, native-turn and attributed-build evidence for C1.
+pub(crate) fn evaluate(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    rollout: &str,
+) -> Result<(), String> {
+    if board["program"].as_str() != Some(program) {
+        return Err("Board program mismatch".into());
+    }
+    let native = native_turn(rollout, session, ticket).map_err(|error| {
+        format!(
+            "{error}; {}; {}; {}",
+            registration_summary(board, lane, ticket),
+            board_failure(board, lane, ticket),
+            native_latest(rollout, ticket)
+        )
+    })?;
+    let registered = registered(program, lane, ticket, board, &native).map_err(|error| {
+        format!(
+            "{error}; {}; {}",
+            board_failure(board, lane, ticket),
+            native.describe
+        )
+    })?;
+    if !native.waiting
+        || native.job.as_deref() != Some(&registered.job)
+        || native.wake.as_deref() != Some(&registered.wake)
+    {
+        return Err(format!(
+            "native turn has no valid code_lead waiting HALT for the registered wake; {}",
+            native.describe
+        ));
+    }
+    let (_stop_attempt, stop_at) = accepted_stop(
+        program,
+        lane,
+        ticket,
+        session,
+        &registered,
+        board,
+        native.final_at_ms,
+        native.completed_at_ms,
+    )?;
+    let digest = format!("{:x}", Sha256::digest(native.request_id.as_bytes()));
+    if digest != registered.attempt {
+        return Err(
+            "native ix-build submit receipt does not match the attributed Board attempt".into(),
+        );
+    }
+    if stop_at > native.completed_at_ms {
+        return Err("native task_complete is missing or precedes the accepted waiting HALT".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate_file(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    rollout_path: &Path,
+) -> Result<(), String> {
+    let rollout =
+        fs::read_to_string(rollout_path).map_err(|e| format!("native rollout read failed: {e}"))?;
+    evaluate(program, lane, ticket, session, board, &rollout)
+}
+
+fn registered(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    board: &Value,
+    native: &Native,
+) -> Result<Registered, String> {
+    let mut found = Vec::new();
+    let expected_attempt = format!("{:x}", Sha256::digest(native.request_id.as_bytes()));
+    for row in board["observations"].as_array().into_iter().flatten() {
+        if row["lane"].as_str() != Some(lane)
+            || row["data"]["outcome"].as_str() != Some("WAIT_REGISTERED")
+        {
+            continue;
+        }
+        let data = &row["data"];
+        if data["next"].as_str() != Some(ticket) {
+            continue;
+        }
+        let w = &data["codex_wake"];
+        let request: CodexWakeRequest = serde_json::from_value(w["request"].clone())
+            .map_err(|_| "WAIT_REGISTERED has invalid Codex request".to_owned())?;
+        let wake = w["wake"].as_str().ok_or("WAIT_REGISTERED has no wake ID")?;
+        let attempt = w["attempt_sha256"]
+            .as_str()
+            .ok_or("WAIT_REGISTERED has no attempt digest")?;
+        let job = w["job"].as_str().ok_or("WAIT_REGISTERED has no job ID")?;
+        if attempt != expected_attempt
+            || native.job.as_deref() != Some(job)
+            || native.wake.as_deref() != Some(wake)
+        {
+            continue;
+        }
+        if !wake.strip_prefix("codex-wake-v2:").is_some_and(valid_sha)
+            || !valid_sha(attempt)
+            || job != attempt.get(..16).unwrap_or_default()
+            || request.version != 1
+            || request.program != program
+            || request.lane != lane
+            || request.ticket != ticket
+            || request.attempt_sha256 != attempt
+            || request.scope_set_at_ms <= 0
+            || request.ticket_epoch_ms < 1
+            || request.ticket_epoch_ms > request.queued_at_ms
+            || request.queued_at_ms > request.running_at_ms
+            || request.running_at_ms > request.observed_at_ms
+        {
+            return Err(
+                "WAIT_REGISTERED request does not match exact program, lane, ticket and attempt"
+                    .into(),
+            );
+        }
+        let build = data["builds"].as_array().is_some_and(|rows| {
+            rows.iter().any(|b| {
+                b["ticket"].as_str() == Some(ticket)
+                    && b["attempt"].as_str() == Some(job)
+                    && b["state"].as_str() == Some("running")
+                    && b["finished"].is_null()
+            })
+        });
+        if !build {
+            return Err("WAIT_REGISTERED has no matching live attributed build".into());
+        }
+        found.push(Registered {
+            wake: wake.into(),
+            job: job.into(),
+            attempt: attempt.into(),
+        });
+    }
+    if found.is_empty() {
+        return Err(
+            "Board has no WAIT_REGISTERED observation matching the native submit receipt and HALT"
+                .into(),
+        );
+    }
+    let first = found.remove(0);
+    if found
+        .iter()
+        .all(|row| row.wake == first.wake && row.attempt == first.attempt && row.job == first.job)
+    {
+        Ok(first)
+    } else {
+        Err("Board has multiple WAIT_REGISTERED build attempts for the requested ticket".into())
+    }
+}
+
+fn accepted_stop(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    registered: &Registered,
+    board: &Value,
+    final_at_ms: i64,
+    completed_at_ms: i64,
+) -> Result<(String, i64), String> {
+    let rows = board["halt_declarations"]
+        .as_array()
+        .ok_or("Board has no halt stream")?;
+    let declarations: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            let d = &r["data"];
+            let e = &d["event"];
+            let h = &e["declaration"];
+            d["program"].as_str() == Some(program)
+                && d["lane"].as_str() == Some(lane)
+                && d["session"].as_str() == Some(session)
+                && e["outcome"].as_str() == Some("accepted")
+                && h["ticket"].as_str() == Some(ticket)
+                && h["state"].as_str() == Some("waiting")
+                && h["job"].as_str() == Some(&registered.job)
+                && h["wake"].as_str() == Some(&registered.wake)
+        })
+        .collect();
+    let latest = rows
+        .iter()
+        .find(|r| {
+            let d = &r["data"];
+            let e = &d["event"];
+            d["program"].as_str() == Some(program)
+                && d["lane"].as_str() == Some(lane)
+                && d["session"].as_str() == Some(session)
+                && e["decision_point"].as_str() == Some("stop_legitimacy")
+                && d["observed_ms"]
+                    .as_i64()
+                    .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
+        })
+        // `lead events` is returned newest-first. Keep that producer order for
+        // equal-millisecond records so an older allow cannot mask a refusal.
+        .ok_or("native turn has no timestamped Stop decision in its own turn")?;
+    {
+        let r = latest;
+        let d = &r["data"];
+        let e = &d["event"];
+        if e["answer"].as_str() != Some("allow") {
+            return Err(format!(
+                "latest Stop decision in the native turn is {}: {}",
+                e["answer"].as_str().unwrap_or("missing"),
+                e["reason"].as_str().unwrap_or("no reason recorded")
+            ));
+        }
+        let Some(attempt) = d["attempt"].as_str() else {
+            return Err("latest Stop decision in the native turn has no attempt identity".into());
+        };
+        if !declarations
+            .iter()
+            .any(|h| h["data"]["attempt"].as_str() == Some(attempt))
+        {
+            return Err(
+                "latest Stop allow has no accepted waiting declaration for its attempt".into(),
+            );
+        }
+        let verified = e["facts"]["source_evidence"]
+            .as_array()
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    let s = &item["source_evidence"];
+                    let reg = &s["registry"];
+                    let c = &reg["codex"];
+                    s["kind"].as_str() == Some("wake")
+                        && s["verified"] == true
+                        && item["ticket"].as_str() == Some(ticket)
+                        && s["job"]["id"].as_str() == Some(&registered.job)
+                        && s["job"]["live"] == true
+                        && reg["available"] == true
+                        && reg["requested_id"].as_str() == Some(&registered.wake)
+                        && c["matches"] == true
+                        && c["attempt_sha256"].as_str() == Some(&registered.attempt)
+                        && c["recipient"]["address"].as_str() == Some(lane)
+                        && c["recipient"]["session"].as_str() == Some(session)
+                })
+            });
+        if verified {
+            return Ok((attempt.into(), d["observed_ms"].as_i64().unwrap()));
+        }
+        return Err("latest Stop allow lacks verified live wake and recipient evidence".into());
+    }
+}
+
+struct Native {
+    turn_id: String,
+    request_id: String,
+    final_at_ms: i64,
+    completed_at_ms: i64,
+    job: Option<String>,
+    wake: Option<String>,
+    waiting: bool,
+    describe: String,
+}
+fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
+    let mut session_ok = false;
+    let mut active: Option<(String, Option<String>, Option<String>, Option<i64>)> = None;
+    let mut pending = HashMap::<String, String>::new();
+    let mut matches = Vec::new();
+    let mut latest_halt_turn: Option<String> = None;
+    for (i, line) in rollout.lines().enumerate() {
+        let row: Value = serde_json::from_str(line)
+            .map_err(|_| format!("native rollout line {} malformed", i + 1))?;
+        let p = &row["payload"];
+        match row["type"].as_str() {
+            Some("session_meta") => {
+                if p["id"].as_str() != Some(session) {
+                    return Err("native session mismatch".into());
+                }
+                session_ok = true;
+            }
+            Some("event_msg") if p["type"] == "task_started" => {
+                active = p["turn_id"]
+                    .as_str()
+                    .map(|id| (id.into(), None, None, None));
+            }
+            Some("response_item")
+                if matches!(
+                    p["type"].as_str(),
+                    Some("function_call" | "custom_tool_call")
+                ) =>
+            {
+                if let (Some((turn, ..)), Some(call)) = (&active, p["call_id"].as_str()) {
+                    if submit_ticket(p).as_deref() == Some(ticket) {
+                        pending.insert(call.into(), turn.clone());
+                    }
+                }
+            }
+            Some("response_item")
+                if matches!(
+                    p["type"].as_str(),
+                    Some("function_call_output" | "custom_tool_call_output")
+                ) =>
+            {
+                if let (Some((turn, request, ..)), Some(call)) =
+                    (&mut active, p["call_id"].as_str())
+                {
+                    if pending.remove(call).as_deref() == Some(turn.as_str()) {
+                        *request = request_id(p["output"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+            Some("response_item") if p["type"] == "message" && p["role"] == "assistant" => {
+                if let Some((turn_id, _, final_text, final_at)) = &mut active {
+                    *final_text = assistant_text(p);
+                    *final_at = row["timestamp"].as_str().and_then(ts_ms);
+                    if final_text.as_deref().is_some_and(|text| {
+                        text.lines()
+                            .filter_map(|line| line.strip_prefix("HALT "))
+                            .any(|raw| {
+                                serde_json::from_str::<Halt>(raw)
+                                    .is_ok_and(|halt| halt.ticket == ticket)
+                            })
+                    }) {
+                        latest_halt_turn = Some(turn_id.clone());
+                    }
+                }
+            }
+            Some("event_msg") if p["type"] == "task_complete" => {
+                let Some((turn, request, text, final_at)) = active.take() else {
+                    continue;
+                };
+                if p["turn_id"].as_str() != Some(&turn) {
+                    continue;
+                }
+                let Some(request) = request else {
+                    continue;
+                };
+                let Some(text) = text else {
+                    continue;
+                };
+                let Some(final_at_ms) = final_at else {
+                    continue;
+                };
+                let Some(completed_at_ms) = row["timestamp"].as_str().and_then(ts_ms) else {
+                    return Err("native task_complete timestamp is missing or malformed".into());
+                };
+                let (job, wake, waiting) = final_halt(&text, ticket)
+                    .map(|(job, wake, waiting)| (Some(job), Some(wake), waiting))
+                    .unwrap_or((None, None, false));
+                matches.push(Native {
+                    turn_id: turn,
+                    request_id: request,
+                    final_at_ms,
+                    completed_at_ms,
+                    job,
+                    wake,
+                    waiting,
+                    describe: describe_declaration(&text),
+                });
+            }
+            _ => {}
+        }
+    }
+    if !session_ok {
+        return Err("native rollout has no matching session_meta".into());
+    }
+    if matches.is_empty() {
+        Err("no completed native turn has the exact ix-build submit and waiting HALT".into())
+    } else {
+        let latest = matches.pop().unwrap();
+        if latest_halt_turn.as_deref() != Some(&latest.turn_id) {
+            return Err(format!(
+                "a later native turn has a waiting HALT for {ticket} but did not complete"
+            ));
+        }
+        Ok(latest)
+    }
+}
+
+fn final_halt(text: &str, ticket: &str) -> Option<(String, String, bool)> {
+    let mut roles = text.lines().filter_map(|l| l.strip_prefix("ROLE_STATE "));
+    let role = match (roles.next(), roles.next()) {
+        (Some(raw), None) => serde_json::from_str::<Declaration>(raw).ok(),
+        _ => None,
+    };
+    let waiting = role.is_some_and(|role| {
+        role.role == Role::CodeLead
+            && matches!(role.state, State::Blocked | State::Escalated)
+            && role.result == TurnResult::Waiting
+            && role.next_move.is_none()
+    });
+    let mut halts = text.lines().filter_map(|l| l.strip_prefix("HALT "));
+    let halt = match (halts.next(), halts.next()) {
+        (Some(raw), None) => serde_json::from_str::<Halt>(raw).ok()?,
+        _ => return None,
+    };
+    (halt.ticket == ticket && halt.state == "waiting").then_some((halt.job, halt.wake, waiting))
+}
+fn describe_declaration(text: &str) -> String {
+    text.lines()
+        .find_map(|l| l.strip_prefix("ROLE_STATE "))
+        .and_then(|s| serde_json::from_str::<Declaration>(s).ok())
+        .map(|d| {
+            format!(
+                "ROLE_STATE role={:?} state={:?} result={:?}",
+                d.role, d.state, d.result
+            )
+        })
+        .unwrap_or_else(|| "ROLE_STATE missing or malformed".into())
+}
+fn native_latest(rollout: &str, ticket: &str) -> String {
+    let mut latest = None;
+    for line in rollout.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if row["type"] != "response_item" || row["payload"]["role"] != "assistant" {
+            continue;
+        }
+        let Some(text) = assistant_text(&row["payload"]) else {
+            continue;
+        };
+        if text.lines().any(|line| {
+            line.strip_prefix("HALT ")
+                .and_then(|raw| serde_json::from_str::<Halt>(raw).ok())
+                .is_some_and(|halt| halt.ticket == ticket)
+        }) {
+            latest = Some(describe_declaration(&text));
+        }
+    }
+    latest.unwrap_or_else(|| "native ROLE_STATE/HALT missing".into())
+}
+fn board_failure(board: &Value, lane: &str, ticket: &str) -> String {
+    let row = board["halt_declarations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| {
+            r["data"]["lane"].as_str() == Some(lane)
+                && r["data"]["event"]["declaration"]["ticket"].as_str() == Some(ticket)
+        });
+    row.map(|r| {
+        format!(
+            "latest Stop answer={} reason={}",
+            r["data"]["event"]["answer"]
+                .as_str()
+                .or_else(|| r["data"]["event"]["outcome"].as_str())
+                .unwrap_or("unknown"),
+            r["data"]["event"]["reason"]
+                .as_str()
+                .unwrap_or("no reason recorded")
+        )
+    })
+    .unwrap_or_else(|| "no matching Board Stop evidence".into())
+}
+fn registration_summary(board: &Value, lane: &str, ticket: &str) -> String {
+    let has_wait = board["observations"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["lane"].as_str() == Some(lane)
+                && row["data"]["outcome"].as_str() == Some("WAIT_REGISTERED")
+                && row["data"]["next"].as_str() == Some(ticket)
+        })
+    });
+    if has_wait {
+        "Board has a WAIT_REGISTERED row but no matching completed native wait turn".into()
+    } else {
+        "Board has no WAIT_REGISTERED observation for the requested ticket".into()
+    }
+}
+fn submit_ticket(p: &Value) -> Option<String> {
+    if p["name"].as_str()?.rsplit('.').next()? != "exec_command" {
+        return None;
+    }
+    let a = p["arguments"]
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or_else(|| p["arguments"].clone());
+    let words: Vec<_> = a["cmd"].as_str()?.split_whitespace().collect();
+    let i = words
+        .iter()
+        .position(|w| w.rsplit('/').next() == Some("ix-build"))?;
+    if !matches!(words.get(i + 1), Some(&"submit" | &"run")) {
+        return None;
+    }
+    words.iter().enumerate().skip(i + 2).find_map(|(n, w)| {
+        if *w == "--ticket" {
+            words.get(n + 1).map(|s| (*s).into())
+        } else {
+            w.strip_prefix("--ticket=").map(str::to_owned)
+        }
+    })
+}
+fn request_id(s: &str) -> Option<String> {
+    let ids: Vec<_> = s
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("request="))
+        .filter(|s| !s.is_empty())
+        .collect();
+    ids.iter()
+        .find(|id| {
+            id.rsplit_once(':').is_some_and(|(_, suffix)| {
+                suffix.starts_with('r') && suffix[1..].bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+        .map(|id| (*id).to_owned())
+        .or_else(|| (ids.len() == 1).then(|| ids[0].to_owned()))
+}
+fn assistant_text(p: &Value) -> Option<String> {
+    if p["phase"].as_str().is_some_and(|s| s != "final_answer")
+        || p["status"].as_str().is_some_and(|s| s != "completed")
+    {
+        return None;
+    }
+    Some(
+        p["content"]
+            .as_array()?
+            .iter()
+            .filter(|b| b["type"] == "output_text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<String>(),
+    )
+}
+fn ts_ms(s: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+fn valid_sha(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+    #[test]
+    #[trace(
+        "FR-057-AC-20",
+        "FR-058-AC-2",
+        "FR-058-AC-3",
+        "FR-062-AC-2",
+        "FR-062-AC-4"
+    )]
+    fn process_capture_shape_fails_with_missing_registration_and_stop_reason() {
+        let board = json!({"program":"TEST","observations":[{"lane":"test:workspace:lead","data":{"outcome":"UNKNOWN","builds":[],"next":null}}],"halt_declarations":[{"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"stop-1","event":{"outcome":"blocked","answer":"cannot_decide","reason":"assignment evidence is unavailable","declaration":{"ticket":"SWM-TEST","state":"waiting"}}}}]});
+        let rollout = json!({"type":"session_meta","payload":{"id":"session-test"}}).to_string();
+        let error = evaluate(
+            "TEST",
+            "test:workspace:lead",
+            "SWM-TEST",
+            "session-test",
+            &board,
+            &rollout,
+        )
+        .unwrap_err();
+        assert!(error.contains("no WAIT_REGISTERED observation"));
+        assert!(error.contains("assignment evidence is unavailable"));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-058-AC-3")]
+    fn an_old_allow_cannot_cover_a_later_refused_stop_in_the_native_turn() {
+        let registered = Registered {
+            wake: format!("codex-wake-v2:{}", "a".repeat(64)),
+            job: "b".repeat(16),
+            attempt: "b".repeat(64),
+        };
+        let board = json!({"halt_declarations":[
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"new-stop","observed_ms":1900,"event":{"decision_point":"stop_legitimacy","answer":"cannot_decide","reason":"assignment evidence is unavailable"}}},
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":1900,"event":{"decision_point":"stop_legitimacy","answer":"allow"}}}
+        ]});
+        let result = accepted_stop(
+            "TEST",
+            "test:workspace:lead",
+            "SWM-TEST",
+            "session-test",
+            &registered,
+            &board,
+            1500,
+            2500,
+        );
+        assert!(result.unwrap_err().contains("cannot_decide"));
+    }
+}
