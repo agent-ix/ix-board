@@ -30,7 +30,9 @@ use crate::{
         ledger::declared_cases::{CaseRecord, Projection},
         live::caller_lane,
     },
-    halt::{Context as StopContext, StopRecord, saved_stop},
+    halt::{
+        Context as StopContext, StopRecord, retain_declared_stop, saved_declared_stop, saved_stop,
+    },
     program_registry::ProgramDefinition,
 };
 
@@ -250,7 +252,22 @@ fn accepted_wait(record: &StopRecord, report: &Report) -> Option<AcceptedWait> {
 }
 
 fn accepted_wait_for_scope(record: &StopRecord, scope_set_at_ms: i64) -> Option<AcceptedWait> {
-    let audit = &record.decision;
+    let (ticket, id, evidence) = accepted_wait_evidence(&record.decision, scope_set_at_ms)?;
+    Some(AcceptedWait {
+        ticket,
+        id: id.into(),
+        stop: StopReference {
+            stream_id: record.stream_id.clone(),
+            observed_at_ms: record.observed_at_ms,
+        },
+        evidence,
+    })
+}
+
+fn accepted_wait_evidence(
+    audit: &serde_json::Value,
+    scope_set_at_ms: i64,
+) -> Option<(String, &str, LeaseEvidence)> {
     let facts = &audit["facts"];
     if audit["outcome"] != "allowed"
         || audit["action"] != "allow"
@@ -274,18 +291,26 @@ fn accepted_wait_for_scope(record: &StopRecord, scope_set_at_ms: i64) -> Option<
                 && source["job"]["id"].as_str() == proof.attempt_sha256.get(..16)
                 && registry["available"] == true
                 && proof.matches)
-                .then(|| AcceptedWait {
-                    ticket: ticket.to_ascii_uppercase(),
-                    id: id.into(),
-                    stop: StopReference {
-                        stream_id: record.stream_id.clone(),
-                        observed_at_ms: record.observed_at_ms,
-                    },
-                    evidence: proof,
-                })
+                .then(|| (ticket.to_ascii_uppercase(), id, proof))
         });
     let wait = waits.next()?;
     waits.next().is_none().then_some(wait)
+}
+
+/// Select only an accepted declared wait for the protected journal index.
+pub(crate) fn declared_stop_index<'a>(
+    audit: &'a serde_json::Value,
+    context: &StopContext<'_>,
+    observed_at_ms: i64,
+) -> Option<(i64, &'a str, i64)> {
+    let scope = audit["facts"]["assignment"]["since_ms"].as_i64()?;
+    let (_, id, proof) = accepted_wait_evidence(audit, scope)?;
+    (proof.declared_case.is_some()
+        && proof.scope_set_at_ms == scope
+        && proof.recipient.address.eq_ignore_ascii_case(context.lane)
+        && proof.recipient.session.as_str() == context.session
+        && (proof.running_at_ms..proof.expires_at_ms).contains(&observed_at_ms))
+    .then_some((scope, id, proof.expires_at_ms))
 }
 
 pub(super) fn recipient_has_saved_wait(
@@ -306,15 +331,47 @@ pub(super) fn recipient_has_saved_wait(
     .is_some()
 }
 
+pub(super) fn recipient_has_declared_wait(
+    target: &Target,
+    session: &str,
+    scope_set_at_ms: i64,
+) -> bool {
+    declared_wait_for_scope(
+        &StopContext {
+            program: &target.program,
+            lane: &target.lane,
+            session,
+            child: None,
+        },
+        scope_set_at_ms,
+    )
+    .is_ok_and(|wait| wait.is_some())
+}
+
+fn declared_wait_for_scope(
+    context: &StopContext<'_>,
+    scope_set_at_ms: i64,
+) -> Result<Option<AcceptedWait>, &'static str> {
+    Ok(saved_declared_stop(context, scope_set_at_ms)?
+        .as_ref()
+        .and_then(|record| accepted_wait_for_scope(record, scope_set_at_ms))
+        .filter(|wait| wait.evidence.declared_case.is_some()))
+}
+
 fn saved_wait(report: &Report) -> Result<Option<AcceptedWait>, &'static str> {
-    Ok(saved_stop(&StopContext {
+    let context = StopContext {
         program: &report.program,
         lane: &report.lane,
         session: &report.binding.session,
         child: None,
-    })?
-    .as_ref()
-    .and_then(|record| accepted_wait(record, report)))
+    };
+    if report.declared_build_route {
+        declared_wait_for_scope(&context, report.scope_set_at_ms)
+    } else {
+        Ok(saved_stop(&context)?
+            .as_ref()
+            .and_then(|record| accepted_wait(record, report)))
+    }
 }
 
 impl AcceptedWait {
@@ -497,39 +554,6 @@ impl Watch {
                 Some("no attributed running build"),
             );
         }
-        let cached_lease_active = self
-            .lease
-            .as_ref()
-            .is_some_and(|lease| lease.expires_at_ms > now);
-        if assigned_builds == AssignedBuilds::TerminalOnly && !cached_lease_active {
-            let Some(session) = row
-                .session_id
-                .as_deref()
-                .filter(|session| !session.trim().is_empty())
-            else {
-                return recovery::RecoveryRow::state(
-                    lane,
-                    "UNKNOWN",
-                    Some("verified lane session unavailable"),
-                );
-            };
-            let stop = match saved_stop(&StopContext {
-                program: program.name(),
-                lane: &row.lane,
-                session,
-                child: None,
-            }) {
-                Ok(stop) => stop,
-                Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
-            };
-            if may_skip_terminal_build(stop.as_ref()) {
-                return recovery::RecoveryRow::state(
-                    lane,
-                    "SKIPPED",
-                    Some("no attributed running build"),
-                );
-            }
-        }
         let target = Target {
             program: program.name().into(),
             lane: row.lane.clone(),
@@ -545,6 +569,23 @@ impl Watch {
             Ok(declared) => declared,
             Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
         };
+        let cached_lease_active = self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.expires_at_ms > now);
+        if assigned_builds == AssignedBuilds::TerminalOnly && !cached_lease_active {
+            match may_skip_terminal_row(program, row, declared) {
+                Ok(true) => {
+                    return recovery::RecoveryRow::state(
+                        lane,
+                        "SKIPPED",
+                        Some("no attributed running build"),
+                    );
+                }
+                Ok(false) => {}
+                Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+            }
+        }
         let snapshot = if declared {
             None
         } else {
@@ -657,11 +698,15 @@ impl Watch {
                     if !recovery::eligible_row(row, &report) {
                         return Err("replacement Codex lease rebind requires a verified idle lane");
                     }
-                    let readback = relay
-                        .rebind_scoped_codex_wake(&stored, &recipient)
-                        .map_err(|_| "replacement Codex wake lease rebind unavailable")?;
-                    Some(readback.filter(|lease| lease == &expected).ok_or(
-                        "replacement Codex wake lease rebind was refused or the lease expired",
+                    Some(rebind_from_stored(
+                        &stored,
+                        &expected,
+                        |previous| verify_replacement(previous, &report.binding).map(|_| ()),
+                        |stored, replacement| {
+                            relay
+                                .rebind_scoped_codex_wake(stored, replacement)
+                                .map_err(|_| "replacement Codex wake lease rebind unavailable")
+                        },
                     )?)
                 }
             }
@@ -678,6 +723,17 @@ impl Watch {
                 lease.expires_at_ms > now && same_assignment(lease, &report, watcher, &recipient)
             })
             .or(prior);
+        if declared && accepted.is_some() && previous.is_some() {
+            retain_declared_stop(
+                &StopContext {
+                    program: &report.program,
+                    lane: &report.lane,
+                    session: &report.binding.session,
+                    child: None,
+                },
+                report.scope_set_at_ms,
+            )?;
+        }
         if let Some(lease) = previous
             && let Some(completion) = completion_for(builds, lease, source_time)
         {
@@ -838,7 +894,7 @@ fn rebound_lease(
     let former = &wait.evidence.recipient;
     if wait.evidence.declared_case.is_none()
         || !same_thread_replacement(former, recipient)
-        || (&stored.recipient != former && &stored.recipient != recipient)
+        || (&stored.recipient != former && !same_thread_replacement(former, &stored.recipient))
     {
         return None;
     }
@@ -849,6 +905,19 @@ fn rebound_lease(
     }
     lease.recipient = recipient.clone();
     Some(lease)
+}
+
+#[implements("FR-058-AC-5")]
+fn rebind_from_stored(
+    stored: &CodexWakeLease,
+    expected: &CodexWakeLease,
+    fence: impl FnOnce(&WorkBinding) -> Result<(), &'static str>,
+    rebind: impl FnOnce(&CodexWakeLease, &WorkBinding) -> Result<Option<CodexWakeLease>, &'static str>,
+) -> Result<CodexWakeLease, &'static str> {
+    fence(&stored.recipient)?;
+    rebind(stored, &expected.recipient)?
+        .filter(|lease| lease == expected)
+        .ok_or("replacement Codex wake lease rebind was refused or the lease expired")
 }
 
 fn declared_work(
@@ -1073,6 +1142,33 @@ fn may_skip_terminal_build(stop: Option<&StopRecord>) -> bool {
     !stop.is_some_and(stop_may_have_codex_wake)
 }
 
+fn may_skip_terminal_row(
+    program: &ProgramDefinition,
+    row: &LaneRow,
+    declared: bool,
+) -> Result<bool, &'static str> {
+    let session = row
+        .session_id
+        .as_deref()
+        .filter(|session| !session.trim().is_empty())
+        .ok_or("verified lane session unavailable")?;
+    let context = StopContext {
+        program: program.name(),
+        lane: &row.lane,
+        session,
+        child: None,
+    };
+    if declared {
+        let scope = row
+            .scope
+            .as_ref()
+            .ok_or("current ticket assignment unavailable")?;
+        Ok(declared_wait_for_scope(&context, scope.set_at_ms)?.is_none())
+    } else {
+        Ok(may_skip_terminal_build(saved_stop(&context)?.as_ref()))
+    }
+}
+
 #[implements("FR-058-AC-2", "FR-058-AC-3")]
 fn restore_wait(
     cached: Option<&CodexWakeLease>,
@@ -1142,23 +1238,12 @@ pub(super) fn read_recipient(report: &Report, eligible: impl FnOnce(&str) -> boo
 }
 
 #[implements("FR-058-AC-5")]
-pub(super) fn read_declared_recipient(report: &mut Report) {
-    let Ok(Some(wait)) = saved_wait(report) else {
-        return;
-    };
-    if wait.evidence.declared_case.is_none() {
-        return;
+pub(super) fn read_declared_recipient(report: &Report) -> Option<Task> {
+    let wait = saved_wait(report).ok()??;
+    if !report.wake_tickets.contains(&wait.ticket) {
+        return None;
     }
-    report.declared_build_readback = true;
-    let readback = if report.wake_tickets.contains(&wait.ticket) {
-        read_recipient_wait(report, &wait)
-    } else {
-        Err("current declared build delivery evidence unavailable")
-    };
-    match readback {
-        Ok(task) => report.recipient_wake = task,
-        Err(reason) => report.gaps.push(format!("{}: {reason}", wait.ticket)),
-    }
+    read_recipient_wait(report, &wait).ok().flatten()
 }
 
 fn read_recipient_wait(

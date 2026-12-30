@@ -211,8 +211,6 @@ pub(crate) struct Report {
     #[serde(skip)]
     resumed_build: Option<codex_wake::ResumedBuild>,
     #[serde(skip)]
-    declared_build_readback: bool,
-    #[serde(skip)]
     declared_build_route: bool,
     #[serde(skip)]
     declared_build_pending_move: bool,
@@ -538,7 +536,6 @@ fn decide_with_source(
         declared_role_result: None,
         declared_build_cases: None,
         resumed_build: None,
-        declared_build_readback: false,
         declared_build_route: false,
         declared_build_pending_move: false,
         declared_fallback_metrics: None,
@@ -958,23 +955,37 @@ pub(super) fn inspect_with_native_mode(
         || (evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none()))
     .then(|| read_work(target, event.as_ref()))
     .transpose()?;
-    let receipt_check = evaluation_mode == EvaluationMode::Fresh
-        && !stop
-        && row.is_none()
+    let check_receipt = evaluation_mode == EvaluationMode::Fresh && !stop && row.is_none();
+    let declared = if let Some(work) = &initial_work {
+        crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
+            .map_err(|_| "verified native role configuration is unavailable or inconsistent")?
+    } else {
+        false
+    };
+    let receipt_check = check_receipt
         && initial_work.as_ref().is_some_and(|work| {
             work.binding.kind == "codex"
                 && work.scope.as_ref().is_some_and(|scope| {
-                    codex_wake::recipient_has_saved_wait(
-                        target,
-                        &work.binding.session,
-                        scope.set_at_ms,
-                    )
+                    if declared {
+                        codex_wake::recipient_has_declared_wait(
+                            target,
+                            &work.binding.session,
+                            scope.set_at_ms,
+                        )
+                    } else {
+                        codex_wake::recipient_has_saved_wait(
+                            target,
+                            &work.binding.session,
+                            scope.set_at_ms,
+                        )
+                    }
                 })
         });
+    let legacy_receipt_check = receipt_check && !declared;
+    let mut declared_readback = None;
     if (build_only || receipt_check)
+        && declared
         && let Some(work) = initial_work.as_ref()
-        && crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
-            .map_err(|_| "verified native role configuration is unavailable or inconsistent")?
     {
         let native = sample_native_source(
             target,
@@ -985,7 +996,7 @@ pub(super) fn inspect_with_native_mode(
             event.as_ref(),
             true,
         );
-        let report = declared_build_inspection(
+        let mut report = declared_build_inspection(
             target,
             &program,
             work,
@@ -993,9 +1004,17 @@ pub(super) fn inspect_with_native_mode(
             event,
             evaluation_mode,
         )?;
-        if build_only || report.declared_build_readback {
+        if build_only || declared_readback_only(&report) {
             return Ok(report);
         }
+        declared_readback = report.recipient_wake.take().map(|task| {
+            (
+                task,
+                report.binding,
+                report.scope_set_at_ms,
+                report.assigned,
+            )
+        });
     }
     if evaluation_mode == EvaluationMode::BuildWake && row.is_some() && snapshot_override.is_none()
     {
@@ -1025,8 +1044,10 @@ pub(super) fn inspect_with_native_mode(
             )?
         }
         .ok_or("empty tracker cache");
-        let no_request =
-            stop || row.is_some() || receipt_check || evaluation_mode != EvaluationMode::Fresh;
+        let no_request = stop
+            || row.is_some()
+            || legacy_receipt_check
+            || evaluation_mode != EvaluationMode::Fresh;
         refreshed_before_probe = !no_request
             && !snapshot
                 .as_ref()
@@ -1057,7 +1078,7 @@ pub(super) fn inspect_with_native_mode(
         return Err("verified native lifecycle unavailable");
     }
     let mut now = crate::work_scope::now_ms();
-    if receipt_check && !declared {
+    if legacy_receipt_check && !declared {
         if let Ok(mut report) = decide_with_workers_mode(
             &target.lane,
             program.scope(),
@@ -1102,7 +1123,7 @@ pub(super) fn inspect_with_native_mode(
             }
         }
     }
-    if receipt_check {
+    if legacy_receipt_check {
         // An ordinary ticket decision still requires fresh tracker evidence.
         if !tracker_is_fresh(&snapshot, now / 1000) {
             snapshot = std::borrow::Cow::Owned(fresh_snapshot(
@@ -1186,7 +1207,15 @@ pub(super) fn inspect_with_native_mode(
         )?;
         report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
         report.program_revision = program.revision();
-        if row.is_none()
+        if declared {
+            report.recipient_wake = declared_readback
+                .filter(|(_, binding, scope_at, tickets)| {
+                    binding == &report.binding
+                        && *scope_at == report.scope_set_at_ms
+                        && tickets == &report.assigned
+                })
+                .map(|(task, _, _, _)| task);
+        } else if row.is_none()
             && let Some(entry) = program
                 .scope()
                 .lanes
@@ -1416,9 +1445,13 @@ fn declared_build_inspection(
         true,
     );
     if mode == EvaluationMode::Fresh {
-        codex_wake::read_declared_recipient(&mut report);
+        report.recipient_wake = codex_wake::read_declared_recipient(&report);
     }
     Ok(report)
+}
+
+fn declared_readback_only(report: &Report) -> bool {
+    report.recipient_wake.is_some() && report.assigned.len() == 1
 }
 
 fn read_halt_authority(

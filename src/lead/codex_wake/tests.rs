@@ -545,6 +545,118 @@ fn declared_build_resume_readback_uses_original_stop_and_same_spent_claim() {
 }
 
 #[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_repeat_resume_fences_the_immediate_lease_recipient() {
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    let original = fixture.register(&report);
+    let mut accepted = accepted_wait(&stop_record(&report, &original), &report).unwrap();
+    accepted.evidence.declared_case = Some(DeclaredCaseProof {
+        case_id: "case".into(),
+        assignment_generation: "10".into(),
+    });
+    let mut middle = original.recipient.clone();
+    middle.process_id += 1;
+    let first = rebound_lease(&accepted, &original, &middle).unwrap();
+    let mut successor = middle.clone();
+    successor.process_id += 1;
+    let second = rebound_lease(&accepted, &first, &successor).unwrap();
+    assert_eq!(
+        second,
+        CodexWakeLease {
+            recipient: successor,
+            ..original.clone()
+        }
+    );
+    assert_eq!(
+        rebind_from_stored(
+            &first,
+            &second,
+            |stored| {
+                assert_eq!(stored, &middle);
+                Err("former process live")
+            },
+            |_, _| panic!("live intermediate recipient may not be rebound")
+        ),
+        Err("former process live"),
+    );
+    assert_eq!(
+        rebind_from_stored(
+            &first,
+            &second,
+            |stored| {
+                assert_eq!(stored, &middle);
+                Ok(())
+            },
+            |stored, replacement| {
+                assert_eq!(stored, &first);
+                assert_eq!(replacement, &second.recipient);
+                Ok(Some(second.clone()))
+            }
+        )
+        .unwrap(),
+        second,
+    );
+    assert!(rebind_from_stored(&first, &second, |_| Ok(()), |_, _| Ok(None)).is_err());
+    assert!(accepted.matches(&original));
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_readback_routes_only_a_verified_recipient_task() {
+    let delivery = Fixture::delivery(None);
+    let mut report = delivery.classify("succeeded");
+    let lease = delivery.register(&delivery.classify("running"));
+    let accepted = accepted_wait(&stop_record(&report, &lease), &report).unwrap();
+    let builds = report.builds.clone().unwrap();
+    let completion = completion_for(&builds, &lease, NOW).unwrap();
+    let duty = terminal_duty(&lease, &completion);
+    let claim = recovery::wake_request(&report, &duty.ticket, duty.action, &duty.subject)
+        .unwrap()
+        .claim;
+    for (spent, now) in [(vec![], NOW), (vec![claim.clone()], lease.expires_at_ms)] {
+        report.recipient_wake = recipient_task(
+            &report,
+            &lease,
+            &accepted,
+            &lease.recipient,
+            &builds,
+            &spent,
+            now,
+        );
+        assert!(!crate::lead::declared_readback_only(&report));
+        let (program, work, snapshot) = crate::lead::tests::fixture();
+        let ordinary = decide_with_workers(
+            LANE,
+            &program,
+            &work,
+            &snapshot,
+            NOW,
+            (
+                &super::super::evidence::Pulls::new(),
+                &reviews::Records::default(),
+            ),
+            Some(&native::fixture(&work, vec![])),
+        )
+        .unwrap();
+        assert_eq!(ordinary.next.as_deref(), Some("QSL-3"));
+        assert_eq!(ordinary.action, Some("START"));
+    }
+    report.recipient_wake = recipient_task(
+        &report,
+        &lease,
+        &accepted,
+        &lease.recipient,
+        &builds,
+        &[claim],
+        NOW,
+    );
+    assert!(crate::lead::declared_readback_only(&report));
+    report.assigned.push("QSL-3".into());
+    assert!(!crate::lead::declared_readback_only(&report));
+}
+
+#[test]
 #[trace("FR-058-AC-2", "FR-062-AC-2")]
 fn swm1474_role_replay_completion_before_watcher_registration_is_rejected() {
     let fixture = Fixture::delivery(None);
