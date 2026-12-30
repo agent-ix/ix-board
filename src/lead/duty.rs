@@ -28,6 +28,8 @@ impl Report {
             }
             Some("RESOLVE_FINDINGS") => "Check the current head and resolve outstanding findings",
             Some("CHECK_BUILD") => "Investigate the reported failure and resume when safe",
+            Some("RECONCILE_PR") => "Reconcile the tracker state for the exact linked pull request",
+            Some("SCOPE_PR") => "Choose and record the exact pull request scope before proceeding",
             Some("CHECK_MERGE") => {
                 "Check the independent review, targeted tests and current head before proceeding with the normal merge process"
             }
@@ -100,6 +102,17 @@ fn pull_task(
         .get(&pr.url)
         .filter(|p| p.fresh(now))
         .ok_or("missing or stale GitHub head")?;
+    let subject = format!("{}@{}", pr.url, fact.head);
+    if !tracker_github_agrees(pr, fact) {
+        if issue.state_type != WorkflowStateType::Started {
+            return Err("conflicting tracker and GitHub states");
+        }
+        return Ok(Some(Task {
+            ticket: issue.identifier.to_ascii_uppercase(),
+            action: "RECONCILE_PR",
+            subject,
+        }));
+    }
     let action = match (pr.status, fact.state.as_str()) {
         (PullRequestStatus::Merged, "MERGED") => "CHECK_CLEANUP",
         (PullRequestStatus::Closed, "CLOSED") => return Ok(None),
@@ -128,6 +141,23 @@ fn pull_task(
         action,
         subject: format!("{}@{}", pr.url, fact.head),
     }))
+}
+
+fn tracker_github_agrees(pr: &crate::PullRequestFact, fact: &super::evidence::Pull) -> bool {
+    match (pr.status, fact.state.as_str()) {
+        (PullRequestStatus::Merged, "MERGED") | (PullRequestStatus::Closed, "CLOSED") => {
+            pr.draft == fact.draft
+        }
+        (PullRequestStatus::Open, "OPEN") => pr.draft == fact.draft,
+        (PullRequestStatus::Draft, "OPEN") => pr.draft && fact.draft,
+        _ => false,
+    }
+}
+
+enum LinkedPrResult {
+    NoDuty,
+    Duty(Task),
+    OpenWithoutDuty,
 }
 
 #[implements("FR-057-AC-7")]
@@ -197,18 +227,14 @@ fn service(
     }))
 }
 
-/// A started delivery may have closed slices alongside its sole open head.
+/// Classify linked PRs without acting on an unresolved tracker/GitHub disagreement.
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
-fn sole_open_pr<'a>(
-    issue: &'a Issue,
-    pulls: &Pulls,
-    now: i64,
-) -> Result<&'a crate::PullRequestFact, &'static str> {
+fn sole_open_pr(issue: &Issue, pulls: &Pulls, now: i64) -> Result<LinkedPrResult, &'static str> {
     if issue.state_type != WorkflowStateType::Started {
         return Err("multiple PRs require a scoped request");
     }
     let mut seen = BTreeSet::new();
-    let mut open = None;
+    let mut current = Vec::new();
     for pr in &issue.pull_requests {
         let suffix = format!("/{}/pull/{}", pr.repo, pr.number);
         if pr.number == 0
@@ -219,28 +245,17 @@ fn sole_open_pr<'a>(
             return Err("duplicate or conflicting PR links");
         }
         let fact = pulls.get(&pr.url).filter(|p| p.fresh(now));
-        let historical_state = match pr.status {
-            PullRequestStatus::Closed => Some("CLOSED"),
-            PullRequestStatus::Merged => Some("MERGED"),
-            _ => None,
-        };
-        if let Some(state) = historical_state {
-            if fact.is_some_and(|fact| fact.state != state || fact.draft != pr.draft) {
-                return Err("conflicting tracker and GitHub states for historical PR");
+        if matches!(
+            pr.status,
+            PullRequestStatus::Closed | PullRequestStatus::Merged
+        ) {
+            if let Some(fact) = fact.filter(|fact| !tracker_github_agrees(pr, fact)) {
+                current.push((pr, fact));
             }
             continue;
         }
         let fact = fact.ok_or("missing or stale GitHub head")?;
-        if fact.draft != pr.draft {
-            return Err("conflicting PR draft status");
-        }
-        match (pr.status, fact.state.as_str()) {
-            (PullRequestStatus::Draft | PullRequestStatus::Open, "OPEN") if pr.draft => {
-                return Err("linked PR is still a draft");
-            }
-            (PullRequestStatus::Open, "OPEN") if open.is_none() => open = Some(pr),
-            _ => return Err("ambiguous or conflicting linked PRs"),
-        }
+        current.push((pr, fact));
     }
     // Linear normalizes PR facts to one per URL. The original attachment
     // list still exposes duplicates and links without a matching PR fact.
@@ -250,13 +265,57 @@ fn sole_open_pr<'a>(
             return Err("duplicate or unverified PR attachment");
         }
     }
-    open.ok_or("multiple PRs require a scoped request")
+    let mut open: Vec<_> = current
+        .iter()
+        .filter(|(_, fact)| fact.state == "OPEN")
+        .map(|(pr, fact)| (*pr, *fact))
+        .collect();
+    let disagreement = current
+        .iter()
+        .find(|(pr, fact)| !tracker_github_agrees(pr, fact));
+    if let Some((pr, fact)) = disagreement {
+        return Ok(LinkedPrResult::Duty(Task {
+            ticket: issue.identifier.to_ascii_uppercase(),
+            action: "RECONCILE_PR",
+            subject: format!("{}@{}", pr.url, fact.head),
+        }));
+    }
+    if open.len() > 1 {
+        open.sort_by_key(|(pr, fact)| format!("{}@{}", pr.url, fact.head));
+        let subject = open
+            .iter()
+            .map(|(pr, fact)| format!("{}@{}", pr.url, fact.head))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(LinkedPrResult::Duty(Task {
+            ticket: issue.identifier.to_ascii_uppercase(),
+            action: "SCOPE_PR",
+            subject,
+        }));
+    }
+    let Some((pr, _)) = open.first().copied() else {
+        return Ok(LinkedPrResult::NoDuty);
+    };
+    if pr.draft {
+        return Ok(LinkedPrResult::NoDuty);
+    }
+    Ok(match pull_task(issue, pr, pulls, now)? {
+        Some(task) => LinkedPrResult::Duty(task),
+        None => LinkedPrResult::OpenWithoutDuty,
+    })
 }
 
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
-fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'static str> {
-    let pr = sole_open_pr(issue, pulls, now)?;
-    pull_task(issue, pr, pulls, now)?.ok_or("open PR has no confirmed next duty")
+fn open_among_history(
+    issue: &Issue,
+    pulls: &Pulls,
+    now: i64,
+) -> Result<Option<Task>, &'static str> {
+    match sole_open_pr(issue, pulls, now)? {
+        LinkedPrResult::NoDuty => Ok(None),
+        LinkedPrResult::Duty(task) => Ok(Some(task)),
+        LinkedPrResult::OpenWithoutDuty => Err("open PR has no confirmed next duty"),
+    }
 }
 
 fn project_active(issue: &Issue, snapshot: &WorkspaceSnapshot) -> bool {
@@ -353,13 +412,21 @@ pub(super) fn codex_ticket_current(
         return binding.request.as_ref().is_some_and(|request| {
             request.ticket.eq_ignore_ascii_case(ticket)
                 && request.scope_set_at_ms == report.scope_set_at_ms
-                && service(issue, binding, pulls, now).is_ok()
+                && service(issue, binding, pulls, now).is_ok_and(|task| {
+                    task.is_none_or(|task| !matches!(task.action, "RECONCILE_PR" | "SCOPE_PR"))
+                })
         });
     }
     match issue.pull_requests.as_slice() {
         [] => true,
-        [pr] => pull_task(issue, pr, pulls, now).is_ok(),
-        _ => sole_open_pr(issue, pulls, now).is_ok(),
+        [pr] => pull_task(issue, pr, pulls, now).is_ok_and(|task| {
+            task.is_none_or(|task| !matches!(task.action, "RECONCILE_PR" | "SCOPE_PR"))
+        }),
+        _ => sole_open_pr(issue, pulls, now).is_ok_and(|result| match result {
+            LinkedPrResult::NoDuty => false,
+            LinkedPrResult::OpenWithoutDuty => true,
+            LinkedPrResult::Duty(task) => !matches!(task.action, "RECONCILE_PR" | "SCOPE_PR"),
+        }),
     }
 }
 
@@ -379,7 +446,7 @@ fn delivery(
     mut tasks: Vec<Task>,
 ) -> Result<Vec<Task>, &'static str> {
     if issue.pull_requests.len() > 1 {
-        return open_among_history(issue, pulls, now).map(|task| vec![task]);
+        return open_among_history(issue, pulls, now).map(|task| task.into_iter().collect());
     }
     if let Some(pr) = issue.pull_requests.first()
         && let Some(task) = pull_task(issue, pr, pulls, now)?

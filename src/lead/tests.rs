@@ -670,7 +670,11 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
         "all merged",
         "incomplete",
         "unknown",
+        "unknown current",
+        "draft status mismatch",
         "two open",
+        "conflict before scope",
+        "closed plus open",
     ] {
         let (program, work, mut data, mut pulls) = delivery_with_history();
         let issue = &mut data.issues[1];
@@ -709,16 +713,129 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
             }
             "incomplete" => issue.attachments_complete = false,
             "unknown" => issue.pull_requests[0].status = crate::PullRequestStatus::Unknown,
+            "unknown current" => {
+                issue.pull_requests[4].status = crate::PullRequestStatus::Unknown;
+            }
+            "draft status mismatch" => {
+                issue.pull_requests[4].status = crate::PullRequestStatus::Draft;
+            }
             "two open" => {
                 issue.pull_requests[0].status = crate::PullRequestStatus::Open;
                 pulls.get_mut(&history).unwrap().state = "OPEN".into();
             }
+            "conflict before scope" => {
+                issue.pull_requests[0].status = crate::PullRequestStatus::Unknown;
+                pulls.get_mut(&history).unwrap().state = "OPEN".into();
+            }
+            "closed plus open" => {
+                issue.pull_requests[0].status = crate::PullRequestStatus::Closed;
+                pulls.get_mut(&history).unwrap().state = "CLOSED".into();
+            }
             _ => unreachable!(),
         }
         let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
-        assert_eq!(report.status, "UNKNOWN", "{case}");
-        assert!(report.next.is_none(), "{case}");
+        if case == "no action" {
+            assert!(super::duty::codex_ticket_current(
+                &report,
+                &program.lanes[0],
+                &data,
+                &pulls,
+                NOW,
+                "QSL-2"
+            ));
+        }
+        if matches!(case, "draft" | "all merged") {
+            assert_eq!(report.status, "FULL", "{case}");
+            assert!(report.next.is_none(), "{case}");
+        } else if matches!(
+            case,
+            "unknown"
+                | "unknown current"
+                | "draft status mismatch"
+                | "mismatch"
+                | "conflict before scope"
+        ) {
+            assert_eq!(report.action, Some("RECONCILE_PR"));
+            assert!(report.subject.as_deref().unwrap().contains("@"));
+        } else if case == "two open" {
+            assert_eq!(report.action, Some("SCOPE_PR"));
+            assert!(report.subject.as_deref().unwrap().contains("/pull/5707@"));
+        } else if case == "closed plus open" {
+            assert_eq!(report.action, Some("CHECK_BUILD"));
+        } else {
+            assert_eq!(report.status, "UNKNOWN", "{case}");
+        }
+        if !matches!(
+            case,
+            "unknown"
+                | "unknown current"
+                | "draft status mismatch"
+                | "mismatch"
+                | "two open"
+                | "conflict before scope"
+                | "closed plus open"
+        ) {
+            assert!(report.next.is_none(), "{case}");
+        }
     }
+}
+
+#[test]
+#[trace("FR-057-AC-5", "FR-057-AC-15")]
+fn historical_prs_do_not_block_a_confirmed_duty_on_another_ticket() {
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let historical = data.issues[1].pull_requests.last().unwrap();
+    let historical_url = historical.url.clone();
+    data.issues[1].pull_requests.last_mut().unwrap().status = crate::PullRequestStatus::Merged;
+    pulls.get_mut(&historical_url).unwrap().state = "MERGED".into();
+
+    let (_, _, other, mut other_pulls) = pr_fixture(5800);
+    let other_pr = other.issues[1].pull_requests[0].clone();
+    let other_url = other_pr.url.clone();
+    data.issues[2].state_type = WorkflowStateType::Started;
+    data.issues[2].pull_requests = vec![other_pr];
+    data.issues[2].attachment_urls = vec![other_url.clone()];
+    other_pulls.get_mut(&other_url).unwrap().review = Some("CHANGES_REQUESTED".into());
+    pulls.extend(other_pulls);
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.next.as_deref(), Some("QSL-3"));
+    assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn one_fresh_open_github_head_with_unknown_tracker_state_requests_reconciliation() {
+    let (program, work, mut data, pulls) = delivery_with_history();
+    let issue = &mut data.issues[1];
+    let mut pr = issue.pull_requests.last().unwrap().clone();
+    pr.status = crate::PullRequestStatus::Unknown;
+    issue.attachment_urls = vec![pr.url.clone()];
+    issue.pull_requests = vec![pr];
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RECONCILE_PR"));
+    assert_eq!(
+        report.subject.as_deref(),
+        Some(
+            "https://github.com/agent-ix/example/pull/5707@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn single_draft_status_with_non_draft_head_requests_reconciliation() {
+    let (program, work, mut data, pulls) = delivery_with_history();
+    let issue = &mut data.issues[1];
+    let mut pr = issue.pull_requests.last().unwrap().clone();
+    pr.status = crate::PullRequestStatus::Draft;
+    assert!(!pr.draft);
+    issue.attachment_urls = vec![pr.url.clone()];
+    issue.pull_requests = vec![pr];
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RECONCILE_PR"));
 }
 
 #[test]
@@ -726,9 +843,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
 fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
     let (program, work, mut data, mut pulls) = delivery_with_history();
     let pr = data.issues[1].pull_requests.last_mut().unwrap();
-    pr.status = crate::PullRequestStatus::Draft;
-    pr.draft = true;
-    pulls.get_mut(&pr.url).unwrap().draft = true;
+    pulls.get_mut(&pr.url).unwrap().at -= 60_000;
     let context = crate::halt::Context {
         program: "QSL",
         lane: LANE,
@@ -738,7 +853,7 @@ fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
     for (result, expected) in [
         (
             decide(LANE, &program, &work, &data, NOW, &pulls),
-            "QSL-2: linked PR is still a draft",
+            "QSL-2: missing or stale GitHub head",
         ),
         (
             Err("tracker cache unavailable"),
@@ -783,7 +898,7 @@ fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
 fn registered_stop_refuses_a_verified_wait_while_an_independent_move_is_pending() {
     use crate::halt::{Context, Facts, TicketFacts};
 
-    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let (program, work, data, mut pulls) = delivery_with_history();
     pulls
         .get_mut("https://github.com/agent-ix/example/pull/5707")
         .unwrap()
@@ -836,16 +951,14 @@ fn registered_stop_refuses_a_verified_wait_while_an_independent_move_is_pending(
             });
     assert_eq!(refusal, Some(format!("Halt refused. {reason}")));
 
-    let pr = data.issues[1].pull_requests.last_mut().unwrap();
-    pr.status = crate::PullRequestStatus::Draft;
-    pr.draft = true;
-    pulls.get_mut(&pr.url).unwrap().draft = true;
+    let pr = data.issues[1].pull_requests.last().unwrap();
+    pulls.get_mut(&pr.url).unwrap().at -= 60_000;
     let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     assert!(
         report
             .gaps
             .iter()
-            .any(|gap| gap.contains("QSL-2: linked PR is still a draft"))
+            .any(|gap| gap.contains("QSL-2: missing or stale GitHub head"))
     );
     assert!(independent_wait_obligation(&report, &event.halt).is_none());
 }
@@ -977,11 +1090,16 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
     pulls
         .values_mut()
         .for_each(|p| p.review = Some("CHANGES_REQUESTED".into()));
+    let unbound = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(unbound.action, Some("SCOPE_PR"));
     assert_eq!(
-        decide(LANE, &program, &work, &data, NOW, &pulls)
-            .unwrap()
-            .status,
-        "UNKNOWN"
+        unbound.subject.as_deref(),
+        Some(concat!(
+            "https://github.com/agent-ix/example/pull/5655@",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, ",
+            "https://github.com/agent-ix/example/pull/5697@",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ))
     );
     let mut body = program.to_body().unwrap();
     body["lanes"][0]["binding"] = json!({"role":"code-lead","domain":"agent-ix/example","request":{
