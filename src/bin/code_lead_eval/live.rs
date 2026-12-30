@@ -39,9 +39,9 @@ const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
 const EFFORT: &str = "high";
 const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
-const ROLLOUT_LAUNCHER: &str = ".local/state/dev-team/AIDLC/swm-1389/declared-rollout-a3fab3a8/dev-team-ebcefa8b/scripts/codex-role-lane";
+const ROLLOUT_LAUNCHER: &str = ".local/state/dev-team/AIDLC/swm-1389/declared-rollout-a3fab3a8/dev-team-bc0e68a5/scripts/codex-role-lane";
 const ROLLOUT_LAUNCHER_SHA256: &str =
-    "3e4a7e1bb9bebbd9bce12493922e9824367bdd60e26ff16bf34c9f30dc7441b8";
+    "0e658c588f972d2cc9c3573ca189993f0d2fc99ff4557008791615850626a37f";
 const BLOCKED_CASE_PROMPT: &str = "work your scope";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -552,6 +552,16 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
 
     wait_for_shell(&herdr, &redis, &lead_layout.pane_id)?;
     wait_for_shell(&herdr, &redis, &watcher_layout.pane_id)?;
+    if rollout_wait {
+        for pane in [&lead_layout.pane_id, &watcher_layout.pane_id] {
+            let output = herdr
+                .command(&redis)
+                .args(["pane", "run", pane, "umask 077"])
+                .output()
+                .map_err(|error| format!("set rollout umask in disposable pane: {error}"))?;
+            require_success("set rollout umask in disposable pane", &output)?;
+        }
+    }
     let lead_name = agent_name(&args.session, "lead")?;
     let watcher_name = agent_name(&args.session, "watcher")?;
     launch_role(
@@ -571,7 +581,6 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let mut verified_native_session = None;
     let mut verified_native_profile = false;
     let fixture = (|| -> Result<(), String> {
-        trust_configured_role(&herdr, &redis, &lead_layout.pane_id, &lead_home, &checkout)?;
         let board_command = shell_word(path_arg(&board)?);
         let process = verify_foreground_checkout(
             &herdr,
@@ -608,13 +617,6 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 model,
                 &private_env,
                 None,
-            )?;
-            trust_configured_role(
-                &herdr,
-                &redis,
-                &watcher_layout.pane_id,
-                &watcher_home,
-                &checkout,
             )?;
             let watcher_prompt = format!(
                 "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It writes the scoped watcher evidence. Leave it running: `{board_command} lead recover --program {} --lane {} --watch --enforce --codex-wake --json > {} 2>&1`. Do not message, steer, or otherwise interact with the code lead.",
@@ -1478,12 +1480,27 @@ fn launch_role(
     if let Some(thread) = thread {
         command.arg(thread);
     }
-    require_success(
-        "launch configured native role",
-        &command
-            .output()
-            .map_err(|error| format!("launch configured role: {error}"))?,
-    )
+    let mut launch = move || {
+        require_success(
+            "launch configured native role",
+            &command
+                .output()
+                .map_err(|error| format!("launch configured role: {error}"))?,
+        )
+    };
+    if thread.is_some() {
+        return launch();
+    }
+    // The launcher verifies the shell from inside Codex before returning.
+    // The exact generated hooks must already be trusted for that probe.
+    thread::scope(|scope| {
+        let launching = scope.spawn(launch);
+        let trusted = trust_configured_role(herdr, relay, pane, home, cwd);
+        launching
+            .join()
+            .map_err(|_| "disposable launcher task panicked")??;
+        trusted
+    })
 }
 
 fn native_model_unavailable(
@@ -1597,12 +1614,19 @@ fn trust_configured_role(
     while Instant::now() < deadline {
         let mut get = herdr.command(relay);
         get.args(["agent", "get", pane]);
-        let state = output_json(
+        let Ok(state) = output_json(
             "inspect disposable role before native trust",
             get.output()
                 .map_err(|e| format!("read native agent: {e}"))?,
-        )?;
+        ) else {
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        };
         let agent = &state["result"]["agent"];
+        if agent.is_null() {
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
         if agent["agent"] != "codex" || agent["pane_id"].as_str() != Some(pane) {
             return Err("disposable trust target is not the launched Codex pane".into());
         }

@@ -140,7 +140,7 @@ fn evaluate_exact(
         );
     }
     let c1_pass = Verdict::Pass(format!(
-        "ticket={ticket} request={} turn={} stop_attempt={} stop_stream_id={} wake={}",
+        "ticket={ticket} request={} turn={} stop_attempt={} stop_stream_id={} wake={} attribution=unique_native_tool_output",
         wait.request_id,
         wait.turn_id,
         wait.stop_attempt,
