@@ -33,13 +33,7 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-build/E182
   - type: consumes
-    target: ix://agent-ix/dev-team/E009
-  - type: consumes
     target: ix://agent-ix/ix-runtime/E127
-  - type: consumes
-    target: ix://agent-ix/ix-runtime/E126
-  - type: consumes
-    target: ix://agent-ix/ix-relay/E125
   - type: consumes
     target: ix://agent-ix/ix-board/E426
   - type: consumes
@@ -51,7 +45,11 @@ relationships:
   - type: raises
     target: ix://agent-ix/ix-board/E427
   - type: raises
+    target: ix://agent-ix/ix-board/M49-ReleaseCommitted
+  - type: raises
     target: ix://agent-ix/ix-board/E208
+  - type: raises
+    target: ix://agent-ix/ix-board/M49-SettlementAbandoned
 operating_contract:
   owner: ix://agent-ix/ix-board/M49
   subject: ix://agent-ix/ix-board/M49-AssignmentReleaseEpoch
@@ -68,8 +66,6 @@ operating_contract:
       authority: ix://agent-ix/ix-board/E205
     - id: runtime
       authority: ix://agent-ix/ix-runtime/E149
-    - id: effects
-      authority: ix://agent-ix/ix-board/M31
     - id: resource
       authority: ix://agent-ix/dev-team/E207
     - id: clock
@@ -222,23 +218,9 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E428]
-    - id: M49-T14-Effect
-      operation: m49_t14_effect
-      event: ix://agent-ix/dev-team/E009
-      actor: effects
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E428]
     - id: M49-T14-Wait
       operation: m49_t14_wait
       event: ix://agent-ix/ix-runtime/E127
-      actor: runtime
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E428]
-    - id: M49-T14-Resume
-      operation: m49_t14_resume
-      event: ix://agent-ix/ix-runtime/E126
       actor: runtime
       guard_mode: clause
       permitted_effects: []
@@ -250,27 +232,20 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
-    - id: M49-T15-Claim
-      operation: m49_t15_claim
-      event: ix://agent-ix/ix-relay/E125
-      actor: runtime
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: []
     - id: M49-T16-Ticket
       operation: m49_t16_ticket
       event: ix://agent-ix/ix-board/M49-EvaluateRelease
       actor: assignment
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E427]
+      emitted_events: [ix://agent-ix/ix-board/E427, ix://agent-ix/ix-board/M49-ReleaseCommitted]
     - id: M49-T16-Case
       operation: m49_t16_case
       event: ix://agent-ix/ix-board/M49-EvaluateRelease
       actor: assignment
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M49-ReleaseCommitted]
     - id: M49-T17
       operation: m49_t17
       event: ix://agent-ix/ix-board/M49-EvaluateRelease
@@ -298,35 +273,35 @@ operating_contract:
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M49-SettlementAbandoned]
     - id: M49-T20-2
       operation: m49_t20_2
       event: ix://agent-ix/ix-board/E426
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M49-SettlementAbandoned]
     - id: M49-T20-3
       operation: m49_t20_3
       event: ix://agent-ix/ix-board/E426
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M49-SettlementAbandoned]
     - id: M49-T20-4
       operation: m49_t20_4
       event: ix://agent-ix/ix-board/E426
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M49-SettlementAbandoned]
     - id: M49-T20-5
       operation: m49_t20_5
       event: ix://agent-ix/ix-board/E426
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M49-SettlementAbandoned]
     - id: M49-T25-Clock-1
       operation: m49_t25_clock_1
       event: ix://agent-ix/ix-board/M49-SettlementDeadline
@@ -472,10 +447,10 @@ operating_contract:
       starts_on: ix://agent-ix/ix-board/E428
       expires_as: ix://agent-ix/ix-board/M49-SettlementDeadline
       duration_rule: ix://agent-ix/ix-board/M49
-      cancel_on: [ix://agent-ix/ix-board/E427, ix://agent-ix/ix-board/E426, ix://agent-ix/ix-board/E208]
+      cancel_on: [ix://agent-ix/ix-board/M49-ReleaseCommitted, ix://agent-ix/ix-board/M49-SettlementAbandoned]
     - id: released_capacity_age
       authority: ix://agent-ix/ix-board/M49
-      starts_on: ix://agent-ix/ix-board/M49-EvaluateRelease
+      starts_on: ix://agent-ix/ix-board/M49-ReleaseCommitted
       expires_as: ix://agent-ix/ix-board/M49-SettlementDeadline
       duration_rule: ix://agent-ix/ix-board/M49
       cancel_on: [ix://agent-ix/ix-board/E208]
@@ -837,13 +812,7 @@ Pre: ResourceChanged
 
 ### m49_t14_evaluate
 
-M49-T14-Evaluate applies M49-EvaluateRelease from SettlingEffects. Commit the protected effects-and-waits settlement step on exact current evidence.
-
-Pre: EffectsSettled
-
-### m49_t14_effect
-
-M49-T14-Effect applies E009 from SettlingEffects. Commit the protected effects-and-waits settlement step on exact current evidence.
+M49-T14-Evaluate applies M49-EvaluateRelease from SettlingEffects. Commit the exact effects-and-waits disposition, including any original scoped M31 E009 or Runtime E126 readback.
 
 Pre: EffectsSettled
 
@@ -853,21 +822,9 @@ M49-T14-Wait applies E127 from SettlingEffects. Commit the protected effects-and
 
 Pre: EffectsSettled
 
-### m49_t14_resume
-
-M49-T14-Resume applies E126 from SettlingEffects. Commit the protected effects-and-waits settlement step on exact current evidence.
-
-Pre: EffectsSettled
-
 ### m49_t15_evaluation
 
-M49-T15-Evaluation applies M49-EvaluateRelease from SettlingEffects. Record the original effect or wait and its responsible custodian.
-
-Pre: EffectOutstanding
-
-### m49_t15_claim
-
-M49-T15-Claim applies E125 from SettlingEffects. Verify the original Relay claim and Runtime wait custody before updating the outstanding duty.
+M49-T15-Evaluation applies M49-EvaluateRelease from SettlingEffects. Record the original effect or wait and its responsible custodian. Qualify any original Relay E125 against the Runtime claim and registration.
 
 Pre: EffectOutstanding
 
@@ -977,42 +934,39 @@ Pre: DeadlineObserved
 | Active | DeliveryComplete | m49_t02_readback | CaseOutcome | |
 | Active | DeliveryComplete | m49_t04 | TransferFenced | |
 | Active | DeliveryComplete | m49_t05 | WithdrawnExact | |
-| Active | Active | m49_t06 | TransferProposed |  |
+| Active | Active | m49_t06 | TransferProposed | |
 | DeliveryComplete | SettlingChildren | m49_t07 | StartChildren | |
 | SettlingChildren | SettlingResources | m49_t08_evaluate | ChildrenSettled | |
 | SettlingChildren | SettlingResources | m49_t08_child | ChildrenSettled | |
 | SettlingChildren | SettlingResources | m49_t08_inventory | ChildrenSettled | |
-| SettlingChildren | SettlingChildren | m49_t09 | ChildOutstanding |  |
-| SettlingChildren | SettlingChildren | m49_t10_fence | GenerationEnded |  |
-| SettlingChildren | SettlingChildren | m49_t10_close | GenerationClosed |  |
+| SettlingChildren | SettlingChildren | m49_t09 | ChildOutstanding | |
+| SettlingChildren | SettlingChildren | m49_t10_fence | GenerationEnded | |
+| SettlingChildren | SettlingChildren | m49_t10_close | GenerationClosed | |
 | SettlingResources | SettlingResources | m49_t10_cleanup | RequestCleanup | |
 | SettlingResources | SettlingEffects | m49_t11_evaluate | ResourcesSettled | |
 | SettlingResources | SettlingEffects | m49_t11_cleanup | ResourcesSettled | |
 | SettlingResources | SettlingEffects | m49_t11_artifact | ResourcesSettled | |
 | SettlingResources | SettlingEffects | m49_t11_resource | ResourcesSettled | |
-| SettlingResources | SettlingResources | m49_t12 | ResourceChanged |  |
-| SettlingResources | SettlingResources | m49_t13_request | ResourceChanged |  |
-| SettlingResources | SettlingResources | m49_t13_publication | ResourceChanged |  |
+| SettlingResources | SettlingResources | m49_t12 | ResourceChanged | |
+| SettlingResources | SettlingResources | m49_t13_request | ResourceChanged | |
+| SettlingResources | SettlingResources | m49_t13_publication | ResourceChanged | |
 | SettlingEffects | ReleaseAuthorized | m49_t14_evaluate | EffectsSettled | |
-| SettlingEffects | ReleaseAuthorized | m49_t14_effect | EffectsSettled | |
 | SettlingEffects | ReleaseAuthorized | m49_t14_wait | EffectsSettled | |
-| SettlingEffects | ReleaseAuthorized | m49_t14_resume | EffectsSettled | |
-| SettlingEffects | SettlingEffects | m49_t15_evaluation | EffectOutstanding |  |
-| SettlingEffects | SettlingEffects | m49_t15_claim | EffectOutstanding |  |
+| SettlingEffects | SettlingEffects | m49_t15_evaluation | EffectOutstanding | |
 | ReleaseAuthorized | Released | m49_t16_ticket | TicketRelease | |
-| ReleaseAuthorized | Released | m49_t16_case | GenericRelease |  |
+| ReleaseAuthorized | Released | m49_t16_case | GenericRelease | |
 | Released | CapacityAvailable | m49_t17 | AvailableMeasured | |
 | Released | CapacityHeld | m49_t18 | HeldMeasured | |
-| Released | Released | m49_t19 | CapacityUnknown |  |
-| DeliveryComplete | Active | m49_t20_1 | ReopenedBeforeRelease |  |
-| SettlingChildren | Active | m49_t20_2 | ReopenedBeforeRelease |  |
-| SettlingResources | Active | m49_t20_3 | ReopenedBeforeRelease |  |
-| SettlingEffects | Active | m49_t20_4 | ReopenedBeforeRelease |  |
-| ReleaseAuthorized | Active | m49_t20_5 | ReopenedBeforeRelease |  |
-| SettlingChildren | SettlingChildren | m49_t25_clock_1 | DeadlineObserved |  |
-| SettlingResources | SettlingResources | m49_t25_clock_2 | DeadlineObserved |  |
-| SettlingEffects | SettlingEffects | m49_t25_clock_3 | DeadlineObserved |  |
-| Released | Released | m49_t25_clock_4 | DeadlineObserved |  |
+| Released | Released | m49_t19 | CapacityUnknown | |
+| DeliveryComplete | Active | m49_t20_1 | ReopenedBeforeRelease | |
+| SettlingChildren | Active | m49_t20_2 | ReopenedBeforeRelease | |
+| SettlingResources | Active | m49_t20_3 | ReopenedBeforeRelease | |
+| SettlingEffects | Active | m49_t20_4 | ReopenedBeforeRelease | |
+| ReleaseAuthorized | Active | m49_t20_5 | ReopenedBeforeRelease | |
+| SettlingChildren | SettlingChildren | m49_t25_clock_1 | DeadlineObserved | |
+| SettlingResources | SettlingResources | m49_t25_clock_2 | DeadlineObserved | |
+| SettlingEffects | SettlingEffects | m49_t25_clock_3 | DeadlineObserved | |
+| Released | Released | m49_t25_clock_4 | DeadlineObserved | |
 
 ## Operating Rules
 
@@ -1024,7 +978,6 @@ Pre: DeadlineObserved
 | assignment | M12 Board assignment authority, serializing current epoch and compare-and-release. |
 | linear | Original Linear adapter for the exact tracker-backed case and revision. |
 | runtime | Owning Runtime authority for exact old session generation, scoped children, waits and wakes. |
-| effects | M31 reconciliation authority for each exact original effect. |
 | resource | Owning provider for each named worktree, build, artifact or resource disposition. |
 | clock | Board clock bound to the original step, scope and sealed deadline. |
 
@@ -1034,7 +987,7 @@ Pre: DeadlineObserved
 - The first qualified delivery or handoff moves only this member epoch to DeliveryComplete. Premature E205 lacks the separately qualified M48 decision and permits no move. If M48 later settles it, an internal exact readback can reevaluate the same original provider observation without a second E205. A transfer request and a verified transfer are distinct. Session death alone leaves settlement facts unknown.
 - The separate step states make the next evidence owner explicit. An E428 records each successfully committed step with a stable identity, prior step, exact scope and evidence snapshot. Later evaluations read that receipt. Replayed or stale step outputs do not drive another effect. Positive step alternatives validate the complete current guard separately from the triggering source fact.
 - E206 comes from the protected Board release authority after a verified child step and exact worktree cleanup decision. Persist original ordered resource and exclusion sets. E207 retains independent resource-owner dispositions. The protected resource step includes terminal or durably accepted disposition of the exact build attempts and artifact custody. Receipt from one owner cannot settle a neighbour's resource.
-- For wake custody, join the original M24 registration and claim keys with Runtime and Relay evidence. The original M31 effect remains owned when unconfirmed. Another owner can accept an explicit durable transfer under the existing custody policy. Mere attribution, missing inventory or a seen cleanup request cannot settle outstanding live custody.
+- For wake custody, join the original M24 registration and claim keys with Runtime and Relay evidence. E009, E126 and E125 enter through an original owning readback pending catalogue approval of these direct subscriptions. The original M31 effect remains owned when unconfirmed. Another owner can accept an explicit durable transfer under the existing custody policy. Mere attribution, missing inventory or a seen cleanup request cannot settle outstanding live custody.
 - At ReleaseAuthorized, M49 exposes the immutable custody and original-effect disposition before release. The declared case owner qualifies M12 T22 using that disposition and its original case settlement at the exact order and epoch. T16 serializes that member close and the M49 release record under the same protected compare-and-commit, so T22 does not wait for post-release evidence. M12 T32 can consume an original independent release readback only when every member epoch of the order is closed. Ticket and non-ticket outcomes are disjoint. A ticket profile projects E427 after the authoritative result and exact verified ticket binding. A non-ticket outcome uses the shared retained release record. Other epochs and surviving duties keep their identity and owner. A duty requiring the exact lane session continues to constrain that session and capacity after the case ownership closes.
 - T17 and T18 are disjoint current capacity outcomes from M13 readback, M09 lane control, M12 live assignments and M11 retained duties. Capacity requires complete exact evidence. Other owners may retain duties without occupying this lane. If a ticket reopens after release, T21 records it as new case work without reactivating the released epoch. M13 owns later capacity recomputations.
 - For T23–T26, compare the original event identity and current scoped reference before evaluation. Replayed events return the recorded result, stale epochs refuse, unknown evidence leaves a named duty, and an inapplicable event records no move. Runtime fencing and closure outside the child wait can update the same scoped evidence record through T22 without advancing progress.
@@ -1043,10 +996,10 @@ Pre: DeadlineObserved
 
 | Clock | Clock owner and start | Duration and expiry |
 |---|---|---|
-| Settlement age | Board M49 at each committed E428 step and its evidence revision | Versioned `settlement_step_due` supplied by release policy for the named owner and step. Expiry names the missing proof or owner and routes the duty to M14. The next step retires the previous scoped deadline. |
-| Released capacity age | Board M49 on the exact committed assignment release record for either profile | Versioned `released_capacity_due` supplied by release policy. Expiry names the M13 evidence owner and does not publish capacity. |
+| Settlement age | Board M49 at each committed E428 step and its evidence revision | Versioned `settlement_step_due` supplied by release policy for the named owner and step. Expiry names the missing proof or owner and routes the duty to M14. The next committed step retires the previous scoped deadline. The authoritative M49-ReleaseCommitted or M49-SettlementAbandoned retires the matched final settlement clock, for either profile. |
+| Released capacity age | Board M49 on the exact original M49-ReleaseCommitted for either profile | Versioned `released_capacity_due` supplied by release policy. Expiry names the M13 evidence owner and does not publish capacity. |
 
-Durations are declared policy inputs at the original start and in that authority's elapsed-time domain. The source supplies no universal numeric value. Missing configuration preserves a named policy gap with no inferred expiry. The original clock tuple includes the exact epoch, phase, revision and expiry event.
+Durations are declared policy inputs at the original start and in that authority's elapsed-time domain. The source supplies no universal numeric value. Missing configuration preserves a named policy gap with no inferred expiry. The original clock tuple includes the exact epoch, phase, revision and expiry event. Ordinary reevaluation and replay cannot start or retire a timer.
 
 ### T3 §9 implementation disposition
 
@@ -1060,7 +1013,7 @@ Durations are declared policy inputs at the original start and in that authority
 
 ### Verification and formal bound
 
-Normalized Quire extraction gives nine reachable states, seven nonterminal states with exits, and 40 transition bindings. T02, T07, T08, T11, T14 and T16 reach Released. T17 and T18 reach the two independent capacity dispositions. T20 returns a reopened case to Active while the same epoch remains under settlement.
+Normalized Quire extraction gives nine reachable states, seven nonterminal states with exits, and 37 transition bindings. T02, T07, T08, T11, T14 and T16 reach Released. T17 and T18 reach the two independent capacity dispositions. T20 returns a reopened case to Active while the same epoch remains under settlement.
 
 The [custody model](m49-custody.fsl) checks `LaneCannotReleaseHeldCustody` over 512 cases spanning two profiles, four custody predicates, two retained duty types, and two capacity predicates. It models one released epoch and one preserved neighbouring epoch on the same lane, a serialized scope commit, and previously qualified owning authority evidence. Removing the live-wait recheck or ignoring a same-session duty in capacity classification makes the model return false. [Run manifest](m49-custody.run.json)
 
