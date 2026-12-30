@@ -1,0 +1,65 @@
+// M46 T03-T06, T12-T19 and D-007/D-008: pinMatches disposition readback and carry.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Head { A, B }
+enum Grade { Missing, Denied, Agreed }
+enum Severity { Advisory, Major, Critical }
+enum Proposal { Fix, Reject, Defer, NoChange }
+enum Outcome { Fixed, Rejected, Deferred, AcceptedNoChange, StillOpen }
+enum FindingState { Awaiting, Open, Terminal, Carried }
+record ReadReceipt { findingState: FindingState; dueOrdinal: Integer; }
+
+function outcomeMatches using v(proposal: Proposal, outcome: Outcome): Boolean pure {
+  (proposal = Proposal::Fix and outcome = Outcome::Fixed)
+    or (proposal = Proposal::Reject and outcome = Outcome::Rejected)
+    or (proposal = Proposal::Defer and outcome = Outcome::Deferred)
+    or (proposal = Proposal::NoChange and outcome = Outcome::AcceptedNoChange)
+}
+function disposition using v(item: Severity, proposal: Proposal, outcome: Outcome, observed: Head, pin: Head,
+  reviewer: Grade, independent: Boolean, evidence: Grade, linked: Boolean): FindingState pure {
+  if observed != pin or reviewer != Grade::Agreed or independent = false or evidence != Grade::Agreed
+  then FindingState::Awaiting
+  else if outcome = Outcome::StillOpen then FindingState::Open
+  else if outcomeMatches(proposal, outcome) and (proposal != Proposal::Defer or linked)
+  then FindingState::Terminal else FindingState::Awaiting
+}
+function recordRead using v(observedState: ReadReceipt): ReadReceipt pure {
+  observedState
+}
+function carryFinding using v(observedState: FindingState, successor: Grade, discharge: Grade): FindingState pure {
+  if observedState != FindingState::Terminal and (successor = Grade::Agreed or discharge = Grade::Agreed)
+  then FindingState::Carried else observedState
+}
+function oneSeverity using v(item: Severity): Boolean pure {
+  let heads: Sequence<Head>[2, 2] = sequence[Head::A, Head::B] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  let proposals: Sequence<Proposal>[4, 4] = sequence[Proposal::Fix, Proposal::Reject, Proposal::Defer, Proposal::NoChange] in
+  let outcomes: Sequence<Outcome>[5, 5] = sequence[Outcome::Fixed, Outcome::Rejected, Outcome::Deferred,
+    Outcome::AcceptedNoChange, Outcome::StillOpen] in
+  forall(proposal in proposals: forall(outcome in outcomes:
+    forall(observed in heads: forall(pin in heads: forall(reviewer in grades:
+      forall(independent in flags: forall(evidence in grades: forall(linked in flags:
+        let decision: FindingState = disposition(item, proposal, outcome, observed, pin, reviewer, independent, evidence, linked) in
+        ((decision = FindingState::Terminal) = (observed = pin and reviewer = Grade::Agreed and independent and
+          evidence = Grade::Agreed and outcomeMatches(proposal, outcome) and (proposal != Proposal::Defer or linked)))
+        and ((decision = FindingState::Open) = (outcome = Outcome::StillOpen and observed = pin
+          and reviewer = Grade::Agreed and independent and evidence = Grade::Agreed))
+  ))))))))
+}
+function checkM46 using v(): Boolean pure {
+  let levels: Sequence<Severity>[3, 3] = sequence[Severity::Advisory, Severity::Major, Severity::Critical] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  let states: Sequence<FindingState>[4, 4] = sequence[FindingState::Awaiting, FindingState::Open,
+    FindingState::Terminal, FindingState::Carried] in
+  forall(level in levels: oneSeverity(level))
+  and forall(observedState in states: forall(successor in grades: forall(discharge in grades:
+    let stamp: ReadReceipt = ReadReceipt { findingState: observedState, dueOrdinal: 9 } in
+    let read: ReadReceipt = recordRead(stamp) in
+    let carried: FindingState = carryFinding(observedState, successor, discharge) in
+    read.findingState = observedState and read.dueOrdinal = 9
+    and ((carried != observedState) = (observedState != FindingState::Terminal and observedState != FindingState::Carried
+      and (successor = Grade::Agreed or discharge = Grade::Agreed)))
+  )))
+}
