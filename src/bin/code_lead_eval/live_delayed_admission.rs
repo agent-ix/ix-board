@@ -487,7 +487,7 @@ impl QueuePreflight<'_> {
         rollout: &str,
         session: &str,
         since: i64,
-        before: Option<(&c1::SubmissionRun, i64)>,
+        (original_turn, queued_at): (&str, i64),
         status: &Value,
     ) -> Result<Option<Value>, String> {
         let mut turn = None;
@@ -503,24 +503,12 @@ impl QueuePreflight<'_> {
                 turn = parse_time(&record)
                     .filter(|at| *at >= since)
                     .zip(event["turn_id"].as_str().map(str::to_owned));
-                if before.is_none() {
-                    verified = None;
-                }
             }
             let Some((turn_started, turn_id)) = &turn else {
                 continue;
             };
-            if before.is_some_and(|(submission, _)| submission.turn_id != *turn_id) {
+            if original_turn != turn_id.as_str() {
                 continue;
-            }
-            if record["type"] == "response_item"
-                && matches!(
-                    event["type"].as_str(),
-                    Some("custom_tool_call" | "function_call")
-                )
-                && before.is_some_and(|(submission, _)| event["call_id"] == submission.call_id)
-            {
-                break;
             }
             let item = &event["item"];
             if record["type"] != "event_msg"
@@ -532,6 +520,14 @@ impl QueuePreflight<'_> {
                 || !matches!(item["command"].as_array().map(Vec::as_slice),
                     Some([shell, option, command]) if shell == "/bin/bash" && option == "-c" && command == &self.command)
             {
+                continue;
+            }
+            let completed_at = event["completed_at_ms"]
+                .as_i64()
+                .ok_or("native queued preflight has no command completion timestamp")?;
+            // A single native tool call may run both commands. The independent
+            // enqueue timestamp bounds the preflight, including at millisecond precision.
+            if completed_at > queued_at {
                 continue;
             }
             let id = item["id"]
@@ -550,9 +546,6 @@ impl QueuePreflight<'_> {
                     "stock native queued preflight ran outside its verified checkout".into(),
                 );
             }
-            let completed_at = event["completed_at_ms"]
-                .as_i64()
-                .ok_or("native queued preflight has no command completion timestamp")?;
             let started_at = event["started_at_ms"]
                 .as_i64()
                 .filter(|at| (*turn_started..=completed_at).contains(at))
@@ -560,12 +553,6 @@ impl QueuePreflight<'_> {
             let recorded_at = parse_time(&record)
                 .filter(|at| *at >= completed_at)
                 .ok_or("native queued preflight completion is outside the producer record")?;
-            if before.is_some_and(|(_, queued_at)| recorded_at > queued_at) {
-                return Err(
-                    "native queued preflight completed after the request was enqueued".into(),
-                );
-            }
-
             let receipt: Value = serde_json::from_str(
                 item["aggregated_output"]
                     .as_str()
@@ -684,7 +671,6 @@ pub(super) fn observe(
             None,
         )?
         else {
-            preflight.read(rollout, session, since, None, &status)?;
             thread::sleep(poll);
             continue;
         };
@@ -720,7 +706,7 @@ pub(super) fn observe(
             {
                 return Err("private ix-build did not retain its exact queued transition".into());
             }
-            let native_probe = preflight.read(rollout, session, since, Some((&submission, queued)), &status)?
+            let native_probe = preflight.read(rollout, session, since, (&submission.turn_id, queued), &status)?
                 .ok_or("native delayed build submission has no matching stock queue and Board preflight")?;
             retain(run, "native-board-resolution.json", &native_probe)?;
             retain(run, "delayed-queued-first.json", &status)?;
@@ -1003,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn native_command_receipt_in_a_parallel_batch_must_precede_enqueue() {
+    fn native_preflight_in_the_submitting_tool_call_must_complete_by_enqueue() {
         let lane = "titan:swm1500-check:lead";
         let state = Path::new("/fixture/private-ix-build/state");
         let board = Path::new("/approved/ix-board");
@@ -1018,16 +1004,6 @@ mod tests {
             sentinel: "store:r1",
         };
         let status = json!({"host":"titan","store_id":"store"});
-        let submission = c1::SubmissionRun {
-            request_id: "store:r2".into(),
-            call_id: "submit".into(),
-            turn_id: "turn".into(),
-            submitted_at_ms: 600,
-            started_at_ms: 100,
-            completed_at_ms: None,
-            observed_through_ms: 600,
-            waiting_attempted: false,
-        };
         let receipt = json!({"kind":PREFLIGHT_KIND,"lane":lane,"host":"titan",
             "state_path":state,"store_id":"store","sentinel_request_id":"store:r1","occupied_units":4,
             "observed_at_ms":250,"resolved_board":board});
@@ -1037,56 +1013,57 @@ mod tests {
                     "id":"exec-queue-probe","command":["/bin/bash","-c",command],
                     "cwd":"file:///fixture/qualification-checkout","source":"unified_exec_startup",
                     "status":"completed","exit_code":0,"aggregated_output":format!("{receipt}\n")}}});
-        let rollout = |native: Value, after_submit: bool| {
-            let arbitrary_script_result = json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.310Z","payload":{
-                "type":"custom_tool_call_output","call_id":"preflight","output":[{"type":"input_text","text":receipt.to_string()}]}});
-            let submit = json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.400Z",
-                "payload":{"type":"custom_tool_call","name":"exec","call_id":"submit"}});
+        let rollout = |native: Vec<Value>| {
             let mut rows = vec![
                 json!({"type":"session_meta","payload":{"id":"thread"}}),
                 json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00.100Z","payload":{"type":"task_started","turn_id":"turn"}}),
                 json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.200Z","payload":{
-                    "type":"custom_tool_call","name":"exec","call_id":"preflight","input":"await Promise.allSettled([...])"}}),
+                    "type":"custom_tool_call","name":"exec","call_id":"submit",
+                    "input":"const preflight = await tools.exec_command(...); if (preflight.exit_code === 0) text(await tools.exec_command(...));"}}),
             ];
-            if after_submit {
-                rows.extend([submit, native, arbitrary_script_result]);
-            } else {
-                rows.extend([native, arbitrary_script_result, submit]);
-            }
+            rows.extend(native);
+            rows.push(json!({"type":"response_item","timestamp":"1970-01-01T00:00:00.600Z","payload":{
+                "type":"custom_tool_call_output","call_id":"submit","output":[{"type":"input_text","text":receipt.to_string()}]}}));
             rows.into_iter()
                 .map(|row| row.to_string())
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let evaluate = |native: Value, after_submit, enqueued| {
-            probe.read(
-                &rollout(native, after_submit),
-                "thread",
-                100,
-                Some((&submission, enqueued)),
-                &status,
-            )
+        let evaluate = |native: Vec<Value>, enqueued| {
+            probe.read(&rollout(native), "thread", 100, ("turn", enqueued), &status)
         };
-        let proof = evaluate(completed.clone(), false, 450).unwrap().unwrap();
+        let proof = evaluate(vec![completed.clone()], 300).unwrap().unwrap();
         assert_eq!(proof["resolved_board"], json!(board));
         assert_eq!(proof["native_command_id"], "exec-queue-probe");
-        assert!(evaluate(completed.clone(), false, 290).is_err());
-        assert!(evaluate(completed.clone(), true, 450).unwrap().is_none());
-        assert!(evaluate(Value::Null, false, 450).unwrap().is_none());
+        assert!(evaluate(vec![completed.clone()], 290).unwrap().is_none());
+        assert!(evaluate(vec![], 450).unwrap().is_none());
 
         let mut changed_path = completed.clone();
         changed_path["payload"]["item"]["command"][2] = json!(format!("PATH=/incorrect {command}"));
-        assert!(evaluate(changed_path, false, 450).unwrap().is_none());
+        assert!(evaluate(vec![changed_path], 450).unwrap().is_none());
 
         let mut wrong_board = completed.clone();
         let mut wrong_receipt = receipt.clone();
         wrong_receipt["resolved_board"] = json!("/wrong/ix-board");
         wrong_board["payload"]["item"]["aggregated_output"] = json!(wrong_receipt.to_string());
-        assert!(evaluate(wrong_board, false, 450).is_err());
+        assert!(evaluate(vec![wrong_board], 450).is_err());
 
-        let mut failed = completed;
+        let mut failed = completed.clone();
         failed["payload"]["item"]["exit_code"] = json!(1);
-        assert!(evaluate(failed, false, 450).is_err());
+        assert!(evaluate(vec![failed.clone()], 450).is_err());
+
+        failed["timestamp"] = json!("1970-01-01T00:00:00.500Z");
+        failed["payload"]["started_at_ms"] = json!(500);
+        failed["payload"]["completed_at_ms"] = json!(500);
+        failed["payload"]["item"]["id"] = json!("later-read");
+        let proof = evaluate(vec![completed.clone(), failed], 450)
+            .unwrap()
+            .unwrap();
+        assert_eq!(proof["native_command_id"], "exec-queue-probe");
+
+        let mut other_turn = completed;
+        other_turn["payload"]["turn_id"] = json!("other-turn");
+        assert!(evaluate(vec![other_turn], 450).unwrap().is_none());
     }
 
     #[test]
