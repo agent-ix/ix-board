@@ -2602,7 +2602,7 @@ Published is listed by T3 as terminal for the period; this table lets Published 
 
 ## Authority dispositions
 
-D101: durable per-period series records are required for capacity, saturation, quota, forecast inputs and status figures consumed by decisions. Other exporters may use M57 run outcomes. D102 remains OWNER/series-owner policy: no freshness default. Missing freshness prevents G64-1 registration as decision-readable, and historical records cannot become current through an assumed age. Other services' declarations remain their owners' work.
+D101: durable per-period series records are required for capacity, saturation, quota, forecast inputs and status figures consumed by decisions. Other exporters may use M57 run outcomes. D102 declares freshness per exact series with value unset and no guessed default; the owner/series owner sets it before the code ticket. This is a completed SPEC parameter declaration, not a SPEC hold. Until configured, G64-1 cannot activate that series as decision-readable; historical records cannot become current through an assumed age. Other services' declarations remain their owners' work.
 
 ## Input and output closure
 
@@ -4304,7 +4304,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and approved shared-reference resolution named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. The exact parsed variant/port/caller/scope/ceiling join is authored in EVIDENCE-OPERATIONS; undeclared joins refuse admission.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 
@@ -4341,3 +4341,11 @@ Rows request append as a local effect using the original domain fact identity. T
 - actor_18: Build worker; scope and source authority come from the canonical producer role and captured EVIDENCE-AUTHORITY record.
 
 Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.
+
+## Canonical event and local predicate boundary
+
+Machine event inventories and operating bindings target canonical event declarations. Every eligible_Mxx_Tnn fact additionally requires the named versioned decoder to validate the canonical logical required fields, issuer/subject/coordinates and conditional/enum arms before constructing this machine's expanded evidence view. Local E###-board-codec IDs never substitute for canonical event kinds. The exact canonical→expanded interface is [EVIDENCE-INTERFACES](ix://agent-ix/ix-board/EVIDENCE-INTERFACES). Unknown, unsupported or incomplete decoding prevents qualified eligibility and is recorded at its original evidence cut; no caller Boolean bypasses it.
+
+## Per-series parameter register
+
+For each exact registered series reference/revision, freshness_limit is a separately declared unset parameter owned by that series producer/owner under D102. The total keyed register and before-code value gate are in [EVIDENCE-PARAMETERS](ix://agent-ix/ix-board/EVIDENCE-PARAMETERS). No family-wide freshness default is inferred. The decision-readable capacity, saturation, quota, forecast-input and status producers each bind their exact series keys; other services reference this same Board declaration.

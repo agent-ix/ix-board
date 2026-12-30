@@ -2161,7 +2161,7 @@ stateDiagram-v2
 | M68-T30 | Scheduled | E243 changed (interval, time, role) | Program owner | G68-1 | Scheduled | Replace the not-yet-due instance with one under the new declaration. Instances already Due or later keep their terms | none |
 
 | M68-T31 | any | E243 stale declaration | Board schedule controller | expected declaration revision differs | same | Refuse; due instances keep their captured terms | none |
-| M68-T32 | Scheduled | E243 wake or triage | Board schedule controller | missed policy pending D110 | Scheduled | Refuse instantiation until OWNER policy recorded; no guessed lapse/carry | none |
+| M68-T32 | Scheduled | E243 wake or triage | Board schedule controller | current missed-policy binding absent, unresolved or mismatched | Scheduled | Refuse only the unbound declaration; require current provisional D110 or explicit superseding owner policy; never guess lapse/carry | none |
 | M68-T33 | InProgress, Waiting | E247 cancelled | Duty owner | exact role/session binding; cancelled attempt receipt | Assigned | Preserve outstanding duty and resume coverage; cancellation is not a waiver | none |
 
 ## Guards
@@ -2203,8 +2203,8 @@ Sourced duty terms adopted as Board declarations, subject to the policy restrict
 
 | Duty id | Role | When due | Artifact or receipt required (G68-6) | Who accepts (G68-8) | Missed policy |
 |---|---|---|---|---|---|
-| `wake` | coordinator | every 30 minutes | A coordinator observation (M08, E059) and a fleet tick run in the interval, and the actions they emitted executed or their refusal recorded | Board schedule controller, on the M07 pass record for the interval being Settled or Waiting with a registered resume | pending OWNER D110 |
-| `triage` | coordinator | every 2 hours | The check-in record for the triage with rate, cause and change (or "no change") | Board schedule controller, on the record existing with all three fields | pending OWNER D110 |
+| `wake` | coordinator | every 30 minutes | A coordinator observation (M08, E059) and a fleet tick run in the interval, and the actions they emitted executed or their refusal recorded | Board schedule controller, on the M07 pass record for the interval being Settled or Waiting with a registered resume | lapse (provisional D110) |
+| `triage` | coordinator | every 2 hours | The check-in record for the triage with rate, cause and change (or "no change") | Board schedule controller, on the record existing with all three fields | lapse (provisional D110; explicit triage declaration may carry) |
 | `morning-report` | coordinator | 07:00, zone -08:00, window 30 minutes | The status report page for that due time | Board schedule controller, on reading the page back and its due time matching | carry |
 | `evening-report` | coordinator | 17:00, zone -08:00, window 30 minutes | Same | Same | carry |
 | `improvement-round` | coordinator | every 7 days | A stored `flow round` record; for each change made, an M66 proposal (E267); each proposed rule change put to the owner with its figures (M23) | Board schedule controller, on the round record and on every proposal having either an M66 id or a decision id | carry |
@@ -2245,7 +2245,7 @@ None to states. Closed carries an outcome (`done`, `done late`, `lapsed`) so a m
 
 ## Authority dispositions
 
-D109: wake is a cadence receipt accepted only from an M07 Settled or Waiting record with verified registered resume; manually typed done is refused. D110 remains OWNER policy: wake/triage carry-versus-lapse is explicitly pending, so no declaration or automatic lapse for either is authorized until that policy is supplied. D111: report schedule is fixed -08:00; DST does not alter it. Normative duty terms are in this repository, not the KB.
+D109: wake is a cadence receipt accepted only from an M07 Settled or Waiting record with verified registered resume; manually typed done is refused. D110 provisionally adopts lapse for the30-minute wake and2-hour triage duties; a revisioned triage declaration may explicitly carry. The owner may override. Capture the exact declaration policy per instance; no implicit carry, guessed lapse or backlog deletion is allowed. D111: report schedule is fixed -08:00; DST does not alter it. Normative duty terms are in this repository, not the KB.
 
 ## Input and output closure
 
@@ -3572,7 +3572,7 @@ Pre: Qualified_M68_T31_E243_actor_4_85
 
 ### M68_T32_E243_actor_4_86
 
-Source row M68-T32; event E243; actor Board schedule controller. Full guard: missed policy pending D110. Effects: Refuse instantiation until OWNER policy recorded; no guessed lapse/carry. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+Source row M68-T32; event E243; actor Board schedule controller. Full guard: current missed-policy binding absent, unresolved or mismatched. Effects: Refuse only the unbound declaration; require current provisional D110 or explicit superseding owner policy; never guess lapse/carry. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
 Pre: Qualified_M68_T32_E243_actor_4_86
 
@@ -3703,7 +3703,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and approved shared-reference resolution named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. The exact parsed variant/port/caller/scope/ceiling join is authored in EVIDENCE-OPERATIONS; undeclared joins refuse admission.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 
@@ -3711,7 +3711,7 @@ Authored 33 source decision rows, 10 states and 89 exact event/actor operating r
 
 ## Recurrence survives instance settlement
 
-Recurrence belongs to the enabled declaration, independently of the outcome of any one instance. Creation uses unique (program, duty, schedule revision, canonical period/deadline) keys. Every Accepted→Closed, lapse and waiver commit idempotently ensures the successor; startup/cadence also ensures due successors from the same declaration so a lost acknowledgement cannot stop or duplicate recurrence. Clock-time duties derive the next fixed-offset deadline; interval duties use the declared completion anchor and exact terminal settlement time (waiver is an instance settlement), unless an already materialized newer period exists, which is reused. Lapse never manufactures another successor of that newer period. Carry keeps older unresolved instances owed while newer periods remain independently keyed. Disabling/removing a declaration requires separate owner authority; a waiver is not disable. D110 still blocks wake/triage instantiation until missed policy is approved; no successor bypasses that guard.
+Recurrence belongs to the enabled declaration, independently of the outcome of any one instance. Creation uses unique (program, duty, schedule revision, canonical period/deadline) keys. Every Accepted→Closed, lapse and waiver commit idempotently ensures the successor; startup/cadence also ensures due successors from the same declaration so a lost acknowledgement cannot stop or duplicate recurrence. Clock-time duties derive the next fixed-offset deadline; interval duties use the declared completion anchor and exact terminal settlement time (waiver is an instance settlement), unless an already materialized newer period exists, which is reused. Lapse never manufactures another successor of that newer period. Carry keeps older unresolved instances owed while newer periods remain independently keyed. Disabling/removing a declaration requires separate owner authority; a waiver is not disable. D110 provisional lapse now supplies the missed-policy binding for wake/triage; explicitly declared triage carry or a superseding owner decision is captured by revision. Missing/mismatched binding still blocks that declaration and no successor bypasses it.
 
 ## Actor names and authority resolution
 
@@ -3729,3 +3729,7 @@ Recurrence belongs to the enabled declaration, independently of the outcome of a
 - actor_12: Authenticated original event producer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 
 Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.
+
+## Canonical event and local predicate boundary
+
+Machine event inventories and operating bindings target canonical event declarations. Every eligible_Mxx_Tnn fact additionally requires the named versioned decoder to validate the canonical logical required fields, issuer/subject/coordinates and conditional/enum arms before constructing this machine's expanded evidence view. Local E###-board-codec IDs never substitute for canonical event kinds. The exact canonical→expanded interface is [EVIDENCE-INTERFACES](ix://agent-ix/ix-board/EVIDENCE-INTERFACES). Unknown, unsupported or incomplete decoding prevents qualified eligibility and is recorded at its original evidence cut; no caller Boolean bypasses it.

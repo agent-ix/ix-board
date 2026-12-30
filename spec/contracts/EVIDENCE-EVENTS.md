@@ -24,15 +24,15 @@ Board producer/consumer payload projection register for M50–M57, M63/M64/M66/M
 
 An exact catalogue kind selects exactly the corresponding payload below. Event timestamps and issuer-qualified references are immutable. occurred_at conditionally projects only the original producer occurrence, never observed_at or reception time. The separate observed_at preserves the original envelope observation. An unknown occurrence retains its original declared envelope representation and cannot establish duration; unsupported/undeclared unknown or an unresolved source projection is held/unqualified. No missing occurrence is filled from reception time. A numeric zero requires evidence; it is never substituted for missing capacity/sample counts. Optional means absent is permitted only for the named cases below.
 
-## Payload variants
+## Local decoded payload variants
 
-All String references are exact issuer-qualified keys, not display names; Integer revisions/counts/costs are nonnegative. Coverage objects contain status Complete or Partial and a gaps array of source/key/cause references; Complete requires an empty gaps list and verified enumeration. Structured prediction/figures/samples/actual_outcomes preserve their owning FR-089/FR-091/FR-095 typed contracts and are not authority-bearing opaque prose. Before enabling an adapter, its provider variant must be qualified against that installed contract; unknown nested shape blocks dependent interpretation.
+The tables in this section define E###-board-codec local representations, not canonical event payloads. Canonical root branches and E### schema definitions below use the exact FR-1546 logical fields; E###-board-codec definitions and BoardDecodedView are separate local decoder outputs. See [EVIDENCE-INTERFACES](ix://agent-ix/ix-board/EVIDENCE-INTERFACES). All String references are exact issuer-qualified keys, not display names; Integer revisions/counts/costs are nonnegative. Coverage objects contain status Complete or Partial and a gaps array of source/key/cause references; Complete requires an empty gaps list and verified enumeration. Structured prediction/figures/samples/actual_outcomes preserve their owning FR-089/FR-091/FR-095 typed contracts and are not authority-bearing opaque prose. Before enabling an adapter, its provider variant must be qualified against that installed contract; unknown nested shape blocks dependent interpretation.
 
 Caller class is operator or background, derived from the parsed command and scheduler context. Purpose is Observation, Repair, Verification or Mutation. Lookup outcome is absent, fresh, expired, dirty or invalid. Quota dimensions are the exact configured provider dimensions; no unknown dimension is admitted. Settlement kind is actual or uncertain_full_estimate. Failure category is undeclared, deadline, gap, authentication, permission, transport, decode, cancelled, store or policy. Deferral reason is command_limit, cache_only, claim_wait, policy, backoff, queue_held or host_unavailable. E242 outcome is published or older. E247 result is succeeded, failed or cancelled; succeeded requires the declared immutable receipt, all others require a cause. E441 outcome is published, released, expired, superseded or wait_bound. E270 verdict is helped, did_not_help, inconclusive or withdrawn. E484 certainty is certain or uncertain. E493 state is entered or left. E494 outcome is done, done_late or lapsed.
 
-E243 exactly one of interval_seconds or nonempty clock_times is required; clock_times additionally requires fixed_offset. Every bound is positive and supplied by the declared owner, retries is explicit, and backfill defaults only to the coordinator-approved false (D087). An unsupplied bound refuses declaration. E462 may release a claimed run on expiry, but a Running run requires worker_proven_gone true and a supervisor_receipt. E480 missing finish_at is legal only for cancelled items excluded from scoring. An unavailable retry time remains absent and creates no synthetic retry. E231 reset_at is present only with a verified provider reset for that dimension; absence grants no replenishment and cannot arm E236. D110 prevents E495 for wake/triage without an approved missed-policy record.
+E243 exactly one of interval_seconds or nonempty clock_times is required; clock_times additionally requires fixed_offset. Every bound is positive and supplied by the declared owner, retries is explicit, and backfill defaults only to the coordinator-approved false (D087). An unsupplied bound refuses declaration. E462 may release a claimed run on expiry, but a Running run requires worker_proven_gone true and a supervisor_receipt. In E480-board-codec only, missing local finish_at may describe an unqualified cancelled item excluded from scoring; canonical E480 still requires actual finished_at evidence and no decoder may fabricate it. An unavailable retry time remains absent and creates no synthetic retry. E231 reset_at is present only with a verified provider reset for that dimension; absence grants no replenishment and cannot arm E236. D110 provisionally declares lapse for wake/triage; triage may explicitly carry in its revisioned declaration, and the owner may override. E495 still requires the captured policy and a newer due instance.
 
-### E222
+### E222-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -48,7 +48,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 
 | deadline_instance | JsonObject | 1..1 |  |
 
-### E223
+### E223-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -65,7 +65,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 
 absent forbids cached observation metadata; fresh/expired/dirty require actual metadata; invalid requires invalid_reason and cannot imply current evidence. occurred_at is the original lookup-completed occurrence when its qualified projection exists; observed_at is separate original observation time, and collected_at is the cached observation's own collection time.
 
-### E224
+### E224-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -76,7 +76,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | page | Integer | 1..1 | min: 0 |
 | dispatch_at | Timestamp | 1..1 |  |
 
-### E225
+### E225-board-codec
 
 Catalogue binding:  ·  E225 `continuation`  ·  Required for a nonfinal page. The adapter declares whether a complete page is final.  ·
 
@@ -89,7 +89,7 @@ Catalogue binding:  ·  E225 `continuation`  ·  Required for a nonfinal page. T
 | actual_cost | Integer | 1..1 | min: 0 |
 | continuation | String | 0..1 |  |
 
-### E226
+### E226-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -100,7 +100,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | validation_evidence | String | 1..1 |  |
 | generation | Integer | 1..1 | min: 0 |
 
-### E227
+### E227-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -110,7 +110,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | generation | Integer | 1..1 | min: 0 |
 | collected_at | Timestamp | 1..1 |  |
 
-### E228
+### E228-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -122,7 +122,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | source_run | String | 1..1 |  |
 | response_received | Boolean | 1..1 |  |
 
-### E229
+### E229-board-codec
 
 Catalogue binding:  ·  E229, E233, E460 `retry_at`  ·  Present when the owner has established the next permitted scheduled retry. An indefinite hold carries its reason.  ·
 
@@ -133,7 +133,7 @@ Catalogue binding:  ·  E229, E233, E460 `retry_at`  ·  Present when the owner 
 | retry_at | Timestamp | 0..1 |  |
 | source_run | String | 1..1 |  |
 
-### E230
+### E230-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -144,7 +144,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | current_generation | Integer | 1..1 | min: 0 |
 | effect_intent | String | 1..1 |  |
 
-### E231
+### E231-board-codec
 
 Catalogue binding:  ·  E231 `reset_at`  ·  Present for a quota dimension with a verified provider reset. No reset time grants replenishment.  ·
 
@@ -158,7 +158,7 @@ Catalogue binding:  ·  E231 `reset_at`  ·  Present for a quota dimension with 
 | reset_generation | String | 1..1 |  |
 | response_at | Timestamp | 1..1 |  |
 
-### E232
+### E232-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -173,7 +173,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | reset_generation | String | 1..1 |  |
 | policy_revision | String | 1..1 |  |
 
-### E233
+### E233-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -185,7 +185,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | retry_at | Timestamp | 0..1 |  |
 | policy_revision | String | 0..1 |  |
 
-### E234
+### E234-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -197,7 +197,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | provider_evidence | String | 0..1 |  |
 | reset_generation | String | 1..1 |  |
 
-### E235
+### E235-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -209,7 +209,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | reset_generation | String | 1..1 |  |
 | provider_evidence | String | 1..1 |  |
 
-### E236
+### E236-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -220,7 +220,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | current_window | String | 1..1 |  |
 | reset_at | Timestamp | 1..1 |  |
 
-### E237
+### E237-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -231,7 +231,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | watermark | String | 1..1 |  |
 | checkpoint_revision | Integer | 1..1 | min: 0 |
 
-### E238
+### E238-board-codec
 
 Catalogue binding:  ·  Source gap, resumed and conflict  ·  E238, E239 and E003  ·  A guessed cursor or expired cache does not manufacture source coverage.  ·
 
@@ -243,7 +243,7 @@ Catalogue binding:  ·  Source gap, resumed and conflict  ·  E238, E239 and E00
 | consequence | String | 1..1 |  |
 | cause | String | 1..1 |  |
 
-### E239
+### E239-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -253,7 +253,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | repaired_coverage | JsonObject | 1..1 |  |
 | watermark | String | 1..1 |  |
 
-### E240
+### E240-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -264,7 +264,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | model_revision | String | 1..1 |  |
 | source_stream | String | 1..1 |  |
 
-### E241
+### E241-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -277,7 +277,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | model_revision | String | 1..1 |  |
 | known_at | Timestamp | 1..1 |  |
 
-### E242
+### E242-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -289,7 +289,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | evidence_cut | Timestamp | 1..1 |  |
 | current_pointer_revision | Integer | 1..1 | min: 0 |
 
-### E243
+### E243-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -309,7 +309,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | retries | Integer | 1..1 | min: 0 |
 | backfill | Boolean | 1..1 |  |
 
-### E244
+### E244-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -320,7 +320,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | period | String | 1..1 |  |
 | schedule_revision | Integer | 1..1 | min: 0 |
 
-### E245
+### E245-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -333,7 +333,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | claim_generation | Integer | 1..1 | min: 0 |
 | expires_at | Timestamp | 1..1 |  |
 
-### E246
+### E246-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -345,7 +345,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | claim | String | 1..1 |  |
 | claim_generation | Integer | 1..1 | min: 0 |
 
-### E247
+### E247-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -358,7 +358,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | claim_generation | Integer | 1..1 | min: 0 |
 | failure_category | String | 0..1 |  |
 
-### E248
+### E248-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -369,7 +369,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | deadline | Timestamp | 1..1 |  |
 | missing_receipt | String | 1..1 |  |
 
-### E257
+### E257-board-codec
 
 Catalogue binding:  ·  Forecast issuance/outcomes, intervention and rounds  ·  E257–E259, E267–E270 and E271–E273  ·  A forecast result is not an access or execution grant. Retain forecast/population and observed period.  ·
 
@@ -383,7 +383,7 @@ Catalogue binding:  ·  Forecast issuance/outcomes, intervention and rounds  · 
 | prediction | JsonObject | 1..1 |  |
 | baseline | String | 1..1 |  |
 
-### E258
+### E258-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -393,7 +393,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | actual_outcomes | JsonObject | 1..1 |  |
 | coverage | JsonObject | 1..1 |  |
 
-### E259
+### E259-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -403,7 +403,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | invalidating_evidence | String | 1..1 |  |
 | reason | String | 1..1 |  |
 
-### E260
+### E260-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -415,7 +415,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | collected_at | Timestamp | 1..1 |  |
 | coverage | JsonObject | 1..1 |  |
 
-### E261
+### E261-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -435,7 +435,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | expires_at | Timestamp | 1..1 |  |
 | current | Boolean | 1..1 |  |
 
-### E262
+### E262-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -447,7 +447,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | freshness_seconds | Integer | 1..1 | min: 0 |
 | policy_revision | String | 1..1 |  |
 
-### E267
+### E267-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -461,7 +461,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | expected_size | String | 1..1 |  |
 | baseline_reference | String | 1..1 |  |
 
-### E268
+### E268-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -475,7 +475,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | window_end | Timestamp | 1..1 |  |
 | minimum_samples | Integer | 1..1 | min: 0 |
 
-### E269
+### E269-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -493,7 +493,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | applied_at | Timestamp | 1..1 |  |
 | policy_revision | String | 1..1 |  |
 
-### E270
+### E270-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -505,7 +505,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | reason | String | 0..1 |  |
 | policy_revision | String | 1..1 |  |
 
-### E271
+### E271-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -516,7 +516,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | period | String | 1..1 |  |
 | duty_instance | String | 0..1 |  |
 
-### E272
+### E272-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -527,7 +527,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | findings | String | 0..* |  |
 | duty_instance | String | 0..1 |  |
 
-### E273
+### E273-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -538,7 +538,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | action_references | String | 0..* |  |
 | duty_instance | String | 0..1 |  |
 
-### E274
+### E274-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -550,7 +550,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | bound_session | String | 1..1 |  |
 | assignment_epoch | Integer | 1..1 | min: 0 |
 
-### E275
+### E275-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -561,7 +561,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | acceptance | String | 1..1 |  |
 | receiver_authority | String | 1..1 |  |
 
-### E276
+### E276-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -571,7 +571,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | reason | String | 1..1 |  |
 | decision_receipt | String | 1..1 |  |
 
-### E440
+### E440-board-codec
 
 Catalogue binding:  ·  [5.7-evidence-and-processing](machines/5.7-evidence-and-processing.md)  ·  8  ·  E440–E447, each retained provisionally with the row-specific reconciliation above.  ·
 
@@ -583,7 +583,7 @@ Catalogue binding:  ·  [5.7-evidence-and-processing](machines/5.7-evidence-and-
 | claim | String | 1..1 |  |
 | claim_expires_at | Timestamp | 1..1 |  |
 
-### E441
+### E441-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -594,7 +594,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | generation | Integer | 1..1 | min: 0 |
 | outcome | String | 1..1 |  |
 
-### E442
+### E442-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -605,7 +605,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | returned_cost | Integer | 1..1 | min: 0 |
 | reset_generation | String | 1..1 |  |
 
-### E443
+### E443-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -616,7 +616,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | cause | String | 1..1 |  |
 | previous_watermark | String | 0..1 |  |
 
-### E444
+### E444-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -628,7 +628,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | cause | String | 1..1 |  |
 | divergence | String | 1..1 |  |
 
-### E445
+### E445-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -640,7 +640,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | purpose | String | 1..1 |  |
 | known_at | Timestamp | 1..1 |  |
 
-### E446
+### E446-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -650,7 +650,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | requesters | String | 0..* |  |
 | evidence_cut | Timestamp | 1..1 |  |
 
-### E447
+### E447-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -660,7 +660,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | cause | String | 1..1 |  |
 | collected_evidence | String | 0..* |  |
 
-### E460
+### E460-board-codec
 
 Catalogue binding:  ·  [5.8-resource-and-host-operation](machines/5.8-resource-and-host-operation.md)  ·  15  ·  E460–E474, each retained provisionally with the row-specific reconciliation above.  ·
 
@@ -672,7 +672,7 @@ Catalogue binding:  ·  [5.8-resource-and-host-operation](machines/5.8-resource-
 | retry_at | Timestamp | 0..1 |  |
 | schedule_revision | Integer | 1..1 | min: 0 |
 
-### E461
+### E461-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -683,7 +683,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | schedule_revision | Integer | 1..1 | min: 0 |
 | owner_authority | String | 1..1 |  |
 
-### E462
+### E462-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -696,7 +696,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | supervisor_receipt | String | 0..1 |  |
 | claim_generation | Integer | 1..1 | min: 0 |
 
-### E480
+### E480-board-codec
 
 Catalogue binding:  ·  [5.9-measurement-and-views](machines/5.9-measurement-and-views.md)  ·  16  ·  E480–E495, each retained provisionally with the row-specific reconciliation above.  ·
 
@@ -708,7 +708,7 @@ Catalogue binding:  ·  [5.9-measurement-and-views](machines/5.9-measurement-and
 | finish_at | Timestamp | 0..1 |  |
 | process_move_receipt | String | 1..1 |  |
 
-### E481
+### E481-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -718,7 +718,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | horizon_at | Timestamp | 1..1 |  |
 | unfinished_items | String | 0..* |  |
 
-### E482
+### E482-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -729,7 +729,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | coverage | JsonObject | 1..1 |  |
 | sample_count | Integer | 1..1 | min: 0 |
 
-### E483
+### E483-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -747,7 +747,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | expires_at | Timestamp | 1..1 |  |
 | target_revision | String | 1..1 |  |
 
-### E484
+### E484-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -759,7 +759,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | cause | String | 1..1 |  |
 | certainty | String | 1..1 |  |
 
-### E488
+### E488-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -771,16 +771,18 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | samples_seen | Integer | 1..1 | min: 0 |
 | policy_revision | String | 1..1 |  |
 
-### E491
+### E491-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | assessment | String | 1..1 |  |
-| finding_dispositions | JsonObject | 1..1 |  |
+| finding_dispositions | JsonObject | 0..* ordered | |
 
-### E492
+Canonical E491 semantic rules at dev-team b502f71fe0ca1480870149812fbf4231b72cb0d3: The local finding_dispositions sequence is an order-preserving projection of canonical finding_actions: local index i represents exactly canonical index i and the same assessed finding. Preserve every finding's original issuer-qualified identity and attribution from the immutable assessed finding set. Each finding has exactly one recorded outcome: an action with its owner, or an explicit no-action reason. Do not drop, combine, reorder or reattribute findings. An empty list is valid only when authoritative readback verifies the assessed finding set is empty; absent or incomplete finding coverage is unknown, never empty. The Assessment/FindingAction inner codecs remain owned by the M67 assessment producer; an unresolved inner field/identity codec cannot establish coverage. This event records M67 actions only: it neither publishes a downstream M66 improvement nor accepts, closes, waives or otherwise disposes an M68 obligation. Those owners require their own guarded records.
+
+### E492-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -791,7 +793,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | reason | String | 1..1 |  |
 | receiver_authority | String | 1..1 |  |
 
-### E493
+### E493-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -802,7 +804,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | state | String | 1..1 |  |
 | resume_authority | String | 1..1 |  |
 
-### E494
+### E494-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -812,7 +814,7 @@ Binding: Board decoded producer/consumer projection; canonical owner and Semanti
 | outcome | String | 1..1 |  |
 | evidence | String | 0..* |  |
 
-### E495
+### E495-board-codec
 
 Binding: Board decoded producer/consumer projection; canonical owner and SemanticId are in the target map below. The owning machine grants only the explicitly declared authority.
 
@@ -832,6 +834,1673 @@ The variant map below is a derived JSON Schema payload library. The Properties t
   "title": "Evidence and measurement payload variants",
   "$defs": {
     "E222": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "operation",
+        "caller_class",
+        "budget"
+      ],
+      "properties": {
+        "run": {
+          "type": "object",
+          "description": "SourceRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "operation": {
+          "type": "object",
+          "description": "SourceOperation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "caller_class": {
+          "type": "object",
+          "description": "CallerClass exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "budget": {
+          "type": "object",
+          "description": "BudgetRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E223": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "coverage",
+        "freshness",
+        "generation"
+      ],
+      "properties": {
+        "key": {
+          "type": "object",
+          "description": "CacheKey exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "freshness": {
+          "type": "object",
+          "description": "Freshness exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "generation": {
+          "type": "object",
+          "description": "ProviderGeneration exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E224": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "reservation",
+        "page"
+      ],
+      "properties": {
+        "run": {
+          "type": "object",
+          "description": "SourceRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reservation": {
+          "type": "object",
+          "description": "QuotaReservation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "page": {
+          "type": "object",
+          "description": "PageRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E225": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_identity",
+        "revision",
+        "cost"
+      ],
+      "properties": {
+        "page_identity": {
+          "type": "object",
+          "description": "PageRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "revision": {
+          "type": "object",
+          "description": "Revision exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "cost": {
+          "type": "object",
+          "description": "QuotaQuantity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "continuation": {
+          "type": "object",
+          "description": "CursorValue exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E226": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "coverage",
+        "validation_evidence"
+      ],
+      "properties": {
+        "entity": {
+          "type": "object",
+          "description": "SourceEntityRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "validation_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E227": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projection",
+        "generation",
+        "published_at"
+      ],
+      "properties": {
+        "projection": {
+          "type": "object",
+          "description": "ProjectionRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "generation": {
+          "type": "object",
+          "description": "ProviderGeneration exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "published_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E228": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "failure_category",
+        "affected_keys"
+      ],
+      "properties": {
+        "operation": {
+          "type": "object",
+          "description": "SourceOperation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "failure_category": {
+          "type": "object",
+          "description": "SourceFailureKind exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "affected_keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "CacheKey exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E229": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "reason"
+      ],
+      "properties": {
+        "operation": {
+          "type": "object",
+          "description": "SourceOperation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reason": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "retry_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E230": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "previous_generation",
+        "current_generation"
+      ],
+      "properties": {
+        "entity": {
+          "type": "object",
+          "description": "SourceEntityRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "previous_generation": {
+          "type": "object",
+          "description": "ProviderGeneration exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "current_generation": {
+          "type": "object",
+          "description": "ProviderGeneration exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E231": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pool",
+        "dimension",
+        "capacity",
+        "remaining"
+      ],
+      "properties": {
+        "pool": {
+          "type": "object",
+          "description": "QuotaPool exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "dimension": {
+          "type": "object",
+          "description": "QuotaDimension exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "capacity": {
+          "type": "object",
+          "description": "QuotaQuantity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "remaining": {
+          "type": "object",
+          "description": "QuotaQuantity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reset_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E232": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pool",
+        "dimension",
+        "request",
+        "cost"
+      ],
+      "properties": {
+        "pool": {
+          "type": "object",
+          "description": "QuotaPool exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "dimension": {
+          "type": "object",
+          "description": "QuotaDimension exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "request": {
+          "type": "object",
+          "description": "SourceRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "cost": {
+          "type": "object",
+          "description": "QuotaQuantity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E233": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pool",
+        "caller",
+        "hold_reason"
+      ],
+      "properties": {
+        "pool": {
+          "type": "object",
+          "description": "QuotaPool exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "caller": {
+          "type": "object",
+          "description": "CallerClass exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "hold_reason": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "retry_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E234": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation",
+        "actual_cost",
+        "provider_evidence"
+      ],
+      "properties": {
+        "reservation": {
+          "type": "object",
+          "description": "QuotaReservation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "actual_cost": {
+          "type": "object",
+          "description": "QuotaQuantity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "provider_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E235": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pool",
+        "limit_type",
+        "reset_at"
+      ],
+      "properties": {
+        "pool": {
+          "type": "object",
+          "description": "QuotaPool exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "limit_type": {
+          "type": "object",
+          "description": "QuotaDimension exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reset_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E236": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pool",
+        "previous_window",
+        "current_window",
+        "deadline"
+      ],
+      "properties": {
+        "pool": {
+          "type": "object",
+          "description": "QuotaPool exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "previous_window": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "current_window": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E237": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "coverage",
+        "watermark"
+      ],
+      "properties": {
+        "stream": {
+          "type": "object",
+          "description": "SourceStreamRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "watermark": {
+          "type": "object",
+          "description": "Watermark exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E238": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "missing_interval",
+        "consequence"
+      ],
+      "properties": {
+        "stream": {
+          "type": "object",
+          "description": "SourceStreamRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "missing_interval": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "consequence": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E239": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "repaired_coverage",
+        "watermark"
+      ],
+      "properties": {
+        "stream": {
+          "type": "object",
+          "description": "SourceStreamRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "repaired_coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "watermark": {
+          "type": "object",
+          "description": "Watermark exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E240": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_identity",
+        "sequence",
+        "model_revision"
+      ],
+      "properties": {
+        "event_identity": {
+          "type": "object",
+          "description": "EventRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_revision": {
+          "type": "object",
+          "description": "ModelRevision exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E241": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interval",
+        "resulting_projection",
+        "coverage"
+      ],
+      "properties": {
+        "interval": {
+          "type": "object",
+          "description": "ReplayInterval exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "resulting_projection": {
+          "type": "object",
+          "description": "ProjectionRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E242": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "outcome"
+      ],
+      "properties": {
+        "run": {
+          "type": "object",
+          "description": "SourceRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "published",
+            "older_than_current"
+          ]
+        }
+      }
+    },
+    "E243": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "owner",
+        "schedule",
+        "limits"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "owner": {
+          "type": "object",
+          "description": "Principal exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "schedule": {
+          "type": "object",
+          "description": "ScheduleRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "limits": {
+          "type": "object",
+          "description": "PolicyRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E244": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "due_at",
+        "period",
+        "deadline"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "due_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E245": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "run",
+        "claim"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "run": {
+          "type": "object",
+          "description": "ScheduleRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "claim": {
+          "type": "object",
+          "description": "ScheduleClaimRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E246": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "service",
+        "execution_identity"
+      ],
+      "properties": {
+        "run": {
+          "type": "object",
+          "description": "ScheduleRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "service": {
+          "type": "object",
+          "description": "ServiceInstance exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "execution_identity": {
+          "type": "object",
+          "description": "SubjectRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E247": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "result",
+        "evidence"
+      ],
+      "properties": {
+        "run": {
+          "type": "object",
+          "description": "ScheduleRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "result": {
+          "type": "object",
+          "description": "Outcome exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E248": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "deadline",
+        "missing_receipt"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "missing_receipt": {
+          "type": "object",
+          "description": "ProofKind exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E257": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "population",
+        "horizon",
+        "prediction",
+        "baseline"
+      ],
+      "properties": {
+        "population": {
+          "type": "object",
+          "description": "ScopeRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "horizon": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "prediction": {
+          "type": "object",
+          "description": "ForecastValue exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "baseline": {
+          "type": "object",
+          "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E258": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forecast",
+        "actual_outcomes"
+      ],
+      "properties": {
+        "forecast": {
+          "type": "object",
+          "description": "Forecast exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "actual_outcomes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "ForecastOutcome exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E259": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forecast",
+        "invalidating_evidence"
+      ],
+      "properties": {
+        "forecast": {
+          "type": "object",
+          "description": "Forecast exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "invalidating_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E260": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series",
+        "samples",
+        "sampled_at",
+        "coverage"
+      ],
+      "properties": {
+        "series": {
+          "type": "object",
+          "description": "SeriesRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "MeasurementRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        },
+        "sampled_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E261": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series",
+        "period",
+        "publication_evidence"
+      ],
+      "properties": {
+        "series": {
+          "type": "object",
+          "description": "SeriesRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "publication_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E262": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series",
+        "previous_at",
+        "freshness_limit",
+        "deadline"
+      ],
+      "properties": {
+        "series": {
+          "type": "object",
+          "description": "SeriesRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "previous_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "freshness_limit": {
+          "type": "object",
+          "description": "Duration exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E267": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hypothesis",
+        "scope",
+        "baseline"
+      ],
+      "properties": {
+        "hypothesis": {
+          "type": "object",
+          "description": "HypothesisRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "scope": {
+          "type": "object",
+          "description": "ScopeRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "baseline": {
+          "type": "object",
+          "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E268": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intervention",
+        "applied_at",
+        "expected_effect"
+      ],
+      "properties": {
+        "intervention": {
+          "type": "object",
+          "description": "Improvement exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "applied_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "expected_effect": {
+          "type": "object",
+          "description": "MeasurementTarget exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E269": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before_evidence",
+        "after_evidence",
+        "sample_coverage"
+      ],
+      "properties": {
+        "before_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        },
+        "after_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        },
+        "sample_coverage": {
+          "type": "object",
+          "description": "Coverage exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E270": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome"
+      ],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "helped",
+            "did_not_help",
+            "inconclusive",
+            "withdrawn"
+          ]
+        }
+      }
+    },
+    "E271": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assessment",
+        "scope",
+        "period"
+      ],
+      "properties": {
+        "assessment": {
+          "type": "object",
+          "description": "Assessment exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "scope": {
+          "type": "object",
+          "description": "ScopeRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E272": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assessment",
+        "evidence",
+        "findings"
+      ],
+      "properties": {
+        "assessment": {
+          "type": "object",
+          "description": "Assessment exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "Finding exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E273": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assessment",
+        "result",
+        "action_references"
+      ],
+      "properties": {
+        "assessment": {
+          "type": "object",
+          "description": "Assessment exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "result": {
+          "type": "object",
+          "description": "Outcome exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "action_references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "ActionRecordRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E274": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty",
+        "role",
+        "due_at"
+      ],
+      "properties": {
+        "duty": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "role": {
+          "type": "object",
+          "description": "Role exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "due_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E275": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty",
+        "artifact",
+        "acceptance"
+      ],
+      "properties": {
+        "duty": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "artifact": {
+          "type": "object",
+          "description": "ArtifactRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "acceptance": {
+          "type": "object",
+          "description": "DecisionRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E276": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty",
+        "reason",
+        "authority"
+      ],
+      "properties": {
+        "duty": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reason": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "authority": {
+          "type": "object",
+          "description": "AuthorityRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E440": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "owner_run",
+        "generation",
+        "claim_expires_at"
+      ],
+      "properties": {
+        "key": {
+          "type": "object",
+          "description": "CacheKey exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "owner_run": {
+          "type": "object",
+          "description": "SourceRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "generation": {
+          "type": "object",
+          "description": "ProviderGeneration exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "claim_expires_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E441": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "claim",
+        "outcome"
+      ],
+      "properties": {
+        "key": {
+          "type": "object",
+          "description": "CacheKey exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "claim": {
+          "type": "object",
+          "description": "CacheRefreshClaim exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "published",
+            "released",
+            "expired",
+            "superseded",
+            "wait_bound_reached"
+          ]
+        }
+      }
+    },
+    "E442": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation",
+        "run",
+        "returned_cost",
+        "deadline"
+      ],
+      "properties": {
+        "reservation": {
+          "type": "object",
+          "description": "QuotaReservation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "run": {
+          "type": "object",
+          "description": "SourceRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "returned_cost": {
+          "type": "object",
+          "description": "QuotaQuantity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E443": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "scope",
+        "cause"
+      ],
+      "properties": {
+        "stream": {
+          "type": "object",
+          "description": "SourceStreamRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "scope": {
+          "type": "object",
+          "description": "ScopeRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "cause": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E444": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "raw_kind",
+        "cause"
+      ],
+      "properties": {
+        "source": {
+          "type": "object",
+          "description": "SourceIdentity exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "raw_kind": {
+          "type": "object",
+          "description": "EventKind exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "cause": {
+          "type": "string",
+          "enum": [
+            "unknown_kind",
+            "producer_not_permitted",
+            "unknown_model_revision"
+          ]
+        }
+      }
+    },
+    "E445": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interval",
+        "pinned_model_revision",
+        "purpose"
+      ],
+      "properties": {
+        "interval": {
+          "type": "object",
+          "description": "ReplayInterval exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "pinned_model_revision": {
+          "type": "object",
+          "description": "ModelRevision exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "purpose": {
+          "type": "object",
+          "description": "ReplayPurpose exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E446": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observation",
+        "requester",
+        "joined_callers"
+      ],
+      "properties": {
+        "observation": {
+          "type": "object",
+          "description": "Observation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "requester": {
+          "type": "object",
+          "description": "Principal exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "joined_callers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "Principal exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E447": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observation",
+        "cause",
+        "collected"
+      ],
+      "properties": {
+        "observation": {
+          "type": "object",
+          "description": "Observation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "cause": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "collected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E460": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "period",
+        "reason"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reason": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "retry_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E461": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "enabled",
+        "schedule_revision"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "schedule_revision": {
+          "type": "object",
+          "description": "Revision exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E462": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job",
+        "run",
+        "last_evidence",
+        "worker_proven_gone",
+        "deadline"
+      ],
+      "properties": {
+        "job": {
+          "type": "object",
+          "description": "ScheduledJob exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "run": {
+          "type": "object",
+          "description": "ScheduleRun exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "last_evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        },
+        "worker_proven_gone": {
+          "type": "object",
+          "description": "Truth exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E480": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forecast",
+        "item",
+        "final_state",
+        "finished_at"
+      ],
+      "properties": {
+        "forecast": {
+          "type": "object",
+          "description": "Forecast exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "item": {
+          "type": "object",
+          "description": "ForecastItemRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "final_state": {
+          "type": "object",
+          "description": "StateId exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "finished_at": {
+          "type": "object",
+          "description": "Instant exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E481": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forecast",
+        "horizon",
+        "items_not_ended",
+        "deadline"
+      ],
+      "properties": {
+        "forecast": {
+          "type": "object",
+          "description": "Forecast exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "horizon": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "items_not_ended": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "ForecastItemRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E482": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series",
+        "period",
+        "coverage",
+        "sample_count"
+      ],
+      "properties": {
+        "series": {
+          "type": "object",
+          "description": "SeriesRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "coverage": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "E483": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series",
+        "period",
+        "target",
+        "attempt"
+      ],
+      "properties": {
+        "series": {
+          "type": "object",
+          "description": "SeriesRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "target": {
+          "type": "object",
+          "description": "PublicationTarget exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "attempt": {
+          "type": "object",
+          "description": "AttemptRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E484": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series",
+        "period",
+        "attempt",
+        "cause",
+        "certainty"
+      ],
+      "properties": {
+        "series": {
+          "type": "object",
+          "description": "SeriesRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "period": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "attempt": {
+          "type": "object",
+          "description": "AttemptRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "cause": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "certainty": {
+          "type": "string",
+          "enum": [
+            "certain",
+            "uncertain"
+          ]
+        }
+      }
+    },
+    "E488": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intervention",
+        "window",
+        "samples_seen",
+        "deadline"
+      ],
+      "properties": {
+        "intervention": {
+          "type": "object",
+          "description": "Improvement exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "window": {
+          "type": "object",
+          "description": "TimeWindow exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "samples_seen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deadline": {
+          "type": "object",
+          "description": "DeadlineRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E491": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assessment",
+        "finding_actions"
+      ],
+      "properties": {
+        "assessment": {
+          "type": "object",
+          "description": "Assessment exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "finding_actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "FindingAction exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E492": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty_instance",
+        "rejected_artifact",
+        "reason"
+      ],
+      "properties": {
+        "duty_instance": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "rejected_artifact": {
+          "type": "object",
+          "description": "ArtifactRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "reason": {
+          "type": "object",
+          "description": "Reason exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E493": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty_instance",
+        "wait_id",
+        "action"
+      ],
+      "properties": {
+        "duty_instance": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "wait_id": {
+          "type": "object",
+          "description": "Wait exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "entered",
+            "left"
+          ]
+        }
+      }
+    },
+    "E494": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty_instance",
+        "outcome",
+        "evidence"
+      ],
+      "properties": {
+        "duty_instance": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "done",
+            "done_late",
+            "lapsed"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "EvidenceRef exact catalogue logical value; named owner/provider codec and issuer constraints required."
+          }
+        }
+      }
+    },
+    "E495": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty_instance",
+        "replacing_instance"
+      ],
+      "properties": {
+        "duty_instance": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        },
+        "replacing_instance": {
+          "type": "object",
+          "description": "Obligation exact catalogue logical value; named owner/provider codec and issuer constraints required."
+        }
+      }
+    },
+    "E222-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -878,7 +2547,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E223": {
+    "E223-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -979,7 +2648,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       ]
     },
-    "E224": {
+    "E224-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1007,7 +2676,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E225": {
+    "E225-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1044,7 +2713,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E226": {
+    "E226-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1071,7 +2740,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E227": {
+    "E227-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1094,7 +2763,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E228": {
+    "E228-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1129,7 +2798,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E229": {
+    "E229-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1156,7 +2825,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E230": {
+    "E230-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1184,7 +2853,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E231": {
+    "E231-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1226,7 +2895,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E232": {
+    "E232-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1274,7 +2943,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E233": {
+    "E233-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1305,7 +2974,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E234": {
+    "E234-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1337,7 +3006,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E235": {
+    "E235-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1370,7 +3039,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E236": {
+    "E236-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1398,7 +3067,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E237": {
+    "E237-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1425,7 +3094,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E238": {
+    "E238-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1458,7 +3127,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E239": {
+    "E239-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1480,7 +3149,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E240": {
+    "E240-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1508,7 +3177,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E241": {
+    "E241-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1545,7 +3214,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E242": {
+    "E242-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1578,7 +3247,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E243": {
+    "E243-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1654,7 +3323,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E244": {
+    "E244-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1682,7 +3351,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E245": {
+    "E245-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1720,7 +3389,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E246": {
+    "E246-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1753,7 +3422,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E247": {
+    "E247-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1789,7 +3458,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E248": {
+    "E248-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1817,7 +3486,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E257": {
+    "E257-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1862,7 +3531,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E258": {
+    "E258-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1883,7 +3552,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E259": {
+    "E259-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1906,7 +3575,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E260": {
+    "E260-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1937,7 +3606,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E261": {
+    "E261-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2003,7 +3672,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E262": {
+    "E262-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2036,7 +3705,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E267": {
+    "E267-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2079,7 +3748,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E268": {
+    "E268-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2122,7 +3791,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E269": {
+    "E269-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2180,7 +3849,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E270": {
+    "E270-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2211,7 +3880,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E271": {
+    "E271-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2238,7 +3907,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E272": {
+    "E272-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2271,7 +3940,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E273": {
+    "E273-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2301,7 +3970,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E274": {
+    "E274-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2334,7 +4003,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E275": {
+    "E275-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2362,7 +4031,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E276": {
+    "E276-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2385,7 +4054,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E440": {
+    "E440-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2418,7 +4087,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E441": {
+    "E441-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2446,7 +4115,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E442": {
+    "E442-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2474,7 +4143,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E443": {
+    "E443-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2501,7 +4170,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E444": {
+    "E444-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2534,7 +4203,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E445": {
+    "E445-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2567,7 +4236,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E446": {
+    "E446-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2593,7 +4262,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E447": {
+    "E447-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2619,7 +4288,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E460": {
+    "E460-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2651,7 +4320,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E461": {
+    "E461-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2678,7 +4347,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E462": {
+    "E462-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2714,7 +4383,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E480": {
+    "E480-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2746,7 +4415,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E481": {
+    "E481-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2772,7 +4441,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E482": {
+    "E482-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2799,7 +4468,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E483": {
+    "E483-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2857,7 +4526,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E484": {
+    "E484-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2890,7 +4559,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E488": {
+    "E488-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2923,7 +4592,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E491": {
+    "E491-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2936,11 +4605,15 @@ The variant map below is a derived JSON Schema payload library. The Properties t
           "minLength": 1
         },
         "finding_dispositions": {
-          "type": "object"
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "Exact indexed canonical FindingAction under the qualified M67 owner codec; preserve original finding identity/attribution and action-plus-owner or no-action reason."
+          }
         }
       }
     },
-    "E492": {
+    "E492-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2968,7 +4641,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E493": {
+    "E493-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -2996,7 +4669,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E494": {
+    "E494-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -3022,7 +4695,7 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         }
       }
     },
-    "E495": {
+    "E495-board-codec": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -3044,6 +4717,1961 @@ The variant map below is a derived JSON Schema payload library. The Properties t
           "minimum": 0
         }
       }
+    },
+    "BoardDecodedView": {
+      "description": "Separate local decoded representation; never admitted as a canonical event by its projection_id.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E222-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E222-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E223-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E223-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E224-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E224-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E225-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E225-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E226-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E226-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E227-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E227-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E228-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E228-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E229-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E229-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E230-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E230-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E231-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E231-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E232-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E232-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E233-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E233-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E234-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E234-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E235-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E235-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E236-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E236-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E237-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E237-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E238-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E238-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E239-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E239-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E240-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E240-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E241-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E241-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E242-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E242-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E243-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E243-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E244-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E244-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E245-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E245-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E246-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E246-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E247-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E247-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E248-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E248-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E257-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E257-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E258-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E258-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E259-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E259-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E260-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E260-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E261-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E261-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E262-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E262-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E267-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E267-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E268-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E268-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E269-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E269-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E270-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E270-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E271-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E271-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E272-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E272-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E273-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E273-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E274-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E274-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E275-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E275-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E276-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E276-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E440-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E440-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E441-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E441-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E442-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E442-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E443-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E443-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E444-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E444-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E445-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E445-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E446-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E446-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E447-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E447-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E460-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E460-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E461-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E461-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E462-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E462-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E480-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E480-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E481-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E481-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E482-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E482-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E483-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E483-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E484-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E484-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E488-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E488-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E491-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E491-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E492-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E492-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E493-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E493-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E494-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E494-board-codec"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projection_id",
+            "canonical_event",
+            "observed_at",
+            "payload"
+          ],
+          "properties": {
+            "projection_id": {
+              "const": "E495-board-codec"
+            },
+            "canonical_event": {
+              "type": "object",
+              "description": "Exact original issuer-qualified canonical event identity. This view grants no event-kind or issuer authority."
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "payload": {
+              "$ref": "#/$defs/E495-board-codec"
+            }
+          }
+        }
+      ]
     }
   },
   "oneOf": [
@@ -4750,7 +8378,7 @@ The canonical index retains these T3 names and records accepted dispositions of 
 
 ## Published catalogue and remaining codec qualification
 
-The 45 Board-owned event declarations and 20 explicitly named Board codec projections preserve the catalogue producer/consumer/subject/coordinate declarations and list its logical field names beside each local expanded payload. Logical reference aliases and local expanded fields require an explicit owner codec agreement; no approved wire compatibility is claimed. A missing or incompatible binding rejects the event for dependent moves. Registry and individual declarations now use published SWM-1545 operating/envelope bindings; exact SWM-1546 codec agreement remains pending.
+The 45 canonical Board declarations and 65 explicitly named Board codec projections (45 Board kinds and 20 external kinds) preserve the catalogue producer/consumer/subject/coordinate declarations and list its logical field names beside each local expanded payload. Logical reference aliases and local expanded fields require an explicit owner codec agreement; no approved wire compatibility is claimed. A missing or incompatible binding rejects the event for dependent moves. Registry and individual declarations now use published SWM-1545 operating/envelope bindings; exact SWM-1546 codec agreement remains pending.
 
 ## Post-review variant bindings
 
@@ -4858,7 +8486,7 @@ Exact Owner repository/Event SemanticId pairs read from merged FR-1546 at d17b59
 
 ## Shared-kind local projection identities
 
-These 20 artifacts are local codec projections and cannot satisfy a missing canonical declaration. All consumes/raises and operating event bindings target the canonical SemanticId. Local projection schema version 1 is not an alternative wire version. The canonical schema version is the string `1`; an exact decoder must prove every local expanded/reference field and preserve all applicable envelope coordinates.
+These20 externally owned-kind artifacts are local codec projections; the additional45 Board-kind projections are listed in EVIDENCE-INTERFACES. These artifacts and cannot satisfy a missing canonical declaration. All consumes/raises and operating event bindings target the canonical SemanticId. Local projection schema version 1 is not an alternative wire version. The canonical schema version is the string `1`; an exact decoder must prove every local expanded/reference field and preserve all applicable envelope coordinates.
 
 | Kind | Local projection ID | Sole canonical declaration |
 |---|---|---|
@@ -4896,3 +8524,9 @@ Published [FR-023](ix://agent-ix/spec-objects-business/FR-023), business0.12.0 a
 For an original occurrence at 10:00 observed at 10:01, occurred_at projects 10:00 and observed_at remains 10:01. If the original occurrence is unknown, occurred_at never becomes 10:01. A known but unrepresentable occurrence is also held; optionality is not permission to discard known source truth. The qualified codec must name the actual source path, clock domain and exact conversion/equality rule; this SPEC supplies no new clock profile, JsonObject layout or implicit coercion. The source JsonObject and Timestamp are not claimed literally equal. JSON Schema permits occurrence omission structurally, while the conditional presence and exact-value reader rules above remain mandatory.
 
 The complete immutable envelope carries the original clock-qualified occurrence (including only an actually declared unknown representation). observed_at is the original observation, not the time of the current retry/reception. Per-delivery or replay observation times belong in separately attributed delivery evidence. Neither reception nor replay changes original occurrence, observed_at, producer/issued event identity, causation or applicable coordinates. A local completion that forwards original_event preserves that event unchanged; a new causal controller fact needs its own attributable occurrence evidence and identity.
+
+## Canonical and expanded interface split
+
+All65 canonical E### branches now use exact logical fields/types/requiredness from published FR-1546 b502f71fe0ca1480870149812fbf4231b72cb0d3. The45 Board-owned canonical files carry those same shapes; all65 prior expanded representations are separate E###-board-codec artifacts/definitions. BoardDecodedView is a local projection_id-discriminated definition, outside the root canonical event union, and requires the exact original canonical_event identity. It cannot mint another event kind or replace its original envelope. Required collections remain required JSON properties even with zero lower multiplicity. Closed enum arms remain exact; conditional fields retain their catalogue conditions and unknown never supplies a missing branch. A qualified decoder validates canonical requiredness/owner authority before local predicate evaluation; an unsupported expanded arm stays unqualified. The complete old→canonical/projection manifest is EVIDENCE-INTERFACES.
+
+Canonical Truth fields retain true/false/unknown under their owner codec. E462 worker_proven_gone unknown cannot become false in its narrower local Boolean projection; preserve the original event and independent facts, and keep only the dependent selector/guard unqualified.

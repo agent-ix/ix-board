@@ -1666,7 +1666,7 @@ stateDiagram-v2
 | M52-T09 | FreshServerEvidence, BackgroundHeld, ServerReserveHeld | E002 `evidence.expired` | Quota clock | evidence older than its approved freshness horizon (never past reset; missing approval holds admission) | ExpiredEvidence | none | E002 |
 | M52-T10 | ExpiredEvidence | E222 reaching admission | Quota gate | no new evidence | FallbackActive | Conservative local fallback | none |
 | M52-T11 | any except ServerBackoff | E235 `quota.backoff_started` | Provider adapter | explicit rate limit, HTTP 429 or GraphQL rate-limit error | ServerBackoff | Persist reset and next-eligible time; jitter for background recovery | E233 to applicable callers |
-| M52-T12 | ServerBackoff | E231 | Provider adapter | Authenticated original event producer | ServerBackoff | Store the evidence; backoff outlives the freshness horizon | none |
+| M52-T12 | ServerBackoff | E231 | Provider adapter | any authenticated same-pool response; backoff remains active | ServerBackoff | Store the evidence; backoff outlives the freshness horizon | none |
 | M52-T13 | ServerBackoff | E236 `quota.window_changed` | Quota clock | recorded backoff expiry or reset passed | NoEvidence | Start a new reset generation; outstanding reservations of the old window settle against it (M53) | E236 |
 | M52-T14 | any except ServerBackoff | E236 | Quota clock | provider reset passed | NoEvidence | New reset generation | E236 |
 | M52-T15 | FallbackActive | E232 | Quota gate | fallback allowance exhausted | FallbackActive | Hold with `FallbackWindow`; one bounded operator refresh probe may re-establish server evidence if no backoff is known (T1 8.4) | E233 |
@@ -1684,7 +1684,7 @@ stateDiagram-v2
 | G52.2 | `cost <= effective_remaining - server_reserve`, with outstanding reservations subtracted once | Stored evidence plus M53 reservations | Hold |
 | G52.3 | `cost <= effective_remaining - server_reserve - operator_reserve` | same | Hold background |
 
-Reserves at the measured 5,000-request capacity are T1's proposals: common headroom 250, operator share 500. They are policy values awaiting the owner's approval.
+D083 provisionally adopts T1 starting request reserves: common headroom250 requests, additional operator share500 requests, and positive server-evidence freshness60 seconds bounded by verified provider reset. The coordinator adopted these on2026-12-30; an explicit owner override supersedes them. Other quota dimensions retain their declared configured reserve policy; request counts are not coerced into complexity units.
 
 ## Clocks
 
@@ -1723,7 +1723,7 @@ Reserves at the measured 5,000-request capacity are T1's proposals: common headr
 
 ## Authority dispositions
 
-D083 is unresolved OWNER policy. The 250 common reserve, 500 operator reserve and 60 s evidence horizon are proposals, not runtime defaults. G52.2/G52.3 require an approved policy revision and dimension-specific nonnegative values; no fresh-server or fallback admission is possible without it. Provider reset/backoff timestamps are provider-owned facts and remain enforceable. The fallback allocation must also be declared and approved; no local counter silently invents one.
+D083 provisionally adopts common request reserve250, additional operator request reserve500 and positive-capacity evidence horizon60s (bounded by provider reset), unless the owner overrides. Bind the current local model/policy revision, actual quota identity and configured dimension policy; absence/mismatch/unknown override still holds the affected admission. Existing configured fallback allocation is recorded separately from these new starting parameters. Known backoff survives freshness expiry; no policy grants unavailable provider capacity.
 
 ## Input and output closure
 
@@ -2835,7 +2835,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and approved shared-reference resolution named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. The exact parsed variant/port/caller/scope/ceiling join is authored in EVIDENCE-OPERATIONS; undeclared joins refuse admission.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 
@@ -2849,3 +2849,7 @@ Authored 19 source decision rows, 8 states and 67 exact event/actor operating ro
 - actor_4: Quota recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
 
 Actor alternatives are the complete qualified roles declared here and in [EVIDENCE-ACTORS](ix://agent-ix/ix-board/EVIDENCE-ACTORS). Timing and recovery conditions are guard evidence. Authenticated original event producer applies only to the documented duplicate/late/refusal rows; it grants no new effect authority. A missing or incompatible role binding makes the guard unknown.
+
+## Canonical event and local predicate boundary
+
+Machine event inventories and operating bindings target canonical event declarations. Every eligible_Mxx_Tnn fact additionally requires the named versioned decoder to validate the canonical logical required fields, issuer/subject/coordinates and conditional/enum arms before constructing this machine's expanded evidence view. Local E###-board-codec IDs never substitute for canonical event kinds. The exact canonical→expanded interface is [EVIDENCE-INTERFACES](ix://agent-ix/ix-board/EVIDENCE-INTERFACES). Unknown, unsupported or incomplete decoding prevents qualified eligibility and is recorded at its original evidence cut; no caller Boolean bypasses it.

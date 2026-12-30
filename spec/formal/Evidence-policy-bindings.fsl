@@ -1,0 +1,69 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Caller { Operator, Background }
+function requestAdmission using v(caller:Caller,remaining:Int[0,5000],policyBound:Boolean,fresh:Boolean,
+ backoff:Boolean,sharedCredential:Boolean,sharedReservation:Boolean):Boolean pure {
+ policyBound and fresh and not backoff
+ and remaining >= (if caller = Caller::Background then 751 else 251)
+ and (caller = Caller::Operator or not sharedCredential or sharedReservation)
+}
+function carryPolicy using v(wake:Boolean,explicitTriageCarry:Boolean,ownerOverride:Boolean,overrideCarry:Boolean):Boolean pure {
+ if ownerOverride then overrideCarry else not wake and explicitTriageCarry
+}
+function lapseAllowed using v(carry:Boolean,newerDue:Boolean,exactPolicy:Boolean):Boolean pure {
+ not carry and newerDue and exactPolicy
+}
+function specReady using v(declared:Boolean):Boolean pure { declared }
+function codeReady using v(declared:Boolean,configured:Boolean):Boolean pure { declared and configured }
+enum Truth { True, False, Unknown }
+enum BooleanProjection { True, False, Unqualified }
+function projectTruth using v(sourceTruth:Truth):BooleanProjection pure {
+ if sourceTruth = Truth::True then BooleanProjection::True
+ else if sourceTruth = Truth::False then BooleanProjection::False else BooleanProjection::Unqualified
+}
+function checkAll using v():Boolean pure {
+ let remaining:Sequence<Int[0,5000]>[9,9] = sequence[0,249,250,251,749,750,751,2696,5000] in
+ let callers:Sequence<Caller>[2,2] = sequence[Caller::Operator,Caller::Background] in
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
+ forall(r in remaining: forall(c in callers: forall(policy in flags: forall(fresh in flags:
+ forall(backoff in flags: forall(shared in flags: forall(reserved in flags:
+ not requestAdmission(c,r,policy,fresh,backoff,shared,reserved)
+ or (policy and fresh and not backoff and r > 250
+     and (c = Caller::Operator or (r > 750 and (not shared or reserved))))
+ )))))))
+ and requestAdmission(Caller::Operator,2696,true,true,false,true,false)
+ and not requestAdmission(Caller::Operator,250,true,true,false,true,true)
+ and requestAdmission(Caller::Operator,251,true,true,false,true,false)
+ and not requestAdmission(Caller::Background,750,true,true,false,true,true)
+ and requestAdmission(Caller::Background,751,true,true,false,true,true)
+ and not requestAdmission(Caller::Background,751,true,true,false,true,false)
+ and not carryPolicy(true,false,false,false)
+ and not carryPolicy(false,false,false,false)
+ and carryPolicy(false,true,false,false)
+ and carryPolicy(true,false,true,true)
+ and lapseAllowed(false,true,true) and not lapseAllowed(false,false,true)
+ and not lapseAllowed(true,true,true) and not lapseAllowed(false,true,false)
+ and specReady(true) and not codeReady(true,false) and codeReady(true,true)
+ and projectTruth(Truth::Unknown) = BooleanProjection::Unqualified
+ and projectTruth(Truth::True) = BooleanProjection::True
+ and projectTruth(Truth::False) = BooleanProjection::False
+}
+function negativeCommonReserveBypass using v():Boolean pure {
+ let bypass:Boolean = 250 >= 1 in
+ not bypass or requestAdmission(Caller::Operator,250,true,true,false,true,true)
+}
+function negativeSharedStoreBypass using v():Boolean pure {
+ let localOnly:Boolean = 751 > 750 in
+ not localOnly or requestAdmission(Caller::Background,751,true,true,false,true,false)
+}
+function negativeImplicitWakeCarry using v():Boolean pure {
+ let guessedCarry:Boolean = true in guessedCarry = carryPolicy(true,false,false,false)
+}
+function negativeUnsetActivation using v():Boolean pure {
+ let mistakenCodePermission:Boolean = specReady(true) in
+ not mistakenCodePermission or codeReady(true,false)
+}
+function negativeTruthCollapse using v():Boolean pure {
+ let incorrect:BooleanProjection = BooleanProjection::False in incorrect = projectTruth(Truth::Unknown)
+}

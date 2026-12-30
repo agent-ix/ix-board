@@ -6,7 +6,7 @@ object: value_object
 ---
 # Exact evidence operation registry
 
-Normative parsed-variant × execution-context × provider-port × subject-scope × ceiling join for M50 G50.1/M53 G53.1. Grounded in source base1d2a687c, unchanged src/deploy at reviewed draft97146a7d. Values tagged T1 targets are intended new acceptance ceilings, not claims of current enforcement. Pending D082/D083/102/105/110 values remain unapproved.
+Normative parsed-variant × execution-context × provider-port × subject-scope × ceiling join for M50 G50.1/M53 G53.1. Grounded in source base1d2a687c, unchanged src/deploy at reviewed draft97146a7d. Values tagged T1 targets are intended new acceptance ceilings, not claims of current enforcement. Current D082/D083/D110 provisional decisions are adopted below; D102/D105 parameters are declared unset for owner configuration before the code ticket, not SPEC holds.
 
 ## Properties
 
@@ -276,13 +276,17 @@ The closed normalized GitHub operation IDs are RepositoryValidate=program_review
 | exporter freshness |max(3×activity interval,120s), metrics/readyz503 when stale, healthz remains200 | Transport freshness not full underlying sample coverage |
 | metrics.json |required positive window/minimum, hold whole multiple≥window, explicit metric tolerances | Bind actual declared program/pack policy, no guessed per-series global freshness |
 | legacy round/forecast score |round minimum3 unique newly finished tickets; forecast score minimum5/nominal80% | Existing analytical rules, not approval of new M66 causal window/minimum |
-| quota current formulas |share0.5,reserve_fraction0.1,operator_share0.1,window3600s; capacity-dependent overrides |5000capacity yields250common/500operator, but source is not D083 approval |
-| quota current horizon |provider reset else configured window; zero/no-retry fallback60s |Not universal60s freshness; new horizon remains D083 |
-| quota current scope |local SQLite singleton; credentials not identity |Real-credential cross-host pool/Redis remains D082 new authority |
-| new clock/duty policies |EVIDENCE-CLOCKS + D102/D105/D110 |Exact instance/domain binding authored now; missing numerical approval blocks only affected row |
+| quota current formulas |share0.5,reserve_fraction0.1,operator_share0.1,window3600s; capacity-dependent overrides |5000capacity yields250common/500operator as source arithmetic; D083 separately adopts those request starting parameters provisionally |
+| quota current horizon |provider reset else configured window; zero/no-retry fallback60s |Source implementation horizon remains distinct; D083 separately adopts60s positive-capacity evidence freshness bounded by provider reset |
+| quota current scope |local SQLite singleton; credentials not identity |D082 now provisionally adopts existing Relay Redis second-level background reservations for the real shared production quota identity |
+| new clock/duty policies |EVIDENCE-CLOCKS + D102/D105/D110 |Exact instance/domain binding is authored; D102/D105 values are explicitly unset until before CODE, not SPEC holds; D110 provisional lapse/declared triage carry is adopted |
 
 ## Source and acceptance distinction
 
 Source implementation: src/request_runs.rs controller8; plan/observe.rs::for_controller cached tracker; quota::govern already server-first per dimension; cache ordinary_ttl and refresh-lock120s (override1..600s); coordinator source/annotation/commit reserves derive from one deadline; tick45s/5s; shared GitHub15s; review GitHub30s; team guard40requests/1000cost/hour with900s cache; retro eval240s/200requests. Keep these measured mechanisms. A guaranteed durable source_runs row, before-send fence, typed source ports and new M57 claims/supervision still require implementation after this SPEC.
 
 No implementation deferral remains for enumerating parsed variants/aliases/native paths. Unknown join continues to refuse. Numerical owner policy, provider qualification and published schema/codec readiness are separately named prerequisites, never substitutes for local authoring.
+
+## Current decision adoption
+
+D082/D083/D110 now use the exact provisional values and scopes in [EVIDENCE-PARAMETERS](ix://agent-ix/ix-board/EVIDENCE-PARAMETERS), subject to explicit owner override. D102 per-series freshness and D105 per-measure coverage/window values are deliberately unset until before the code ticket, not SPEC holds. Existing sourced formulas/schedules remain distinct from adopted policy and from unbound new supervisor limits.

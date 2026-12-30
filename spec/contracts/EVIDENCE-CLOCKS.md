@@ -48,7 +48,7 @@ Durable scheduled deadlines use declared fixed-offset UTC instants and a named q
 | M63 forecast | Immutable issue horizon | E257 | E481 | New forecast is new identity; elapsed horizon never matures/voids |
 | M64 series/period | Period end and original collected_at + approved freshness | E243 period, E260 collection, E482 seal | E482 / E262 | Publish/readback never re-dates expiry; late old publication stays history |
 | M66 intervention | Approved post-application measurement window | E268 applied_at/policy/window_end | E488 | Withdrawal/judgement retires; after evidence never changes original application/window |
-| M68 duty/period | Declared interval settlement anchor or fixed-offset window | E243 instance; successor settlement | E244 / E248 | Unique successor key; waiver/lapse settles one instance, not declaration; D110 remains blocked |
+| M68 duty/period | Declared interval settlement anchor or fixed-offset window | E243 instance; successor settlement | E244 / E248 | Unique successor key; waiver/lapse settles one instance, not declaration; D110 provisional lapse/explicit triage-carry binding applies |
 
 ## Expiry, retirement and replay
 

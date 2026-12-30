@@ -9,7 +9,7 @@ relationships:
   - type: uses_envelope
     target: ix://agent-ix/dev-team/factory-event-envelope
 ---
-# E462. schedule.run_lost
+# E462-board-codec · Board decoded projection
 
 Local Board producer/consumer codec projection of [E462](ix://agent-ix/dev-team/E462), whose sole canonical declaration is owned by dev-team. This artifact neither declares that shared kind again nor changes its producer authority. Local decoded shape for schedule.run_lost. Producer: Scheduler clock, with supervisor evidence. Consumers: M57, M58. Logical envelope subject: `schedule_run`; required coordinate notation: — as defined in the shared catalogue. Authority is the authenticated producer fulfilling that named role for the exact subject, ownership generation and approved model revision; a caller-supplied label supplies no authority. Each occurrence uses [the common envelope](ix://agent-ix/dev-team/factory-event-envelope). Local decoded payload revision is 1. The canonical wire schema version is the string `1` under FR-1546; dependent moves still require an exact qualified decoder for the local expanded fields, references, envelope and inner values.
 
@@ -30,7 +30,7 @@ The optional occurred_at Timestamp projects only the original producer occurrenc
 
 ## Invariants
 
-The event is immutable and deduplicated by its original issuer-qualified runtime event_id; this declaration is not an identity issuer. Payload fields above are specific to this kind. Missing mandatory values block dependent transitions and are not converted to zero, false, empty history or a receipt. All per-kind enum, conditional, nested-type and temporal rules in [EVIDENCE-EVENTS](../EVIDENCE-EVENTS.md#payload-variants) apply. The catalogue_kind discriminator is E462; another kind's payload is rejected. Original occurrence, original observed_at and issuer-qualified event identity are immutable through retry, delivery and replay. Missing/unknown occurrence cannot establish duration and cannot be replaced by observation or reception time. The 0..1 occurrence field is a conditional normalized projection, not permission to omit a known supported occurrence or to invent an unknown wire encoding.
+The event is immutable and deduplicated by its original issuer-qualified runtime event_id; this declaration is not an identity issuer. Payload fields above are specific to this kind. Missing mandatory values block dependent transitions and are not converted to zero, false, empty history or a receipt. All per-kind enum, conditional, nested-type and temporal rules in [EVIDENCE-EVENTS](../EVIDENCE-EVENTS.md#local-decoded-payload-variants) apply. The catalogue_kind discriminator is E462; another kind's payload is rejected. Original occurrence, original observed_at and issuer-qualified event identity are immutable through retry, delivery and replay. Missing/unknown occurrence cannot establish duration and cannot be replaced by observation or reception time. The 0..1 occurrence field is a conditional normalized projection, not permission to omit a known supported occurrence or to invent an unknown wire encoding.
 
 ## Schema
 
@@ -95,3 +95,7 @@ This Board declaration or distinctly identified codec projection uses the publis
 Published FR-1546 canonical logical fields: `job:ScheduledJob`, `run:ScheduleRun`, `last_evidence:EvidenceRef[]`, `worker_proven_gone:Truth`, `deadline:DeadlineRef`.
 
 The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The producer and consumer owners must qualify the exact versioned decoder from these canonical logical fields to the local expanded representation, including renamed/reference/nested fields and conditional presence. An absent normative inner codec is a design dependency; conformance evidence for an already defined decoder is a future implementation qualification. Only interpretations depending on an unresolved mapping are rejected; source-independent facts retain their original evidence. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. The shared codec agreement remains separate from successful module shape validation.
+
+## Canonical Truth boundary
+
+Canonical worker_proven_gone is the owner-qualified Truth value true/false/unknown. This local Boolean projection accepts only qualified actual true/false; unknown remains unqualified for this selector and never becomes false. Preserve the original event and independent known facts. M57 release still needs actual true and its supervisor custody evidence.

@@ -53,5 +53,5 @@ A reference to this contract is qualified by the exact operating transition_bind
 | M68-T29 | Unbind; the duty is assigned again to the successor by T04 |
 | M68-T30 | Replace the not-yet-due instance with one under the new declaration. Instances already Due or later keep their terms |
 | M68-T31 | Refuse; due instances keep their captured terms |
-| M68-T32 | Refuse instantiation until OWNER policy recorded; no guessed lapse/carry |
+| M68-T32 | Refuse only the unbound declaration; require current provisional D110 or explicit superseding owner policy; never guess lapse/carry |
 | M68-T33 | Preserve outstanding duty and resume coverage; cancellation is not a waiver |

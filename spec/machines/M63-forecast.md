@@ -2008,7 +2008,7 @@ Published spec-objects-business0.12.0 operating_contract binds every per-event/a
 
 ## Open points
 
-Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and approved shared-reference resolution named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. The exact parsed variant/port/caller/scope/ceiling join is authored in EVIDENCE-OPERATIONS; undeclared joins refuse admission.
+The approved common pin and canonical event namespaces are resolved. Exact logical declarations and qualified local decoding are in EVIDENCE-INTERFACES. D082/D083/D110 provisional rulings are adopted; D102/D105 parameter values are deliberately unset until before the code ticket and do not hold SPEC acceptance. Unsupported actual codec/authority/clock evidence holds only the dependent runtime interpretation. Source/provider conformance checks belong to later implementation qualification, not a circular SPEC wait. EVIDENCE-OPERATIONS contains the closed parsed command/port/caller/scope/ceiling registry; undeclared joins refuse.
 
 ## Did I fully develop this?
 
@@ -2057,3 +2057,7 @@ For a new event concerning an active forecast and verified population item, clas
 | Required identity, comparison or terminal authority unknown | unknown | none; retain missing evidence |
 
 Cancelled and delivered are disjoint committed terminal outcomes. A slot cannot be both absent and occupied at the captured revision; CAS loss reloads and reclassifies, never retries insertion with old eligibility. An occupied slot is compared before asking whether an outcome would otherwise be admissible. The same-target rows T04/T17/T19 therefore have pairwise false guard conjunctions even when resolved_target is PartlyMatured; target equality is no tie-break. No row priority or caller-supplied receipt_class is permitted. The observer derives this class from the authoritative immutable outcome_set and original terminal process-move receipt, preserving exact issuer, item, outcome and evidenced finish.
+
+## Canonical event and local predicate boundary
+
+Machine event inventories and operating bindings target canonical event declarations. Every eligible_Mxx_Tnn fact additionally requires the named versioned decoder to validate the canonical logical required fields, issuer/subject/coordinates and conditional/enum arms before constructing this machine's expanded evidence view. Local E###-board-codec IDs never substitute for canonical event kinds. The exact canonical→expanded interface is [EVIDENCE-INTERFACES](ix://agent-ix/ix-board/EVIDENCE-INTERFACES). Unknown, unsupported or incomplete decoding prevents qualified eligibility and is recorded at its original evidence cut; no caller Boolean bypasses it.

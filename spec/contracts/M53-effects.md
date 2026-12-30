@@ -23,10 +23,10 @@ A reference to this contract is qualified by the exact operating transition_bind
 | Row | Exact effect boundary |
 |---|---|
 | M53-T01 | Compute cost estimate per dimension |
-| M53-T02 | One SQLite transaction: decrement run budget, insert reservation; for the shared production credential also an atomic Redis reservation keyed by quota identity, dimension, reset generation (T1 8.5) |
+| M53-T02 | One SQLite transaction: decrement run budget, insert reservation; for shared-production-credential background work also an atomic Relay Redis reservation keyed by real quota identity, dimension and reset generation (D082/T1 8.5); operator work retains the server-evidence path without a background Redis reservation |
 | M53-T03 | Record hold reason and retry time; nothing dispatched |
 | M53-T04 | Record `CommandLimit`; unfinished work retained |
-| M53-T05 | All shared-production-credential callers defer until D082 approval; an unavailable shared store grants no local bypass |
+| M53-T05 | Shared-production-credential background work defers while its atomic Relay Redis reservation is unavailable; operator work retains M52 server-evidence admission and no background-store bypass is granted |
 | M53-T06 | Before any provider call, atomically consume reservation and commit Dispatched with immutable invocation fence, owner and original deadline; only that fenced worker may invoke once. Sending follows the committed fence, never precedes it |
 | M53-T07 | Expire/refund only the verified unconsumed reservation; missing or unreadable evidence does not prove absence |
 | M53-T08 | Record actual complexity and server evidence |
