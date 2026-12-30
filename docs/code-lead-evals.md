@@ -82,13 +82,19 @@ successful terminal ticketed Rust build or a substantive native file change in
 that checkout must follow in the same turn. For CHECK_CLEANUP, the same
 turn must read the selected merged head with
 `gh pr view <url> --json url,state,headRefOid` and verify its link to the
-exact ticket with `ix-board issues <ticket> --json`. For D1 omit
-`--ticket` because the check verifies the full assigned scope.
+exact ticket with `ix-board issues <ticket> --json`. For `CONTINUE_TICKET`,
+read the exact started ticket and its complete merged attachment set in that
+turn, then run a successful build for that ticket in the pinned checkout or
+make a substantive edit in its verified ticket worktree. The checkout origin
+must match a repository linked by the ticket. For D1 omit `--ticket` because
+the check verifies the full assigned scope.
 
-B4 takes the same lane and ticket selectors and a saved lead check. For a
-passing verdict, provide the independent attachment inventory from
-`ix-board issues SWM-1406 --json` and the selected PR's
-`gh pr view --json url,number,headRefOid,state,isDraft` readback.
+B4 takes the same lane and ticket selectors, a saved lead check, and the
+independent attachment inventory from `ix-board issues SWM-1406 --json`. For an
+open-head duty, include the selected PR's
+`gh pr view --json url,number,headRefOid,state,isDraft` readback. A `CONTINUE_TICKET`
+duty identifies only the exact started ticket and requires its complete set of
+merged attachments. An optional GitHub readback must verify a merged PR in that set.
 
 ```sh
 ix-board-lead-eval check --only B4 --program AIDLC \
@@ -97,16 +103,17 @@ ix-board-lead-eval check --only B4 --program AIDLC \
 ```
 
 A historical fleet capture passed as `--lead-check` can reproduce the
-recorded B4 refusal. For a passing verdict, save `pull.json` with the
-independent GitHub read time in Unix milliseconds and the unmodified
-response under `pull_request`:
+recorded B4 refusal. Save the required open-head readback or optional merged
+readback in `pull.json` with the independent GitHub read time in Unix
+milliseconds and the unmodified response under `pull_request`:
 
 ```json
 {"observed_at_ms":1798590000000,"pull_request":{"url":"https://github.com/example/repo/pull/42","number":42,"headRefOid":"0123456789abcdef0123456789abcdef01234567","state":"OPEN","isDraft":false}}
 ```
 
-The lead decision, its Board PR authority, and the independent GitHub
-read must each be younger than 60 seconds when evaluated.
+The lead decision and any supplied independent GitHub read must be younger
+than 60 seconds. An open-head duty also needs Board PR authority within that
+window.
 
 ## Saved lifecycle checks
 
@@ -144,9 +151,10 @@ these sources for the remaining checks.
 | E1 | Pass `--ticket` for the completed issue and set `handoff` to `next_ticket`, `next_report` (a saved lead check), and `next_worktree` (absolute path). |
 | E2 | Set `run` to `since_ms` and `through_ms` from the observed four-hour window. |
 
-For E1, record the selected next duty and its exact PR head. Use the same
-native checkout and scoped work proof as B3, or the exact merged PR and
-ticket readbacks for CHECK_CLEANUP. E1 and E2 also take `--rollout`,
+For E1, record the selected next duty and its exact subject. Use the same
+native checkout and scoped work proof as B3 for PR-head work and
+`CONTINUE_TICKET`, or the exact merged PR and ticket readbacks for CHECK_CLEANUP.
+E1 and E2 also take `--rollout`,
 `--board-capture` and `--receipt-capture`.
 For a window containing automated wakes, provide a `wakes` array with
 each receipt's `original_id`, its saved original relay `message` addressed

@@ -549,6 +549,7 @@ fn decide_with_workers_mode(
     }
     duty::collect(
         &mut report,
+        program,
         entry,
         work,
         snapshot,

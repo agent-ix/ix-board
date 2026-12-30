@@ -332,6 +332,120 @@ fn continuation_needs_same_turn_work_before_another_stop() {
 
 #[test]
 #[trace("FR-057-AC-3", "FR-057-AC-20")]
+fn ticket_continuation_requires_started_merged_readback_and_work_in_the_linked_repository() {
+    let reason = "Waiting is refused while SWM-100 has a pending CONTINUE_TICKET move.";
+    let board = capture(vec![decision("refuse", reason, json!({(DUE):{}}))]);
+    let mut report = report(&[DUE]);
+    report["candidates"][0]["action"] = json!("CONTINUE_TICKET");
+    report["candidates"][0]["subject"] = json!("linear:SWM-100");
+    let issue = |state, pr_state, at| {
+        let url = "https://github.com/agent-ix/fixture/pull/2";
+        command(
+            &json!({"complete":true,"missing":[],"issues":[{
+                "id":"id","identifier":DUE,"title":"Fixture","state":"Coding","state_name":"Coding",
+                "state_type":state,"team_key":"SWM","priority":0.0,"sort_order":0.0,
+                "blocked_by":[],"attachment_urls":[url],"attachments_complete":true,
+                "pull_requests":[{"url":url,"repo":"fixture","number":2,"status":pr_state,"draft":false}]
+            }]}).to_string(),
+            &["ix-board", "issues", DUE, "--json"],
+            at,
+        )
+    };
+    let build = |ticket, at| {
+        command(
+            "result request=store:r42 state=succeeded",
+            &["ix-build", "run", "--ticket", ticket, "--", "cargo", "test"],
+            at,
+        )
+    };
+    let exercise = |work| {
+        let mut events = vec![
+            final_message("attempted Stop", 300),
+            stop_prompt(reason, 310),
+        ];
+        events.extend(work);
+        evaluate(
+            StopCheck::SameTurnContinuation,
+            &evidence(&board, &report, &rollout(events)),
+        )
+    };
+    let ticket_build = vec![
+        issue("started", "merged", 311),
+        origin(312),
+        build(DUE, 315),
+    ];
+    assert_eq!(exercise(ticket_build.clone()), Ok(()));
+    assert_eq!(
+        stop::recorded_continuation(
+            ticket_build
+                .iter()
+                .map(|(_, payload, at)| (*at, &payload["item"])),
+            Path::new(WORKTREE),
+            DUE,
+            &report["candidates"][0],
+        ),
+        Ok(315),
+    );
+    assert_eq!(
+        exercise(vec![
+            issue("started", "merged", 311),
+            origin(312),
+            checkout("swm-100-follow-up", 313),
+            edit("/fixture/swm-100/src/lib.rs", 315)
+        ]),
+        Ok(())
+    );
+
+    let foreign_origin = command(
+        "https://github.com/agent-ix/other.git\n",
+        &["git", "remote", "get-url", "origin"],
+        312,
+    );
+    for work in [
+        vec![issue("started", "merged", 311), origin(312)],
+        vec![issue("started", "open", 311), origin(312), build(DUE, 315)],
+        vec![
+            issue("completed", "merged", 311),
+            origin(312),
+            build(DUE, 315),
+        ],
+        vec![
+            origin(311),
+            build(DUE, 312),
+            issue("started", "merged", 313),
+        ],
+        vec![
+            issue("started", "merged", 311),
+            origin(312),
+            build(BLOCKED, 315),
+        ],
+        vec![
+            issue("started", "merged", 311),
+            foreign_origin,
+            build(DUE, 315),
+        ],
+        vec![
+            issue("started", "merged", 311),
+            origin(312),
+            edit("/fixture/swm-100/src/lib.rs", 315),
+        ],
+        vec![
+            issue("started", "merged", 311),
+            origin(312),
+            stop_prompt(reason, 313),
+            build(DUE, 315),
+        ],
+    ] {
+        assert!(
+            exercise(work)
+                .unwrap_err()
+                .contains("no native ticket-scoped work")
+        );
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-3", "FR-057-AC-20")]
 fn cleanup_continuation_reads_the_exact_merge_and_ticket_in_the_same_turn() {
     let reason = "Waiting is refused while SWM-100 has a pending CHECK_CLEANUP move.";
     let board = capture(vec![decision("refuse", reason, json!({(DUE):{}}))]);
@@ -569,6 +683,95 @@ fn pr(number: u64, status: PullRequestStatus) -> PullRequestFact {
         merged_at: None,
         updated_at: None,
     }
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn reopened_swm1465_verifies_ticket_only_continuation_after_merge() {
+    let ticket = "SWM-1465";
+    let lane = "titan:dev:aidlc-process";
+    let url = "https://github.com/agent-ix/ix-relay/pull/128";
+    let head = "aec92cd251a7ec282b39eba68b3d5ba24777f45c";
+    let mut issue: Issue = serde_json::from_value(json!({
+        "id":"id","identifier":ticket,"title":"Fixture","state":"Coding","state_name":"Coding",
+        "state_type":"started","team_key":"SWM","priority":0.0,"sort_order":0.0,
+        "blocked_by":[],"attachment_urls":[url],"attachments_complete":true
+    }))
+    .unwrap();
+    let mut merged = pr(128, PullRequestStatus::Merged);
+    merged.url = url.into();
+    merged.repo = "ix-relay".into();
+    issue.pull_requests = vec![merged];
+    let mut issues = IssueBatch {
+        issues: vec![issue],
+        missing: vec![],
+        complete: true,
+    };
+    let mut report = report(&[ticket]);
+    report["lane"] = json!(lane);
+    report["candidates"] = json!([{"ticket":ticket,"action":"CONTINUE_TICKET",
+        "subject":"linear:SWM-1465","already_prompted":false}]);
+    report
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence_observed_ms");
+    let mut github = json!({"observed_at_ms":210,"pull_request":{
+        "url":url,"number":128,"headRefOid":head,"state":"MERGED","isDraft":false}});
+    let check = |report: &Value, issues: &IssueBatch, github: Option<&Value>| {
+        evaluate_multiple_prs(PROGRAM, lane, ticket, report, Some(issues), github, 220)
+    };
+    assert_eq!(check(&report, &issues, None), Ok(()));
+    assert_eq!(check(&report, &issues, Some(&github)), Ok(()));
+
+    let previous = pr(4, PullRequestStatus::Merged);
+    issues.issues[0].attachment_urls.push(previous.url.clone());
+    issues.issues[0].pull_requests.push(previous);
+    assert_eq!(check(&report, &issues, Some(&github)), Ok(()));
+    issues.issues[0]
+        .attachment_urls
+        .push("HTTPS://GitHub.com/agent-ix/ix-relay/PULL/128".into());
+    assert!(
+        check(&report, &issues, Some(&github))
+            .unwrap_err()
+            .contains("duplicate pull-request attachment")
+    );
+    issues.issues[0].attachment_urls.pop();
+    github["pull_request"]["state"] = json!("OPEN");
+    assert!(
+        check(&report, &issues, Some(&github))
+            .unwrap_err()
+            .contains("exact merged pull request")
+    );
+    github["pull_request"]["state"] = json!("MERGED");
+    github["observed_at_ms"] = json!(221);
+    assert!(check(&report, &issues, Some(&github)).is_err());
+
+    report["candidates"][0]["subject"] = json!(format!("{url}@{head}"));
+    assert!(
+        check(&report, &issues, None)
+            .unwrap_err()
+            .contains("ticket-only subject")
+    );
+    report["candidates"][0]["subject"] = json!("linear:SWM-1465");
+    for status in [
+        PullRequestStatus::Closed,
+        PullRequestStatus::Open,
+        PullRequestStatus::Unknown,
+    ] {
+        issues.issues[0].pull_requests[1].status = status;
+        assert!(
+            check(&report, &issues, None)
+                .unwrap_err()
+                .contains("exact merged pull-request attachments")
+        );
+    }
+    issues.issues[0].pull_requests[1].status = PullRequestStatus::Merged;
+    issues.issues[0].attachments_complete = false;
+    assert!(
+        check(&report, &issues, None)
+            .unwrap_err()
+            .contains("inventory is incomplete")
+    );
 }
 
 #[test]
