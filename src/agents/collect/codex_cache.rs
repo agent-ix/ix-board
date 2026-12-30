@@ -12,9 +12,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const CACHE_NAME: &str = ".ix-board-codex-terminal-cache.json";
+const CACHE_NAME: &str = ".ix-board-codex-terminal-cache-v2.json";
 const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
-const CACHE_VERSION: u8 = 1;
+const CACHE_VERSION: u8 = 2;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct FileStamp {
@@ -179,6 +179,12 @@ impl<W: Write> Write for BoundedWriter<'_, W> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "cache size limit",
+            ));
+        }
+        if bytes.len() as u64 > self.budget.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "cache write budget",
             ));
         }
         let written = self.inner.write(bytes)?;
@@ -463,6 +469,20 @@ mod tests {
             io::ErrorKind::TimedOut
         );
 
+        let mut short = budget(1);
+        let mut output = Vec::new();
+        let mut writer = BoundedWriter {
+            inner: &mut output,
+            budget: &mut short,
+            written: 0,
+        };
+        assert_eq!(
+            writer.write(b"two").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(output.is_empty());
+        assert_eq!(short.remaining, 1);
+
         let mut active = budget(64);
         let mut output = Vec::new();
         let mut writer = BoundedWriter {
@@ -475,6 +495,65 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert!(output.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn legacy_cache_schema_is_ignored_without_modifying_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner = tempdir().unwrap();
+        let role_home = owner.path().join("role");
+        let sessions = role_home.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::set_permissions(&role_home, fs::Permissions::from_mode(0o700)).unwrap();
+        let lane = "host:dev:lead";
+        let legacy_path = role_home.join(".ix-board-codex-terminal-cache.json");
+        let transcript_path = sessions.join("child.jsonl");
+        fs::write(
+            &transcript_path,
+            rollout("child", "root", "completed", "old lifecycle"),
+        )
+        .unwrap();
+        let adapter = adapter_for("codex").unwrap();
+        let mut transcript_budget = budget(1024 * 1024);
+        let life = read_transcript(&transcript_path, adapter, &mut transcript_budget).unwrap();
+        let snapshot = CodexTerminalCache::open(
+            &role_home,
+            lane,
+            vec![sessions.clone()],
+            owner.path(),
+            &mut budget(1024 * 1024),
+        )
+        .unwrap()
+        .snapshot(&transcript_path)
+        .unwrap();
+        let legacy = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "lane": lane,
+            "entries": {
+                path_key(&transcript_path): {
+                    "stamp": snapshot,
+                    "projection": Projection::from_lifecycle(&life).unwrap(),
+                }
+            },
+        }))
+        .unwrap();
+        fs::write(&legacy_path, &legacy).unwrap();
+        fs::set_permissions(&legacy_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let cache = CodexTerminalCache::open(
+            &role_home,
+            lane,
+            vec![sessions],
+            owner.path(),
+            &mut budget(1024 * 1024),
+        )
+        .expect("new schema cache opens independently of the legacy file");
+
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.path, role_home.join(CACHE_NAME));
+        assert_eq!(fs::read(&legacy_path).unwrap(), legacy);
     }
 
     #[test]

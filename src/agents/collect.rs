@@ -34,7 +34,7 @@ mod codex_cache {
         }
         pub(super) fn retain_current(&mut self, _: &[PathBuf]) {}
         pub(super) fn insert(&mut self, _: &Path, _: &FileStamp, _: &Lifecycle, _: u64) {}
-        pub(super) fn save(&mut self) {}
+        pub(super) fn save(&mut self, _: &mut Budget) {}
     }
 }
 mod role_homes;
