@@ -28,6 +28,15 @@ struct Cli {
 enum Command {
     /// Observe a disposable native Herdr code lead with three named-lane tables.
     Live(code_lead_eval::live::LiveArgs),
+    /// Generate private Board conformance checks from an explicit KB policy file.
+    GenerateGuardrailChecks {
+        /// Exact lifecycle-lead-stop/1 JSON export.
+        #[arg(long)]
+        policy: PathBuf,
+        /// New path for the private lifecycle-lead-stop-checks/1 fixture file.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Read the current evidence for a named Codex role lane.
     Run {
         /// Exact fully-qualified Herdr lane on this host.
@@ -511,6 +520,17 @@ fn run(cli: Cli) -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Disposable live run incomplete: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Command::GenerateGuardrailChecks { policy, output } => {
+            return match ix_board::lead::eval_sources::guardrail_checks::write_checks(
+                &policy, &output,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(reason) => {
+                    eprintln!("generate guardrail checks: {reason}");
                     ExitCode::FAILURE
                 }
             };
