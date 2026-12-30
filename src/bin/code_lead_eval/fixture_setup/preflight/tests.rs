@@ -233,17 +233,46 @@ fn a_live_socket_does_not_make_an_unscoped_provider_command_private() {
 }
 
 #[test]
-fn an_open_private_tracker_copy_does_not_authorize_the_shared_budget() {
+fn the_tracker_gate_requires_the_exact_private_cache() {
     let fixture = Fixture::new();
     let shared = fixture.root.path().join("shared.sqlite3");
     let copy = fixture.root.path().join("copy.sqlite3");
     fs::write(&shared, b"quota ledger").unwrap();
     fs::copy(&shared, &copy).unwrap();
     let mut status = fixture.tracker;
-    status["cache_path"] = json!(copy);
-    assert!(open_shared_tracker(&status, &shared).is_err());
     status["cache_path"] = json!(shared);
-    assert!(open_shared_tracker(&status, &shared).is_ok());
+    assert!(open_private_tracker(&status, &copy).is_err());
+    status["cache_path"] = json!(copy);
+    assert!(open_private_tracker(&status, &copy).is_ok());
+}
+
+#[test]
+fn private_tracker_snapshot_includes_committed_wal_without_sharing_writes_or_refresh_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = temp.path().join("active.sqlite3");
+    let private = temp.path().join("fixture.sqlite3");
+    let shared_refresh_lock = temp.path().join("active.sqlite3.refresh.lock");
+    let lock = fs::File::create(&shared_refresh_lock).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let source = Connection::open(&shared).unwrap();
+    source.execute_batch(
+        "PRAGMA journal_mode = WAL; CREATE TABLE proof(value INTEGER); INSERT INTO proof VALUES (1);",
+    ).unwrap();
+    private_tracker_snapshot(&shared, &private).unwrap();
+    let fixture = Connection::open(&private).unwrap();
+    assert_eq!(
+        fixture
+            .query_row("SELECT value FROM proof", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+    fixture.execute("UPDATE proof SET value = 2", []).unwrap();
+    assert_eq!(
+        source
+            .query_row("SELECT value FROM proof", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
 }
 
 #[test]

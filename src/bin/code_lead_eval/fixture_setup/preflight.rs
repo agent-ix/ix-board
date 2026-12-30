@@ -13,9 +13,15 @@ use std::{
     },
     path::Path,
     process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
 use ix_trace_rs::implements;
+use rusqlite::{
+    Connection, OpenFlags,
+    backup::{Backup, StepResult},
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -287,19 +293,37 @@ pub(super) fn open_tracker(status: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn open_shared_tracker(status: &Value, shared_ledger: &Path) -> Result<(), String> {
+pub(super) fn private_tracker_snapshot(source: &Path, destination: &Path) -> super::Result<()> {
+    let source = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    super::evidence::output_file(destination)?;
+    let mut destination = Connection::open(destination)?;
+    let backup = Backup::new(&source, &mut destination)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match backup.step(128)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {}
+            _ => thread::sleep(Duration::from_millis(25)),
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out taking a read-only tracker cache snapshot".into());
+        }
+    }
+}
+
+pub(super) fn open_private_tracker(status: &Value, private_cache: &Path) -> Result<(), String> {
     let actual = status["cache_path"]
         .as_str()
         .map(Path::new)
         .ok_or("Board cache status did not identify its quota ledger")?
         .canonicalize()
         .map_err(|error| format!("resolve observed tracker quota ledger: {error}"))?;
-    let expected = shared_ledger
+    let expected = private_cache
         .canonicalize()
-        .map_err(|error| format!("resolve shared tracker quota ledger: {error}"))?;
+        .map_err(|error| format!("resolve private tracker cache: {error}"))?;
     if actual != expected {
         return Err(format!(
-            "Board used {} instead of the shared tracker quota ledger {}",
+            "Board used {} instead of the run's private tracker cache {}",
             actual.display(),
             expected.display()
         ));

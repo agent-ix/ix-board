@@ -7,11 +7,16 @@ pub mod guardrail_checks;
 pub mod guardrail_coverage;
 mod guardrail_scenarios;
 
-use std::{path::PathBuf, process::Command, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use relay_work_wire::{AssignmentEpochs, Binding, Snapshot};
 use serde_json::Value;
 
+use super::epochs::{AssignmentRevision, read_assignment_revision};
 use super::{Target, read_work};
 use crate::agents::Probe;
 
@@ -34,7 +39,7 @@ pub fn assignment(program: &str, lane: &str) -> Result<Snapshot, &'static str> {
     Ok(work)
 }
 
-/// Verify the native coordinator, its target lane, and the current protected epoch.
+/// Verify the coordinator, its target's native assignment, and the current protected epoch.
 pub fn case_adoption_epoch(
     program: &str,
     lane: &str,
@@ -55,21 +60,42 @@ pub fn case_adoption_epoch(
     let caller = caller.ok_or("verified coordinator identity required")?;
     adopt::authorize(&registered, &caller, lane)?;
     let work = assignment(program, lane)?;
-    let generation = super::epochs::read_assignment_revision(&work)
-        .ok_or("current target assignment revision unavailable")?;
-    let current = assignment(program, lane)?;
-    if work.binding != current.binding
-        || work.scope != current.scope
-        || super::epochs::read_assignment_revision(&current).as_ref() != Some(&generation)
-    {
-        return Err("target binding or assignment changed during epoch preflight");
-    }
+    let sample = super::native::observe(
+        &work,
+        false,
+        false,
+        Some(Instant::now() + Duration::from_secs(7)),
+    )
+    .ok_or("target native session unavailable")?
+    .with_epochs(&work);
+    let (current, generation) = verify_adoption_generation(&work, &sample, || {
+        let current = assignment(program, lane)?;
+        let generation = read_assignment_revision(&current)
+            .ok_or("current target assignment revision unavailable")?;
+        Ok((current, generation))
+    })?;
     let epoch = AssignmentEpochs {
         revision: generation.revision,
         set_at_ms: generation.set_at_ms,
         tickets: generation.tickets,
     };
     Ok((caller, current, epoch))
+}
+
+fn verify_adoption_generation(
+    work: &Snapshot,
+    sample: &super::native::Evidence,
+    read_current: impl FnOnce() -> Result<(Snapshot, AssignmentRevision), &'static str>,
+) -> Result<(Snapshot, AssignmentRevision), &'static str> {
+    let observed = sample
+        .epochs_for_declared_child(work)?
+        .assignment_revision(work)
+        .ok_or("target native assignment revision unavailable")?;
+    let (current, generation) = read_current()?;
+    if work.binding != current.binding || work.scope != current.scope || observed != generation {
+        return Err("target binding or assignment changed during epoch preflight");
+    }
+    Ok((current, generation))
 }
 
 /// Fixed read-only commands allowed against a configured role's Board.
@@ -188,4 +214,39 @@ pub fn read_json(binary: &str, args: &[&str]) -> Result<Value, String> {
         )
     })?;
     serde_json::from_str(&stdout).map_err(|_| format!("{binary} returned malformed JSON"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lead::{epochs::Epochs, native, tests::fixture};
+
+    #[test]
+    fn matching_protected_epoch_does_not_replace_unavailable_native_assignment_revision() {
+        let (_, work, _) = fixture();
+        let protected: Epochs = serde_json::from_value(serde_json::json!({
+            "revision": "1",
+            "set_at_ms": 42,
+            "tickets": {"QSL-1": 42, "QSL-3": 42, "QSL-2": 42}
+        }))
+        .unwrap();
+        let generation = protected.assignment_revision(&work).unwrap();
+        let read_current = || Ok((work.clone(), generation.clone()));
+        let mut sample = native::fixture(&work, vec![]);
+
+        assert!(matches!(
+            verify_adoption_generation(&work, &sample, read_current),
+            Err("verified native assignment revision unavailable")
+        ));
+
+        sample.epochs = protected;
+        assert!(verify_adoption_generation(&work, &sample, read_current).is_ok());
+
+        let mut newer = generation.clone();
+        newer.revision = "2".into();
+        assert!(matches!(
+            verify_adoption_generation(&work, &sample, || Ok((work.clone(), newer))),
+            Err("target binding or assignment changed during epoch preflight")
+        ));
+    }
 }

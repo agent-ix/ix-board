@@ -78,7 +78,8 @@ pub(super) fn run(path: &str, preflight_only: bool) -> Result<()> {
         "{}",
         json!({"stage":"fleet_epoch","program":config.program,"lane":config.lane,"coordinator":coordinator,
             "ticket":config.ticket,"session":work.binding.session,"scope_revision":epoch.revision,
-            "scope_set_at_ms":epoch.set_at_ms,"assignment_epoch_ms":ticket_epoch})
+            "scope_set_at_ms":epoch.set_at_ms,"assignment_epoch_ms":ticket_epoch,
+            "native_assignment_verified":true})
     );
     if preflight_only {
         return Ok(());
@@ -273,7 +274,7 @@ mod tests {
                 .contains("fleet_epoch")
         );
         let refusal =
-            "Declared case adoption refused. target native assignment revision unavailable\n";
+            "Declared case adoption refused. verified native assignment revision unavailable\n";
         let output = Output {
             status: std::process::ExitStatus::from_raw(256),
             stdout: Vec::new(),

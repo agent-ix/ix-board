@@ -192,7 +192,7 @@ impl NativePreflight<'_> {
                     "tracker",
                     run.command(&run.board).args(["cache", "status", "--json"]),
                 )?;
-                preflight::open_shared_tracker(&status, &run.tracker_cache)?;
+                preflight::open_private_tracker(&status, &run.tracker_cache)?;
             }
             Precondition::BuildQueue => {
                 let status =
@@ -1456,20 +1456,23 @@ fn start_launch(
         b"[terminal]\ndefault_shell = '/bin/bash'\nshell_mode = 'non_login'\n",
     )?;
     evidence::write_once(&root.join("relay.toml"), b"")?;
-    let tracker = user_home
+    let tracker_source = user_home
         .join(".cache/ix-board/linear.sqlite3")
         .canonicalize()
         .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
-    if !tracker.is_file()
-        || env::var_os("IX_BOARD_CACHE_PATH").is_some_and(|path| {
-            Path::new(&path).canonicalize().ok().as_deref() != Some(tracker.as_path())
-        })
-    {
+    if !tracker_source.is_file() {
         return Err(setup_error(
             Precondition::TrackerGate,
             "expected the verified active shared Board cache and tracker quota ledger",
         ));
     }
+    let tracker = root.join("t/linear.sqlite3");
+    preflight::private_tracker_snapshot(&tracker_source, &tracker)
+        .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
+    evidence::write_json(
+        &root.join("tracker-cache-source.json"),
+        &json!({"read_only_source":tracker_source,"private_cache":tracker}),
+    )?;
     let tag = launch.tag;
     let (workspace, program) = fixture_identity(
         &tag,
@@ -1548,6 +1551,14 @@ fn start_launch(
             "relay_prefix":format!("swm1500:bd:{tag}:")
         }),
     )?;
+    let status = run
+        .preflight_read(
+            "tracker-before-provision",
+            run.command(&run.board).args(["cache", "status", "--json"]),
+        )
+        .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
+    preflight::open_private_tracker(&status, &run.tracker_cache)
+        .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
     let mut wait_resources = run
         .wait
         .as_ref()
