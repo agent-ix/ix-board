@@ -17,7 +17,36 @@ pub(super) use journal::{Args, events, guarded, record, record_declared_build};
 /// Read the attributed ix-build source for the verified local native session.
 #[implements("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
 pub(super) fn local_builds(lane: &str, deadline: Instant) -> Option<Vec<Build>> {
-    use crate::fleet::activity::{Reader, SystemReader, parse_builds};
+    let (source, policy) = local_build_status(deadline)?;
+    let now = u64::try_from(crate::work_scope::now_ms() / 1000).ok()?;
+    Some(
+        crate::fleet::activity::parse_builds(&source, lane, &policy, now)
+            .ok()?
+            .tickets,
+    )
+}
+
+#[implements("FR-058-AC-5")]
+pub(super) fn local_wake_builds(binding: &relay_work_wire::Binding) -> Option<Vec<Build>> {
+    let local = relay_core::machine_name().ok()?;
+    if !local.as_str().eq_ignore_ascii_case(&binding.machine) {
+        return None;
+    }
+    let (source, policy) = local_build_status(Instant::now() + Duration::from_millis(500))?;
+    Some(
+        crate::fleet::activity::parse_wake_builds(
+            &source,
+            &binding.address,
+            &policy,
+            crate::work_scope::now_ms(),
+        )
+        .ok()?
+        .tickets,
+    )
+}
+
+fn local_build_status(deadline: Instant) -> Option<(String, crate::fleet::activity::Policy)> {
+    use crate::fleet::activity::{Reader, SystemReader};
     let settings = crate::settings_value().ok()?;
     let config = crate::fleet::FleetConfig::from_toml(settings.as_ref(), None).ok()?;
     let timeout = deadline
@@ -30,12 +59,7 @@ pub(super) fn local_builds(lane: &str, deadline: Instant) -> Option<Vec<Build>> 
         command_output_limit_bytes: config.command_output_limit_bytes,
     };
     let source = reader.read(None, &["ix-build", "status"], timeout).ok()?;
-    let now = u64::try_from(crate::work_scope::now_ms() / 1000).ok()?;
-    Some(
-        parse_builds(&source, lane, &config.activity, now)
-            .ok()?
-            .tickets,
-    )
+    Some((source, config.activity))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]

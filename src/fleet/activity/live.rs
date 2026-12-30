@@ -327,6 +327,26 @@ fn observed_builds(
     builds_for(&status.rows, &status.ignored, lane, policy, now)
 }
 
+/// Decode the local status sample whose provider timestamp authorizes explicit wake readback.
+#[implements("FR-058-AC-5")]
+pub(crate) fn parse_wake_builds(
+    text: &str,
+    lane: &str,
+    policy: &Policy,
+    now_ms: i64,
+) -> Result<Builds, String> {
+    let status = build_status(text);
+    let observed_at_ms = status
+        .as_ref()
+        .map_err(Clone::clone)?
+        .observed_at_ms
+        .ok_or("ix-build status observation time unavailable")?;
+    if !(0..EXACT_BUILD_SOURCE_REFRESH_AGE_MS).contains(&now_ms.saturating_sub(observed_at_ms)) {
+        return Err("ix-build status observation is stale or future".into());
+    }
+    observed_builds(&status, lane, policy, 0, true)
+}
+
 fn refresh_exact_build_status(
     host: &HostRead<'_>,
     status: Result<crate::fleet::contract::ixbuild::Status, String>,

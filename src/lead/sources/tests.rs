@@ -23,10 +23,29 @@ pub(in crate::lead) fn status_for(
     queued: i64,
     id: &str,
 ) -> Vec<super::Build> {
+    let data = status_payload_for(owner, ticket, phase, queued, id);
+    parse_builds(
+        &data.to_string(),
+        LANE,
+        &Policy::default(),
+        (NOW / 1000) as u64,
+    )
+    .unwrap()
+    .tickets
+}
+
+pub(in crate::lead) fn status_payload_for(
+    owner: &str,
+    ticket: &str,
+    phase: &str,
+    queued: i64,
+    id: &str,
+) -> serde_json::Value {
     let mut data: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/fleet-state/ixbuild/running-qsl.json"
     ))
     .unwrap();
+    data["observed_at_ms"] = json!(NOW);
     let row = &mut data["requests"][0];
     row["owner"] = json!(owner);
     row["ticket"] = json!(ticket);
@@ -43,14 +62,7 @@ pub(in crate::lead) fn status_for(
             row["finished_at_ms"] = json!(NOW - 500);
         }
     }
-    parse_builds(
-        &data.to_string(),
-        LANE,
-        &Policy::default(),
-        (NOW / 1000) as u64,
-    )
-    .unwrap()
-    .tickets
+    data
 }
 
 #[test]

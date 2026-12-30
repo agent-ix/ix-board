@@ -991,7 +991,7 @@ pub(super) fn inspect_with_native_mode(
         && declared
         && let Some(work) = initial_work.as_ref()
     {
-        let native = sample_native_source(
+        let mut native = sample_native_source(
             target,
             work,
             row,
@@ -1000,6 +1000,15 @@ pub(super) fn inspect_with_native_mode(
             event.as_ref(),
             true,
         );
+        attach_explicit_wake_source(
+            evaluation_mode,
+            row,
+            work,
+            event.as_ref(),
+            native.as_mut(),
+            crate::work_scope::now_ms(),
+            sources::local_wake_builds,
+        )?;
         return declared_build_inspection(
             target,
             &program,
@@ -1377,6 +1386,27 @@ fn sample_native_source(
         declared,
         stop_child,
     ))
+}
+
+#[implements("FR-058-AC-5")]
+fn attach_explicit_wake_source(
+    mode: EvaluationMode,
+    row: Option<&crate::fleet::LaneRow>,
+    work: &Snapshot,
+    event: Option<&Event>,
+    native: Option<&mut native::Evidence>,
+    now: i64,
+    read: impl FnOnce(&relay_work_wire::Binding) -> Option<Vec<sources::Build>>,
+) -> Result<(), &'static str> {
+    if mode == EvaluationMode::BuildWake && row.is_none() && event.is_none() {
+        let native = native
+            .filter(|native| native.matches(work, now) && native.unavailable().is_none())
+            .ok_or("verified native lifecycle unavailable for explicit wake readback")?;
+        let builds = read(&work.binding)
+            .ok_or("fresh local build status unavailable for explicit wake readback")?;
+        native.builds = Some(builds);
+    }
+    Ok(())
 }
 
 #[implements("FR-057-AC-16", "FR-058-AC-2")]

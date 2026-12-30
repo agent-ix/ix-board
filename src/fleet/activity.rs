@@ -5,6 +5,7 @@
 
 pub(super) mod live;
 use ix_trace_rs::implements;
+pub(crate) use live::parse_wake_builds;
 #[cfg(test)]
 pub(crate) use live::refresh_state_defects;
 pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
