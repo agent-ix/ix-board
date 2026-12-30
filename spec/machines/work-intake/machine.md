@@ -553,7 +553,7 @@ The source descriptions of false or refusal apply only when the named authority 
 
 | Clock | Start | Expiry | Cancellation anchor | Operating rule and status |
 | --- | --- | --- | --- | --- |
-| clarification | E011 | E321 | E320 | Proposed default 24 elapsed hours from the verified dispatch timestamp, computed by Board's authorized elapsed clock per request and revision. Current question and deadline ID must match. A reply, terminal disposition or reissue cancels only the old clock. Expiry creates a planner obligation rather than a decision. |
+| clarification | E011 | E321 | E320 | Declare `clarification_due_time` with no value or default under D-016. Once the owner sets it before implementation, Board's authorized elapsed clock measures it from verified dispatch per request and revision. A missing value leaves expiry unknown. Current question and deadline ID must match. A reply, terminal disposition or reissue cancels only the old clock. Expiry creates a planner obligation rather than a decision. |
 
 ## Payload and producer bindings
 
@@ -621,8 +621,8 @@ Breadth-first enumeration of the normalized transition graph reaches 7 of 7 decl
 
 | Proposal | Issue | Disposition and rationale |
 | --- | --- | --- |
-| M01-01 | Shared intake identity | Propose a single Board-issued intake identity space for owner, delegated requester and M69 tool reports. Preserve authenticated origin and submission identity in E010; correlate same source request on replay. A creator never gains authority from free-form tracker text. |
-| M01-02 | Clarification deadline | Propose 24 elapsed hours, owner-configurable in the Board specification. Missing approved timing data leaves the clock unknown and cannot authorize an expiry. No runtime rule reads an earlier knowledge-base narrative. |
+| M01-01 | Shared intake identity | D-015 uses one Board-issued intake identity space for owner, delegated requester and M69 tool reports. Preserve authenticated origin and submission identity in E010; correlate same source request on replay. A creator never gains authority from free-form tracker text. |
+| M01-02 | Clarification deadline | D-016 leaves `clarification_due_time` unset until the owner supplies it before implementation. A missing value cannot authorize an expiry. No runtime rule reads an earlier knowledge-base narrative. |
 | M01-03 | Ticket and case ownership | Commit Accepted only after exact tracker ticket readback and attach one ticket to the intake. The Board case controller may create the single ticket case with an intake origin after that verified readback. Otherwise M04 membership can qualify a plan-origin case only when the same protected case-store comparison proves no intake-origin case was committed. Either path binds the exact Linear ticket, preserves the winning original origin, and issues E330 after commit. Plan placement is still required for Ready. M01 routes E093, E330 and E048 to their fact owners. |
 | M01-04 | Pre-commit uncertainty | T15 observes an original unresolved intent even before T10 can commit; reconcile it in Proposed. If replay after a committed acceptance has the same intent, reconcile in Accepted without issuing another create. |
 

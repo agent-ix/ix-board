@@ -67,7 +67,7 @@ The m13-capacity.run.json request checks 16 measurement/freshness/completeness c
 
 ## Proposed decisions
 
-M13-P1 retains one M number with separate typed subjects, state records and validation projections. M13-P2 proposes zero extra recovery margin only as an explicit profile value, with one fully verified fresh sample at or below its limit and a separate fresh complete reclassification before declaring either Full or Available. Pending approved profile evidence, the overload hold stays. M13-P3 pins a finite sample maximum age per source/domain and campaign deadline per admitted request, each with exact work type and expiry issuer. Existing requirement and current design material establish no universal duration. Unconfigured clocks leave the affected guard unknown.
+M13-P1 applies D-042 and retains one M number with separate typed subjects, state records and validation projections. D-041 declares `overload_return_margin` without a value or default pending measurements and the owner setting it before implementation. Qualified recovery under the set policy enters Unmeasured, and a separate fresh complete assessment is required to declare Full or Available. While the margin is unset, the overload hold stays. M13-P3 pins a finite sample maximum age per source/domain and campaign deadline per admitted request, each with exact work type and expiry issuer. Existing requirement and current design material establish no universal duration. Unconfigured clocks leave the affected guard unknown.
 
 ## Acceptance Criteria
 

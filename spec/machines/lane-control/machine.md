@@ -531,8 +531,8 @@ For completion and retirement consume independent current proof from M12 (assign
 |---|---|
 | Pause | Board M09 uses the authoritative Relay control-clock domain and binds exact pause, revision and optional deadline. An indefinite pause has no timer. An explicit operator resume or superseding control revision cancels the original instance. Timed expiry can clear only the matching pause and cannot cancel a drain or retirement. |
 | Drain | Capture the existing FR-041 default ceiling of four hours from the qualified drain mark, configurable in the owning policy. Bind the timer to the original drain identity and its captured value. Cancel on verified drain completion or explicit drain cancellation. Expiry only supplies CompleteDrain evidence for M14; never release custody or conclude drained. |
-| Capacity park | Retain an indefinite Paused state after qualified capacity drain. Require current authorized E061 to re-enable it. M03 pause may still prevent M12 action after resume. |
-| First observed lane | Store no faux native session state inside lane control. Registration/launch and activity remain M16, M25 and M10. |
+| Capacity park | D-033 retains an indefinite Paused state after qualified capacity drain. Require current authorized E061 to re-enable it. M03 pause may still prevent M12 action after resume. |
+| First observed lane | D-034 keeps registration, launch and activity with M16, M25 and M10. A lane without a session still uses the same control states. |
 
 ## Invariants and row qualification
 

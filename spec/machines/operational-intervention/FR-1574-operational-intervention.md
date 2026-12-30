@@ -83,7 +83,7 @@ When a claimant requests dispatch, the claimant shall re-read the exact live cla
 | 27 ReconcilePrematureClosure | Board closure controller uses M48 | E202 or exact tracker reopen readback |
 | 28 RestoreRoleAuthority | Runtime owner uses M27 and M21 re-adoption | E075 on current generation and role |
 
-Route lead/coder-assigned obligations to the coordinator on exhausted budget. Route planner-owned, coordinator-owned and host-owner policy changes to the applicable configured operator after the named owner has been recorded. For independently owned provider or resource evidence, the escalation names the owner and existing receipt without granting the coordinator the provider's power. An unclear destination is an explicit source hold. Pause exemptions are only explicitly configured narrow investigation, ownership/provider reconciliation, RepairWake, RequestOperatorDecision and CompleteDrain actions. InvestigateUnreadLane may inspect fresh read evidence during pause. Sending a message or causing another effect needs its own exact pause-exemption clause; the draft's generic yes flag is insufficient.
+On exhausted budget, D-046 provisionally routes lead-owned obligations to the coordinator and planner-owned or coordinator-owned obligations to the owner, subject to owner override. Coder-assigned obligations routed through their lead use the same lead-owned route. Host policy changes use the applicable configured operator with the named host owner recorded. For independently owned provider or resource evidence, the escalation names the owner and existing receipt without granting the coordinator the provider's power. An unclear destination is an explicit source hold. Pause exemptions are only explicitly configured narrow investigation, ownership/provider reconciliation, RepairWake, RequestOperatorDecision and CompleteDrain actions. InvestigateUnreadLane may inspect fresh read evidence during pause. Sending a message or causing another effect needs its own exact pause-exemption clause; the draft's generic yes flag is insufficient.
 
 ## Event and timer boundaries
 
@@ -96,14 +96,17 @@ External E094/E095/E098/E101/E105 and E108–E111 require exact message/escalati
 | Due grace | M14 policy references T2 600-second assigned idle, 30-minute change inactivity/turn silence and 30-minute build queue guidance where the owning condition applies | Scoped E085 proposal only after re-establishing current condition |
 | Recipient delivery gap | M14 policy. Existing 10-second value | Earliest eligible delivery guard, no message or spend |
 | Coordinator reminder cooldown and budget | M14 policy. Existing 15 minutes and three recorded claims for applicable coordinator conditions | E089 and comparison against persisted attempt identities |
-| Claim expiry | M14 authorized per-action bound, proposed 45 seconds for the known 45-second tick owner | Expiry observation scopes reconciliation. E344 requires final original disposition |
-| Recovery window | M14 per-condition approved finite window | Due observation for T21. Current condition is verified separately |
+| Other condition reminder cooldown and budget | D-045 provisionally sets a 15-minute cooldown and three reminders, subject to owner override | Qualified cooldown receipt and comparison against persisted attempt identities |
+| Claim expiry | D-044 provisionally sets expiry to the scoped executor deadline, currently 45 seconds, subject to owner override | Expiry observation scopes reconciliation. E344 requires final original disposition |
+| Recovery window | D-044 declares per-condition `recovery_window` with no value or default. The owner supplies a finite value before implementation | A qualified due observation for T21 requires a configured value. Current condition is verified separately |
 
 Expiry does not prove nonapplication, delivery, vacancy, abandonment, closure or permission to start another action. On unknown clock policy or evidence the associated action remains held.
 
 ## Migration and checks
 
 T3 §9.3 keeps the fleet tick execution, action handling and ledger ownership, while removing its duplicate chooser. Keep coordinator storage, the runner-side wake adapter and the scoped execution paths of lead duty/recovery. Remove independent coordinator and Stop reminder/continuation counters once migration maps each obligation and already-counted attempt. Retain diagnostic stalled-change evidence and map M66 improvement measurements separately.
+
+D-043's source inventory covers all 13 pinned fleet variants and the action catalogue covers 28 target actions. Refuse an unmapped kind or one without a uniquely qualified disposition. The migration table gives no effect authority.
 
 | Existing fleet kind | M14 disposition |
 |---|---|
@@ -125,7 +128,7 @@ The m14-claims.run.json request checks one live claim and one debit per ordinal 
 
 ## Proposed decisions
 
-M14-P1 keeps claim and attempt separate. A 45-second tick claim proposal bounds new executor permission but never proves unused action. Recovery window values and non-coordinator reminder limits remain explicit owning profile parameters. A 15-minute cooldown and three-attempt default for other kinds are unapproved proposals; do not use them until a profile adopts them. M14-P2 uses the action-owner/operator routing rule above and retains scoped authority for decision filing. M14-P3 defines identical terminal accounting across resolution, withdrawal and supersession, including durable M31 acceptance and late original receipt settlement. M14-P4 aligns exact E393 reconciliation and E344 lookup evidence with the draft cross-check, pending catalogue approval.
+M14-P1 keeps the claim separate from the attempt. D-044's provisional executor deadline bounds new permission and cannot prove unused action. `recovery_window` remains unset. D-045 supplies the provisional reminder defaults above. M14-P2 applies D-046's provisional escalation routes and retains scoped authority for decision filing. M14-P3 defines identical terminal accounting across resolution, withdrawal and supersession, including durable M31 acceptance and late original receipt settlement. M14-P4 aligns exact E393 reconciliation and E344 lookup evidence with the draft cross-check, pending catalogue approval.
 
 ## Acceptance Criteria
 
@@ -138,4 +141,4 @@ M14-P1 keeps claim and attempt separate. A 45-second tick claim proposal bounds 
 
 ## Dependencies
 
-FR-020 governs decoupled intent, effect and receipt. M03, M07–M13, M16, M17, M20, M21, M23–M31, M32, M34, M45–M49 and the specific provider owners supply the authorities. Approved SWM-1545 and SWM-1546 artifacts and owner profile decisions remain necessary for publishing the exact production binding.
+FR-020 governs decoupled intent, effect and receipt. M03, M07–M13, M16, M17, M20, M21, M23–M31, M32, M34, M45–M49 and the specific provider owners supply the authorities. Publishing the production binding requires the approved SWM-1545 and SWM-1546 artifacts. Implementation requires the owning profile to supply the unset recovery-window value.

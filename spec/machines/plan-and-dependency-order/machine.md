@@ -1199,8 +1199,8 @@ The [terminal receipt model](terminal-receipts.fsl) checks that a stale governin
 
 | Proposal | Issue | Disposition and rationale |
 | --- | --- | --- |
-| M04-01 | External tracker blocker | Propose retaining tracker blocker changes as evidence for readiness only. A contradictory tracker edge opens a planning obligation; only the planner can authorize a successor revision to alter governing order. |
-| M04-02 | Plan block identity | Propose plan blocks as groupings under a layer owner, with no additional lifecycle. Require a governing revision and recorded local member outcomes for eligibility. |
+| M04-01 | External tracker blocker | D-021 retains tracker blocker changes as readiness evidence. A contradictory tracker edge opens a planning obligation; only the planner can authorize a successor revision to alter governing order. |
+| M04-02 | Plan block identity | D-022 treats plan blocks as groupings under a layer owner, with no additional lifecycle. Require a governing revision and recorded local member outcomes for eligibility. |
 | M04-03 | Successor publication and due hold | Old revision remains governing until exact atomic successor commit or a qualified recovery confirms it. Holds, outcomes and grant consumption carry to the successor; due events never release this hold. |
 
 SWM-1546 must reconcile E031 successor proposal vs commit use, E085 scoped deadline identity and E001 blocker fact variant. Invalid guard observations remain separate from changes to plan state.

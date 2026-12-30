@@ -915,7 +915,7 @@ The source descriptions of false or refusal apply only when the named authority 
 
 | Clock | Start | Expiry | Cancellation anchor | Operating rule and status |
 | --- | --- | --- | --- | --- |
-| Proposed grant expiry | Exact approved grant with an optional explicit absolute deadline | Qualified expiry evidence pending catalogue binding | Exact grant terminal decision or superseded deadline | Draft-only clock. Board verifies exact deadline, grant and revision through the owning clock provider. A deadline cannot itself produce E037, spend a member or release a claim. Default no grant expiry. |
+| Grant expiry | Exact approved grant with an optional explicit absolute deadline | Qualified expiry evidence pending catalogue binding | Exact grant terminal decision or superseded deadline | D-023 provisionally makes expiry optional and defaults to no expiry. A configured expiry is an explicit owning grant-policy parameter. Board verifies its exact deadline, grant and revision through the owning clock provider. A deadline cannot itself produce E037, spend a member, release a claim or reassign the member. |
 | claim_due | E035 | E085 | E036 | Proposed five elapsed minutes from durable claim creation on Board authoritative clock; scope is exact grant, member, claim, lane and reservation. Any issued epoch is recorded only in the joint settlement. Canonical joint spend, E328 verified release or qualifying concluded disposition invalidates that clock. E036 observes the spend even if delivered late. E085 triggers reconciliation only. |
 
 ## Payload and producer bindings
@@ -993,7 +993,7 @@ T14 and T16 are named draft-only branches. A future revocation-control or expiry
 
 | Proposal | Issue | Disposition and rationale |
 | --- | --- | --- |
-| M05-01 | Expiry and claim age | Propose optional explicit expiry with no default, and five-minute elapsed claim reconciliation deadline. Neither expiry nor silence proves that a provider will not later commit a prior attempt. |
+| M05-01 | Expiry and claim age | D-023 provisionally adopts optional explicit expiry, default none, subject to owner override. The separate claim-reconciliation deadline has a proposed duration of five elapsed minutes. Neither expiry nor silence proves that a provider will not later commit a prior attempt. |
 | M05-02 | Ordering of final disposition and pending ending reason | One Board transaction commits M05 spend and M12 epoch together under both owners' checked authority. If this spends all members, record Spent. Otherwise apply the verified pending revoked/expired reason to unspent members. T09 only projects E036 against that record. Exact pre-commit refusal/release applies the pending ending reason without spending. |
 | M05-03 | Spending never reverses | Store the consumed member→assignment/epoch binding. Duplicate same receipt returns its durable result. Conflicting claims or late cancellations are retained as evidence and cannot restore the member. |
 | M05-04 | Potential refilling and scopes | A replenishment granting more work is a new approval identity. An existing grant cannot expand the members or lanes in place by observing a scope or plan revision. |

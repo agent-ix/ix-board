@@ -45,7 +45,7 @@ An unknown applicable guard suppresses the corresponding case move even when ano
 | Busy role and independent stale artifact | AdvanceStalledArtifact names that artifact and responsible role while the activity remains Working |
 | Explicitly absent, expired, or old-generation required wait | RepairWake through M24 using current case, session and original wait/request references |
 
-Return one result per role. A combined lane result is a presentation choice with precedence Paused, Continue, Unknown, InFlight, Blocked, Unassigned, Available, Complete. It preserves all per-role results and cannot authorize or cancel a move. Use the individual role result for any protected operation. For several equally due candidates in one case, the owning FR-020 selector resolves ambiguity. Assignment ordering never breaks a within-case tie.
+Return one result per role. D-037 applies the verified session rule. Operator interrupt wins, and any safe action among independently evaluated roles requires Continue otherwise. Preserve all per-role results, and when none can advance retain the union of qualified wakeups and each unresolved exception. For the combined read-only display the proposed order of the remaining labels is Unknown, InFlight, Blocked, Unassigned, Available, Complete. The display cannot authorize or cancel a move. Use the individual role result for any protected operation. For several equally due candidates in one case, the owning FR-020 selector resolves ambiguity. Assignment ordering never breaks a within-case tie.
 
 | Consumer | Admitted use |
 |---|---|
@@ -59,7 +59,7 @@ Return one result per role. A combined lane result is a presentation choice with
 
 The candidate reevaluation catalogue covers E038–E049, E060–E070, E072–E078, E108–E111, E121–E130, E164–E165, E190–E208 and proposed E340–E342. Each consumed input binds its issuing identity, source revision and subject. Where applicable, bind program and case revisions, assignment epoch, native generation and the exact causal transition. A proposal, settlement, delivery and consumed receipt remain distinct. The evaluator consumes only events on the approved owning subscription. It produces a typed decision record and no provider event by itself. Verifiable actionable observations may cause M14 to record E084 under M14's own rules. E126 resume and E127 end apply only to the exact wait each names. Missing wait evidence stays unknown until the owning authority establishes a qualified absent or terminal result. Unlisted source outputs remain non-actionable until their owners approve a mapping.
 
-M11 owns no clock. It reads M10/M14's assigned-idle 600-second condition, M06/M14's 30-minute change-inactivity condition and current declared review, merge and close deadlines from M45, M47 and M48. Missing policy is unknown. An elapsed condition time is an input to the relevant due guard and never replaces case or effect evidence.
+M11 owns no clock. It reads M10/M14's assigned-idle 600-second condition and M06/M14's 30-minute change-inactivity condition. D-038 declares review, merge and closure due-time inputs without values here. Read supplied deadlines only from the exact owning M45, M47 or M48 policy revision. Missing policy is unknown. An elapsed condition time is an input to the relevant due guard and never replaces case or effect evidence.
 
 ## Migration and checks
 
@@ -69,7 +69,7 @@ The local FSL request m11-obligations.run.json checks 192 combinations of two ap
 
 ## Proposed decisions
 
-M11-P1 preserves the draft combined result order as a read-model preference only. No protected caller uses the combined result as authority. M11-P2 makes the explicit fall-through Unknown and requires nonempty proven blocked duties and held terminal cases, preventing vacuous truth. M11-P3 reads owning machine clock policy by exact revision, so a missing review/merge/closure deadline remains a source gap. E038–E208 reevaluation binds the preceding candidate catalogue to owner approval. The catalogue codec and final approved model revision remain dependencies.
+M11-P1 preserves the verified interrupt and Continue precedence and leaves the rest of the combined display order a read-model proposal under D-037. No protected caller uses the combined result as authority. M11-P2 makes the explicit fall-through Unknown and requires nonempty proven blocked duties and held terminal cases, preventing vacuous truth. M11-P3 reads owning machine clock policy by exact revision, so a missing review/merge/closure deadline remains a source gap. E038–E208 reevaluation binds the preceding candidate catalogue to owner approval. The catalogue codec and final approved model revision remain dependencies.
 
 ## Acceptance Criteria
 

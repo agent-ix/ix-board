@@ -776,8 +776,8 @@ The [terminal receipt model](../plan-and-dependency-order/terminal-receipts.fsl)
 
 | Proposal | Issue | Disposition and rationale |
 | --- | --- | --- |
-| M03-01 | Terminal program identity | Propose that a completed or retired program identity stays terminal. Before completion, a qualified resume changes Completing to Active. After completion, continuing work uses a new program identity and named predecessor. |
-| M03-02 | Program pause and custody | Pause prevents new assignment commits. In-flight work and custody stay with their owners. A lane pauses or retires only through independently authorized M09/M49 action. |
+| M03-01 | Terminal program identity | D-019 keeps a completed or retired program identity terminal. Before completion, a qualified resume changes Completing to Active. After completion, continuing work uses a new program identity and named predecessor. |
+| M03-02 | Program pause and custody | D-020 prevents new assignment commits during program pause. In-flight work and custody stay with their owners. A lane pauses or retires only through independently authorized M09/M49 action. |
 | M03-03 | Roster changes | Validate a proposed successor against the current published revision. Retire removed lanes only after assignment custody is settled or explicitly transferred. Retain earlier revision and causes when publication lacks exact readback. |
 
 The final E022/E024 discriminators, including candidate revision and control tag, need the published event catalogue. Terminal custody readback depends on M09 and M49 contracts.

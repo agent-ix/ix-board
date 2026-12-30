@@ -71,7 +71,7 @@ E071/E072/E073 bind one proposal, exact ordered ticket revisions, reservation/gr
 
 | Clock | Owner and scope | Expiry effect |
 |---|---|---|
-| Reservation hold | M12 policy pinned to exact proposal and claim IDs | An expiry request proposes settlement. E078 records only a qualified unused withdrawal, never assumes no commit from silence |
+| Reservation hold | M12 declares `reservation_hold` under D-127, with no value or default. The M12 policy owner sets it before implementation and pins it to the exact proposal and claim IDs. | No timeout is inferred while unset. A qualified expiry request proposes settlement. E078 records only a qualified unused withdrawal, never assumes no commit from silence |
 | Unread delivery | M20 Relay order/delivery clock | Relay terminal outcome is source evidence for E342. Does not itself withdraw an order or declare a session dead |
 | Adoption due | M14 scoped action policy | Proposed intervention after exact evidence. Cannot deliver, adopt, withdraw or issue epochs |
 
@@ -83,7 +83,7 @@ The m12-assignment.run.json witness exercises one ticket, two claimant orders an
 
 ## Proposed decisions
 
-M12-P1 keeps order adoption separate from the first ticket reaching Active. M12-P2 permits a replenishment watcher only when the fixed scoped grant explicitly delegates append and the Board rechecks every addition. M12-P3 restores a partial transfer's legal prior state and makes unknown a diagnostic with no state advance. M12-P4 pins a positive finite reservation duration in the owning approved Board profile. No universal reservation duration is established in the source material, so an absent value holds a time-dependent operation. E340–E342 and per-member grouped codec fields remain candidate contracts. No catalogue or role policy is executed from the knowledge base.
+M12-P1 applies D-039 and keeps order adoption separate from the first ticket reaching Active. M12-P2 applies D-040 and permits a pass-free replenishment watcher only when the fixed scoped grant explicitly delegates append and Board rechecks every addition. M12-P3 restores a partial transfer's legal prior state and makes unknown a diagnostic with no state advance. M12-P4 declares the finite reservation duration as an unset owning-policy parameter under D-127. An absent value holds a time-dependent operation. E340–E342 and per-member grouped codec fields remain candidate contracts. No catalogue or role policy is executed from the knowledge base.
 
 ## Acceptance Criteria
 

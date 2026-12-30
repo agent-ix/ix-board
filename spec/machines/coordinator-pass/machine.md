@@ -473,7 +473,7 @@ Pre: RetirementSettlementReady
 
 The subject is one pass through one program's durable obligation identities, with a pinned program revision and exact case ID. M07 owns case moves. M08 supplies observations, M11 chooses due duties, M14 owns obligation disposition, M12 owns assignment and staffing facts, M24 owns waits, M30 owns Stop evaluation, and M49 owns release continuity.
 
-A verified E050 creates Opened after atomic uniqueness comparison for the program. An authorized coordinator or cadence controller may request creation. A competing or exact duplicate request returns the existing nonterminal pass identity after readback, while a changed envelope is a conflict. No observation or cadence event becomes creation authority by itself.
+A verified E050 creates Opened after atomic uniqueness comparison for the program. D-030 permits an authorized coordinator or cadence controller to request creation. A competing or exact duplicate request returns the existing nonterminal pass identity after readback, while a changed envelope is a conflict. No observation or cadence event becomes creation authority by itself.
 
 T04, T07 and T12 record diagnostics and leave the source state unchanged when a guard is false or unknown. The result identifies the missing binding, uncovered obligation or remaining fact and its owner. E116 invalidates previous generation evidence but never transfers the pass or its wait. Only M24 can renew or end the original wait. A wait receipt can cease to be current before a terminal event arrives; the persisted Waiting state then grants no live-resume authority. A stale revision, distinct generation or unresolved provider effect cannot change state. Reconciliation uses the original intent and exact provider outcome under FR-020. T14 never closes an M14 obligation itself. T15 requires later T11B with complete evidence, giving retirement no direct path to Settled.
 
@@ -496,7 +496,7 @@ T04, T07 and T12 record diagnostics and leave the source state unchanged when a 
 |---|---|
 | Program check cadence | M57 owns configuration, the scheduler clock and its scope-bound E244. Its declaration and program revision determine the schedule independently of any pass ID, E050 or current pass state. Preserve the established 30-minute check-in where configured (FR-054-AC-9). A qualified due occurrence can request M08 without opening a pass. |
 | Wait lease | M24 per-registration duration and Runtime deadline, scoped to original wait and session generation. Expiry is E127 expired. A qualified M24 rebind replaces only the exact old generation's registration. |
-| Opened without binding | No new coordinator-pass timeout. M08's next scheduled observation names the missing binding; M14 may expose RestoreRoleAuthority if qualified. |
+| Opened without binding | D-029 adds no coordinator-pass timeout. M08's next scheduled observation names the missing binding; M14 may expose RestoreRoleAuthority if qualified. |
 | Retirement | The same terminal proof applies to Opened and Working. Neither a retired program nor an unavailable obligation list establishes settled state. |
 
 ## Invariants and row qualification
