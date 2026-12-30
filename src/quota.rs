@@ -36,27 +36,34 @@ pub struct RequestCaller {
 }
 
 impl RequestCaller {
-    /// Builds a conservative caller identity from command and scoped CLI arguments.
+    /// Builds a conservative caller identity from the command line and, for what it leaves out,
+    /// the environment.
     pub fn from_process() -> Self {
         let args = std::env::args().skip(1).collect::<Vec<_>>();
-        let command = process_command_label(&args, std::env::var("IX_BOARD_REQUEST_CALLER").ok());
-        let option = |name: &str| {
-            let prefix = format!("{name}=");
+        Self::from_args(&args, |name| std::env::var(name).ok())
+    }
+
+    /// The program and lane are for attribution only: the command alone decides the class.
+    #[implements("FR-031-AC-10")]
+    fn from_args(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Self {
+        let named = |flag: &str, fallback: &str| {
+            let prefix = format!("{flag}=");
             args.iter()
                 .enumerate()
                 .find_map(|(index, arg)| {
-                    if arg == name {
+                    if arg == flag {
                         args.get(index + 1).cloned()
                     } else {
                         arg.strip_prefix(&prefix).map(str::to_owned)
                     }
                 })
+                .or_else(|| variable(fallback))
                 .filter(|value| safe_label(value))
         };
         Self {
-            command,
-            program: option("--program"),
-            lane: option("--lane"),
+            command: process_command_label(args, variable("IX_BOARD_REQUEST_CALLER")),
+            program: named("--program", "IX_BOARD_REQUEST_PROGRAM"),
+            lane: named("--lane", "IX_BOARD_REQUEST_LANE"),
         }
     }
 }
@@ -1817,6 +1824,78 @@ mod tests {
     use super::*;
     use crate::Clock;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-031-AC-10")]
+    fn the_environment_names_the_program_and_lane_the_command_line_leaves_out() {
+        let caller = |args: &[&str], program: Option<&str>, lane: Option<&str>| {
+            let args = args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+            RequestCaller::from_args(&args, |name| match name {
+                "IX_BOARD_REQUEST_PROGRAM" => program.map(str::to_owned),
+                "IX_BOARD_REQUEST_LANE" => lane.map(str::to_owned),
+                _ => None,
+            })
+        };
+        let named = |caller: &RequestCaller| (caller.program.clone(), caller.lane.clone());
+        let some = |program: &str, lane: &str| (Some(program.to_owned()), Some(lane.to_owned()));
+        let (program, lane) = (Some("ENV"), Some("host:env:review"));
+
+        let ready = caller(&["review", "merge-ready"], program, lane);
+        assert_eq!(named(&ready), some("ENV", "host:env:review"));
+        assert_eq!(ready.command, "review.merge-ready");
+        assert_eq!(
+            RequestClass::of(&ready.command),
+            RequestClass::Background,
+            "a named program or lane grants nothing"
+        );
+        let flags = [
+            "flow",
+            "check",
+            "--program",
+            "FLAG",
+            "--lane=host:flag:code",
+        ];
+        assert_eq!(
+            named(&caller(&flags, program, lane)),
+            some("FLAG", "host:flag:code")
+        );
+        // Each is taken on its own, and a flag that is not usable is not replaced.
+        assert_eq!(
+            named(&caller(
+                &["flow", "check", "--program", "FLAG"],
+                program,
+                lane
+            )),
+            some("FLAG", "host:env:review")
+        );
+        assert_eq!(
+            named(&caller(
+                &["flow", "check", "--program", "two words"],
+                program,
+                None
+            )),
+            (None, None)
+        );
+        for unsafe_value in ["", "two words", "line\nbreak", &"x".repeat(161)] {
+            let caller = caller(&["review", "post"], Some(unsafe_value), Some(unsafe_value));
+            assert_eq!(named(&caller), (None, None), "{unsafe_value:?}");
+        }
+
+        // The ledger and both reports give what was recorded.
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("quota.sqlite");
+        let gate = QuotaGate::open(&path, &QuotaConfig::default()).expect("quota gate");
+        let label = crate::request_runs::RequestLabel::of("query A { b }", false);
+        gate.reserve_evaluated_for(10_000, &ready, label, None)
+            .expect("admitted");
+        let counts = gate.request_caller_counts_since(0).expect("callers");
+        assert_eq!(counts[0].program.as_deref(), program);
+        assert_eq!(counts[0].lane.as_deref(), lane);
+        let runs = crate::request_runs::read(&path, 3_600, program)
+            .expect("runs")
+            .runs;
+        assert_eq!((runs.len(), runs[0].lane.as_deref()), (1, lane));
+    }
 
     #[test]
     #[trace("FR-076-AC-29", "FR-032-AC-14")]

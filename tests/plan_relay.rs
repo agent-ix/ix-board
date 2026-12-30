@@ -76,7 +76,7 @@ fn plan_commands_write_the_program_document_and_exit_by_the_kind_of_refusal() {
     assert_eq!(shown["plan"]["history"].as_array().unwrap().len(), 2);
 }
 
-#[trace("FR-031-AC-9")]
+#[trace("FR-031-AC-9", "FR-031-AC-10")]
 #[test]
 fn a_controller_command_that_asks_linear_nothing_is_listed_as_a_run() {
     let relay = TestRelay::isolated([ProgramScope::new("DEMO")]);
@@ -97,6 +97,8 @@ fn a_controller_command_that_asks_linear_nothing_is_listed_as_a_run() {
             .env("IX_BOARD_PLAN_CHANGE_PACK", pack)
             .env("PATH", "/nonexistent")
             .env_remove("IX_BOARD_REQUEST_CALLER")
+            .env_remove("IX_BOARD_REQUEST_PROGRAM")
+            .env("IX_BOARD_REQUEST_LANE", "host:example:plan")
             .env_remove("LINEAR_API_KEY")
             .arg("--json")
             .args(args)
@@ -111,6 +113,7 @@ fn a_controller_command_that_asks_linear_nothing_is_listed_as_a_run() {
     let runs = report["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 1, "{report}");
     assert_eq!(runs[0]["command"], "plan.controller");
+    assert_eq!(runs[0]["lane"], "host:example:plan");
     assert_eq!(runs[0]["requests"], 0);
     assert_eq!(runs[0]["observation_limit"], 8);
     assert!(runs[0]["finished_at"].is_i64(), "{report}");
