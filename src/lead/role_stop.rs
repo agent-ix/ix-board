@@ -153,6 +153,59 @@ mod tests {
     use crate::halt::{Context, Facts, TicketFacts};
 
     #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    fn fenced_role_state_is_refused_and_plain_retry_reaches_the_wait_guard() {
+        const WAITING: &str =
+            r#"{"role":"code_lead","state":"waiting","result":"waiting","next_move":null}"#;
+        const HALT: &str = r#"HALT {"ticket":"SWM-1500","state":"waiting","job":"f1bba4e92b8bc212","wake":"codex-wake-v2:b3621a64865e3e3acdf728716b53758fd43e993715240bf96da2b51b40364eef"}"#;
+        const SESSION: &str = "01a2c5be-f84b-7232-a7ba-11ca06fe2bda";
+        const MISSING: &str = "assignment evidence is unavailable";
+
+        // Replay the fenced message from r49015, then correct its formatting on the same turn.
+        // Exercise the production parser after mode selection, without requiring a live seat.
+        let read = |state: &str, retry| {
+            let raw = json!({"hook_event_name":"Stop", "stop_hook_active":retry,
+                "session_id":SESSION, "turn_id":"01a2c5bf-631d-7ed1-ac89-f2a65150af3d",
+                "last_assistant_message":format!("ROLE_STATE {state}\n\n{HALT}")})
+            .to_string();
+            super::super::read_stop_event(raw.as_bytes(), true)
+                .unwrap()
+                .1
+        };
+        let fenced = read(&format!("`{WAITING}`"), false);
+        let check = Check::read(Role::CodeLead, Some(&fenced), false).unwrap();
+        assert_eq!(check.result, None);
+        assert_eq!(
+            check.apply(json!({})),
+            json!({"decision":"block",
+                "reason":"Role code_lead, state unknown, next move unavailable. Use a ROLE_STATE line with at most 2048 bytes of valid JSON.",
+                "systemMessage":"Role code_lead, state unknown, next move unavailable."})
+        );
+
+        let plain = read(WAITING, true);
+        let check = Check::read(Role::CodeLead, Some(&plain), false).unwrap();
+        assert_eq!(check.result, Some(TurnResult::Waiting));
+        assert!(check.refusal().is_none());
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:fixture",
+            session: SESSION,
+            child: None,
+        };
+        let refusal = plain
+            .halt
+            .check_with_journal(&context, Err(MISSING), None, |_| Ok(()))
+            .expect("wait without assignment evidence must be refused");
+        let result = check.apply(json!({"decision":"block","reason":refusal}));
+        assert_eq!(result["decision"], "block");
+        assert_eq!(
+            result["systemMessage"],
+            format!("Declared ROLE_STATE {WAITING}. No next move.")
+        );
+        assert!(refusal.contains(MISSING), "{result}");
+    }
+
+    #[test]
     #[trace("FR-057-AC-20")]
     fn swm1474_unknown_role_state_cannot_be_replaced_by_a_halt_wait() {
         let message = concat!(

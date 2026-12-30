@@ -156,18 +156,9 @@ fn evaluate_exact(
             ticket,
             &watcher[anchor.offset..],
             wait,
+            frozen,
             WakeOriginal::Freeze(original),
-        )
-        .and_then(|(proof, notice, original)| {
-            if proof.finished_at_ms != frozen["finished_at_ms"].as_i64()
-                || proof.terminal_state.as_deref() != frozen["lifecycle_state"].as_str()
-            {
-                return Err(
-                    "ix-build and watcher terminal evidence disagree for the frozen request".into(),
-                );
-            }
-            Ok((proof, notice, original))
-        }) {
+        ) {
             Ok((proof, rendered, original)) => {
                 let quiet = proof
                     .delivered_at_ms
@@ -367,6 +358,7 @@ fn verify_scoped_wake(
     ticket: &str,
     watcher: &str,
     wait: c1::WaitProof,
+    build: &Value,
     original: WakeOriginal<'_>,
 ) -> Result<(c1::WaitProof, String, String), String> {
     let terminal = c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher)?;
@@ -394,9 +386,7 @@ fn verify_scoped_wake(
                 .into(),
         );
     }
-    let finished = wake["completion"]["finished_at_ms"]
-        .as_i64()
-        .ok_or("terminal build time is missing")?;
+    let finished = exact::verify_terminal_build(build, wake, wait.completed_at_ms)?;
     let target = c2::session_target(&binding.machine, &binding.session);
     let receipts = terminal_receipts(finished, now_ms(), &target)?;
     let through = receipts["covered_until_ms"]
@@ -558,6 +548,7 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
             let ticket = row["ticket"]
                 .as_str()
                 .ok_or("terminal build record has no ticket")?;
+            let frozen = exact::request_from_status(&status, history.lane, ticket, None, wake)?;
             let stop = wake["accepted_stop"]["observed_at_ms"]
                 .as_i64()
                 .ok_or("terminal watcher record has no accepted Stop")?;
@@ -584,7 +575,11 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 &children,
                 Some(&status),
             )?;
-            if wait.stop_at_ms != stop || wait.wake != wake["wake"] || wait.job != wake["job"] {
+            if frozen["request_id"] != wait.request_id
+                || wait.stop_at_ms != stop
+                || wait.wake != wake["wake"]
+                || wait.job != wake["job"]
+            {
                 return Err(
                     "native waiting proof does not match the observed terminal candidate".into(),
                 );
@@ -605,6 +600,7 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 ticket,
                 &frame.to_string(),
                 wait,
+                frozen,
                 WakeOriginal::HistoricalSearch,
             )?;
             let delivered_at = proof
@@ -699,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-058-AC-2", "FR-067-AC-5")]
+    #[trace("FR-058-AC-2")]
     fn terminal_wake_can_be_the_first_instrumented_receipt() {
         let event = json!({"event":{
             "sender":"ix-board-recovery","outcome":"queued","original_id":"real","target":"session",

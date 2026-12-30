@@ -10,45 +10,7 @@ use relay_core::{
 use serde_json::Value;
 use sha2::Digest;
 
-use super::c1::{WaitProof, wait_proof_with_sources};
-
-/// Validate the exact build wake that continues a completed code-lead wait.
-pub(crate) fn evaluate(
-    program: &str,
-    lane: &str,
-    ticket: &str,
-    session: &str,
-    board: &Value,
-    watcher_jsonl: &str,
-    rollout: &str,
-    receipts: &Value,
-    wake_record: &(String, Message),
-    child_rollouts: &[String],
-    build_status: &Value,
-) -> Result<WaitProof, String> {
-    let proof = wait_proof_with_sources(
-        program,
-        lane,
-        ticket,
-        session,
-        board,
-        rollout,
-        child_rollouts,
-        Some(build_status),
-    )?;
-    evaluate_with_wait(
-        program,
-        lane,
-        ticket,
-        session,
-        board,
-        watcher_jsonl,
-        rollout,
-        receipts,
-        wake_record,
-        proof,
-    )
-}
+use super::c1::WaitProof;
 
 /// Verify the delivery for an independently verified native wait.
 pub(crate) fn evaluate_with_wait(

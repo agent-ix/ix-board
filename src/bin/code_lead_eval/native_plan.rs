@@ -279,7 +279,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("FR-075-AC-2", "FR-076-AC-19")]
+    #[trace("FR-075-AC-2")]
     fn exact_plan_readback_requires_current_tracker_and_recorded_revision() {
         let program = "AIDLC_SW1500_TEST";
         let before = json!({"format":"plan-show/1","program":program,"revision":2,"full_plan":true,

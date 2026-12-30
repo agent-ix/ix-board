@@ -66,6 +66,28 @@ impl WaitProof {
         lane: &str,
         session: &str,
     ) -> Result<Option<&'a str>, String> {
+        let row = self.accepted_stop_row(board, program, lane, session)?;
+        Ok(row["id"].as_str().filter(|id| !id.is_empty()))
+    }
+
+    pub(crate) fn accepted_assignment<'a>(
+        &self,
+        board: &'a Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+    ) -> Result<&'a Value, String> {
+        let row = self.accepted_stop_row(board, program, lane, session)?;
+        Ok(&row["data"]["event"]["facts"]["assignment"])
+    }
+
+    fn accepted_stop_row<'a>(
+        &self,
+        board: &'a Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+    ) -> Result<&'a Value, String> {
         let mut rows = board["halt_declarations"]
             .as_array()
             .ok_or("Board has no halt stream")?
@@ -83,7 +105,7 @@ impl WaitProof {
         if rows.next().is_some() {
             return Err("accepted Stop attempt has competing Board journal rows".into());
         }
-        Ok(row["id"].as_str().filter(|id| !id.is_empty()))
+        Ok(row)
     }
 }
 

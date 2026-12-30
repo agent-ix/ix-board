@@ -240,17 +240,47 @@ pub(super) fn request_from_status<'a>(
     if builds.next().is_some() {
         return Err("host status has competing rows for the exact frozen build request".into());
     }
+    let queued = wake["request"]["queued_at_ms"]
+        .as_i64()
+        .filter(|time| *time > 0);
+    let running = wake["request"]["running_at_ms"].as_i64();
     if build["owner"] != lane
         || build["ticket"] != ticket
         || build["suspect"] != false
-        || build["queued_at_ms"] != wake["request"]["queued_at_ms"]
-        || build["running_at_ms"] != wake["request"]["running_at_ms"]
+        || !queued
+            .zip(running)
+            .is_some_and(|(queued, running)| queued <= running)
+        || build["queued_at_ms"].as_i64() != queued
+        || build["running_at_ms"].as_i64() != running
     {
         return Err(
             "frozen ix-build request disagrees with the watcher ownership or timestamps".into(),
         );
     }
     Ok(build)
+}
+
+pub(super) fn verify_terminal_build(
+    build: &Value,
+    wake: &Value,
+    wait_closed_at_ms: i64,
+) -> Result<i64, String> {
+    let request = &wake["request"];
+    let completion = &wake["completion"];
+    let finished = completion["finished_at_ms"]
+        .as_i64()
+        .filter(|time| *time > wait_closed_at_ms)
+        .ok_or("terminal build did not finish after the native wait closed")?;
+    if build["queued_at_ms"] != request["queued_at_ms"]
+        || build["running_at_ms"] != request["running_at_ms"]
+        || build["finished_at_ms"].as_i64() != Some(finished)
+        || build["lifecycle_state"] != completion["terminal_state"]
+    {
+        return Err(
+            "ix-build and watcher terminal evidence disagree for the frozen request".into(),
+        );
+    }
+    Ok(finished)
 }
 
 pub(super) fn terminal_in_submission_turn(
@@ -379,5 +409,41 @@ mod tests {
         let mut wrong_time = status;
         wrong_time["requests"][0]["running_at_ms"] = json!(41);
         assert!(request_from_status(&wrong_time, lane, ticket, Some(request), &wake).is_err());
+        wrong_time["requests"][0]["running_at_ms"] = json!(40);
+        wrong_time["requests"][0]["queued_at_ms"] = json!(31);
+        assert!(request_from_status(&wrong_time, lane, ticket, Some(request), &wake).is_err());
+        wrong_time["requests"][0]["queued_at_ms"] = json!(30);
+        wrong_time["requests"][0]["suspect"] = json!(true);
+        assert!(request_from_status(&wrong_time, lane, ticket, Some(request), &wake).is_err());
+    }
+
+    #[test]
+    fn historical_and_named_wakes_require_the_same_terminal_build_after_stop() {
+        let wake = json!({
+            "request":{"queued_at_ms":30,"running_at_ms":40},
+            "completion":{"finished_at_ms":90,"terminal_state":"failed"}
+        });
+        let observed = json!({
+            "queued_at_ms":30,"running_at_ms":40,"finished_at_ms":90,"lifecycle_state":"failed"
+        });
+        assert_eq!(verify_terminal_build(&observed, &wake, 70), Ok(90));
+        assert_eq!(
+            verify_terminal_build(&observed, &wake, 90),
+            Err("terminal build did not finish after the native wait closed".into())
+        );
+        for (field, conflicting) in [
+            ("queued_at_ms", json!(31)),
+            ("running_at_ms", json!(41)),
+            ("finished_at_ms", json!(91)),
+            ("finished_at_ms", Value::Null),
+            ("lifecycle_state", json!("succeeded")),
+        ] {
+            let mut changed = observed.clone();
+            changed[field] = conflicting;
+            assert!(
+                verify_terminal_build(&changed, &wake, 70).is_err(),
+                "{field}"
+            );
+        }
     }
 }

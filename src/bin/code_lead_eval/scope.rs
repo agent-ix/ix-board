@@ -3,6 +3,53 @@
 
 use serde_json::Value;
 
+/// Check archived assignment authority using only the retained Board Stop and
+/// the caller's offline capture, when supplied.
+pub(crate) fn validate_archived(
+    lane: &str,
+    ticket: &str,
+    running_at_ms: i64,
+    assignment: &Value,
+    capture: Option<&Value>,
+) -> Result<(), String> {
+    let epoch = if assignment.is_null() {
+        None
+    } else {
+        if !assignment["tickets"]
+            .as_object()
+            .is_some_and(|tickets| tickets.contains_key(ticket))
+        {
+            return Err("accepted Stop assignment does not contain the exact ticket".into());
+        }
+        Some(
+            assignment["since_ms"]
+                .as_i64()
+                .filter(|epoch| (1..=running_at_ms).contains(epoch))
+                .ok_or("accepted Stop has no assignment epoch for the exact build")?,
+        )
+    };
+    if let Some(capture) = capture {
+        if capture["submitted_at_ms"].as_i64() != Some(running_at_ms) {
+            return Err("scope capture time does not match the exact build submission".into());
+        }
+        let lane_scope = &capture["lane_scope"];
+        validate(
+            lane,
+            ticket,
+            running_at_ms,
+            lane_scope,
+            &capture["program_scope"],
+            &capture["expanded_program"],
+        )?;
+        if epoch.is_some_and(|epoch| lane_scope["scope"]["set_at_ms"].as_i64() != Some(epoch)) {
+            return Err("scope capture and accepted Stop name different assignment epochs".into());
+        }
+    } else if epoch.is_none() {
+        return Err("archived wait needs a saved scope capture or recorded Stop assignment".into());
+    }
+    Ok(())
+}
+
 /// Require the exact candidate ticket to be assigned to the lane and present in
 /// the expanded program's active scope at the native submission time.
 pub(crate) fn validate(
@@ -149,5 +196,47 @@ mod tests {
                 .unwrap_err()
                 .contains("program scope changed after")
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-062-AC-2")]
+    fn archived_wait_checks_an_explicit_offline_capture_against_its_stop() {
+        let assignment = json!({"since_ms":100,"tickets":{(TICKET):{}}});
+        let capture = json!({
+            "submitted_at_ms":1000,
+            "lane_scope":lane_scope(),
+            "program_scope":program_scope(),
+            "expanded_program":expanded()
+        });
+        assert!(validate_archived(LANE, TICKET, 1000, &assignment, Some(&capture)).is_ok());
+        assert!(validate_archived(LANE, TICKET, 1000, &Value::Null, Some(&capture)).is_ok());
+
+        let mut unrelated = capture.clone();
+        unrelated["lane_scope"]["owner"]["id"] = json!("other:workspace:lead");
+        assert!(validate_archived(LANE, TICKET, 1000, &assignment, Some(&unrelated)).is_err());
+
+        let mut mismatched = capture.clone();
+        mismatched["submitted_at_ms"] = json!(999);
+        assert!(validate_archived(LANE, TICKET, 1000, &assignment, Some(&mismatched)).is_err());
+
+        let mut superseded = capture;
+        superseded["lane_scope"]["scope"]["set_at_ms"] = json!(99);
+        assert!(
+            validate_archived(LANE, TICKET, 1000, &assignment, Some(&superseded))
+                .unwrap_err()
+                .contains("different assignment epochs")
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-062-AC-2")]
+    fn archived_wait_without_capture_requires_the_exact_recorded_assignment() {
+        assert!(validate_archived(LANE, TICKET, 1000, &Value::Null, None).is_err());
+        let mut assignment = json!({"since_ms":100,"tickets":{"SWM-OTHER":{}}});
+        assert!(validate_archived(LANE, TICKET, 1000, &assignment, None).is_err());
+        assignment["tickets"] = json!({(TICKET):{}});
+        assert!(validate_archived(LANE, TICKET, 1000, &assignment, None).is_ok());
+        assignment["since_ms"] = json!(1001);
+        assert!(validate_archived(LANE, TICKET, 1000, &assignment, None).is_err());
     }
 }

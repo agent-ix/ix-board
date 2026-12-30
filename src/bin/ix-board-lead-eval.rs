@@ -108,8 +108,8 @@ enum Command {
         /// Independent full `ix-build status --json` snapshot.
         #[arg(long)]
         build_status_capture: Option<PathBuf>,
-        /// Legacy argument retained for old invocations.
-        #[arg(long, hide = true)]
+        /// Saved lane and program scope evidence for archived C1–C3.
+        #[arg(long)]
         scope_capture: Option<PathBuf>,
         /// Exact watcher JSONL for C2/C3.
         #[arg(long)]
@@ -579,7 +579,7 @@ fn run(cli: Cli) -> ExitCode {
         rollout,
         child_rollouts,
         build_status_capture,
-        scope_capture: _,
+        scope_capture,
         watcher_capture,
         receipt_capture,
         c5_capture,
@@ -734,6 +734,17 @@ fn run(cli: Cli) -> ExitCode {
             (Err(error), _) => Err(format!("ix-build status capture read failed: {error}")),
             (_, Err(error)) => Err(format!("child rollout read failed: {error}")),
         };
+        let proof = proof.and_then(|proof| {
+            validate_archived_wait_scope(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &proof,
+                scope_capture.as_deref(),
+            )
+        });
         match proof {
             Ok(_) => {
                 println!("PASS C1 program={program} lane={lane} ticket={ticket} session={session}")
@@ -799,9 +810,28 @@ fn run(cli: Cli) -> ExitCode {
                     .map_err(|e| format!("receipt capture read failed: {e}"))?,
             )
             .map_err(|e| format!("receipt capture JSON: {e}"))?;
+            let wait = code_lead_eval::c1::wait_proof_with_sources(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &rollout,
+                &child_rollouts,
+                Some(&status),
+            )?;
+            validate_archived_wait_scope(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &wait,
+                scope_capture.as_deref(),
+            )?;
             let original_id = code_lead_eval::c2::recovery_original_id(&receipts)?;
             let wake_message = code_lead_eval::c2::read_wake_message(&program, original_id)?;
-            let proof = code_lead_eval::c2::evaluate(
+            let proof = code_lead_eval::c2::evaluate_with_wait(
                 &program,
                 &lane,
                 &ticket,
@@ -811,8 +841,7 @@ fn run(cli: Cli) -> ExitCode {
                 &rollout,
                 &receipts,
                 &wake_message,
-                &child_rollouts,
-                &status,
+                wait,
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");
@@ -1016,6 +1045,32 @@ fn run(cli: Cli) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn validate_archived_wait_scope(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    proof: &code_lead_eval::c1::WaitProof,
+    capture: Option<&Path>,
+) -> Result<(), String> {
+    let archive = capture
+        .map(|path| {
+            let bytes =
+                fs::read(path).map_err(|error| format!("scope capture read failed: {error}"))?;
+            serde_json::from_slice(&bytes).map_err(|error| format!("scope capture JSON: {error}"))
+        })
+        .transpose()?;
+    let assignment = proof.accepted_assignment(board, program, lane, session)?;
+    code_lead_eval::scope::validate_archived(
+        lane,
+        ticket,
+        proof.request_started_at_ms,
+        assignment,
+        archive.as_ref(),
+    )
 }
 
 fn main() -> ExitCode {
