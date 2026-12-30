@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod continuity;
 mod native;
+mod tracker_update;
 
 pub(crate) use continuity::{
     Continuity, InitialAssignment, Progress, Wake, evaluate_handoff, evaluate_recorded_handoffs,

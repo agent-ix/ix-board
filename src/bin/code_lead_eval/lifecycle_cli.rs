@@ -85,8 +85,8 @@ struct HandoffFiles {
     next_ticket: String,
     next_report: PathBuf,
     next_worktree: Option<PathBuf>,
-    assignment_original_id: String,
-    assignment_message: PathBuf,
+    assignment_original_id: Option<String>,
+    assignment_message: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +364,14 @@ fn continuity(
         .handoff
         .as_ref()
         .ok_or("lifecycle capture has no handoff records")?;
+    let id = files
+        .assignment_original_id
+        .as_deref()
+        .ok_or("E1 handoff requires the original Fleet assignment ID")?;
+    let message = files
+        .assignment_message
+        .as_deref()
+        .ok_or("E1 handoff requires the original Fleet assignment message")?;
     let next_report = json(Some(&root.join(&files.next_report)), "next-duty lead check")?;
     let scope = snapshot
         .scope
@@ -373,7 +381,7 @@ fn continuity(
         .and_then(serde_json::from_value)
         .map_err(|error| format!("verified lane scope: {error}"))?;
     let assignment = json::<Message>(
-        Some(&root.join(&files.assignment_message)),
+        Some(&root.join(message)),
         "original Fleet assignment message",
     )?;
     lifecycle::evaluate_handoff(
@@ -386,7 +394,7 @@ fn continuity(
             next_worktree: files.next_worktree.as_deref(),
         },
         &InitialAssignment {
-            original_id: &files.assignment_original_id,
+            original_id: id,
             message: &assignment,
         },
     )

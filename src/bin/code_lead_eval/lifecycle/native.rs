@@ -45,7 +45,7 @@ pub(super) struct Turn {
     pub(super) final_message: Option<Text>,
     pub(super) work: Vec<Work>,
     pub(super) dispatch: Vec<Work>,
-    pub(super) tracker_updates: Vec<(i64, String)>,
+    pub(super) terminal_tracker_updates: Vec<(i64, String)>,
     handoff_inputs: Vec<(Text, bool)>,
 }
 
@@ -287,7 +287,7 @@ impl Native {
                     final_message: None,
                     work: Vec::new(),
                     dispatch: Vec::new(),
-                    tracker_updates: Vec::new(),
+                    terminal_tracker_updates: Vec::new(),
                     handoff_inputs: Vec::new(),
                 });
                 *cursor = Some(self.turns.len() - 1);
@@ -443,8 +443,10 @@ impl Native {
                     )
                     && let Some(output) = item["aggregated_output"].as_str()
                 {
-                    self.turns[index].tracker_updates.extend(
-                        tracker_update_targets(output).map(|ticket| (at_ms, ticket.to_owned())),
+                    self.turns[index].terminal_tracker_updates.extend(
+                        super::tracker_update::completed_tickets(&item["command"], output)
+                            .into_iter()
+                            .map(|ticket| (at_ms, ticket.to_owned())),
                     );
                 }
                 if item["type"] == "FileChange"
@@ -466,34 +468,6 @@ impl Native {
         }
         Ok(())
     }
-}
-
-fn tracker_update_targets(output: &str) -> impl Iterator<Item = &str> {
-    // Linear CLI 3.x prints the returned issue identifier and URL together on
-    // successful mutation. The independent tracker observation supplies state.
-    let mut lines = output.lines().peekable();
-    std::iter::from_fn(move || {
-        while let Some(line) = lines.next() {
-            let Some((ticket, _)) = line
-                .trim()
-                .strip_prefix("✓ Updated issue ")
-                .and_then(|line| line.split_once(": "))
-            else {
-                continue;
-            };
-            let url = lines
-                .peek()
-                .and_then(|url| url.trim().strip_prefix("https://linear.app/"));
-            if ix_board::work_scope::is_ticket_identifier(ticket)
-                && url
-                    .and_then(|url| url.split_once("/issue/"))
-                    .is_some_and(|(_, issue)| issue.split('/').next() == Some(ticket))
-            {
-                return Some(ticket);
-            }
-        }
-        None
-    })
 }
 
 fn retained_work(item: &Value) -> Option<Value> {

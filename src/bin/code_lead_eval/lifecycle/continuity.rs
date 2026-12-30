@@ -487,7 +487,7 @@ fn tracker_completion(
         native
             .turns
             .iter()
-            .flat_map(|turn| &turn.tracker_updates)
+            .flat_map(|turn| &turn.terminal_tracker_updates)
             .filter(|(at, ticket)| {
                 ticket == progress.completed_ticket
                     && *at > assigned_at

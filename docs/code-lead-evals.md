@@ -225,8 +225,9 @@ delivery, and acknowledgement receipts for the same native session. Retain
 receipt coverage from assignment through observed next work. The evaluator
 binds that order to the lane's assignment snapshot and refuses a later
 coordinator message or unattributed native input. Completion comes from an
-accepted native done Stop, or a native update receipt for the exact issue
-paired with Board's started-to-completed tracker readback.
+accepted native done Stop, or a successful native update that explicitly
+sets the exact issue to a terminal state, paired with Board's
+started-to-completed tracker readback.
 
 Record the next duty and its exact subject after completion. For `START`, a
 successful, ticket-bound native delivery dispatch proves progression. Existing

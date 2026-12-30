@@ -679,7 +679,7 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     let observed = json!({"program":PROGRAM,"observations":[snapshot(380,"completed"),snapshot(310,"started")]});
     let mut same_turn = initial();
     same_turn.push(item("first", 340, json!({"type":"CommandExecution","source":"unified_exec_startup",
-        "status":"completed","exit_code":0,"command":["/bin/bash","-c","<batched provider commands>"],
+        "status":"completed","exit_code":0,"command":["/bin/bash","-c",format!("git status --porcelain; linear issue update {FIRST} --state=\"Done\" && git status --short")],
         "aggregated_output":format!("provider context\n✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\nother output")})));
     same_turn.extend(work_rows("first", WORKTREE, "swm-101-next"));
     let same_turn = rollout(same_turn);
@@ -718,7 +718,8 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     let attempt = |ticket: &str, call_time, echoed_call: &str, duplicate_steer| {
         let mut events = initial();
         events.push(item("first", 340, json!({"type":"CommandExecution","source":"unified_exec_startup",
-            "status":"completed","exit_code":0,"aggregated_output":format!("✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\n")})));
+            "status":"completed","exit_code":0,"command":["/home/peter/.local/bin/linear","issue","update",FIRST,"-s","completed"],
+            "aggregated_output":format!("✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\n")})));
         if duplicate_steer {
             events.push(native_response_input(
                 "first",
@@ -773,6 +774,40 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         evaluate_start(
             &attempt(NEXT, 450, "start", false)
                 .replace("✓ Updated issue SWM-100", "✓ Updated issue SWM-999")
+        )
+        .unwrap_err()
+        .contains("no recorded completion")
+    );
+    let source = attempt(NEXT, 450, "start", false);
+    for unrelated_update in [
+        source.replace(r#""-s","completed""#, r#""--title","Updated title""#),
+        source.replace(r#""-s","completed""#, r#""--state","Coding""#),
+        source.replace(r#""update","SWM-100""#, r#""update","SWM-999""#),
+    ] {
+        assert_ne!(unrelated_update, source);
+        assert!(
+            evaluate_start(&unrelated_update)
+                .unwrap_err()
+                .contains("no recorded completion")
+        );
+    }
+    let ambiguous = same_turn.replace(
+        "git status --short",
+        "linear issue update SWM-100 --title Retitled",
+    );
+    assert_ne!(ambiguous, same_turn);
+    assert!(
+        evaluate_handoff(
+            &Continuity {
+                program: PROGRAM,
+                binding: &binding,
+                rollout: &ambiguous,
+                board: &observed,
+                receipts: &coverage,
+                wakes: &[],
+            },
+            &progress,
+            &fleet
         )
         .unwrap_err()
         .contains("no recorded completion")
@@ -949,7 +984,8 @@ fn lifecycle_cli_loads_saved_role_sources_and_reports_each_requested_check() {
         "lifecycle.json",
         json!({"snapshot":"snapshot.json","launch":{
         "role":"role.json","process":"process.json","agents":"agents.json",
-        "codex_home":HOME,"herdr_socket":SOCKET,"started_at_ms":150}}),
+        "codex_home":HOME,"herdr_socket":SOCKET,"started_at_ms":150},
+        "handoff":{"next_ticket":NEXT,"next_report":"historical-lead-check.json","next_worktree":WORKTREE}}),
     );
     let native = temp.path().join("rollout.jsonl");
     std::fs::write(
@@ -973,7 +1009,7 @@ fn lifecycle_cli_loads_saved_role_sources_and_reports_each_requested_check() {
         .arg("--lifecycle-capture")
         .arg(temp.path().join("lifecycle.json"))
         .arg("--rollout")
-        .arg(native)
+        .arg(&native)
         .assert()
         .code(1)
         .stdout(contains(
@@ -983,4 +1019,31 @@ fn lifecycle_cli_loads_saved_role_sources_and_reports_each_requested_check() {
             "FAIL A2 program=AIDLC lane=titan:dev:fixture ticket=all-assigned ",
             "reason=\"native effective hook inventory is unavailable\"",
         )));
+    save("board.json", json!({}));
+    save("receipts.json", json!({}));
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args([
+            "check",
+            "--only",
+            "E1",
+            "--lane",
+            LANE,
+            "--session",
+            SESSION,
+            "--ticket",
+            FIRST,
+        ])
+        .arg("--lifecycle-capture")
+        .arg(temp.path().join("lifecycle.json"))
+        .arg("--rollout")
+        .arg(&native)
+        .arg("--board-capture")
+        .arg(temp.path().join("board.json"))
+        .arg("--receipt-capture")
+        .arg(temp.path().join("receipts.json"))
+        .assert()
+        .code(1)
+        .stdout(contains(
+            "E1 handoff requires the original Fleet assignment ID",
+        ));
 }
