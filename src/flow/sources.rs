@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use ix_trace_rs::implements;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,6 +39,9 @@ pub(crate) struct TrackerObservation<'a> {
 const PULL_REQUESTS_PER_QUERY: usize = 20;
 /// Tickets read by one query.
 pub(super) const TICKETS_PER_QUERY: usize = 20;
+/// Controller timers fire every five minutes; retain review evidence for an hour so each run
+/// does not repeat the same 680-PR lookup. A changed PR head gets a distinct cache key.
+const CONTROLLER_REVIEW_TTL_SECONDS: i64 = 3_600;
 /// The first words of the comments `review::record::read` reads.
 const RECORD_PREFIXES: [&str; 2] = ["<!-- reviewer", "<!-- lead-record"];
 
@@ -458,12 +462,13 @@ pub(super) fn live(
     // The workspace snapshot is cache-only for controllers, but review records are not part
     // of that snapshot. Read their bounded, chunked queries so review-gated moves keep the
     // same evidence they have in an interactive plan run.
-    let reviews = read(
-        linear
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|linear| review_records(linear, &prs)),
-    );
+    let reviews = read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
+        if cached_tracker_only {
+            cached_review_records(linear, &prs, tracker_cache_path)
+        } else {
+            review_records(linear, &prs)
+        }
+    }));
     Ok(of_changes(
         pull_requests,
         reviews,
@@ -473,6 +478,80 @@ pub(super) fn live(
         tracker_cache_path,
         unavailable,
     ))
+}
+
+/// Review records share the workspace SQLite database and have a one-hour controller lifetime.
+/// The cache key includes the Linear source namespace, every observed PR identity/head, and the
+/// matched ticket update times. A new PR head or ticket update invalidates the cached evidence.
+fn cached_review_records(
+    linear: &crate::LinearGraphQlSource,
+    prs: &[ChangePullRequest],
+    cache_path: Option<&std::path::Path>,
+) -> Result<BTreeMap<String, Records>, String> {
+    use sha2::{Digest, Sha256};
+    let path = cache_path
+        .map(std::path::Path::to_owned)
+        .map(Ok)
+        .unwrap_or_else(crate::default_cache_path)
+        .map_err(|error| error.to_string())?;
+    let service =
+        crate::ReadService::open(linear.clone(), &path).map_err(|error| error.to_string())?;
+    let snapshot = cached_current_snapshot(&service)?;
+    let mut identity = linear.cache_namespace();
+    let issues = snapshot.issues.iter().collect::<Vec<_>>();
+    for pr in prs {
+        identity.push_str(&format!(
+            "\n{}#{}:{}:{}",
+            pr.repository, pr.number, pr.head, pr.created_at
+        ));
+        for issue in super::observe::tickets(pr, &issues) {
+            identity.push_str(&format!(
+                "\n{}:{}",
+                issue.id.0,
+                issue.updated_at.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    let review_key = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let connection = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute_batch("CREATE TABLE IF NOT EXISTS workspace_review_records (cache_key TEXT NOT NULL, review_key TEXT NOT NULL, fetched_at INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(cache_key, review_key));")
+        .map_err(|error| error.to_string())?;
+    let now = now();
+    connection
+        .execute(
+            "DELETE FROM workspace_review_records WHERE fetched_at < ?1",
+            rusqlite::params![now.saturating_sub(CONTROLLER_REVIEW_TTL_SECONDS)],
+        )
+        .map_err(|error| error.to_string())?;
+    let cached = connection
+        .query_row(
+            "SELECT fetched_at, payload FROM workspace_review_records WHERE cache_key = ?1 AND review_key = ?2",
+            rusqlite::params![linear.cache_namespace(), review_key],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if let Some((fetched_at, payload)) = cached
+        && now.saturating_sub(fetched_at) >= 0
+        && now.saturating_sub(fetched_at) < CONTROLLER_REVIEW_TTL_SECONDS
+    {
+        let comments: Comments =
+            serde_json::from_slice(&payload).map_err(|error| error.to_string())?;
+        return Ok(records(&comments));
+    }
+    let comments = review_comments(linear, prs)?;
+    let payload = serde_json::to_vec(&comments).map_err(|error| error.to_string())?;
+    connection
+        .execute(
+            "INSERT INTO workspace_review_records(cache_key, review_key, fetched_at, payload) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(cache_key, review_key) DO UPDATE SET fetched_at=excluded.fetched_at, payload=excluded.payload",
+            rusqlite::params![linear.cache_namespace(), review_key, now, payload],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(records(&comments))
 }
 
 /// GitHub with this process's credentials.

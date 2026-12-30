@@ -2794,7 +2794,7 @@ struct CommentData {
 }
 
 /// Native tracker comment retained for attributed review evidence.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkerComment {
     /// Native comment ID, absent in older selected projections.
@@ -3732,7 +3732,10 @@ mod tests {
             .saturating_sub(after_request_start.0);
         after_github_server.join().unwrap();
         let after_requests = after_server.join().unwrap();
-        assert_eq!(cached_controller_requests, 0);
+        assert_eq!(
+            cached_controller_requests, 0,
+            "a stale workspace snapshot is rejected without any tracker calls"
+        );
         assert_eq!(
             after_requests.len(),
             2,
@@ -3762,7 +3765,7 @@ mod tests {
                     "title": format!("EX-{number} fixture pull request"),
                     "body": "",
                     "headRefName": format!("fixture-{number}"),
-                    "headRefOid": format!("head-{number}"),
+                    "headRefOid": format!("{number:040x}"),
                     "isDraft": false,
                     "mergeable": "MERGEABLE",
                     "createdAt": "2026-12-30T00:00:00Z",
@@ -3774,13 +3777,50 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let listing = serde_json::json!({"data":{"repository":{"pullRequests":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}});
-        let github_bodies = vec![listing.to_string(), listing.to_string()];
-        let (address, github_server) = crate::fleet::github::fixture::serve(github_bodies);
-        let github = crate::fleet::github::PullRequestReads::new(
-            &format!("http://{address}/graphql"),
-            Some("fixture-token".to_owned()),
-            std::time::Duration::from_secs(10),
+        let first_head = format!("{:040x}", 1);
+        let review_marker = crate::review::record::marker(
+            &crate::review::record::Provenance {
+                repo: "example-org/example-repo".to_owned(),
+                visibility: "private".to_owned(),
+                quoin: "1.2.3".to_owned(),
+                module: "spec-artifacts-process@v1.0.0".to_owned(),
+                model: "fixture".to_owned(),
+                run: "run-1".to_owned(),
+            },
+            "SR-001",
+            &first_head,
+            &crate::review::record::MarkerKind::Review {
+                method: "code-review",
+                lang: "rust",
+                pr: "example-repo#1",
+            },
+        )
+        .unwrap();
+        let review_body = format!(
+            "{review_marker}\n\n**SR-001 · #1 · PASS**\n\n{}",
+            crate::review::record::data_section(&crate::review::record::ReviewData {
+                clean: true,
+                scope: Vec::new(),
+                findings: Vec::new(),
+                bindings: Vec::new(),
+            })
+            .unwrap()
         );
+        let github_reads = || {
+            let (address, server) = crate::fleet::github::fixture::serve(vec![
+                listing.to_string(),
+                listing.to_string(),
+            ]);
+            (
+                crate::fleet::github::PullRequestReads::new(
+                    &format!("http://{address}/graphql"),
+                    Some("fixture-token".to_owned()),
+                    std::time::Duration::from_secs(10),
+                ),
+                server,
+            )
+        };
+        let (github, github_server) = github_reads();
 
         let mut responses = vec![project_page, issue_page];
         for chunk in 0..34 {
@@ -3790,7 +3830,17 @@ mod tests {
             responses.push(serde_json::json!({"data":{"comments":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
         }
         for _ in 0..34 {
-            responses.push(serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
+            let nodes = if responses.len() == 36 {
+                vec![serde_json::json!({
+                    "id": "review-1",
+                    "createdAt": "2026-12-30T00:00:00Z",
+                    "body": review_body,
+                    "issue": {"id": "ticket-0"}
+                })]
+            } else {
+                Vec::new()
+            };
+            responses.push(serde_json::json!({"data":{"comments":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
         }
         let (endpoint, linear_server) = mock_linear(responses);
         let source = LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap();
@@ -3813,7 +3863,7 @@ mod tests {
         )
         .for_controller()
         .with_linear_source(source.clone())
-        .with_tracker_cache_path(cache_path)
+        .with_tracker_cache_path(cache_path.clone())
         .with_github_reads(github);
         let observed = controller.observed();
         assert!(observed.is_ok(), "controller observation failed");
@@ -3822,19 +3872,29 @@ mod tests {
         let first = &observed.as_ref().unwrap().subjects[0];
         assert_eq!(
             first.facts["review_recorded"].value,
-            crate::flow::pack::FactValue::Boolean(false)
+            crate::flow::pack::FactValue::Boolean(true)
         );
         assert_eq!(
             first.facts["findings_resolved"].value,
-            crate::flow::pack::FactValue::Boolean(false)
+            crate::flow::pack::FactValue::Boolean(true)
         );
         assert_eq!(
             first.facts["review_passed_at"].value,
-            crate::flow::pack::FactValue::Time(None)
+            crate::flow::pack::FactValue::Time(Some(
+                crate::drift::timestamp_epoch("2026-12-30T00:00:00Z").unwrap() as i64
+            ))
         );
         assert_eq!(
             first.facts["findings_recorded_at"].value,
             crate::flow::pack::FactValue::Time(None)
+        );
+        assert_eq!(
+            first.facts["findings_resolved_at"].value,
+            crate::flow::pack::FactValue::Time(None)
+        );
+        assert_eq!(
+            first.facts["review_rounds"].value,
+            crate::flow::pack::FactValue::Integer(1)
         );
         let requests = source
             .metrics
@@ -3851,7 +3911,72 @@ mod tests {
             70,
             "two cache seed requests plus 68 review reads"
         );
+        let second_request_start = source.metrics_start();
+        rusqlite::Connection::open(&cache_path)
+            .unwrap()
+            .execute(
+                "UPDATE workspace_review_records SET fetched_at = fetched_at - 300",
+                [],
+            )
+            .unwrap();
+        let (second_github, second_github_server) = github_reads();
+        let second_controller = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            vec!["example-org/example-repo".to_owned()],
+            Some(
+                crate::flow::pack::Pack::load(std::path::Path::new(
+                    "tests/fixtures/plan-packs/change",
+                ))
+                .unwrap(),
+            ),
+            crate::plan::document::Plan::default(),
+            i64::MAX,
+        )
+        .for_controller()
+        .with_linear_source(source.clone())
+        .with_tracker_cache_path(cache_path)
+        .with_github_reads(second_github);
+        let second = second_controller.observed();
+        assert!(second.is_ok(), "second controller observation failed");
+        assert_eq!(
+            second.as_ref().unwrap().completed,
+            observed.as_ref().unwrap().completed
+        );
+        assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["review_recorded"].value,
+            first.facts["review_recorded"].value
+        );
+        assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["findings_resolved"].value,
+            first.facts["findings_resolved"].value
+        );
+        assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["review_passed_at"].value,
+            first.facts["review_passed_at"].value
+        );
+        assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["findings_recorded_at"].value,
+            first.facts["findings_recorded_at"].value
+        );
+        assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["findings_resolved_at"].value,
+            first.facts["findings_resolved_at"].value
+        );
+        assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["review_rounds"].value,
+            first.facts["review_rounds"].value
+        );
+        assert_eq!(
+            source
+                .metrics
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .saturating_sub(second_request_start.0),
+            0,
+            "same-key warm shared cache should satisfy the second controller run"
+        );
         assert_eq!(github_server.join().unwrap().len(), 2);
+        assert_eq!(second_github_server.join().unwrap().len(), 2);
     }
 
     /// Trace: FR-008-AC-14, FR-008-AC-15
