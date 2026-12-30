@@ -18,9 +18,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use lifecycle::{
-    Continuity, HookInventory, HookPaths, Launch, Native, Progress, RestartSample, Wake,
-    evaluate_handoff, evaluate_hooks, evaluate_launch, evaluate_recorded_handoffs,
-    evaluate_restart, evaluate_run, evaluate_run_native, recorded_permission_profile,
+    Continuity, HookInventory, HookPaths, InitialAssignment, Launch, Native, Progress,
+    RestartSample, Wake, evaluate_handoff, evaluate_hooks, evaluate_launch,
+    evaluate_recorded_handoffs, evaluate_restart, evaluate_run, evaluate_run_native,
+    recorded_permission_profile,
 };
 
 const PROGRAM: &str = "AIDLC";
@@ -369,6 +370,69 @@ fn receipts(message: &Message, since: i64, through: i64) -> Value {
         "events":[receipt("delivered",message.sent_at_ms+1),receipt("acknowledged",message.sent_at_ms+5)]})
 }
 
+const E1_INIT: &str = "You are the code lead for this lane. Your assignment follows.";
+
+fn native_response_input(turn: &str, at_ms: i64, value: &str) -> Row {
+    (
+        "response_item",
+        at_ms,
+        json!({"type":"message","role":"user", "content":[{"type":"input_text","text":value}],
+        "internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["user.text"],
+            "content_item_metadata":[{"provenance":{"type":"user"}}]}}),
+    )
+}
+
+fn fleet_order(scope: &Scope) -> Message {
+    let target = AgentName::for_session(
+        &MachineName::new("titan").unwrap(),
+        &SESSION.parse().unwrap(),
+    );
+    let from: AgentName = scope.set_by.parse().unwrap();
+    let text = format!(
+        "ASSIGNMENT for lane {LANE}: work these 2 ticket(s) in order, starting with {FIRST}.\n\n=== 1/2 {FIRST} ===\n\n=== 2/2 {NEXT} ===\n"
+    );
+    let wire = relay_core::LaneScope::from(scope);
+    let digest = serde_json::to_vec(&(
+        LANE,
+        &wire.refs,
+        &wire.description,
+        &wire.set_by,
+        &from,
+        &target,
+        &text,
+        false,
+    ))
+    .unwrap();
+    Message {
+        from,
+        to: Target::Agent(LANE.parse().unwrap()),
+        text,
+        sent_at_ms: 118,
+        forwarded: false,
+        assignment: Some(Box::new(relay_core::delivery::ManagedAssignmentStamp {
+            schema: relay_core::delivery::AssignmentSchema::V1,
+            authority: Some(scope.set_by.parse().unwrap()),
+            lane: LANE.parse().unwrap(),
+            recipient: target,
+            session: SESSION.parse().unwrap(),
+            revision: 1,
+            digest: format!("{:x}", Sha256::digest(digest)),
+        })),
+    }
+}
+
+fn add_fleet_receipts(mut receipts: Value, assigned: &Message) -> Value {
+    receipts["covered_since_ms"] = json!(120);
+    let target = &assigned.assignment.as_ref().unwrap().recipient;
+    receipts["events"].as_array_mut().unwrap().extend([
+        ("queued", 120), ("delivered", 205), ("acknowledged", 215),
+    ].into_iter().map(|(outcome, at)| json!({"event":{
+        "original_id":"2-0/1","target":target.as_str(),"sender":assigned.from.as_str(),
+        "outcome":outcome,"attempt_id":"fleet-order","evidence":"codex_queued","observed_at_ms":at
+    }})));
+    receipts
+}
+
 #[test]
 #[trace("FR-057-AC-5", "FR-057-AC-18", "FR-058-AC-2")]
 fn handoff_requires_accepted_completion_then_native_next_work_without_operator_steer() {
@@ -399,20 +463,41 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         serde_json::from_value(json!({"set_by":"titan:dev:coordinator","set_at_ms":120,
         "refs":[{"kind":"ticket","id":FIRST},{"kind":"ticket","id":NEXT}]}))
         .unwrap();
+    let assigned = fleet_order(&scope);
+    let fleet = InitialAssignment {
+        original_id: "2-0/1",
+        message: &assigned,
+    };
+    let order_text = assigned.render_delivery_from_at(
+        assigned.from.as_str(),
+        false,
+        relay_core::delivery::AssignmentState::Current,
+        Some(204),
+    );
+    let initial = || {
+        vec![
+            task("task_started", "init", 105),
+            native_response_input("init", 110, E1_INIT),
+            input("init", 111, E1_INIT),
+            task("task_complete", "init", 115),
+            task("task_started", "first", 200),
+            native_response_input("first", 210, &order_text),
+        ]
+    };
     let next_head = "2".repeat(40);
     let report = json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","native_complete":true,
-        "scope_set_at_ms":120,"next":NEXT,"status":"CONTINUE","action":"RESOLVE_FINDINGS","observed_at_ms":440,
-        "gaps":[],"candidates":[{"ticket":NEXT,"action":"RESOLVE_FINDINGS","already_prompted":false,
-            "subject":format!("https://github.com/agent-ix/fixture/pull/5@{next_head}")}]});
+        "scope_set_at_ms":120,"next":NEXT,"status":"CONTINUE","action":"CONTINUE_TICKET","observed_at_ms":440,
+        "gaps":[],"candidates":[{"ticket":NEXT,"action":"CONTINUE_TICKET","already_prompted":false,
+            "subject":format!("linear:{NEXT}")}]});
     let progress = Progress {
         scope: &scope,
         completed_ticket: FIRST,
         next_ticket: NEXT,
         next_report: &report,
-        next_worktree: Path::new(WORKTREE),
+        next_worktree: Some(Path::new(WORKTREE)),
     };
     let message = recovery_message(NEXT, 424);
-    let receipts = receipts(&message, 399, 490);
+    let receipts = add_fleet_receipts(receipts(&message, 399, 490), &assigned);
     let wakes = [Wake {
         original_id: "1-0/1",
         message: &message,
@@ -427,7 +512,21 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
                     "cwd":path,"command":argv,"aggregated_output":output}),
             )
         };
+        let prior_pull = "https://github.com/agent-ix/fixture/pull/5";
+        let issue = json!({"complete":true,"missing":[],"issues":[{
+            "id":"id","identifier":NEXT,"title":"Fixture","state":"Coding","state_name":"Coding",
+            "state_type":"started","team_key":"SWM","priority":0.0,"sort_order":0.0,"blocked_by":[],
+            "attachment_urls":[prior_pull],"attachments_complete":true,"pull_requests":[{
+                "url":prior_pull,"repo":"fixture","number":5,"status":"merged","draft":false,
+                "created_at":null,"merged_at":null,"updated_at":null
+            }]
+        }]});
         [
+            command(
+                445,
+                &["ix-board", "issues", NEXT, "--json"],
+                &issue.to_string(),
+            ),
             command(
                 450,
                 &["git", "worktree", "list", "--porcelain"],
@@ -447,19 +546,19 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         ]
     };
     let build = |text: &str, path: &str, branch: &str| {
-        let mut events = vec![
-            task("task_started", "first", 200),
+        let mut events = initial();
+        events.extend([
             output("first", 350, "final_answer", &latest),
             task("task_complete", "first", 400),
             task("task_started", "next", 420),
-            input("next", 430, text),
-        ];
+            native_response_input("next", 430, text),
+        ]);
         events.extend(work_rows("next", path, branch));
         rollout(events)
     };
     let run = |native: &str, worktree: &Path, journal: &Value, deliveries: &Value| {
         let progress = Progress {
-            next_worktree: worktree,
+            next_worktree: Some(worktree),
             ..progress
         };
         evaluate_handoff(
@@ -472,6 +571,7 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
                 wakes: &wakes,
             },
             &progress,
+            &fleet,
         )
     };
     let recovery = message.render_from("unverified");
@@ -486,8 +586,8 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     let work: Vec<_> = recorded.work_items().collect();
     assert_eq!(
         work.len(),
-        3,
-        "streaming must retain both provenance commands and the patch"
+        4,
+        "streaming must retain ticket, checkout, origin and patch evidence"
     );
     assert_eq!(
         work.iter()
@@ -506,18 +606,23 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     };
     let candidates = [
         Progress {
-            next_worktree: Path::new("/fixture/swm-999"),
+            next_worktree: Some(Path::new("/fixture/swm-999")),
             ..progress
         },
         Progress { ..progress },
     ];
     assert_eq!(
-        evaluate_recorded_handoffs(&historical, &candidates, &recorded),
+        evaluate_recorded_handoffs(&historical, &candidates, &fleet, &recorded),
         Ok(1)
     );
     assert!(
-        evaluate_recorded_handoffs(&historical, std::slice::from_ref(&candidates[0]), &recorded,)
-            .is_err()
+        evaluate_recorded_handoffs(
+            &historical,
+            std::slice::from_ref(&candidates[0]),
+            &fleet,
+            &recorded,
+        )
+        .is_err()
     );
     let mut competing = result.clone();
     let mut refused = stop(
@@ -537,7 +642,9 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
     );
     let mut wrong_receipts = receipts.clone();
     for row in wrong_receipts["events"].as_array_mut().unwrap() {
-        row["event"]["target"] = json!(LANE);
+        if row["event"]["original_id"] == "1-0/1" {
+            row["event"]["target"] = json!(LANE);
+        }
     }
     assert!(
         run(&correct, Path::new(WORKTREE), &result, &wrong_receipts)
@@ -570,11 +677,17 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         "scope_set_at_ms":120,"tickets":{(FIRST):{"tracker":state},(NEXT):{"tracker":"started"}}}})
     };
     let observed = json!({"program":PROGRAM,"observations":[snapshot(380,"completed"),snapshot(310,"started")]});
-    let mut same_turn = vec![task("task_started", "first", 200)];
+    let mut same_turn = initial();
+    same_turn.push(item("first", 340, json!({"type":"CommandExecution","source":"unified_exec_startup",
+        "status":"completed","exit_code":0,"command":["/bin/bash","-c","<batched provider commands>"],
+        "aggregated_output":format!("provider context\n✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\nother output")})));
     same_turn.extend(work_rows("first", WORKTREE, "swm-101-next"));
     let same_turn = rollout(same_turn);
-    let coverage = json!({"complete":true,"has_more":false,"covered_since_ms":300,
-        "covered_until_ms":500,"events":[]});
+    let coverage = add_fleet_receipts(
+        json!({"complete":true,"has_more":false,"covered_since_ms":300,
+        "covered_until_ms":500,"events":[]}),
+        &assigned,
+    );
     assert_eq!(
         evaluate_handoff(
             &Continuity {
@@ -585,9 +698,105 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
                 receipts: &coverage,
                 wakes: &[]
             },
-            &progress
+            &progress,
+            &fleet
         ),
         Ok(())
+    );
+
+    let start = json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","native_complete":true,
+        "scope_set_at_ms":120,"next":NEXT,"status":"CONTINUE","action":"START","observed_at_ms":440,
+        "gaps":[],"candidates":[{"ticket":NEXT,"action":"START","already_prompted":false,"subject":""}]});
+    let dispatch = |at_ms, tool_type, call_id: &str, content: Value| {
+        let payload = if tool_type == "function_call" {
+            json!({"type":tool_type, "name":"spawn_agent","call_id":call_id,"arguments":content.to_string(),"turn_id":"first"})
+        } else {
+            json!({"type":tool_type, "call_id":call_id,"output":content.to_string(),"turn_id":"first"})
+        };
+        ("response_item", at_ms, payload)
+    };
+    let attempt = |ticket: &str, call_time, echoed_call: &str, duplicate_steer| {
+        let mut events = initial();
+        events.push(item("first", 340, json!({"type":"CommandExecution","source":"unified_exec_startup",
+            "status":"completed","exit_code":0,"aggregated_output":format!("✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\n")})));
+        if duplicate_steer {
+            events.push(native_response_input(
+                "first",
+                415,
+                "Operator: start the second ticket",
+            ));
+        }
+        events.push(dispatch(call_time, "function_call", "start", json!({"message":json!({
+            "format":"aidlc-child-dispatch/1","kind":"delivery","tickets":[ticket],"task":"Implement the assigned ticket"}).to_string()})));
+        events.push(dispatch(
+            480,
+            "function_call_output",
+            echoed_call,
+            json!({"agent_id":"05c5cc64-a5de-4de5-94f6-b0612eebf2ac"}),
+        ));
+        rollout(events)
+    };
+    let evaluate_start_with_receipts = |native: &str, receipts: &Value| {
+        evaluate_handoff(
+            &Continuity {
+                program: PROGRAM,
+                binding: &binding,
+                rollout: native,
+                board: &observed,
+                receipts,
+                wakes: &[],
+            },
+            &Progress {
+                next_report: &start,
+                next_worktree: None,
+                ..progress
+            },
+            &fleet,
+        )
+    };
+    let evaluate_start = |native: &str| evaluate_start_with_receipts(native, &coverage);
+    assert_eq!(evaluate_start(&attempt(NEXT, 450, "start", false)), Ok(()));
+    for invalid in [
+        attempt(FIRST, 450, "start", false),
+        attempt(NEXT, 435, "start", false),
+        attempt(NEXT, 450, "other-call", false),
+        attempt(NEXT, 450, "start", true),
+    ] {
+        assert!(evaluate_start(&invalid).is_err());
+    }
+    assert!(
+        evaluate_start(&attempt(NEXT, 450, "start", false).replace(E1_INIT, "work your scope"))
+            .unwrap_err()
+            .contains("approved initialization")
+    );
+    assert!(
+        evaluate_start(
+            &attempt(NEXT, 450, "start", false)
+                .replace("✓ Updated issue SWM-100", "✓ Updated issue SWM-999")
+        )
+        .unwrap_err()
+        .contains("no recorded completion")
+    );
+    assert!(
+        evaluate_start(
+            &attempt(NEXT, 450, "start", false)
+                .replace("starting with SWM-100", "starting with SWM-101")
+        )
+        .unwrap_err()
+        .contains("exact Fleet order")
+    );
+    let mut later_order = coverage.clone();
+    later_order["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"event":{
+            "original_id":"3-0/1","target":assigned.assignment.as_ref().unwrap().recipient.as_str(),
+            "sender":assigned.from.as_str(), "outcome":"queued", "observed_at_ms":470
+        }}));
+    assert!(
+        evaluate_start_with_receipts(&attempt(NEXT, 450, "start", false), &later_order)
+            .unwrap_err()
+            .contains("later coordinator message")
     );
 }
 

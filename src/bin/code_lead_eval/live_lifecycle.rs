@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    lifecycle::{self, Continuity, Launch, Native, Progress, RestartSample, Wake},
+    lifecycle::{
+        self, Continuity, InitialAssignment, Launch, Native, Progress, RestartSample, Wake,
+    },
     live_history::{item_worktree, parse_time, recorded_check},
     live_lane::{self, Verdict},
     live_table::History,
@@ -292,11 +294,15 @@ pub(crate) fn continuity(
                 .filter(|(at, report)| *at < latest && report["native_complete"] == true)
                 .filter_map(|(_, report)| {
                     let next = recorded_next_ticket(&report)?;
-                    super::stop::exact_candidate(&report, next).ok()?;
+                    let action =
+                        super::stop::exact_candidate(&report, next).ok()?["action"].as_str()?;
                     let [previous, next] = scope.refs.windows(2).find(|pair| pair[1].id == next)?
                     else {
                         return None;
                     };
+                    if action == "START" {
+                        return Some((previous.id.clone(), next.id.clone(), None, report));
+                    }
                     let path = worktrees
                         .entry(next.id.clone())
                         .or_insert_with(|| {
@@ -311,18 +317,18 @@ pub(crate) fn continuity(
                             }
                         })
                         .clone()?;
-                    Some((previous.id.clone(), next.id.clone(), path, report))
+                    Some((previous.id.clone(), next.id.clone(), Some(path), report))
                 })
                 .collect();
             if candidates.is_empty() {
                 return Ok(Verdict::Skip(
-                    "no historical exact next-duty decision with a recorded worktree was retained for this assignment".into(),
+                    "no historical exact next-duty decision with a dispatch or recorded worktree was retained for this assignment".into(),
                 ));
             }
-            let start = scope.set_at_ms.max(earliest);
+            let start = scope.set_at_ms;
             (start, Some((scope, candidates)))
         };
-        let receipts = exact_receipts(history.program, start, latest)?;
+        let receipts = exact_receipts(history.program, start, latest, handoff.is_some())?;
         let watcher_text = watcher
             .ok()
             .and_then(|path| live_lane::rollout_window(path, 16 * 1024 * 1024).ok());
@@ -382,6 +388,43 @@ pub(crate) fn continuity(
             wakes: &wakes,
         };
         if let Some((scope, candidates)) = handoff {
+            let ids: std::collections::BTreeSet<_> = receipts["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| &row["event"])
+                .filter(|event| event["sender"] == scope.set_by && event["outcome"] == "queued")
+                .filter_map(|event| event["original_id"].as_str())
+                .collect();
+            let assignments: Vec<_> = ids
+                .into_iter()
+                .filter_map(|id| super::c2::read_wake_message(history.program, id).ok())
+                .filter(|(id, message)| {
+                    lifecycle::verify_assignment(
+                        &evidence,
+                        &scope,
+                        &InitialAssignment {
+                            original_id: id,
+                            message,
+                        },
+                    )
+                    .is_ok()
+                })
+                .collect();
+            let (id, message) = match assignments.as_slice() {
+                [] => {
+                    return Ok(Verdict::Skip(
+                        "original Fleet assignment is unavailable for this native session".into(),
+                    ));
+                }
+                [assignment] => assignment,
+                _ => {
+                    return Err(
+                        "original Fleet assignment evidence is ambiguous for this native session"
+                            .into(),
+                    );
+                }
+            };
             let progress: Vec<_> = candidates
                 .iter()
                 .map(|(previous, next, worktree, report)| Progress {
@@ -389,13 +432,21 @@ pub(crate) fn continuity(
                     completed_ticket: previous,
                     next_ticket: next,
                     next_report: report,
-                    next_worktree: worktree,
+                    next_worktree: worktree.as_deref(),
                 })
                 .collect();
-            let index = lifecycle::evaluate_recorded_handoffs(&evidence, &progress, native)?;
+            let index = lifecycle::evaluate_recorded_handoffs(
+                &evidence,
+                &progress,
+                &InitialAssignment {
+                    original_id: id,
+                    message,
+                },
+                native,
+            )?;
             let (previous, next, _, _) = &candidates[index];
             return Ok(Verdict::Pass(format!(
-                "observed verified work advance from {previous} to {next}"
+                "observed verified work advance from {previous} to {next} after Fleet assignment {id}"
             )));
         }
         lifecycle::evaluate_run_native(&evidence, start, latest, native)?;
@@ -421,22 +472,63 @@ fn recorded_next_ticket(report: &Value) -> Option<&str> {
     }
 }
 
-fn exact_receipts(program: &str, since: i64, through: i64) -> Result<Value, String> {
-    let ordinary = eval_sources::read_json(
-        "agent-msg",
-        &[
-            "log",
-            "--receipts",
-            "--json",
-            "--since-ms",
-            &since.to_string(),
-            "--until-ms",
-            &through.to_string(),
-            "--max",
-            "500",
-        ],
-    )?;
-    let scoped = super::live_wait::wake_receipts_until(program, since, through, "500")?;
+fn exact_receipts(
+    program: &str,
+    since: i64,
+    through: i64,
+    assignment: bool,
+) -> Result<Value, String> {
+    let read = |since: i64| -> Result<[Value; 2], String> {
+        Ok([
+            eval_sources::read_json(
+                "agent-msg",
+                &[
+                    "log",
+                    "--receipts",
+                    "--json",
+                    "--since-ms",
+                    &since.to_string(),
+                    "--until-ms",
+                    &through.to_string(),
+                    "--max",
+                    "500",
+                ],
+            )?,
+            super::live_wait::wake_receipts_until(program, since, through, "500")?,
+        ])
+    };
+    let mut reports = read(since)?;
+    let mut since = since;
+    if assignment {
+        let starts = reports
+            .iter()
+            .map(|report| {
+                if report["complete"] == true {
+                    Some(since)
+                } else if report["reasons"] == json!(["before_instrumentation"])
+                    && report["has_more"] == false
+                    && report["pending_observations"] == 0
+                    && report["recording_gap_start_ms"].is_null()
+                    && report["recording_gap_end_ms"].is_null()
+                {
+                    report["instrumentation_start_ms"].as_i64().filter(|start| {
+                        since < *start && *start <= through && report["covered_since_ms"] == *start
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(start) = starts
+            .and_then(|starts| starts.into_iter().max())
+            .filter(|start| *start > since)
+        {
+            // E1 still requires the original queued record within the resulting
+            // complete interval. E2 always needs its original full window.
+            reports = read(start)?;
+            since = start;
+        }
+    }
     let covering = |report: &Value| {
         report["complete"] == true
             && report["has_more"] == false
@@ -448,12 +540,12 @@ fn exact_receipts(program: &str, since: i64, through: i64) -> Result<Value, Stri
                 .as_i64()
                 .is_some_and(|end| end >= through)
     };
-    if !covering(&ordinary) || !covering(&scoped) {
+    if !reports.iter().all(covering) {
         return Err(
             "ordinary relay and scoped recovery receipts do not cover the complete interval".into(),
         );
     }
-    let events = [ordinary, scoped]
+    let events = reports
         .into_iter()
         .flat_map(|mut report| {
             report["events"]

@@ -17,7 +17,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::lifecycle::{
-    self, Continuity, HookInventory, HookPaths, Launch, Progress, RestartSample, Wake,
+    self, Continuity, HookInventory, HookPaths, InitialAssignment, Launch, Progress, RestartSample,
+    Wake,
 };
 
 pub(crate) struct Inputs<'a> {
@@ -83,7 +84,9 @@ struct RestartFiles {
 struct HandoffFiles {
     next_ticket: String,
     next_report: PathBuf,
-    next_worktree: PathBuf,
+    next_worktree: Option<PathBuf>,
+    assignment_original_id: String,
+    assignment_message: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -369,6 +372,10 @@ fn continuity(
     let scope: Scope = serde_json::to_value(scope)
         .and_then(serde_json::from_value)
         .map_err(|error| format!("verified lane scope: {error}"))?;
+    let assignment = json::<Message>(
+        Some(&root.join(&files.assignment_message)),
+        "original Fleet assignment message",
+    )?;
     lifecycle::evaluate_handoff(
         &evidence,
         &Progress {
@@ -376,7 +383,11 @@ fn continuity(
             completed_ticket,
             next_ticket: &files.next_ticket,
             next_report: &next_report,
-            next_worktree: &files.next_worktree,
+            next_worktree: files.next_worktree.as_deref(),
+        },
+        &InitialAssignment {
+            original_id: &files.assignment_original_id,
+            message: &assignment,
         },
     )
 }

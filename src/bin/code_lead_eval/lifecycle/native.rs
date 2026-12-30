@@ -19,6 +19,7 @@ pub(crate) struct Native {
     pub(super) settings: Vec<Setting>,
     pub(super) approvals: Vec<i64>,
     pub(super) uncertain_turns: Vec<i64>,
+    pub(super) uncertain_handoff_inputs: Vec<i64>,
     pub(super) hooks: Vec<Text>,
     pub(super) inputs: Vec<Text>,
     pub(super) turns: Vec<Turn>,
@@ -40,9 +41,12 @@ pub(super) struct Turn {
     pub(super) start: i64,
     pub(super) end: Option<i64>,
     pub(super) completed: bool,
-    root_completion: bool,
+    pub(super) root_completion: bool,
     pub(super) final_message: Option<Text>,
     pub(super) work: Vec<Work>,
+    pub(super) dispatch: Vec<Work>,
+    pub(super) tracker_updates: Vec<(i64, String)>,
+    handoff_inputs: Vec<(Text, bool)>,
 }
 
 pub(crate) struct CompletedTurn<'a> {
@@ -116,6 +120,36 @@ impl Native {
             .flat_map(|turn| turn.work.iter().map(|work| (work.at_ms, &work.item)))
     }
 
+    /// A native user input can appear in both projections. Match the occurrences
+    /// one for one in the same turn, preserving additional inputs in either.
+    pub(super) fn handoff_inputs(&self) -> Vec<&Text> {
+        let mut inputs = Vec::new();
+        for turn in &self.turns {
+            let mut response = std::collections::BTreeMap::new();
+            for (text, is_response) in &turn.handoff_inputs {
+                if *is_response {
+                    *response.entry(text.value.as_str()).or_insert(0) += 1;
+                }
+            }
+            inputs.extend(
+                turn.handoff_inputs
+                    .iter()
+                    .filter_map(|(text, is_response)| {
+                        if !is_response
+                            && let Some(copies) = response.get_mut(text.value.as_str())
+                            && *copies > 0
+                        {
+                            *copies -= 1;
+                            None
+                        } else {
+                            Some(text)
+                        }
+                    }),
+            );
+        }
+        inputs
+    }
+
     /// Return millisecond evidence for the latest closed root turn.
     pub(crate) fn completed_root_turn(&self, id: &str) -> Option<CompletedTurn<'_>> {
         let turn = self.turns.last()?;
@@ -183,6 +217,31 @@ impl Native {
                 Some("event_msg") => {
                     result.observe(payload, session, at_ms, at_ms >= retain_from, &mut cursor)?
                 }
+                Some("response_item")
+                    if at_ms >= retain_from
+                        && payload["type"] == "message"
+                        && payload["role"] == "user" =>
+                {
+                    result.observe_user_response(payload, at_ms, cursor);
+                }
+                Some("response_item")
+                    if at_ms >= retain_from
+                        && (payload["type"] == "function_call_output"
+                            || payload["type"] == "function_call"
+                                && payload["name"] == "spawn_agent") =>
+                {
+                    let turn_id = payload["turn_id"].as_str().or_else(|| {
+                        payload["internal_chat_message_metadata_passthrough"]["turn_id"].as_str()
+                    });
+                    if let Some(index) =
+                        cursor.filter(|index| turn_id == Some(result.turns[*index].id.as_str()))
+                    {
+                        result.turns[index].dispatch.push(Work {
+                            at_ms,
+                            item: payload.clone(),
+                        });
+                    }
+                }
                 Some("token_usage_record")
                     if payload["thread_id"] == session
                         && cursor.is_some()
@@ -227,6 +286,9 @@ impl Native {
                     root_completion: false,
                     final_message: None,
                     work: Vec::new(),
+                    dispatch: Vec::new(),
+                    tracker_updates: Vec::new(),
+                    handoff_inputs: Vec::new(),
                 });
                 *cursor = Some(self.turns.len() - 1);
             }
@@ -271,13 +333,70 @@ impl Native {
         Ok(())
     }
 
+    fn observe_user_response(&mut self, payload: &Value, at_ms: i64, cursor: Option<usize>) {
+        let metadata = &payload["internal_chat_message_metadata_passthrough"];
+        let mut value = String::new();
+        let Some(parts) = payload["content"].as_array() else {
+            self.uncertain_handoff_inputs.push(at_ms);
+            return;
+        };
+        let kinds = metadata["content_item_kinds"].as_array();
+        let provenance = metadata["content_item_metadata"].as_array();
+        for (index, part) in parts.iter().enumerate() {
+            let kind = kinds
+                .and_then(|items| items.get(index))
+                .and_then(Value::as_str);
+            let source = provenance
+                .and_then(|items| items.get(index))
+                .map(|item| &item["provenance"]);
+            if source.is_some_and(|source| {
+                (source["type"] == "agents_md" && kind == Some("agents_md.instructions"))
+                    || (source["type"] == "harness"
+                        && source["hook"] == false
+                        && kind == Some("environments.environment_context"))
+                    || (source["type"] == "harness"
+                        && source["hook"] == true
+                        && part["text"]
+                            .as_str()
+                            .is_some_and(|text| !text.contains("[ix-relay] from ")))
+            }) {
+                continue;
+            }
+            let Some(text) = part["text"].as_str() else {
+                self.uncertain_handoff_inputs.push(at_ms);
+                continue;
+            };
+            value.push_str(text);
+        }
+        if !value.is_empty() {
+            let turn = payload["turn_id"]
+                .as_str()
+                .or_else(|| metadata["turn_id"].as_str());
+            if let Some(index) = cursor.filter(|index| turn == Some(self.turns[*index].id.as_str()))
+            {
+                self.turns[index]
+                    .handoff_inputs
+                    .push((Text { at_ms, value }, true));
+            } else {
+                self.uncertain_handoff_inputs.push(at_ms);
+            }
+        }
+    }
+
     #[implements("FR-053-AC-6")]
     fn item(&mut self, index: usize, item: &Value, at_ms: i64) -> Result<(), String> {
         match item["type"].as_str() {
-            Some("UserMessage") => self.inputs.push(Text {
-                at_ms,
-                value: text(item)?,
-            }),
+            Some("UserMessage") => {
+                let value = text(item)?;
+                self.turns[index].handoff_inputs.push((
+                    Text {
+                        at_ms,
+                        value: value.clone(),
+                    },
+                    false,
+                ));
+                self.inputs.push(Text { at_ms, value });
+            }
             Some("HookPrompt") => {
                 let fragments = item["fragments"]
                     .as_array()
@@ -294,6 +413,13 @@ impl Native {
                         .as_str()
                         .ok_or("native hook fragment has no text")?;
                     if text.contains("[ix-relay] from ") {
+                        self.turns[index].handoff_inputs.push((
+                            Text {
+                                at_ms,
+                                value: text.into(),
+                            },
+                            false,
+                        ));
                         self.inputs.push(Text {
                             at_ms,
                             value: text.into(),
@@ -309,6 +435,18 @@ impl Native {
                 }
             }
             Some("CommandExecution" | "FileChange") if item["status"] == "completed" => {
+                if item["type"] == "CommandExecution"
+                    && item["exit_code"] == 0
+                    && matches!(
+                        item["source"].as_str(),
+                        Some("unified_exec_startup" | "unified_exec_interaction")
+                    )
+                    && let Some(output) = item["aggregated_output"].as_str()
+                {
+                    self.turns[index].tracker_updates.extend(
+                        tracker_update_targets(output).map(|ticket| (at_ms, ticket.to_owned())),
+                    );
+                }
                 if item["type"] == "FileChange"
                     && item["changes"].as_object().is_some_and(|changes| {
                         changes.values().any(|change| {
@@ -328,6 +466,34 @@ impl Native {
         }
         Ok(())
     }
+}
+
+fn tracker_update_targets(output: &str) -> impl Iterator<Item = &str> {
+    // Linear CLI 3.x prints the returned issue identifier and URL together on
+    // successful mutation. The independent tracker observation supplies state.
+    let mut lines = output.lines().peekable();
+    std::iter::from_fn(move || {
+        while let Some(line) = lines.next() {
+            let Some((ticket, _)) = line
+                .trim()
+                .strip_prefix("✓ Updated issue ")
+                .and_then(|line| line.split_once(": "))
+            else {
+                continue;
+            };
+            let url = lines
+                .peek()
+                .and_then(|url| url.trim().strip_prefix("https://linear.app/"));
+            if ix_board::work_scope::is_ticket_identifier(ticket)
+                && url
+                    .and_then(|url| url.split_once("/issue/"))
+                    .is_some_and(|(_, issue)| issue.split('/').next() == Some(ticket))
+            {
+                return Some(ticket);
+            }
+        }
+        None
+    })
 }
 
 fn retained_work(item: &Value) -> Option<Value> {

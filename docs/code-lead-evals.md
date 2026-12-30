@@ -215,12 +215,23 @@ these sources for the remaining checks.
 | --- | --- |
 | A2 | Add `launch.hooks` with `config` (generated hooks JSON), the loaded thread's `hooks/list` `request` and `response`, `observed_at_ms`, and the installed `board`, `relay`, `launcher`, and `association` paths. Pass `--board-capture` with the main Stop journal. |
 | A3 | Pass `--ticket`. Use the post-restart work snapshot as `snapshot`. Set `restart` to `before_snapshot`, `before_status`, `after_status`, `watcher_frame`, the exact build `request`, and `resumed_at_ms`. The two status files come from independent ix-build reads. |
-| E1 | Pass `--ticket` for the completed issue and set `handoff` to `next_ticket`, `next_report` (a saved lead check), and `next_worktree` (absolute path). |
+| E1 | Pass `--ticket` for the completed issue. Set `handoff` to `next_ticket`, `next_report` (a saved lead check), `assignment_original_id` (the exact Fleet assignment Relay stream ID with `/1`), and `assignment_message` (the saved original Relay message JSON). Supply `next_worktree` for checkout-based work. |
 | E2 | Set `run` to `since_ms` and `through_ms` from the observed four-hour window. |
 
-For E1, record the selected next duty and its exact subject. Use the same
-native checkout and scoped work proof as B3 for PR-head work and
-`CONTINUE_TICKET`, or the exact merged PR and ticket readbacks for CHECK_CLEANUP.
+For E1, initialize the native lead with `You are the code lead for this lane.
+Your assignment follows.` as one line, then send the exact ordered assignments
+through Fleet. Retain the original managed Relay message and its queue,
+delivery, and acknowledgement receipts for the same native session. Retain
+receipt coverage from assignment through observed next work. The evaluator
+binds that order to the lane's assignment snapshot and refuses a later
+coordinator message or unattributed native input. Completion comes from an
+accepted native done Stop, or a native update receipt for the exact issue
+paired with Board's started-to-completed tracker readback.
+
+Record the next duty and its exact subject after completion. For `START`, a
+successful, ticket-bound native delivery dispatch proves progression. Existing
+checkout-based duties use the same native checkout and scoped work proof as
+B3. `CHECK_CLEANUP` uses the exact merged PR and ticket readbacks.
 E1 and E2 also take `--rollout`,
 `--board-capture` and `--receipt-capture`.
 For a window containing automated wakes, provide a `wakes` array with

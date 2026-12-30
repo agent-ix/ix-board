@@ -14,8 +14,8 @@ mod continuity;
 mod native;
 
 pub(crate) use continuity::{
-    Continuity, Progress, Wake, evaluate_handoff, evaluate_recorded_handoffs, evaluate_run,
-    evaluate_run_native,
+    Continuity, InitialAssignment, Progress, Wake, evaluate_handoff, evaluate_recorded_handoffs,
+    evaluate_run, evaluate_run_native, verify_assignment,
 };
 pub(crate) use native::Native;
 
