@@ -43,9 +43,15 @@ struct Origin {
 }
 
 #[derive(Eq, PartialEq)]
-pub(super) struct NativeProof {
+struct NativeProof {
     origin: Origin,
     first_model_turn: String,
+    rollout: RolloutRevision,
+}
+
+#[derive(Eq, PartialEq)]
+pub(super) struct ScopedNativeProof {
+    origin: Origin,
     rollout: RolloutRevision,
 }
 
@@ -63,8 +69,8 @@ impl RolloutRevision {
     fn read(path: &Path) -> Result<Self, &'static str> {
         let record = std::fs::symlink_metadata(path)
             .map_err(|_| "verified native parent rollout unavailable")?;
-        if !record.is_file() || record.len() > MAX_INITIAL_ROLLOUT_BYTES {
-            return Err("complete initial native Stop history is unavailable");
+        if !record.is_file() {
+            return Err("verified native parent rollout is not a regular file");
         }
         Ok(Self {
             device: record.dev(),
@@ -468,27 +474,53 @@ fn authenticated_native_stop(
     callback: &NativeChildHookCaller,
     spawn_granted: bool,
 ) -> Result<NativeProof, &'static str> {
-    native_stop_proof(target, work, event, callback, spawn_granted, true)
+    let (path, turn, message) = native_stop_source(target, work, event, spawn_granted)?;
+    let (records, rollout) = native_history(&path, true)?;
+    let (first_model_turn, assistant_item_id) =
+        verified_turn(&records, &work.binding.session, turn, message)
+            .ok_or("protected native main Stop or exact last tool outcome is unverified")?;
+    callback.check_current()?;
+    Ok(NativeProof {
+        origin: Origin {
+            binding: work.binding.clone(),
+            generation: callback.generation(),
+            turn_id: turn.into(),
+            assistant_item_id,
+        },
+        first_model_turn,
+        rollout,
+    })
 }
 
+#[implements("FR-057-AC-26")]
 pub(super) fn scoped_native_stop(
     target: &Target,
     work: &Snapshot,
     event: &Event,
     callback: &NativeChildHookCaller,
-    spawn_granted: bool,
-) -> Result<NativeProof, &'static str> {
-    native_stop_proof(target, work, event, callback, spawn_granted, false)
+) -> Result<ScopedNativeProof, &'static str> {
+    let (path, turn, message) = native_stop_source(target, work, event, false)?;
+    let (records, rollout) = native_history(&path, false)?;
+    let assistant_item_id = verified_scoped_turn(&records, turn, message)
+        .ok_or("exact current native Stop turn and final message are unverified")?;
+    callback.check_current()?;
+    Ok(ScopedNativeProof {
+        origin: Origin {
+            binding: work.binding.clone(),
+            generation: callback.generation(),
+            turn_id: turn.into(),
+            assistant_item_id,
+        },
+        rollout,
+    })
 }
 
-fn native_stop_proof(
+fn native_stop_source<'a>(
     target: &Target,
     work: &Snapshot,
-    event: &Event,
-    callback: &NativeChildHookCaller,
+    event: &'a Event,
     spawn_granted: bool,
-    require_last_tool_outcome: bool,
-) -> Result<NativeProof, &'static str> {
+) -> Result<(std::path::PathBuf, &'a str, &'a str), &'static str> {
     let binding = &work.binding;
     let turn = event
         .turn_id
@@ -515,34 +547,17 @@ fn native_stop_proof(
         return Err("native Stop parent or complete initial history is unverified");
     }
     verify_generated_hooks(&files.home, target, spawn_granted)?;
-    let (records, rollout) = native_history(&files.parent)?;
-    let (first_model_turn, assistant_item_id) = verified_turn_with_tool_check(
-        &records,
-        &binding.session,
-        turn,
-        message,
-        require_last_tool_outcome,
-    )
-    .ok_or(if require_last_tool_outcome {
-        "protected native main Stop or exact last tool outcome is unverified"
-    } else {
-        "protected native main Stop is unverified"
-    })?;
-    callback.check_current()?;
-    Ok(NativeProof {
-        origin: Origin {
-            binding: binding.clone(),
-            generation: callback.generation(),
-            turn_id: turn.to_owned(),
-            assistant_item_id,
-        },
-        first_model_turn,
-        rollout,
-    })
+    Ok((files.parent, turn, message))
 }
 
-fn native_history(path: &Path) -> Result<(Vec<Value>, RolloutRevision), &'static str> {
+fn native_history(
+    path: &Path,
+    require_initial: bool,
+) -> Result<(Vec<Value>, RolloutRevision), &'static str> {
     let before = RolloutRevision::read(path)?;
+    if require_initial && before.bytes > MAX_INITIAL_ROLLOUT_BYTES {
+        return Err("complete initial native Stop history is unavailable");
+    }
     let records = declared_child::read_parent_records(path)?;
     if RolloutRevision::read(path)? != before {
         return Err("native parent rollout changed during the exact Stop read");
@@ -634,22 +649,11 @@ enum LastInvocation<'a> {
     Unverified,
 }
 
-#[cfg(test)]
 fn verified_turn(
     records: &[Value],
     session: &str,
     target: &str,
     message: &str,
-) -> Option<(String, String)> {
-    verified_turn_with_tool_check(records, session, target, message, true)
-}
-
-fn verified_turn_with_tool_check(
-    records: &[Value],
-    session: &str,
-    target: &str,
-    message: &str,
-    require_last_tool_outcome: bool,
 ) -> Option<(String, String)> {
     let header = records.first()?;
     if header["type"] != "session_meta"
@@ -658,6 +662,26 @@ fn verified_turn_with_tool_check(
     {
         return None;
     }
+    scan_stop_turn(&records[1..], target, message, true)
+}
+
+fn verified_scoped_turn(records: &[Value], target: &str, message: &str) -> Option<String> {
+    let start = records.iter().rposition(|record| {
+        record["type"] == "event_msg"
+            && matches!(
+                record["payload"]["type"].as_str(),
+                Some("task_started" | "turn_started")
+            )
+    })?;
+    scan_stop_turn(&records[start..], target, message, false).map(|(_, item)| item)
+}
+
+fn scan_stop_turn(
+    records: &[Value],
+    target: &str,
+    message: &str,
+    require_last_tool_outcome: bool,
+) -> Option<(String, String)> {
     let mut current = None;
     let mut first_model = None;
     let mut model = false;
@@ -665,7 +689,7 @@ fn verified_turn_with_tool_check(
     let mut last = None;
     let mut invoked = BTreeSet::new();
     let mut assistant = None;
-    for record in &records[1..] {
+    for record in records {
         let payload = &record["payload"];
         match (record["type"].as_str()?, payload["type"].as_str()) {
             ("session_meta", _) => return None,
@@ -998,14 +1022,14 @@ mod tests {
             json!({"type":"session_meta","payload":{"id":"session"}})
         )
         .unwrap();
-        let (_, first) = native_history(file.path()).unwrap();
+        let (_, first) = native_history(file.path(), true).unwrap();
         writeln!(
             file,
             "{}",
             json!({"type":"event_msg","payload":{"type":"token_count"}})
         )
         .unwrap();
-        let (_, changed) = native_history(file.path()).unwrap();
+        let (_, changed) = native_history(file.path(), true).unwrap();
         assert!(changed != first);
     }
 
@@ -1224,7 +1248,7 @@ mod tests {
             json!({"type":"session_meta","payload":{"id":"session"}})
         )
         .unwrap();
-        proof.rollout = native_history(rollout.path()).unwrap().1;
+        proof.rollout = native_history(rollout.path(), true).unwrap().1;
         assert_eq!(
             commit(&mut conn, prefix, &target, 2, &proof, &result, || {
                 writeln!(
@@ -1234,7 +1258,7 @@ mod tests {
                 )
                 .unwrap();
                 let mut current = native_proof(&target.lane, "first");
-                current.rollout = native_history(rollout.path())?.1;
+                current.rollout = native_history(rollout.path(), true)?.1;
                 compare_native_stop(&proof, &current, Instant::now() + Duration::from_secs(1))
             }),
             Err("native Stop proof changed or expired before commit")

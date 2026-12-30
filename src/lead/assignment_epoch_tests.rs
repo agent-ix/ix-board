@@ -27,6 +27,9 @@ const TEST: &str =
     "lead::assignment_epoch_tests::fleet_assign_epoch_allows_case_adoption_and_declared_lead_check";
 const WAKE_TEST: &str = "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry";
 
+#[cfg(target_os = "linux")]
+mod due_stop;
+
 struct PrivateRedis {
     child: Child,
     url: String,
@@ -133,9 +136,9 @@ fn fleet_assign_epoch_allows_case_adoption_and_declared_lead_check() {
     }
 }
 
-fn registered_binding(relay: &mut Relay) -> WorkBinding {
+fn registered_binding(relay: &mut Relay, session: &str) -> WorkBinding {
     let machine = "host-c".parse().unwrap();
-    let session = "assignment-epoch-native-boundary".parse().unwrap();
+    let session: relay_core::SessionId = session.parse().unwrap();
     let now = relay.relay_now_ms().unwrap();
     let registration = Registration {
         name: AgentName::for_session(&machine, &session),
@@ -173,7 +176,7 @@ fn assigned_case_scenario() {
     let mut relay = Relay::connect(&url, Duration::from_secs(2))
         .unwrap()
         .with_prefix(PREFIX);
-    let binding = registered_binding(&mut relay);
+    let binding = registered_binding(&mut relay, "assignment-epoch-native-boundary");
     let program: crate::program_review::ProgramScope = serde_json::from_value(json!({
         "version":1,"program":PROGRAM,"coordinator":COORDINATOR,
         "lanes":[{"address":LANE,"slots":1}],

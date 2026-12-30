@@ -22,6 +22,8 @@ pub(crate) mod declared_child;
 pub(crate) mod declared_execution;
 pub(crate) mod declared_lane;
 pub(crate) mod declared_policy;
+#[cfg(target_os = "linux")]
+mod due_stop;
 mod duty;
 pub(crate) mod epochs;
 #[doc(hidden)]
@@ -2082,6 +2084,20 @@ impl ScopedStop<'_> {
         });
         if self.role.is_some() && check.is_none() {
             return json!({});
+        }
+        #[cfg(target_os = "linux")]
+        if self.managed_code_lead()
+            && let Some(event) = event.as_ref().filter(|event| event.main_stop())
+            && let Some(check) = &check
+            && let Some(answer) = due_stop::response(
+                self.target,
+                event,
+                &self.halt_context(Some(event)),
+                check.scoped_refusal().as_deref(),
+                deadline,
+            )
+        {
+            return check.with_status(answer);
         }
         if let Some(check) = check.as_ref()
             && let Some(refusal) = check.refusal()

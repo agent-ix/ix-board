@@ -535,7 +535,10 @@ fn validate_stop_declaration_guards(policy: &Policy) -> Checked<bool> {
             Selector::ScopeTicketOrder,
         ),
     ];
-    if !policy.rules().any(|rule| guards.iter().any(|(_, id, _, _, _)| rule.id == *id)) {
+    if !policy
+        .rules()
+        .any(|rule| guards.iter().any(|(_, id, _, _, _)| rule.id == *id))
+    {
         return Ok(false);
     }
     if policy.format != PolicyFormat::V2
@@ -554,7 +557,11 @@ fn validate_stop_declaration_guards(policy: &Policy) -> Checked<bool> {
         };
         let effect = &branch.effect;
         if branch.requires
-            != ["lane_scoped_stop_intake_verified", "lane_stop_declaration_unusable", predicate]
+            != [
+                "lane_scoped_stop_intake_verified",
+                "lane_stop_declaration_unusable",
+                predicate,
+            ]
             || policy.fact_sources(predicate) != Some(&[LaneScope, ProtectedCase])
             || effect.result != EffectResult::Hold
             || effect.instruction != Some(instruction)
@@ -828,8 +835,8 @@ fn validate_request_sources(policy: &Policy) -> Checked {
 fn valid_selector(effect: &Effect) -> bool {
     use EffectResult::{Hold, Move};
     use Instruction::{
-        CorrectStopDeclaration, DeclareChildBinding, DeclareHalt, SelectedCaseMove, VerifyCaseEvidence,
-        VerifyLaneAssignment,
+        CorrectStopDeclaration, DeclareChildBinding, DeclareHalt, SelectedCaseMove,
+        VerifyCaseEvidence, VerifyLaneAssignment,
     };
     match effect.select {
         None => true,
@@ -847,7 +854,9 @@ fn valid_selector(effect: &Effect) -> bool {
                     && effect.independence == Some(Independence::DeclaredDependencies)
                     && effect.on_ambiguity == Some(VerifyCaseEvidence)
             }
-            Some(VerifyCaseEvidence | DeclareHalt | CorrectStopDeclaration) => effect.result == Hold,
+            Some(VerifyCaseEvidence | DeclareHalt | CorrectStopDeclaration) => {
+                effect.result == Hold
+            }
             _ => false,
         },
     }

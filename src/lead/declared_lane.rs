@@ -379,6 +379,20 @@ fn disposition_valid(decision: &Decision) -> bool {
         )
 }
 
+#[ix_trace_rs::implements("FR-057-AC-26")]
+pub(super) fn due_stop_tickets(
+    policy: &Policy,
+    projection: &Projection,
+) -> Result<Vec<String>, PolicyError> {
+    let mut due = Vec::new();
+    for record in &projection.cases {
+        if !disposition_valid(&evaluate_case(policy, record, None)?) {
+            due.push(record.ticket.clone());
+        }
+    }
+    Ok(due)
+}
+
 fn verify_wait(
     policy: &Policy,
     record: &CaseRecord,

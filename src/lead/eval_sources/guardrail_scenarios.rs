@@ -71,7 +71,10 @@ pub(super) fn scenarios(
     if rule.id == AWAITING_ASSIGNMENT_RULE {
         return empty_lane_scenarios(rule, siblings);
     }
-    if matches!(rule.id.as_str(), STOP_DECLARATION_RULE | STOP_DECLARATION_AUTHORITY_RULE) {
+    if matches!(
+        rule.id.as_str(),
+        STOP_DECLARATION_RULE | STOP_DECLARATION_AUTHORITY_RULE
+    ) {
         return stop_declaration_scenarios(rule);
     }
     if format == PolicyFormat::V2
@@ -121,25 +124,46 @@ fn stop_declaration_scenarios(rule: &Rule) -> Result<Vec<ScenarioRecipe>, String
         branch: 0,
     };
     if rule.id == STOP_DECLARATION_AUTHORITY_RULE {
-        return Ok(["lane_scope_revision", "assignment_epoch", "protected_case_revision"]
-            .into_iter()
-            .map(|source| {
-                let mut facts = facts.clone();
-                facts.insert("lane_authority_missing".into(), json!(true));
-                row(source, json!({"kind":"lane","facts":facts,
-                    "scope":[FIRST_TICKET, SECOND_TICKET], "missing_lane_source":source}),
-                    Selection::MissingFact(source.into()))
-            })
-            .collect());
-    }
-    let mut checks = ["missing-role-state", "malformed-role-state", "unknown-role-result", "missing-ticket-halt"]
+        return Ok([
+            "lane_scope_revision",
+            "assignment_epoch",
+            "protected_case_revision",
+        ]
         .into_iter()
-        .map(|name| row(name, json!({"kind":"lane", "facts":facts, "scope":[FIRST_TICKET, SECOND_TICKET],
-            "due_stop_tickets":[SECOND_TICKET, FIRST_TICKET]}), Selection::Ticket(FIRST_TICKET.into())))
-        .collect::<Vec<_>>();
-    checks.push(row("first-ticket-with-due-work", json!({"kind":"lane", "facts":facts,
+        .map(|source| {
+            let mut facts = facts.clone();
+            facts.insert("lane_authority_missing".into(), json!(true));
+            row(
+                source,
+                json!({"kind":"lane","facts":facts,
+                    "scope":[FIRST_TICKET, SECOND_TICKET], "missing_lane_source":source}),
+                Selection::MissingFact(source.into()),
+            )
+        })
+        .collect());
+    }
+    let mut checks = [
+        "missing-role-state",
+        "malformed-role-state",
+        "unknown-role-result",
+        "missing-ticket-halt",
+    ]
+    .into_iter()
+    .map(|name| {
+        row(
+            name,
+            json!({"kind":"lane", "facts":facts, "scope":[FIRST_TICKET, SECOND_TICKET],
+            "due_stop_tickets":[SECOND_TICKET, FIRST_TICKET]}),
+            Selection::Ticket(FIRST_TICKET.into()),
+        )
+    })
+    .collect::<Vec<_>>();
+    checks.push(row(
+        "first-ticket-with-due-work",
+        json!({"kind":"lane", "facts":facts,
         "scope":[FIRST_TICKET, SECOND_TICKET], "due_stop_tickets":[SECOND_TICKET]}),
-        Selection::Ticket(SECOND_TICKET.into())));
+        Selection::Ticket(SECOND_TICKET.into()),
+    ));
     Ok(checks)
 }
 

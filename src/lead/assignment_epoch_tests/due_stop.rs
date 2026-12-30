@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::{
+    fs::{self, File, FileTimes},
+    io::Write,
+    os::unix::fs::symlink,
+    path::Path,
+    time::UNIX_EPOCH,
+};
+
+use serde_json::Value;
+
+use super::*;
+use crate::role_state::Role;
+
+const RUN: &str = "IX_BOARD_DUE_STOP_TEST_STAGE";
+const FILTER: &str =
+    "lead::assignment_epoch_tests::due_stop::scoped_stop_refusals_name_the_actual_due_ticket";
+const SESSION: &str = "01a2c772-538f-7051-acab-f289829675b0";
+const TURN: &str = "01a2c773-fd81-7fb1-ae9d-ac63b1ea3f44";
+const MARKER: &str = "B1_NATIVE_WORKER ";
+
+#[test]
+#[trace("FR-057-AC-26")]
+fn scoped_stop_refusals_name_the_actual_due_ticket() {
+    let policy = crate::lead::declared_policy::embedded().unwrap();
+    if !policy
+        .rule_ids()
+        .any(|rule| rule == "LaneStopDeclarationRequired")
+    {
+        return;
+    }
+    match std::env::var(RUN).as_deref() {
+        Ok("callback") => {
+            let target = crate::lead::Target {
+                program: PROGRAM.into(),
+                lane: LANE.into(),
+            };
+            let stop = crate::lead::ScopedStop {
+                target: &target,
+                authority: None,
+                assignment_file: None,
+                assignment_harness: None,
+                role: Some(Role::CodeLead),
+            };
+            assert!(stop.managed_code_lead());
+            let answer = stop.worker(Instant::now() + Duration::from_secs(7));
+            println!("{MARKER}{answer}");
+        }
+        Ok("native-parent") => native_parent_fixture(),
+        _ => {
+            let root = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let server = PrivateRedis::start(root.path());
+            let path = root.path();
+            let role = path.join("role");
+            for directory in [
+                role.clone(),
+                role.join("sessions"),
+                role.join(".role-bin"),
+                path.join("bin"),
+            ] {
+                fs::create_dir(&directory).unwrap();
+                fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let socket = path.join("private-herdr.sock");
+            protected_file(
+                &role.join(".codex-role-lane.json"),
+                &json!({
+                    "program":PROGRAM, "lane":LANE, "role":"code_lead", "socket":socket,
+                    "hooks":["board_stop","herdr_session","relay"],
+                })
+                .to_string(),
+            );
+            let board = std::env::current_exe().unwrap();
+            symlink(&board, role.join(".role-bin/ix-board")).unwrap();
+            protected_file(&role.join("hooks.json"), &json!({"hooks":{"Stop":[{"hooks":[{
+                "command":format!("'{}' lead stop --program {PROGRAM} --lane '{LANE}' --enforce --require-halt --role-state code_lead", board.display()),
+                "timeout":8, "type":"command"
+            }]}]}}).to_string());
+            protected_file(&path.join("board.toml"), "");
+            // Supply only the external agent-msg work response. The registered binding,
+            // scope/epoch, native ancestry, rollout and adopted case are checked normally.
+            symlink("/usr/bin/cat", path.join("bin/agent-msg")).unwrap();
+            protected_file(&path.join("snapshot"), "");
+            let cache = path.join("tracker-tripwire.sqlite3");
+            protected_file(&cache, "a tracker read must not enter this path");
+            let cache_file = File::open(&cache).unwrap();
+            cache_file
+                .set_times(FileTimes::new().set_accessed(UNIX_EPOCH))
+                .unwrap();
+            let untouched = cache_file.metadata().unwrap().accessed().unwrap();
+            let result = Command::new(board)
+                .args(["--exact", FILTER, "--nocapture"])
+                .current_dir(path)
+                .env(RUN, "native-parent")
+                .env("HOME", path)
+                .env("PATH", path.join("bin"))
+                .env("CODEX_HOME", role)
+                .env_remove("CODEX_THREAD_ID")
+                .env("HERDR_SOCKET_PATH", socket)
+                .env("HERDR_PANE_ID", "w1:p1")
+                .env("IX_RELAY_URL", &server.url)
+                .env("IX_RELAY_PREFIX", PREFIX)
+                .env("IX_RELAY_MACHINE", "host-c")
+                .env("IX_RELAY_CONFIG", path.join("absent-relay.toml"))
+                .env("IX_BOARD_CONFIG_PATH", path.join("board.toml"))
+                .env("IX_BOARD_LEDGER_PATH", path.join("fleet.sqlite3"))
+                .env("IX_BOARD_CACHE_PATH", &cache)
+                .env_remove("LINEAR_API_KEY")
+                .env_remove("LINEAR_API_TOKEN")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                cache_file.metadata().unwrap().accessed().unwrap(),
+                untouched
+            );
+        }
+    }
+}
+
+fn protected_file(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn native_parent_fixture() {
+    let url = std::env::var("IX_RELAY_URL").unwrap();
+    let mut relay = Relay::connect(&url, Duration::from_secs(2))
+        .unwrap()
+        .with_prefix(PREFIX);
+    let binding = registered_binding(&mut relay, SESSION);
+    let program: crate::program_review::ProgramScope = serde_json::from_value(json!({
+        "version":1,"program":PROGRAM,"coordinator":COORDINATOR,
+        "lanes":[{"address":LANE,"slots":1}],
+        "scope":{"refs":[{"kind":"ticket","id":TICKET}],"set_by":COORDINATOR,"set_at_ms":42}
+    }))
+    .unwrap();
+    relay
+        .put_program_doc(PROGRAM, None, &program.to_body().unwrap(), COORDINATOR)
+        .unwrap();
+    let settings = crate::settings_value().unwrap();
+    let (fleet, program) = FleetConfig::for_program(
+        settings.as_ref(),
+        None,
+        Some(PROGRAM),
+        WhenRelayUnreachable::Refuse,
+    )
+    .unwrap();
+    let program = program.unwrap();
+    let mut ledger = AssignSink::resolve(&fleet).unwrap();
+    let (_, _, mut tracker) = super::super::tests::fixture();
+    let mut issue = tracker.issues.remove(0);
+    issue.identifier = TICKET.into();
+    issue.state = "Coding".into();
+    issue.state_name = "Coding".into();
+    issue.state_type = crate::WorkflowStateType::Started;
+    let batch = crate::IssueBatch {
+        issues: vec![issue],
+        missing: vec![],
+        complete: true,
+    };
+    let request = AssignRequest::new(
+        LANE.into(),
+        vec![ScopeRef {
+            kind: ScopeRefKind::Ticket,
+            id: TICKET.into(),
+            label: None,
+        }],
+        None,
+        COORDINATOR,
+        Some(COORDINATOR.into()),
+    );
+    let caller = AssignCaller::new(&binding.machine, Some(COORDINATOR.parse().unwrap()));
+    let assigned = assign(&mut relay, &mut ledger, &request, &batch, &caller).unwrap();
+    assert!(assigned.succeeded(), "{assigned:?}");
+    let now_ms = relay.relay_now_ms().unwrap();
+    let work = relay.work_snapshot(&binding, now_ms).unwrap();
+    let assignment = epochs::read_assignment_revision(&work).unwrap();
+    let evidence = vec!["relay:protected-assignment".into()];
+    let case = CaseStore::for_fleet(&fleet)
+        .unwrap()
+        .adopt_case(
+            crate::lead::declared_policy::embedded().unwrap(),
+            &program,
+            COORDINATOR,
+            &adopt::Request {
+                lane: LANE,
+                ticket: TICKET,
+                state: "Assigned",
+                evidence: &evidence,
+            },
+            &adopt::VerifiedTarget {
+                work: &work,
+                native: &native::fixture(&work, vec![]),
+                assignment: &assignment,
+                now_ms,
+            },
+        )
+        .unwrap();
+    let work_path = std::env::current_dir().unwrap().join("work");
+    protected_file(&work_path, &serde_json::to_string(&work).unwrap());
+    assert!(!crate::agents::lead_eval::child_dispatch_enabled(PROGRAM, &work.binding).unwrap());
+
+    let mut connection = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let halt =
+        format!(r#"HALT {{"ticket":"{TICKET}","state":"done","evidence":"unverified-example"}}"#);
+    for (message, expected) in [
+        (halt.clone(), "ROLE_STATE declaration is missing"),
+        (format!("ROLE_STATE {{broken}}\n{halt}"), "ROLE_STATE declaration is malformed or unusable"),
+        (format!("ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"working\",\"result\":\"unknown\",\"next_move\":null}}\n{halt}"),
+            "The case state is unknown."),
+        ("ROLE_STATE {\"role\":\"code_lead\",\"state\":\"closed\",\"result\":\"terminal\",\"next_move\":null}\nHALT {\"state\":\"done\",\"evidence\":\"no-ticket\"}".into(),
+            "A separate plain HALT declaration with a ticket is required."),
+    ] {
+        let answer = invoke_stop(&message);
+        assert_eq!(answer["decision"], "block", "{answer}");
+        let reason = answer["reason"].as_str().unwrap();
+        assert!(reason.contains(expected), "{reason}");
+        assert!(reason.contains(&format!("Due ticket {TICKET}.")), "{reason}");
+        assert!(reason.contains(r#"ROLE_STATE {"role":"code_lead","state":"<verified role state>""#), "{reason}");
+        assert!(reason.contains(&format!(r#"HALT {{"ticket":"{TICKET}","state":"<verified Stop disposition>""#)), "{reason}");
+        let audit = latest_stop(&mut connection);
+        assert_eq!(audit["facts"]["assignment"]["ticket"], TICKET, "{audit}");
+        assert_eq!(audit["facts"]["assignment"]["scope_revision"], assignment.revision);
+        assert_eq!(audit["facts"]["assignment"]["ticket_epoch_ms"], case.assignment_epoch_ms);
+        assert_eq!(audit["facts"]["assignment"]["case_id"], case.case_id);
+        assert_eq!(audit["facts"]["assignment"]["case_revision"], case.revision);
+        assert_eq!(audit["facts"]["decision_inputs"]["evidence_unavailable"], false);
+        assert_eq!(audit["facts"]["scoped_declaration_decision"]["rule_id"], "LaneStopDeclarationRequired");
+        assert_eq!(audit["facts"]["halt_verification"], "skipped");
+        assert_eq!(audit["facts"]["tracker_read"], "none");
+        assert_eq!(audit["action"], "refuse");
+    }
+
+    redis::cmd("HDEL")
+        .arg(epochs::scope_versions_key(PREFIX))
+        .arg(format!("epoch:{}", LANE.to_lowercase()))
+        .exec(&mut connection)
+        .unwrap();
+    let answer = invoke_stop(&halt);
+    assert_eq!(answer["decision"], "block", "{answer}");
+    let reason = answer["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("protected Relay ticket assignment epoch is unavailable"),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains(&format!("Due ticket {TICKET}.")),
+        "{reason}"
+    );
+    let audit = latest_stop(&mut connection);
+    assert_eq!(audit["facts"]["assignment"], Value::Null);
+    assert_eq!(
+        audit["facts"]["scoped_declaration_decision"]["rule_id"],
+        "LaneStopDeclarationAuthorityRequired"
+    );
+    assert_eq!(audit["facts"]["tracker_read"], "none");
+}
+
+fn invoke_stop(message: &str) -> Value {
+    let role = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    let rollout = role
+        .join("sessions")
+        .join(format!("rollout-2026-12-30T06-54-48-{SESSION}.jsonl"));
+    let records = [
+        json!({"type":"session_meta","payload":{"id":SESSION,"source":"cli"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":TURN}}),
+        json!({"type":"turn_context","payload":{"turn_id":TURN}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":TURN,"item":{"type":"UserMessage"}}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer",
+            "id":"native-assistant-final","content":[{"type":"output_text","text":message}]}}),
+    ];
+    protected_file(
+        &rollout,
+        &(records.map(|record| record.to_string()).join("\n") + "\n"),
+    );
+    let event = json!({"hook_event_name":"Stop","stop_hook_active":false,"session_id":SESSION,
+        "turn_id":TURN,"transcript_path":rollout,"last_assistant_message":message});
+    let mut callback = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", FILTER, "--nocapture"])
+        .env(RUN, "callback")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    callback
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(event.to_string().as_bytes())
+        .unwrap();
+    let output = callback.wait_with_output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, response) = text.split_once(MARKER).unwrap();
+    serde_json::from_str(response.lines().next().unwrap()).unwrap()
+}
+
+fn latest_stop(connection: &mut redis::Connection) -> Value {
+    let rows: Vec<(String, Vec<String>)> = redis::cmd("XREVRANGE")
+        .arg(format!(
+            "{PREFIX}board:halt:events:v1:{}",
+            PROGRAM.to_lowercase()
+        ))
+        .arg(["+", "-", "COUNT", "4"])
+        .query(connection)
+        .unwrap();
+    rows.into_iter()
+        .find_map(|(_, fields)| {
+            let (first, remaining) = fields.split_first()?;
+            assert_eq!(first, "data");
+            let entry: Value = serde_json::from_str(remaining.first()?).unwrap();
+            let event = &entry["event"];
+            (event["decision_point"] == "stop_legitimacy").then(|| event.clone())
+        })
+        .unwrap()
+}

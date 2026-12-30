@@ -5,11 +5,12 @@ use ix_trace_rs::implements;
 use serde_json::{Value, json};
 
 use super::Event;
-use crate::role_state::{Declaration, Role, TurnResult};
+use crate::role_state::{Declaration, DeclarationError, Role, TurnResult};
 
 pub(super) struct Check {
     status: String,
     refusal: Option<String>,
+    declaration_error: Option<DeclarationError>,
     pub(super) result: Option<TurnResult>,
 }
 
@@ -61,7 +62,7 @@ impl Check {
                 role,
             ) {
                 Ok(declaration) => declaration,
-                Err(error) => return Some(Self::unavailable(role, &error.to_string())),
+                Err(error) => return Some(Self::invalid_declaration(role, error)),
             };
             let status = serde_json::to_string(&declaration)
                 .map(|payload| format!("ROLE_STATE {payload}"))
@@ -72,6 +73,7 @@ impl Check {
                     TurnResult::Blocked => None,
                     result => result.refusal().map(str::to_owned),
                 },
+                declaration_error: None,
                 result: Some(declaration.result),
             });
         }
@@ -80,7 +82,7 @@ impl Check {
                 .and_then(|declaration| declaration.clone().line().map(|line| (declaration, line)));
         let (declaration, status) = match declaration {
             Ok(declared) => declared,
-            Err(error) => return Some(Self::unavailable(role, &error.to_string())),
+            Err(error) => return Some(Self::invalid_declaration(role, error)),
         };
         let refusal = match declaration.result {
             TurnResult::Waiting if sandbox || !event.halt.requests_wait() => {
@@ -106,6 +108,7 @@ impl Check {
         Some(Self {
             status: format!("Declared {status}.{next}"),
             refusal: refusal.map(str::to_owned),
+            declaration_error: None,
             result: Some(declaration.result),
         })
     }
@@ -117,20 +120,44 @@ impl Check {
                 role.as_str()
             ),
             refusal: Some(reason.to_owned()),
+            declaration_error: None,
             result: None,
         }
+    }
+
+    fn invalid_declaration(role: Role, error: DeclarationError) -> Self {
+        let mut check = Self::unavailable(role, &error.to_string());
+        check.declaration_error = Some(error);
+        check
     }
 
     pub(super) fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn scoped_refusal(&self) -> Option<String> {
+        match self.declaration_error {
+            Some(DeclarationError::Missing) => {
+                Some("The ROLE_STATE declaration is missing.".into())
+            }
+            Some(error) => Some(format!(
+                "The ROLE_STATE declaration is malformed or unusable. {error}"
+            )),
+            None => self.refusal.clone(),
+        }
+    }
+
     #[implements("FR-057-AC-20")]
-    pub(super) fn apply(&self, mut answer: Value) -> Value {
+    pub(super) fn apply(&self, answer: Value) -> Value {
         if let Some(refusal) = &self.refusal {
             return json!({"decision":"block","reason":format!("{} {refusal}", self.status),
                 "systemMessage":self.status});
         }
+        self.with_status(answer)
+    }
+
+    pub(super) fn with_status(&self, mut answer: Value) -> Value {
         let status = answer["systemMessage"].as_str().map_or_else(
             || self.status.clone(),
             |prior| format!("{prior}\n{}", self.status),

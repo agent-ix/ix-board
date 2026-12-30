@@ -442,7 +442,7 @@ fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-fn connect() -> Result<(String, redis::Connection), &'static str> {
+pub(crate) fn connect() -> Result<(String, redis::Connection), &'static str> {
     let settings = relay_core::config::load_core(Default::default())
         .map_err(|_| "relay settings unavailable")?;
     let limit = Duration::from_millis(350);
@@ -1268,7 +1268,14 @@ fn append_to(
     events: Vec<Value>,
 ) -> Result<(), &'static str> {
     let (prefix, mut connection) = connect()?;
-    append_connected(stream_family, context, events, &prefix, &mut connection, false)
+    append_connected(
+        stream_family,
+        context,
+        events,
+        &prefix,
+        &mut connection,
+        false,
+    )
 }
 
 /// Append a scoped refusal using the connection that watches its protected authority.
@@ -1278,9 +1285,14 @@ pub(crate) fn append_scoped_refusal(
     fence: Option<(&str, &mut redis::Connection)>,
 ) -> Result<(), &'static str> {
     match fence {
-        Some((prefix, connection)) => {
-            append_connected("board:halt:events:v1", context, vec![event], prefix, connection, true)
-        }
+        Some((prefix, connection)) => append_connected(
+            "board:halt:events:v1",
+            context,
+            vec![event],
+            prefix,
+            connection,
+            true,
+        ),
         None => append(context, vec![event]),
     }
 }
