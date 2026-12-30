@@ -59,3 +59,7 @@ Original occurrence, original observed_at and issuer-qualified event identity ar
   }
 }
 ```
+
+## Service lifecycle readback for M68-T29
+
+completion_row M68-T29 carries the Board schedule controller's qualified read of the real service-owner lifecycle record through evidence, preserving original owner record identity/revision, duty/role/task-kind/case binding, principal_profile_ref/revision, bound principal, service instance and lifecycle generation. Only an exact authenticated ended/replaced disposition with required custody/wait settlement can project principal_retirement_current. The three Assigned/InProgress/Waiting-to-Due bindings use the existing controller actor and unchanged unbind effect. This is an actual local controller readback, not an E066/E116 Runtime event, synthetic session, new clock or proof from silence. Runtime profiles retain their actual E066/E116 owner paths; incompatible profile/kind/identity/generation is refused. The controller cannot create a new workflow grant or release an independent M12/resource custody claim.

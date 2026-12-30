@@ -24,6 +24,12 @@ The optional occurred_at Timestamp projects only the original producer occurrenc
 | authority_binding | JsonObject | 1..1 | |
 | duty_declaration | JsonObject | 1..1 | |
 | bound_principal | JsonObject | 1..1 | |
+| principal_profile_ref | JsonObject | 1..1 | |
+| principal_profile_revision | JsonObject | 1..1 | |
+| principal_profile_kind | String | 1..1 | |
+| principal_generation | JsonObject | 1..1 | |
+| principal_lifecycle_evidence | JsonObject | 1..1 | |
+| service_instance | JsonObject | 0..1 | |
 | duty_assignment | JsonObject | 0..1 | |
 | duty_case_binding | JsonObject | 0..1 | |
 | duty_instance | String | 1..1 |  |
@@ -50,7 +56,12 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "due_at",
     "authority_binding",
     "duty_declaration",
-    "bound_principal"
+    "bound_principal",
+    "principal_profile_ref",
+    "principal_profile_revision",
+    "principal_profile_kind",
+    "principal_generation",
+    "principal_lifecycle_evidence"
   ],
   "properties": {
     "occurred_at": {
@@ -100,10 +111,74 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "duty_case_binding": {
       "type": "object",
       "description": "Actual M12 AssignmentCaseBinding when assigned, preserving all six pins and applicable epoch/adoption."
+    },
+    "principal_profile_ref": {
+      "type": "object",
+      "description": "Exact immutable owning principal/lifecycle profile reference from duty_declaration; not a caller mode."
+    },
+    "principal_profile_revision": {
+      "type": "object",
+      "description": "Actual owner-qualified immutable profile revision."
+    },
+    "principal_profile_kind": {
+      "type": "string",
+      "description": "Qualified local proof protocol: runtime_session or service_instance, selected by the actual owner profile.",
+      "enum": [
+        "runtime_session",
+        "service_instance"
+      ]
+    },
+    "principal_generation": {
+      "type": "object",
+      "description": "Exact lifecycle generation under its actual Runtime or service owner; no inner codec is invented."
+    },
+    "principal_lifecycle_evidence": {
+      "type": "object",
+      "description": "Authentic owning lifecycle readback for the bound principal/generation and actual instance/session."
+    },
+    "service_instance": {
+      "type": "object",
+      "description": "Actual owner-qualified service execution identity, required for a service_instance profile."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "obligation.assigned"
+  "title": "obligation.assigned",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "principal_profile_kind": {
+            "const": "runtime_session"
+          }
+        },
+        "required": [
+          "principal_profile_kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "bound_session"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "principal_profile_kind": {
+            "const": "service_instance"
+          }
+        },
+        "required": [
+          "principal_profile_kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "service_instance"
+        ]
+      }
+    }
+  ]
 }
 ```
 
@@ -124,3 +199,7 @@ The canonical declaration is [E274](ix://agent-ix/ix-board/E274). A qualified de
 ## Declared binding projection
 
 The local role is an optional display alias, not the canonical Role identity or grant. duty_declaration and bound_principal resolve that actual owner-qualified Role; assigned work additionally resolves duty_assignment/duty_case_binding under real M12, with all six pins and applicable epoch/adoption. bound_session is present only for an actual session-based owner profile; assignment_epoch is only an optional qualified legacy numeric projection and cannot replace the actual M12 epoch. Autonomous duty authority needs positive owning no-assignment proof. Missing optional session/epoch never fabricates one and never bypasses a profile that actually requires it. These are local decoder outputs with actual source-owner qualification, not additional canonical event fields.
+
+## Profile-conditioned principal proof
+
+principal_profile_ref/revision must resolve the original immutable owner profile pinned by duty_declaration, and its qualified kind must agree with the canonical Role and bound_principal. Compare the actual owner's requirements before choosing a proof path: a caller cannot downgrade a Runtime owner to service_instance to skip session/epoch/seat evidence. Runtime-session profiles require a genuine bound_session and its actual Runtime lifecycle generation; service-instance profiles require real service_instance and owner lifecycle generation with positive no-assignment proof when autonomous. principal_lifecycle_evidence authenticates that owner and exact principal/instance/generation. JSON Schema enforces the two minimum local presence arms; actual profile-required M12 epochs, native seats, custody or additional Runtime requirements still need independent owning proof, never a guessed legacy numeric projection. A non-session service profile needs no fabricated session, seat or epoch. T29 retirement uses exact ended/replaced evidence rather than requiring liveness; unsupported/mismatched identity, generation, profile or owner evidence remains unqualified. These are local decoder fields only; canonical E274 payload and original occurrence/identity are unchanged.

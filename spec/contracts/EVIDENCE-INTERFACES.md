@@ -136,7 +136,7 @@ A ? suffix means conditional under the named catalogue rule; [] means a required
 | E271 | `assessment:Assessment`; `scope:ScopeRef`; `period:TimeWindow` | assessment, scope, period, duty_instance |
 | E272 | `assessment:Assessment`; `evidence:EvidenceRef[]`; `findings:Finding[]` | assessment, evidence, findings, duty_instance |
 | E273 | `assessment:Assessment`; `result:Outcome`; `action_references:ActionRecordRef[]` | assessment, result, action_references, duty_instance |
-| E274 | `duty:Obligation`; `role:Role`; `due_at:Instant` | duty_instance, authority_binding, duty_declaration, bound_principal, duty_assignment (conditional), duty_case_binding (conditional), role (optional display), due_at, bound_session (conditional), assignment_epoch (conditional legacy projection) |
+| E274 | `duty:Obligation`; `role:Role`; `due_at:Instant` | duty_instance, authority_binding, duty_declaration, bound_principal, principal_profile_ref/revision/kind, principal_generation, principal_lifecycle_evidence, service_instance (service profile), duty_assignment (conditional), duty_case_binding (conditional), role (optional display), due_at, bound_session (conditional), assignment_epoch (conditional legacy projection) |
 | E275 | `duty:Obligation`; `artifact:ArtifactRef`; `acceptance:DecisionRef` | duty_instance, artifact, acceptance, receiver_authority |
 | E276 | `duty:Obligation`; `reason:Reason`; `authority:AuthorityRef` | duty_instance, reason, decision_receipt |
 | E440 | `key:CacheKey`; `owner_run:SourceRun`; `generation:ProviderGeneration`; `claim_expires_at:Instant` | cache_key, owner_run, generation, claim, claim_expires_at |

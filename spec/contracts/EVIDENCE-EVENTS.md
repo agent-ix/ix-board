@@ -3986,7 +3986,12 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "due_at",
         "authority_binding",
         "duty_declaration",
-        "bound_principal"
+        "bound_principal",
+        "principal_profile_ref",
+        "principal_profile_revision",
+        "principal_profile_kind",
+        "principal_generation",
+        "principal_lifecycle_evidence"
       ],
       "properties": {
         "duty_instance": {
@@ -4028,8 +4033,72 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "duty_case_binding": {
           "type": "object",
           "description": "Actual M12 AssignmentCaseBinding when assigned, preserving all six pins and applicable epoch/adoption."
+        },
+        "principal_profile_ref": {
+          "type": "object",
+          "description": "Exact immutable owning principal/lifecycle profile reference from duty_declaration; not a caller mode."
+        },
+        "principal_profile_revision": {
+          "type": "object",
+          "description": "Actual owner-qualified immutable profile revision."
+        },
+        "principal_profile_kind": {
+          "type": "string",
+          "description": "Qualified local proof protocol: runtime_session or service_instance, selected by the actual owner profile.",
+          "enum": [
+            "runtime_session",
+            "service_instance"
+          ]
+        },
+        "principal_generation": {
+          "type": "object",
+          "description": "Exact lifecycle generation under its actual Runtime or service owner; no inner codec is invented."
+        },
+        "principal_lifecycle_evidence": {
+          "type": "object",
+          "description": "Authentic owning lifecycle readback for the bound principal/generation and actual instance/session."
+        },
+        "service_instance": {
+          "type": "object",
+          "description": "Actual owner-qualified service execution identity, required for a service_instance profile."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "principal_profile_kind": {
+                "const": "runtime_session"
+              }
+            },
+            "required": [
+              "principal_profile_kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "bound_session"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "principal_profile_kind": {
+                "const": "service_instance"
+              }
+            },
+            "required": [
+              "principal_profile_kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "service_instance"
+            ]
+          }
+        }
+      ]
     },
     "E275-board-codec": {
       "type": "object",
@@ -8562,3 +8631,7 @@ Canonical Truth fields retain true/false/unknown under their owner codec. E462 w
 ## Declared role and case qualification
 
 All local role/owner labels are profile aliases. Actual role_definition and task-kind identities are open data under their independent declaration authorities. Local decoder authority resolves EVIDENCE-AUTHORITY, actual M12 Assignment/AssignmentCaseBinding where assigned and positive owning no-assignment proof where autonomous. Canonical payloads and their owning codecs remain unchanged. E243 owner_authority_binding, E257 population_binding and E274 duty/authority/principal references are qualified local outputs only. E257 plan_revision is conditional on a plan-backed profile. E274 role/session/numeric epoch are optional legacy/display projections, with actual Role/declaration/M12 pins retained in referenced owner records; only a governing profile can require their exact qualified values. No synthetic ticket, plan, epoch or native-seat receipt fills a gap. Current handler authority and original fact authority have distinct phase bases; revocation cannot erase retained facts or grant new effects through replay.
+
+## M68 principal lifecycle qualification
+
+E274-board-codec principal_profile_ref/revision/kind, principal_generation and principal_lifecycle_evidence qualify the actual immutable duty owner profile and bound principal. Runtime-session mode requires real bound_session; service-instance mode requires actual service_instance. These minimum local schema arms never override the actual owner's additional epoch/seat/session/custody requirements. Profile kind comes from authenticated duty/profile owner readback, not a caller choice. Service principals with genuine grant, lifecycle instance/generation and autonomous no-assignment proof need no synthetic Runtime evidence. Actual Runtime E493 waits require a compatible profile and actual Runtime-owned registration. Retirement checks exact owner-proven ended/replaced identity/generation, independent of live-action liveness. Canonical E274 and every other canonical definition remain unchanged.

@@ -1,0 +1,186 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+// Normalized projections of actual owner-qualified references, not a new owner wire codec.
+// Authentic declaration/grant/case/handler/custody readback remain independent assumptions.
+enum PrincipalKind { RuntimeSession, ServiceInstance }
+enum LifecycleInput { None, RuntimeEnded, RuntimeReplaced, ServiceOwnerReadback }
+enum DutyState { Due, Assigned }
+enum Fault { None, UnqualifiedOwner, RevokedGrant, MissingNoAssignment, WrongProfile,
+  WrongProfileRevision, CallerDowngrade, MissingSession, WrongPrincipal,
+  WrongGeneration, WrongInstance, MissingEpoch, MissingSeat, Ended,
+  WrongRetirementSource, MissingCustody, WrongLifecycleOwner, RetiredWrongGeneration,
+  RetiredMissingSession, RetiredMissingEpoch, RetiredMissingSeat,
+  FakeRuntimeWait, MissingRuntimeWait, WrongRuntimeWaitGeneration }
+
+record OwnerProfile {
+  profileId:String; revision:String; kind:PrincipalKind;
+  requiresSession:Boolean; requiresEpoch:Boolean; requiresSeat:Boolean;
+  autonomous:Boolean; supportsRuntimeWait:Boolean;
+}
+function serviceProfile using v():OwnerProfile pure {
+  OwnerProfile { profileId:"service-duty-profile",revision:"profile-r1",kind:PrincipalKind::ServiceInstance,
+    requiresSession:false,requiresEpoch:false,requiresSeat:false,autonomous:true,supportsRuntimeWait:false }
+}
+function agentProfile using v(epochAndSeat:Boolean):OwnerProfile pure {
+  OwnerProfile { profileId:if epochAndSeat then "agent-assigned-profile" else "agent-owner-profile",
+    revision:"profile-r1",kind:PrincipalKind::RuntimeSession,requiresSession:true,
+    requiresEpoch:epochAndSeat,requiresSeat:epochAndSeat,autonomous:false,supportsRuntimeWait:true }
+}
+function sameProfile using v(a:OwnerProfile,b:OwnerProfile):Boolean pure {
+  a.profileId != "" and a.revision != "" and a.profileId = b.profileId and a.revision = b.revision
+  and a.kind = b.kind and a.requiresSession = b.requiresSession and a.requiresEpoch = b.requiresEpoch
+  and a.requiresSeat = b.requiresSeat and a.autonomous = b.autonomous and a.supportsRuntimeWait = b.supportsRuntimeWait
+}
+record PrincipalProof {
+  pinned:OwnerProfile; observed:OwnerProfile; ownerAuthentic:Boolean; grantCurrent:Boolean;
+  caseBindingQualified:Boolean; currentHandlerQualified:Boolean; noAssignmentProof:Boolean;
+  expectedPrincipal:String; observedPrincipal:String; expectedGeneration:String; observedGeneration:String;
+  expectedInstance:String; observedInstance:String; boundSession:String; runtimeSessionGeneration:String;
+  epochQualified:Boolean; seatQualified:Boolean; lifecycleOwnerAuthentic:Boolean; live:Boolean;
+  endedOrReplaced:Boolean; lifecycleInput:LifecycleInput; custodyQualified:Boolean;
+  runtimeWaitRegistered:Boolean; runtimePeerCompatible:Boolean; waitPrincipalAndGenerationMatch:Boolean;
+}
+function proof using v(owner:OwnerProfile,principal:String,generation:String,fault:Fault):PrincipalProof pure {
+  let downgraded:OwnerProfile = serviceProfile() in
+  let observed:OwnerProfile = if fault = Fault::CallerDowngrade then downgraded else
+    OwnerProfile { profileId:if fault = Fault::WrongProfile then "foreign-profile" else owner.profileId,
+      revision:if fault = Fault::WrongProfileRevision then "foreign-revision" else owner.revision,
+      kind:owner.kind,requiresSession:owner.requiresSession,requiresEpoch:owner.requiresEpoch,
+      requiresSeat:owner.requiresSeat,autonomous:owner.autonomous,supportsRuntimeWait:owner.supportsRuntimeWait } in
+  PrincipalProof { pinned:owner,observed:observed,ownerAuthentic:fault != Fault::UnqualifiedOwner,
+    grantCurrent:fault != Fault::RevokedGrant,caseBindingQualified:true,currentHandlerQualified:true,
+    noAssignmentProof:fault != Fault::MissingNoAssignment,expectedPrincipal:principal,
+    observedPrincipal:if fault = Fault::WrongPrincipal then "foreign-principal" else principal,
+    expectedGeneration:generation,observedGeneration:if fault = Fault::WrongGeneration or fault = Fault::RetiredWrongGeneration then "foreign-generation" else generation,
+    expectedInstance:"service-instance-a",observedInstance:if fault = Fault::WrongInstance then "foreign-instance" else "service-instance-a",
+    boundSession:if fault = Fault::MissingSession or fault = Fault::RetiredMissingSession or fault = Fault::CallerDowngrade or owner.kind = PrincipalKind::ServiceInstance then "" else "actual-runtime-session",
+    runtimeSessionGeneration:generation,epochQualified:owner.requiresEpoch and fault != Fault::MissingEpoch and fault != Fault::RetiredMissingEpoch,
+    seatQualified:owner.requiresSeat and fault != Fault::MissingSeat and fault != Fault::RetiredMissingSeat,lifecycleOwnerAuthentic:fault != Fault::WrongLifecycleOwner,
+    live:fault != Fault::Ended and fault != Fault::WrongRetirementSource and fault != Fault::MissingCustody
+      and fault != Fault::WrongLifecycleOwner and fault != Fault::RetiredWrongGeneration
+      and fault != Fault::RetiredMissingSession and fault != Fault::RetiredMissingEpoch and fault != Fault::RetiredMissingSeat,
+    endedOrReplaced:fault = Fault::Ended or fault = Fault::WrongRetirementSource or fault = Fault::MissingCustody
+      or fault = Fault::WrongLifecycleOwner or fault = Fault::RetiredWrongGeneration
+      or fault = Fault::RetiredMissingSession or fault = Fault::RetiredMissingEpoch or fault = Fault::RetiredMissingSeat,
+    lifecycleInput:if fault = Fault::WrongRetirementSource then
+      (if owner.kind = PrincipalKind::ServiceInstance then LifecycleInput::RuntimeEnded else LifecycleInput::ServiceOwnerReadback)
+      else if owner.kind = PrincipalKind::ServiceInstance then LifecycleInput::ServiceOwnerReadback else LifecycleInput::RuntimeEnded,
+    custodyQualified:fault != Fault::MissingCustody,
+    runtimeWaitRegistered:(owner.supportsRuntimeWait or fault = Fault::FakeRuntimeWait) and fault != Fault::MissingRuntimeWait,
+    runtimePeerCompatible:owner.supportsRuntimeWait,waitPrincipalAndGenerationMatch:fault != Fault::WrongRuntimeWaitGeneration }
+}
+
+// G68-1 and principal_profile_current: resolve the owner-pinned profile before branching.
+function profileCurrent using v(p:PrincipalProof):Boolean pure {
+  p.ownerAuthentic and p.caseBindingQualified and p.currentHandlerQualified and sameProfile(p.pinned,p.observed)
+}
+function exactPrincipal using v(p:PrincipalProof):Boolean pure {
+  p.expectedPrincipal != "" and p.expectedGeneration != "" and p.observedPrincipal = p.expectedPrincipal
+  and p.observedGeneration = p.expectedGeneration
+  and (p.pinned.kind != PrincipalKind::ServiceInstance or
+    (p.expectedInstance != "" and p.observedInstance = p.expectedInstance))
+}
+function requiredRuntimeEvidence using v(p:PrincipalProof):Boolean pure {
+  (not p.pinned.requiresSession or (p.boundSession != "" and p.runtimeSessionGeneration = p.expectedGeneration))
+  and (not p.pinned.requiresEpoch or p.epochQualified) and (not p.pinned.requiresSeat or p.seatQualified)
+}
+// G68-3/G68-4 and principal_binding_current.
+function principalCurrent using v(p:PrincipalProof):Boolean pure {
+  profileCurrent(p) and p.grantCurrent and exactPrincipal(p) and p.lifecycleOwnerAuthentic and p.live
+  and (not p.pinned.autonomous or p.noAssignmentProof) and requiredRuntimeEvidence(p)
+}
+function assign using v(p:PrincipalProof):DutyState pure {
+  if principalCurrent(p) then DutyState::Assigned else DutyState::Due
+}
+// G68-5: compatible declaration alone cannot issue a Runtime-owned wait.
+function runtimeWaitCurrent using v(p:PrincipalProof):Boolean pure {
+  principalCurrent(p) and p.pinned.supportsRuntimeWait and p.runtimePeerCompatible
+  and p.runtimeWaitRegistered and p.waitPrincipalAndGenerationMatch
+}
+// G68-13 uses exact retirement evidence, not the retired principal's live status.
+function retirementCurrent using v(p:PrincipalProof):Boolean pure {
+  profileCurrent(p) and exactPrincipal(p) and requiredRuntimeEvidence(p) and p.lifecycleOwnerAuthentic and p.endedOrReplaced
+  and p.custodyQualified and
+  (if p.pinned.kind = PrincipalKind::ServiceInstance then p.lifecycleInput = LifecycleInput::ServiceOwnerReadback
+   else p.lifecycleInput = LifecycleInput::RuntimeEnded or p.lifecycleInput = LifecycleInput::RuntimeReplaced)
+}
+
+function checkAll using v():Boolean pure {
+  let profiles:Sequence<OwnerProfile>[3,3] = sequence[serviceProfile(),agentProfile(true),agentProfile(false)] in
+  let principals:Sequence<String>[2,2] = sequence["principal-a","principal-b"] in
+  let generations:Sequence<String>[2,2] = sequence["generation-a","generation-b"] in
+  forall(owner in profiles: forall(principal in principals: forall(generation in generations:
+    let p:PrincipalProof = proof(owner,principal,generation,Fault::None) in
+    profileCurrent(p) and principalCurrent(p) and assign(p) = DutyState::Assigned
+    and runtimeWaitCurrent(p) = owner.supportsRuntimeWait and not retirementCurrent(p)
+  )))
+  and (let service:PrincipalProof = proof(serviceProfile(),"service-a","service-generation",Fault::None) in
+    service.boundSession = "" and not service.epochQualified and not service.seatQualified
+    and assign(service) = DutyState::Assigned and not runtimeWaitCurrent(service))
+  and not principalCurrent(proof(agentProfile(true),"agent","generation",Fault::MissingSession))
+  and not principalCurrent(proof(agentProfile(true),"agent","generation",Fault::MissingEpoch))
+  and not principalCurrent(proof(agentProfile(true),"agent","generation",Fault::MissingSeat))
+  and principalCurrent(proof(agentProfile(false),"agent","generation",Fault::MissingEpoch))
+  and principalCurrent(proof(agentProfile(false),"agent","generation",Fault::MissingSeat))
+  and not principalCurrent(proof(agentProfile(true),"agent","generation",Fault::CallerDowngrade))
+  and not principalCurrent(proof(serviceProfile(),"service","generation",Fault::WrongPrincipal))
+  and not principalCurrent(proof(serviceProfile(),"service","generation",Fault::WrongGeneration))
+  and not principalCurrent(proof(serviceProfile(),"service","generation",Fault::WrongInstance))
+  and not principalCurrent(proof(serviceProfile(),"service","generation",Fault::MissingNoAssignment))
+  and not profileCurrent(proof(serviceProfile(),"service","generation",Fault::WrongProfile))
+  and not profileCurrent(proof(serviceProfile(),"service","generation",Fault::WrongProfileRevision))
+  and not principalCurrent(proof(serviceProfile(),"service","generation",Fault::RevokedGrant))
+  and not runtimeWaitCurrent(proof(serviceProfile(),"service","generation",Fault::FakeRuntimeWait))
+  and not runtimeWaitCurrent(proof(agentProfile(true),"agent","generation",Fault::MissingRuntimeWait))
+  and not runtimeWaitCurrent(proof(agentProfile(true),"agent","generation",Fault::WrongRuntimeWaitGeneration))
+  and retirementCurrent(proof(serviceProfile(),"service","generation",Fault::Ended))
+  and retirementCurrent(proof(agentProfile(true),"agent","generation",Fault::Ended))
+  and not principalCurrent(proof(serviceProfile(),"service","generation",Fault::Ended))
+  and not retirementCurrent(proof(serviceProfile(),"service","generation",Fault::WrongRetirementSource))
+  and not retirementCurrent(proof(agentProfile(true),"agent","generation",Fault::WrongRetirementSource))
+  and not retirementCurrent(proof(serviceProfile(),"service","generation",Fault::MissingCustody))
+  and not retirementCurrent(proof(serviceProfile(),"service","generation",Fault::WrongLifecycleOwner))
+  and not retirementCurrent(proof(serviceProfile(),"service","generation",Fault::RetiredWrongGeneration))
+  and not retirementCurrent(proof(agentProfile(true),"agent","generation",Fault::RetiredMissingSession))
+  and not retirementCurrent(proof(agentProfile(true),"agent","generation",Fault::RetiredMissingEpoch))
+  and not retirementCurrent(proof(agentProfile(true),"agent","generation",Fault::RetiredMissingSeat))
+}
+function negativeUniversalSession using v():Boolean pure {
+  let p:PrincipalProof = proof(serviceProfile(),"service","generation",Fault::None) in
+  let universal:Boolean = principalCurrent(p) and p.boundSession != "" in universal = principalCurrent(p)
+}
+function negativeMissingRequiredSession using v():Boolean pure {
+  let p:PrincipalProof = proof(agentProfile(true),"agent","generation",Fault::MissingSession) in
+  let omittedSession:Boolean = profileCurrent(p) and exactPrincipal(p) and p.live and p.epochQualified and p.seatQualified in
+  omittedSession = principalCurrent(p)
+}
+function negativeWrongGeneration using v():Boolean pure {
+  let p:PrincipalProof = proof(serviceProfile(),"service","generation",Fault::WrongGeneration) in
+  let identityOnly:Boolean = profileCurrent(p) and p.observedPrincipal = p.expectedPrincipal and p.live in
+  identityOnly = principalCurrent(p)
+}
+function negativeWrongInstance using v():Boolean pure {
+  let p:PrincipalProof = proof(serviceProfile(),"service","generation",Fault::WrongInstance) in
+  let ignoresInstance:Boolean = profileCurrent(p) and p.observedPrincipal = p.expectedPrincipal
+    and p.observedGeneration = p.expectedGeneration and p.live in ignoresInstance = principalCurrent(p)
+}
+function negativeCallerDowngrade using v():Boolean pure {
+  let p:PrincipalProof = proof(agentProfile(true),"agent","generation",Fault::CallerDowngrade) in
+  let callerMode:Boolean = p.observed.kind = PrincipalKind::ServiceInstance and p.ownerAuthentic and p.grantCurrent in
+  callerMode = principalCurrent(p)
+}
+function negativeMissingEpochSeat using v():Boolean pure {
+  let p:PrincipalProof = proof(agentProfile(true),"agent","generation",Fault::MissingSeat) in
+  let sessionOnly:Boolean = profileCurrent(p) and exactPrincipal(p) and p.boundSession != "" and p.epochQualified in
+  sessionOnly = principalCurrent(p)
+}
+function negativeWrongRetirementSource using v():Boolean pure {
+  let p:PrincipalProof = proof(serviceProfile(),"service","generation",Fault::WrongRetirementSource) in
+  let anyEnd:Boolean = profileCurrent(p) and exactPrincipal(p) and p.endedOrReplaced and p.custodyQualified in
+  anyEnd = retirementCurrent(p)
+}
+function negativeFakeRuntimeWait using v():Boolean pure {
+  let p:PrincipalProof = proof(serviceProfile(),"service","generation",Fault::FakeRuntimeWait) in
+  let localWaitLabel:Boolean = principalCurrent(p) and p.runtimeWaitRegistered in localWaitLabel = runtimeWaitCurrent(p)
+}

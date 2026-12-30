@@ -36,6 +36,17 @@ Immutable issuer-qualified subject and captured context for M68. This record ref
 | duty_assignment | JsonObject | 0..1 | |
 | duty_case_binding | JsonObject | 0..1 | |
 | duty_binding_current | Boolean | 1..1 | |
+| bound_principal | JsonObject | 0..1 | |
+| principal_profile_ref | JsonObject | 0..1 | |
+| principal_profile_revision | JsonObject | 0..1 | |
+| principal_profile_kind | String | 0..1 | |
+| principal_generation | JsonObject | 0..1 | |
+| principal_lifecycle_evidence | JsonObject | 0..1 | |
+| service_instance | JsonObject | 0..1 | |
+| principal_profile_current | Boolean | 1..1 | |
+| principal_binding_current | Boolean | 1..1 | |
+| runtime_wait_binding_current | Boolean | 1..1 | |
+| principal_retirement_current | Boolean | 1..1 | |
 | bound_session | String | 0..1 |  |
 | assignment_epoch | Integer | 0..1 | min: 0 |
 | missed_policy | String | 0..1 |  |
@@ -44,3 +55,7 @@ Immutable issuer-qualified subject and captured context for M68. This record ref
 | acceptance_reference | String | 0..1 |  |
 | registered_wait | String | 0..1 |  |
 | resolved_target | String | 1..1 | |
+
+## Principal profile binding
+
+bound_principal and principal_generation retain the exact principal and owner-qualified lifecycle generation selected by the immutable duty principal_profile_ref/revision. The profile kind is a qualified local proof protocol, runtime_session or service_instance, not a caller-selected mode or workflow role enum. principal_lifecycle_evidence names actual Runtime or service-owner readback; service_instance retains the actual service execution identity. Each is mandatory on rows that bind, act or retire, with no synthetic session/epoch/seat. Runtime profiles require actual bound_session and owner-required M12/seat proofs; service profiles require actual instance/generation and positive no-assignment proof when autonomous. Any additional actual profile requirement remains mandatory. principal_profile_current verifies exact owner/profile/declaration pins before the branch; principal_binding_current verifies live identity/generation for G68-3/G68-4. principal_retirement_current separately verifies G68-13 exact ended/replaced evidence and custody, not live liveness. duty_binding_current qualifies the declaration/case, not a live session. runtime_wait_binding_current requires genuine compatible profile plus the actual Runtime-owned M24 wait; an unsupported service cannot invent wait/session evidence. The established new_action/recorded_fact phase basis remains unchanged.
