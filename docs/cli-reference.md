@@ -890,6 +890,27 @@ See [FR-100](../spec/functional/FR-100-forecast-what-is-delivered.md),
 [FR-098](../spec/functional/FR-098-release-work-by-needs-and-milestones.md) and
 [FR-099](../spec/functional/FR-099-what-is-left.md).
 
+A forecast corrects itself by the error of earlier ones: once ten items with a similar lead time have
+finished or are long overdue, it moves and widens its dates by what was off. `uncorrected` keeps the dates
+before that, and `track` says for each lead time how many earlier ranges held. See
+[FR-103](../spec/functional/FR-103-correct-forecasts.md).
+
+`factory forecast --compare question.json` puts the finish of one milestone, release, deliverable
+or target beside its finish with more capacity or in another order. It says how many more workers,
+build machines and reviewers help, and issues nothing. `--json` prints `forecast-comparison/1`. See
+[FR-101](../spec/functional/FR-101-compare-plans.md).
+
+```json
+{
+  "about": {"milestone": "first"},
+  "plans": [
+    {"name": "Two more workers", "add": {"workers": 2}},
+    {"name": "One more of each", "add": {"workers": 1, "build_machines": 1, "reviewers": 1}},
+    {"name": "Import first", "order": ["TEAM-2", "TEAM-1"]}
+  ]
+}
+```
+
 Recording what a ticket delivers needs `--change-pack`. Where its lifecycle has several final
 states, the pack has to mark the operation that cancels, as in `"cancel": {"cancels": true}`, so that
 a cancelled ticket does not count as done.

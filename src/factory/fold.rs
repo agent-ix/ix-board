@@ -176,6 +176,16 @@ pub struct ItemReport {
     pub stays: Vec<Stay>,
 }
 
+impl ItemReport {
+    /// When it entered the state that it is in, where the log knows the moment.
+    pub(super) fn entered(&self) -> Option<Timestamp> {
+        let mut stays = self.stays.iter().rev();
+        stays
+            .find(|stay| stay.state == self.state && !stay.observed_after && !stay.incomplete)?
+            .entered
+    }
+}
+
 /// A move the fold made.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

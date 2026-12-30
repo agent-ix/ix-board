@@ -257,7 +257,8 @@ pub(super) fn attach(report: &mut FleetReport, relay: Option<&RelaySnapshot>, po
     "FR-057-AC-11",
     "FR-057-AC-12",
     "FR-057-AC-13",
-    "FR-057-AC-14"
+    "FR-057-AC-14",
+    "FR-057-AC-22"
 )]
 fn decision(
     row: &LaneRow,
@@ -296,7 +297,14 @@ fn decision(
     if row.pause.is_some() && work.paused.is_none() {
         return Err("pause changed");
     }
-    let native = lead::native::from_row(row, &work).map(|sample| sample.with_epochs(&work));
+    let declared =
+        crate::agents::lead_eval::child_dispatch_enabled(&program.program, &work.binding)
+            .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
+    let native = lead::native::from_row(row, &work).map(|sample| {
+        sample
+            .with_epochs(&work)
+            .with_declared_children(&program.program, &work, declared, None)
+    });
     if work.paused.is_none() && native.is_none() {
         return Err("verified native lifecycle unavailable");
     }

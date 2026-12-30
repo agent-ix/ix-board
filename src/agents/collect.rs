@@ -271,7 +271,7 @@ fn codex_paths(
     verified_roots.extend(roots.iter().cloned());
     #[cfg(unix)]
     if !roots.is_empty()
-        && fs::symlink_metadata(&home.join(".codex"))
+        && fs::symlink_metadata(home.join(".codex"))
             .ok()
             .zip(fs::symlink_metadata(&host_root).ok())
             .zip(fs::metadata(home).ok())

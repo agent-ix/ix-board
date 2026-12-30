@@ -3,16 +3,16 @@
 
 //! Maps the full named operation graph to the ordinary interval scheduler.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Constraint, Finish, OperationForecast, Scenario,
+    Basis, Constraint, Finish, OperationForecast, Scenario,
     durations::{History, missing},
     resources::Resources,
-    schedule::{Job, Reserved, Step, is_queue, placement_order, predecessors_with},
+    schedule::{Job, Reserved, Step, placement_order, predecessors_with, steps},
 };
 use crate::{
     factory::{error::FactoryError, model::ItemId},
@@ -21,6 +21,11 @@ use crate::{
         handoff::{Missing, Operation, OperationRow, Projection},
     },
 };
+
+/// A booking was observed, and the slots of a scenario are set.
+fn basis(assumed: Option<u32>) -> Basis {
+    assumed.map_or(Basis::Measured, |_| Basis::Set)
+}
 
 fn id(operation: &Operation) -> Result<ItemId, FactoryError> {
     let bytes =
@@ -53,9 +58,10 @@ pub(super) fn jobs(
     let mut reserved = Vec::new();
     for observed in &projection.reservations {
         let name = &observed.window.need.resource;
-        let capacity = scenario.environment_slots.get(name).copied().unwrap_or(1);
+        let assumed = scenario.environment_slots.get(name).copied();
+        let capacity = assumed.unwrap_or(1);
         let demand = resources
-            .environment(name.as_str(), Some(u64::from(capacity)))
+            .environment(basis(assumed), name.as_str(), Some(u64::from(capacity)))
             .remove(0);
         reserved.push(Reserved {
             resource: demand.index,
@@ -188,7 +194,11 @@ fn paths(
         });
         let assumed = scenario.environment_slots.get(&need.resource).copied();
         let capacity = assumed.or_else(|| booking.map(|_| 1));
-        let demand = resources.environment(need.resource.as_str(), capacity.map(u64::from));
+        let demand = resources.environment(
+            capacity.map_or(Basis::Unknown, |_| basis(assumed)),
+            need.resource.as_str(),
+            capacity.map(u64::from),
+        );
         if capacity.is_none() {
             return (
                 Err(missing(format!("availability for {}", need.resource), 0, 1)),
@@ -204,17 +214,13 @@ fn paths(
             choice.extend_from_slice(&demand);
         }
     }
+    let runs = history.builds.measures(batch);
+    let choices = Arc::new(choices);
     (
         history.operation_samples(&row.operation).map(|samples| {
             samples
                 .into_iter()
-                .map(|ms| {
-                    vec![Step {
-                        ms,
-                        choices: choices.clone(),
-                        queue: is_queue(&row.operation.from),
-                    }]
-                })
+                .map(|stage| steps(vec![(stage, choices.clone())], &runs))
                 .collect()
         }),
         window,

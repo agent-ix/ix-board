@@ -77,7 +77,7 @@ pub struct RequestCallerCount {
 
 const REQUEST_CALLER_RETENTION_MS: i64 = 48 * 60 * 60 * 1000;
 
-fn safe_label(value: &str) -> bool {
+pub(crate) fn safe_label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 160
         && value
@@ -85,7 +85,7 @@ fn safe_label(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
 }
 
-fn command_label(args: &[String]) -> String {
+pub(crate) fn command_label(args: &[String]) -> String {
     let roots = [
         "lead",
         "coordinator",
@@ -99,15 +99,48 @@ fn command_label(args: &[String]) -> String {
         "fleet",
         "automation",
         "factory",
+        "retro",
+        "schedule",
+        "failures",
+        "hygiene",
+        "host",
+        "build",
+        "drift",
+        "orphans",
+        "chain",
+        "reconcile",
+        "next",
+        "project-chunk",
+        "search",
+        "issues",
+        "problem",
+        "project",
+        "roadmap",
+        "logjam",
+        "skills",
+        "agents",
     ];
     let Some(index) = args.iter().position(|arg| roots.contains(&arg.as_str())) else {
         return "other".to_owned();
     };
     let root = &args[index];
-    let subcommand = args
-        .get(index + 1)
-        .filter(|arg| !arg.starts_with('-'))
-        .map(String::as_str);
+    let subcommand = command_subcommands(root).and_then(|allowed| {
+        let mut skip_value = false;
+        args.iter().skip(index + 1).find_map(|arg| {
+            if skip_value {
+                skip_value = false;
+                return None;
+            }
+            if command_option_takes_value(arg) {
+                skip_value = true;
+                return None;
+            }
+            if arg.starts_with('-') {
+                return None;
+            }
+            allowed.contains(&arg.as_str()).then_some(arg.as_str())
+        })
+    });
     if root == "coordinator"
         && subcommand == Some("hook")
         && args.iter().any(|arg| arg == "--refresh")
@@ -125,6 +158,67 @@ fn command_label(args: &[String]) -> String {
     match subcommand {
         Some(subcommand) => format!("{root}.{subcommand}"),
         None => root.clone(),
+    }
+}
+
+fn command_option_takes_value(arg: &str) -> bool {
+    !arg.contains('=')
+        && matches!(
+            arg,
+            "--program"
+                | "--lane"
+                | "--revision"
+                | "--change-pack"
+                | "--batch-pack"
+                | "--landing-pack"
+                | "--merged-within"
+                | "--fsl"
+                | "--diagnostics-format"
+                | "--color"
+        )
+}
+
+fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
+    match root {
+        "lead" => Some(&["list", "check", "recover", "events", "stop"]),
+        "review" => Some(&["record", "check", "merge-ready", "post"]),
+        "flow" => Some(&["check", "replay", "round", "metrics", "ticket-report"]),
+        "schedule" => Some(&["due"]),
+        "plan" => Some(&[
+            "show",
+            "restore-history",
+            "build-state",
+            "queue",
+            "next",
+            "add",
+            "batch",
+            "landing",
+            "order",
+            "assign",
+            "move",
+            "reconcile",
+            "reconcile-many",
+            "hold",
+            "release",
+            "controller",
+            "eject",
+            "radius",
+        ]),
+        "factory" => Some(&["ingest", "log", "replay", "advance", "view", "forecast"]),
+        "coordinator" => Some(&["check", "hook"]),
+        "cache" => Some(&["status"]),
+        "auth" => Some(&["login", "status", "logout"]),
+        "fleet" => Some(&["tick", "assign", "cycle"]),
+        "cadence" => Some(&["due", "run"]),
+        "hygiene" => Some(&["check", "clean"]),
+        "host" => Some(&["check"]),
+        "build" => Some(&["status"]),
+        "retro" => Some(&["snapshot", "delta"]),
+        "project" => Some(&["status", "priority"]),
+        "scope" => Some(&["show", "set", "report"]),
+        "program" => Some(&["list", "show", "create", "edit", "delete", "check"]),
+        "skills" => Some(&["check"]),
+        _ => None,
     }
 }
 
@@ -1474,6 +1568,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-076-AC-29")]
     fn request_caller_identity_is_command_program_and_lane_only() {
         let args = [
             "--json".to_owned(),
@@ -1511,6 +1606,43 @@ mod tests {
         assert_eq!(
             command_label(&["cadence".into(), "run".into(), "queue-check".into()]),
             "cadence.run.queue-check"
+        );
+        assert_eq!(
+            command_label(&[
+                "plan".into(),
+                "--program".into(),
+                "FPC".into(),
+                "controller".into(),
+            ]),
+            "plan.controller"
+        );
+        assert_eq!(
+            command_label(&[
+                "plan".into(),
+                "controller".into(),
+                "--fsl".into(),
+                "show".into(),
+            ]),
+            "plan.controller"
+        );
+        assert_eq!(command_label(&["search".into(), "flow".into()]), "search");
+        assert_eq!(
+            command_label(&["flow".into(), "metrics".into()]),
+            "flow.metrics"
+        );
+        assert_eq!(
+            command_label(&["flow".into(), "ticket-report".into()]),
+            "flow.ticket-report"
+        );
+        assert_eq!(command_label(&["agents".into(), "FPC".into()]), "agents");
+        assert_eq!(
+            command_label(&[
+                "retro".into(),
+                "snapshot".into(),
+                "--program".into(),
+                "QSL".into()
+            ]),
+            "retro.snapshot"
         );
         assert_eq!(
             process_command_label(

@@ -9,18 +9,19 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Constraint, Finish,
+    Constraint, Finish, Issued, OperationForecast,
     durations::missing,
     schedule::{Replays, span},
 };
 use crate::{
     factory::{
-        fold::{FoldKind, FoldRules, ReplayReport},
+        fold::{FoldKind, FoldRules, ItemReport, ReplayReport},
         model::{ForecastId, ItemId, Timestamp},
     },
     plan::{
         delivery::{Gap, On, Progress, Report},
         document::Plan,
+        rules::KindRules,
     },
 };
 
@@ -80,6 +81,9 @@ pub struct DeliveryForecast {
     /// The targets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<TargetForecast>,
+    /// How earlier forecasts held for each lead time (FR-103).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track: Vec<super::Track>,
 }
 
 /// The plan with what the log saw of its tickets. A landing or a cancellation can precede its
@@ -106,21 +110,22 @@ pub(super) fn observed(plan: &Plan, report: &ReplayReport, rules: &FoldRules) ->
             status.since_ms = entered.millis();
         }
         status.ended = ended;
-        let cancelled = ended
-            && report
-                .moves
-                .iter()
-                .rev()
-                .find(|step| step.item.kind == FoldKind::Change && step.item.id == item.id)
-                .and_then(|step| rules.pack.operations.get(&step.operation))
-                .is_some_and(|operation| operation.cancels);
-        if cancelled {
+        if ended && cancelled(report, rules, item) {
             for entry in &mut plan.delivery.delivers {
                 entry.dropped |= entry.ticket == item.id;
             }
         }
     }
     plan
+}
+
+/// Whether the last step of an ended item cancelled it.
+pub(super) fn cancelled(report: &ReplayReport, rules: &KindRules, item: &ItemReport) -> bool {
+    let mut steps = report.moves.iter().rev();
+    steps
+        .find(|step| step.item.kind == item.kind && step.item.id == item.id)
+        .and_then(|step| rules.pack.operations.get(&step.operation))
+        .is_some_and(|operation| operation.cancels)
 }
 
 /// What still has to happen before a goal is there.
@@ -235,6 +240,34 @@ pub(super) fn forecast(
     (goals, targets)
 }
 
+/// All open tickets and batches as one goal.
+pub(super) fn everything(record: &Issued, replays: &Replays) -> GoalForecast {
+    let goal = Goal {
+        kind: GoalKind::Milestone,
+        name: "all open work",
+        tickets: record.items.keys().map(ItemId::as_str).collect(),
+        gap: None,
+    };
+    let (finish, waits) = match finish(&goal, replays, &owners(&record.operations)) {
+        Ok((finish, waits, _)) => (finish, waits),
+        Err(reason) => (reason, BTreeMap::new()),
+    };
+    GoalForecast {
+        kind: goal.kind,
+        name: goal.name.to_owned(),
+        finish,
+        waits,
+    }
+}
+
+/// The ticket of each operation.
+pub(super) fn owners(operations: &[OperationForecast]) -> BTreeMap<&str, &str> {
+    operations
+        .iter()
+        .map(|row| (row.key.as_str(), row.operation.change.as_str()))
+        .collect()
+}
+
 fn share(part: usize, whole: usize) -> u16 {
     let share = part.saturating_mul(10_000) / whole.max(1);
     u16::try_from(share).unwrap_or(10_000)
@@ -293,7 +326,7 @@ fn finish(
     for end in &last {
         for kind in end
             .chain
-            .iter()
+            .back()
             .filter(|wait| {
                 wait.kind != Constraint::Dependency || ticket(&wait.item) != ticket(&wait.on)
             })
@@ -310,7 +343,7 @@ fn finish(
         Finish::Range {
             range,
             samples,
-            chain: middle.chain.clone(),
+            chain: replays.correction.told(middle.chain.list()),
         },
         waits
             .into_iter()

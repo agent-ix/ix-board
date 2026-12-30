@@ -1,6 +1,6 @@
 ---
 name: ix-board-planning
-description: Route Linear project planning, ready queues, project context, and blocker questions to ix-board. Also use to set or show a program or lane scope (what the factory panel shows; "set the factory panel to X"), add or remove lanes, or start a separate workstream (a new program). For scope status, hygiene, or handoff, use this plugin's dedicated scope-status, scope-hygiene, or plan-chunk skill.
+description: Route Linear project planning, ready queues, project context, and blocker questions to ix-board. Also use to set or show a program or lane scope (what the factory panel shows; "set the factory panel to X"), add or remove lanes, start a separate workstream (a new program), or record what tickets deliver and need, milestones and targets. For scope status, hygiene, or handoff, use this plugin's dedicated scope-status, scope-hygiene, or plan-chunk skill.
 compatibility: Requires an ix-board release with the scope and program commands, and a saved Linear key or LINEAR_API_KEY for live Linear queries.
 ---
 
@@ -158,7 +158,7 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
 
 A program can hold a stored plan: its changes, batches and landing groups, with their order, lanes and waits. When `ix-board plan show --program <P>` lists items, work from it and record what happens in it. Do not keep a second list in notes or messages.
 
-A coordinator or planner sets it up: `plan add` the tickets, group those that share files or one cause with `plan batch create`, give each batch a lane with `plan assign`, and sort the queues with `plan order`. Batches that are tested and reviewed go into one landing group with `plan landing add`.
+A coordinator or planner sets it up: `plan add` the tickets, record what each delivers and needs (below), group those that share files or one cause with `plan batch create`, give each batch a lane with `plan assign`, and sort the queues with `plan order`. Batches that are tested and reviewed go into one landing group with `plan landing add`.
 
 A code lead takes and reports work with three commands:
 
@@ -175,6 +175,34 @@ ix-board plan eject <ITEM> --program <P> --reason "<why it is not ready>"
 - A command refused by a limit names the limit. Split the batch or start another landing group; do not work around it.
 
 See [the plan commands](../../../docs/cli-reference.md#ix-board-plan).
+
+### Say what each ticket delivers and needs
+
+Record this when you plan a ticket, before it gets a lane. It fits any kind of work: a deliverable can be a service, a decision, a signed form or a fitted room.
+
+1. Name the deliverables of the program first, in one file for `plan delivery apply`: a few things that someone can point at, each with a `done_when` that a person can check. Build them in the order in which they stand on each other, the core first.
+2. For each ticket, record what it delivers: a deliverable, or one part of it as `import/reader`. Several tickets can finish one deliverable. A ticket that settles an interface or a decision delivers it at the level `agreed`, and one that proves a finished thing delivers it at `proven`. If the next wave must wait for that proof, set `level` to `proven` in the milestone's contents too, or it opens before it.
+3. For each wait, record the smallest piece that lets the work start, the level it needs, and the reason in one plain sentence. Ask what the first hour of work on the ticket would open or call. If an agreed interface is enough, the level is `agreed`; that need ends when a ticket delivers it at that level, or when someone records the agreement with `plan delivery mark`.
+4. Once the batches exist, close a wave with a milestone over its deliverables, and let it open the next one. Milestones and targets go in the file for `plan delivery apply`. `opens` names tickets, batches or declared delivery waves, not the wave numbers that `plan show` prints. Give a ticket needs of its own only when it can start before that milestone: from its first need on, it follows its needs and no milestone.
+5. A target is a date on a milestone or deliverable. It holds nothing.
+
+```bash
+ix-board plan delivery deliver TEAM-4 import/writer --program <P> --change-pack <DIR>
+ix-board plan delivery need TEAM-5 import --level agreed --because "it prints the same fields" --program <P>
+ix-board plan delivery show TEAM-5 --program <P>
+```
+
+Take the piece and the reason from the ticket, its comments or its spec. When none of them names the piece, do not guess: leave the wait on the whole ticket and list it for whoever owns it.
+
+To narrow a blocker that is already there:
+
+- Look whether a milestone opens the ticket. If one does, record everything the ticket needs from that milestone, or leave the blocker as it is.
+- Record the need with its reason, and check with `plan delivery show <TICKET>` that it names the ticket that will bring the piece.
+- Then take out the wait on the whole ticket, or it still holds the work. Read the list with `plan radius show <TICKET>` and give the rest again, one flag each: `plan radius set <TICKET> --depends-on TEAM-1 --depends-on TEAM-2`. What you leave out is gone. `--clear-depends-on` empties the list.
+- A blocking relation in the tracker holds the ticket too. Leave it, and tell whoever owns the ticket. It can become a plain relation once all work of the program is taken with `plan next`, because the ready queue of `scope status` and `ix-board next` reads the tracker and not the needs.
+- To find what is left, look in `plan delivery show --json` for needs with no `reason` and `met` false. `without_reason` counts the finished ones too.
+
+See [deliverables, needs, milestones and targets](../../../docs/cli-reference.md#ix-board-plan).
 
 ## Troubleshooting
 

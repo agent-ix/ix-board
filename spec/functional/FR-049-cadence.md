@@ -66,7 +66,9 @@ entries use `program`, `id`, `interval_secs`, `kind`, `command`, and
 `owner_role`. A snapshot job may also name an `after_success` argv for its
 stored delta. A manifest with an `alert_recipient` key is refused. `command` is an
 argv array; shell expansion is not performed. The manifest is shared configuration
-and is not stored in the fleet ledger.
+and is not stored in the fleet ledger. A job `id` is 1 through 145 bytes and
+uses ASCII letters, digits, `-`, `_`, `.`, `:`, or `/`. This keeps the full
+`plan.controller` caller label and job ID within the 160-byte caller-label limit.
 
 ## Acceptance Criteria
 
@@ -75,7 +77,7 @@ and is not stored in the fleet ledger.
 | FR-049-AC-1 | Due exits 0 with no due jobs, 1 with a due job, and 2 with an overdue job; an absent run is due and exactly one interval elapsed is due rather than overdue. | Test |
 | FR-049-AC-2 | A completed run's outcome and timestamps survive reopening the fleet ledger, and a stopped job becomes overdue as its recorded completion ages. | Test |
 | FR-049-AC-3 | A run executes the declared argv without shell interpretation and records both success and failure outcomes. | Test |
-| FR-049-AC-4 | Program/team selection, unknown jobs, duplicate jobs, invalid intervals and malformed manifest fields are handled deterministically before running a job. | Test |
+| FR-049-AC-4 | Program/team selection, unknown jobs, duplicate jobs, invalid intervals, malformed manifest fields, and job IDs outside 1–145 safe caller-label bytes are handled deterministically before running a job. | Test |
 | FR-049-AC-5 | `--alert` marks the report only when the configured cadence checker job is missing or due/overdue. | Test |
 | FR-049-AC-6 | Cadence uses the existing fleet ledger and does not create a scheduler or write state into a repository. | Test |
 | FR-049-AC-7 | A valid snapshot job runs its configured delta only after snapshot success; snapshot failure skips the delta, and a delta failure is recorded as a failed cadence run. A delta argv other than `retro delta --config <file>` or `retro delta --program <P>` is refused before the snapshot runs. Cadence tests cover both failure transitions. | Test |

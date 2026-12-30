@@ -149,6 +149,17 @@ pub fn read(path: &Path) -> Result<Vec<Entry>, ForecastError> {
         .collect()
 }
 
+/// The issued forecasts of the file.
+pub(in crate::factory) fn issued(path: &Path) -> Result<Vec<super::Issued>, ForecastError> {
+    let entries = read(path)?.into_iter();
+    Ok(entries
+        .filter_map(|entry| match entry {
+            Entry::Issued { forecast } => Some(*forecast),
+            Entry::Forecast { .. } | Entry::Score { .. } => None,
+        })
+        .collect())
+}
+
 pub(crate) fn append(path: &Path, entries: &[Entry]) -> Result<(), ForecastError> {
     if entries.is_empty() {
         return Ok(());
@@ -208,6 +219,7 @@ mod tests {
                 name: "code".into(),
                 coverage: Coverage::Known(1),
                 source: "test".into(),
+                basis: None,
             }],
             order: vec![item.clone()],
             items: BTreeMap::from([(
@@ -224,7 +236,12 @@ mod tests {
             )]),
             chain: vec![],
             operations: vec![],
+            uncorrected: Default::default(),
+            pace_ms: None,
+            track: Vec::new(),
             starts: Default::default(),
+            workers: None,
+            build_times: Vec::new(),
             goals: vec![],
             targets: vec![],
             scenario: None,

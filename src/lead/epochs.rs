@@ -5,18 +5,60 @@
 //! retained tickets. Relay writes the revision and epochs in the same transaction.
 
 use ix_trace_rs::implements;
-use relay_work_wire::Snapshot;
-use serde::Deserialize;
+use relay_work_wire::{ScopeRefKind, Snapshot};
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Debug, Default, Clone, Deserialize)]
-pub(super) struct Epochs {
+pub(crate) struct Epochs {
     revision: String,
     set_at_ms: i64,
     tickets: BTreeMap<String, i64>,
 }
 
+/// Exact relay assignment generation used to fence declared child bindings.
+#[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AssignmentRevision {
+    pub(crate) revision: String,
+    pub(crate) set_at_ms: i64,
+    pub(crate) tickets: BTreeMap<String, i64>,
+}
+
 impl Epochs {
+    /// Return a complete, non-fallback revision for the exact current ticket scope.
+    pub(crate) fn assignment_revision(&self, work: &Snapshot) -> Option<AssignmentRevision> {
+        let scope = work.scope.as_ref()?;
+        if self.revision.trim().is_empty()
+            || self.revision.len() > 128
+            || self.revision.chars().any(char::is_control)
+            || self.set_at_ms <= 0
+            || self.set_at_ms != scope.set_at_ms
+            || scope.refs.is_empty()
+            || self.tickets.len() != scope.refs.len()
+        {
+            return None;
+        }
+        let mut tickets = BTreeMap::new();
+        for reference in &scope.refs {
+            if reference.kind != ScopeRefKind::Ticket
+                || !crate::work_scope::is_ticket_identifier(&reference.id)
+            {
+                return None;
+            }
+            let ticket = reference.id.to_ascii_uppercase();
+            let at = *self.tickets.get(&ticket)?;
+            if at <= 0 || at > scope.set_at_ms || tickets.insert(ticket, at).is_some() {
+                return None;
+            }
+        }
+        (tickets.len() == self.tickets.len()).then_some(AssignmentRevision {
+            revision: self.revision.clone(),
+            set_at_ms: self.set_at_ms,
+            tickets,
+        })
+    }
+
     #[implements("FR-057-AC-13")]
     pub(super) fn since(&self, ticket: &str, fallback: i64) -> i64 {
         self.tickets
@@ -63,15 +105,50 @@ impl Epochs {
             .ok()?;
         conn.set_read_timeout(Some(timeout)).ok()?;
         conn.set_write_timeout(Some(timeout)).ok()?;
-        let lane = work.binding.address.to_lowercase();
-        let (revision, json) = redis::cmd("HMGET")
-            .arg(format!("{}lane:scope-versions", settings.prefix.value))
-            .arg(&lane)
-            .arg(format!("epoch:{lane}"))
-            .query(&mut conn)
-            .ok()?;
+        let key = scope_versions_key(&settings.prefix.value);
+        let (revision, json) = read_scope_version(&mut conn, &key, &work.binding.address).ok()?;
         Self::parse(work, revision, json)
     }
+}
+
+pub(super) fn scope_versions_key(prefix: &str) -> String {
+    format!("{prefix}lane:scope-versions")
+}
+
+pub(super) fn read_scope_version(
+    conn: &mut redis::Connection,
+    key: &str,
+    lane: &str,
+) -> redis::RedisResult<(Option<String>, Option<String>)> {
+    let lane = lane.to_lowercase();
+    redis::cmd("HMGET")
+        .arg(key)
+        .arg(&lane)
+        .arg(format!("epoch:{lane}"))
+        .query(conn)
+}
+
+impl AssignmentRevision {
+    pub(super) fn matches_scope_version(
+        &self,
+        version: Option<&str>,
+        record: Option<&str>,
+    ) -> bool {
+        version == Some(self.revision.as_str())
+            && record
+                .and_then(|record| serde_json::from_str::<Epochs>(record).ok())
+                .is_some_and(|epochs| {
+                    epochs.revision == self.revision
+                        && epochs.set_at_ms == self.set_at_ms
+                        && epochs.tickets == self.tickets
+                })
+    }
+}
+
+/// Read the current verified per-ticket assignment revision for callers that
+/// need to bind a protected declaration to the same scope generation.
+pub(crate) fn read_assignment_revision(work: &Snapshot) -> Option<AssignmentRevision> {
+    Epochs::read(work)?.assignment_revision(work)
 }
 
 #[cfg(test)]

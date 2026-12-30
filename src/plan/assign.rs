@@ -63,6 +63,81 @@ pub struct Recorded {
     /// Whether the recording appended plan events, which its taking back and its dispatch
     /// append as well.
     events: bool,
+    tickets: Vec<String>,
+}
+
+/// A verified per-ticket plan transition made as part of a committed assignment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AssignmentTransition {
+    pub(crate) ticket: String,
+    pub(crate) lifecycle: String,
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) actor: String,
+    pub(crate) plan_revision: u64,
+    pub(crate) dependencies: Vec<String>,
+}
+
+impl Recorded {
+    /// Return only the exact per-ticket `assign` transitions in this recorded plan write.
+    ///
+    /// The caller still verifies the transition against the pinned lifecycle policy and waits
+    /// for a committed relay assignment before persisting a case.
+    pub(crate) fn assignment_transitions(&self) -> Result<Vec<AssignmentTransition>, &'static str> {
+        if self.after.history.len() < self.before.history.len()
+            || self.after.history[..self.before.history.len()] != self.before.history
+        {
+            return Err("assignment plan history changed shape during recording");
+        }
+        let added = &self.after.history[self.before.history.len()..];
+        let mut transitions = Vec::with_capacity(self.tickets.len());
+        for ticket in &self.tickets {
+            let before = self
+                .before
+                .change(ticket)
+                .ok_or("assignment has no exact pre-state for this ticket")?;
+            let after = self
+                .after
+                .change(ticket)
+                .ok_or("assignment has no exact post-state for this ticket")?;
+            let mut matching = added.iter().filter(|event| event.item == *ticket);
+            let event = matching
+                .next()
+                .ok_or("assignment plan receipt has no per-ticket transition")?;
+            if matching.next().is_some()
+                || event.command != COMMAND
+                || event.operation.as_deref() != Some("assign")
+                || event
+                    .other
+                    .as_deref()
+                    .is_none_or(|lane| !lane.eq_ignore_ascii_case(&self.lane))
+                || event.from.as_deref() != Some(before.status.state.as_str())
+                || event.to.as_deref() != Some(after.status.state.as_str())
+                || before.status.lifecycle != after.status.lifecycle
+                || after
+                    .status
+                    .lane
+                    .as_deref()
+                    .is_none_or(|lane| !lane.eq_ignore_ascii_case(&self.lane))
+                || event.by.trim().is_empty()
+            {
+                return Err("assignment plan receipt does not prove one exact assign transition");
+            }
+            transitions.push(AssignmentTransition {
+                ticket: ticket.clone(),
+                lifecycle: after.status.lifecycle.clone(),
+                from: before.status.state.clone(),
+                to: after.status.state.clone(),
+                actor: event.by.clone(),
+                plan_revision: self.revision,
+                dependencies: after
+                    .radius
+                    .as_ref()
+                    .map_or_else(Vec::new, |radius| radius.depends_on.clone()),
+            });
+        }
+        Ok(transitions)
+    }
 }
 
 /// Whether the program has a plan or packs, so that an assignment must be recorded in it.
@@ -224,6 +299,7 @@ pub(super) fn record_at(
             before,
             after,
             events: write.events,
+            tickets: wanted.tickets.clone(),
         }))
 }
 
@@ -560,4 +636,68 @@ pub fn dispatch_after_plan<P, E, T>(
 ) -> Result<(P, T), E> {
     let prepared = prepared?;
     Ok((prepared, send()))
+}
+
+#[cfg(test)]
+mod declared_case_tests {
+    use super::*;
+    use crate::plan::document::{Change, Event, Plan, Status};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-075-AC-24")]
+    fn only_the_exact_committed_plan_assign_transition_is_exported() {
+        let ticket = "SWM-1389";
+        let lane = "titan:dev:lead";
+        let before = Plan {
+            changes: vec![Change {
+                ticket: ticket.into(),
+                repository: "agent-ix/ix-board".into(),
+                radius: None,
+                status: Status {
+                    lifecycle: "SM-CODE-FACTORY-CHANGE".into(),
+                    state: "Ready".into(),
+                    since_ms: 10,
+                    lane: None,
+                    wait: None,
+                    ended: false,
+                },
+            }],
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.changes[0].status.state = "Assigned".into();
+        after.changes[0].status.lane = Some(lane.into());
+        after.history.push(Event {
+            at_ms: 20,
+            by: "coordinator-session".into(),
+            command: COMMAND.into(),
+            item: ticket.into(),
+            operation: Some("assign".into()),
+            from: Some("Ready".into()),
+            to: Some("Assigned".into()),
+            other: Some(lane.into()),
+            ..Default::default()
+        });
+        let recorded = Recorded {
+            program: "AIDLC".into(),
+            lane: lane.into(),
+            batch: "batch-1389".into(),
+            revision: 42,
+            notes: Vec::new(),
+            before,
+            after,
+            events: true,
+            tickets: vec![ticket.into()],
+        };
+
+        let transitions = recorded.assignment_transitions().unwrap();
+
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions[0].ticket, ticket);
+        assert_eq!(transitions[0].from, "Ready");
+        assert_eq!(transitions[0].to, "Assigned");
+        assert_eq!(transitions[0].actor, "coordinator-session");
+        assert_eq!(transitions[0].plan_revision, 42);
+    }
 }

@@ -316,9 +316,49 @@ fn read(args: &Args) -> Result<Value, &'static str> {
     } else {
         Vec::new()
     };
+    let declared_fallback_metrics: BTreeMap<_, _> = roster
+        .lanes
+        .iter()
+        .filter(|entry| {
+            args.lane
+                .as_deref()
+                .is_none_or(|lane| entry.address.eq_ignore_ascii_case(lane))
+        })
+        .map(|entry| {
+            let key = super::super::declared_execution::metric_key(
+                &prefix,
+                &roster.program,
+                &entry.address,
+            );
+            let counts: Result<(Option<i64>, Option<i64>), _> = redis::cmd("HMGET")
+                .arg(key)
+                .arg("on_unknown")
+                .arg("lane_fallback")
+                .query(&mut conn);
+            let metric = match counts {
+                Ok((on_unknown, lane_fallback)) => {
+                    let decode = |count: Option<i64>| match count {
+                        None => Ok(0),
+                        Some(count) => u64::try_from(count)
+                            .map_err(|_| "declared fallback metric value is invalid"),
+                    };
+                    match (decode(on_unknown), decode(lane_fallback)) {
+                        (Ok(on_unknown), Ok(lane_fallback)) => json!({
+                            "on_unknown": on_unknown,
+                            "lane_fallback": lane_fallback,
+                        }),
+                        _ => json!({"telemetry_error":"declared fallback metric value is invalid"}),
+                    }
+                }
+                Err(_) => json!({"telemetry_error":"declared lead telemetry unavailable"}),
+            };
+            (entry.address.clone(), metric)
+        })
+        .collect();
     Ok(
         json!({"program":roster.program,"invalidations":invalidations,
-        "observations":observations,"halt_declarations":halts,"snapshot_judgements":snapshots}),
+        "observations":observations,"halt_declarations":halts,"snapshot_judgements":snapshots,
+        "declared_fallback_metrics":declared_fallback_metrics}),
     )
 }
 

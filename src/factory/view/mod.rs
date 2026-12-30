@@ -500,6 +500,7 @@ fn delivery_forecast(
         runs: record.runs,
         goals: record.goals.clone(),
         targets: record.targets.clone(),
+        track: record.track.clone(),
     })
 }
 
@@ -843,14 +844,7 @@ fn forecast_scoreboard(
             }) else {
                 continue;
             };
-            let Some(actual) = item
-                .stays
-                .iter()
-                .rev()
-                .find(|stay| stay.state == item.state && !stay.observed_after && !stay.incomplete)
-                .and_then(|stay| stay.entered)
-                .filter(|actual| *actual > forecast.cutoff)
-            else {
+            let Some(actual) = item.entered().filter(|actual| *actual > forecast.cutoff) else {
                 continue;
             };
             if let Some(score) = score(forecast, item_id, actual)? {

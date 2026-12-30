@@ -9,6 +9,7 @@ use std::{
 };
 
 use chrono::DateTime;
+use ix_trace_rs::implements;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -270,6 +271,7 @@ impl Native {
         Ok(())
     }
 
+    #[implements("FR-053-AC-6")]
     fn item(&mut self, index: usize, item: &Value, at_ms: i64) -> Result<(), String> {
         match item["type"].as_str() {
             Some("UserMessage") => self.inputs.push(Text {
@@ -306,22 +308,20 @@ impl Native {
                     self.turns[index].final_message = Some(Text { at_ms, value: text });
                 }
             }
-            Some("CommandExecution" | "FileChange") => {
-                if item["status"] == "completed" {
-                    if item["type"] == "FileChange"
-                        && item["changes"].as_object().is_some_and(|changes| {
-                            changes.values().any(|change| {
-                                ["unified_diff", "content"].iter().any(|key| {
-                                    change[key].as_str().is_some_and(|text| !text.is_empty())
-                                })
+            Some("CommandExecution" | "FileChange") if item["status"] == "completed" => {
+                if item["type"] == "FileChange"
+                    && item["changes"].as_object().is_some_and(|changes| {
+                        changes.values().any(|change| {
+                            ["unified_diff", "content"].iter().any(|key| {
+                                change[key].as_str().is_some_and(|text| !text.is_empty())
                             })
                         })
-                    {
-                        self.activity.push(at_ms);
-                    }
-                    if let Some(item) = retained_work(item) {
-                        self.turns[index].work.push(Work { at_ms, item });
-                    }
+                    })
+                {
+                    self.activity.push(at_ms);
+                }
+                if let Some(item) = retained_work(item) {
+                    self.turns[index].work.push(Work { at_ms, item });
                 }
             }
             _ => {}
