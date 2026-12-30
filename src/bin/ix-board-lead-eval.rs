@@ -445,7 +445,7 @@ mod tests {
                     "finished_at_ms": 1234,
                     "terminal_state": "succeeded"
                 }),
-                Some(reason),
+                reason,
             );
             row["recovery"][0]["action"] = serde_json::json!("CHECK_WORK");
             row
