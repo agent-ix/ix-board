@@ -97,6 +97,19 @@ insufficient evidence. Refuse an absent registration as unregistered and report
 an unreadable registry as unavailable. Existing Claude waits use their native
 cron evidence.
 
+Under declared build policy v2, the watcher registers an exact accepted ix-build
+request in queued, admitted or running phase for the current Building case,
+ticket, assignment generation and native parent. The waiting HALT identifies
+that raw request in `job` and its exact scoped registration in `wake`. Check the
+provider's current status row and preserve its source observation with the first
+accepted Stop. A queued observation must show that the request has never been
+admitted and the registration must have no attempt pair. After actual admission
+or execution start, check that both derived handles have been bound and read back
+by the watcher before accepting Stop. Refuse unknown, terminal, mismatched or
+partially bound evidence. Use the current declared case and scope to evaluate
+independent pending moves throughout. An existing live declared v1 registration
+uses its original policy and attempt-based HALT until it settles.
+
 A blocked claim does not require an operator pause. It requires the exact
 recorded dependency or another authorized blocker. A current bound request
 with a verified unresolved dependency remains eligible only for a matching

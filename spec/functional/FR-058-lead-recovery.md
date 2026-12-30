@@ -117,6 +117,30 @@ the leased running build, with no other running or queued request and no
 foreground build client. Rebinding only updates the recipient PID. Terminal
 reminder delivery retains its independent idle-lane check.
 
+For declared policy v2, a wake registration begins on the exact accepted
+nonterminal ix-build status row. The protected evidence includes provider host
+and store, attributed owner and ticket, raw request ID, queue time, phase and the
+provider snapshot's event cut. The watch may renew this same registration while
+the exact request remains queued, admitted or running. A queued request has no
+derived handles. When the producer records admission or running, bind and read
+back the full digest of the raw request ID and its first sixteen characters as
+one pair, retaining the original source evidence for that binding. A conflicting
+pair or unavailable source leaves the wait unresolved.
+
+After an accepted Stop, resolve the same request using a fresh terminal status
+row and its retained same-store transition or correction event. The event must
+fall at or after the next event sequence from the accepted nonterminal snapshot,
+and before the current snapshot's next sequence. A terminal transition between
+the accepted source observation and Stop journal commit can qualify. A terminal
+observation requires either explicit never-admitted evidence with both handles
+absent, or the exact bound admission pair. A missing transition, inconsistent
+source or unverified identity leaves the wake unresolved. Rebind and renew only
+the exact live registration when all original case, scope and native proof still
+hold. Relay's one claim is for the raw request, including after an outcome
+correction or an admitted-phase binding. The authenticated receipt readback uses
+the same request and claim without a tracker lookup. Existing live v1 waits
+renew and settle using their retained v1 authority, with no conversion to v2.
+
 Board integration verifies that its persisted first accepted Stop survives a
 later refusal and is selected only for its exact live lease and terminal
 attempt. Against the pinned Relay implementation, verify that rebinding
