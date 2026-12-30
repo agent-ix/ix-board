@@ -1,0 +1,193 @@
+// Bounded M44 witness for D-003, D-004 and T3 section 12.6.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Forming, Testing, Failed, Passed, Landing, PartlyLanded, Landed, Dissolving, Dissolved }
+enum Member { First, Second }
+enum Outcome { Unlanded, Landed, Returned }
+enum Slot { Empty, First, Second }
+enum Result { Unknown, Applied, NotApplied }
+
+record Group {
+  groupId: Integer;
+  phase: Phase;
+  exactUnion: Boolean;
+  firstOutcome: Outcome;
+  firstReceipt: Integer;
+  secondOutcome: Outcome;
+  secondReceipt: Integer;
+  inFlight: Slot;
+  intent: Integer;
+  dissolvePending: Boolean;
+}
+
+function opened using v(groupId: Integer, completeMembership: Boolean, exactUnion: Boolean): Group pure {
+  Group { groupId: groupId, phase: Phase::Forming, exactUnion: completeMembership and exactUnion,
+    firstOutcome: Outcome::Unlanded, firstReceipt: 0, secondOutcome: Outcome::Unlanded, secondReceipt: 0,
+    inFlight: Slot::Empty, intent: 0, dissolvePending: false }
+}
+
+function withPhase using v(g: Group, phase: Phase): Group pure {
+  Group { groupId: g.groupId, phase: phase, exactUnion: g.exactUnion,
+    firstOutcome: g.firstOutcome, firstReceipt: g.firstReceipt, secondOutcome: g.secondOutcome, secondReceipt: g.secondReceipt,
+    inFlight: g.inFlight, intent: g.intent, dissolvePending: g.dissolvePending }
+}
+
+function requestTest using v(g: Group, samePinsAndBase: Boolean): Group pure {
+  if g.phase = Phase::Forming and g.exactUnion and samePinsAndBase then withPhase(g, Phase::Testing)
+  else g
+}
+
+function endTest using v(g: Group, exactRequestAndPins: Boolean, passed: Boolean): Group pure {
+  if g.phase = Phase::Testing and exactRequestAndPins then
+    (if passed then withPhase(g, Phase::Passed) else withPhase(g, Phase::Failed))
+  else g
+}
+
+function beginMerge using v(g: Group, next: Member, intent: Integer, exactAuthorityAndBase: Boolean): Group pure {
+  let firstNext: Boolean = next = Member::First and g.firstOutcome = Outcome::Unlanded in
+  let secondNext: Boolean = next = Member::Second and g.firstOutcome = Outcome::Landed and g.secondOutcome = Outcome::Unlanded in
+  if (g.phase = Phase::Passed or g.phase = Phase::PartlyLanded)
+    and (firstNext or secondNext) and g.inFlight = Slot::Empty and exactAuthorityAndBase
+    and not g.dissolvePending and intent != 0 then
+    Group { groupId: g.groupId, phase: Phase::Landing, exactUnion: g.exactUnion,
+      firstOutcome: g.firstOutcome, firstReceipt: g.firstReceipt, secondOutcome: g.secondOutcome, secondReceipt: g.secondReceipt,
+      inFlight: (if next = Member::First then Slot::First else Slot::Second), intent: intent, dissolvePending: false }
+  else g
+}
+
+function askDissolve using v(g: Group, exactAuthority: Boolean): Group pure {
+  if not exactAuthority or g.phase = Phase::Landed or g.phase = Phase::Dissolved then g
+  else if g.inFlight != Slot::Empty then
+    Group { groupId: g.groupId, phase: g.phase, exactUnion: g.exactUnion,
+      firstOutcome: g.firstOutcome, firstReceipt: g.firstReceipt, secondOutcome: g.secondOutcome, secondReceipt: g.secondReceipt,
+      inFlight: g.inFlight, intent: g.intent, dissolvePending: true }
+  else withPhase(g, Phase::Dissolving)
+}
+
+function observeMerge using v(g: Group, intent: Integer, receipt: Integer, finalResult: Result, exactProof: Boolean): Group pure {
+  if g.phase != Phase::Landing or g.inFlight = Slot::Empty or intent != g.intent
+    or receipt = 0 or not exactProof or finalResult = Result::Unknown then g
+  else
+    let landedFirst: Boolean = finalResult = Result::Applied and g.inFlight = Slot::First in
+    let landedSecond: Boolean = finalResult = Result::Applied and g.inFlight = Slot::Second in
+    let next: Phase =
+      if landedSecond then Phase::Landed
+      else if g.dissolvePending then Phase::Dissolving
+      else if landedFirst or g.firstOutcome = Outcome::Landed then Phase::PartlyLanded
+      else Phase::Passed in
+    Group { groupId: g.groupId, phase: next, exactUnion: g.exactUnion,
+      firstOutcome: (if landedFirst then Outcome::Landed else g.firstOutcome),
+      firstReceipt: (if landedFirst then receipt else g.firstReceipt),
+      secondOutcome: (if landedSecond then Outcome::Landed else g.secondOutcome),
+      secondReceipt: (if landedSecond then receipt else g.secondReceipt),
+      inFlight: Slot::Empty, intent: 0, dissolvePending: false }
+}
+
+function accountDissolution using v(g: Group, allOutstandingReturnsVerified: Boolean): Group pure {
+  if g.phase = Phase::Dissolving and g.inFlight = Slot::Empty and allOutstandingReturnsVerified then
+    Group { groupId: g.groupId, phase: Phase::Dissolved, exactUnion: g.exactUnion,
+      firstOutcome: (if g.firstOutcome = Outcome::Landed then Outcome::Landed else Outcome::Returned),
+      firstReceipt: g.firstReceipt,
+      secondOutcome: (if g.secondOutcome = Outcome::Landed then Outcome::Landed else Outcome::Returned),
+      secondReceipt: g.secondReceipt, inFlight: Slot::Empty, intent: 0, dissolvePending: false }
+  else g
+}
+
+function replacement using v(g: Group, newIdentity: Integer, completeNewMembership: Boolean, newUnion: Boolean): Group pure {
+  if g.phase = Phase::Dissolved and newIdentity != g.groupId and newIdentity != 0 then
+    opened(newIdentity, completeNewMembership, newUnion)
+  else g
+}
+
+function sameLedger using v(a: Group, b: Group): Boolean pure {
+  a.groupId = b.groupId and a.phase = b.phase and a.exactUnion = b.exactUnion and
+  a.firstOutcome = b.firstOutcome and a.firstReceipt = b.firstReceipt and
+  a.secondOutcome = b.secondOutcome and a.secondReceipt = b.secondReceipt and
+  a.inFlight = b.inFlight and a.intent = b.intent and a.dissolvePending = b.dissolvePending
+}
+
+function flags using v(): Sequence<Boolean>[2, 2] pure {
+  sequence[true, false]
+}
+
+function formationAndTest using v(): Boolean pure {
+  forall(full in flags():
+    forall(unionExact in flags():
+      forall(pins in flags():
+        forall(testPass in flags():
+          let g: Group = opened(1, full, unionExact) in
+          let running: Group = requestTest(g, pins) in
+          let tested: Group = endTest(running, pins, testPass) in
+          (running.phase = Phase::Testing) = (full and unionExact and pins)
+          and (tested.phase = Phase::Passed) = (full and unionExact and pins and testPass)
+          and (tested.phase = Phase::Failed) = (full and unionExact and pins and not testPass)
+          and (tested.phase = Phase::Failed implies (
+            sameLedger(tested, requestTest(tested, true))
+            and sameLedger(tested, beginMerge(tested, Member::First, 11, true))
+            and askDissolve(tested, true).phase = Phase::Dissolving))
+        )
+      )
+    )
+  )
+}
+
+function orderedResults using v(): Boolean pure {
+  let passed: Group = endTest(requestTest(opened(1, true, true), true), true, true) in
+  let firstInFlight: Group = beginMerge(passed, Member::First, 11, true) in
+  let firstLanded: Group = observeMerge(firstInFlight, 11, 31, Result::Applied, true) in
+  let secondInFlight: Group = beginMerge(firstLanded, Member::Second, 12, true) in
+  let snapshots: Sequence<Group>[2, 2] = sequence[firstInFlight, secondInFlight] in
+  let results: Sequence<Result>[3, 3] = sequence[Result::Unknown, Result::Applied, Result::NotApplied] in
+  sameLedger(passed, beginMerge(passed, Member::Second, 12, true))
+  and sameLedger(passed, beginMerge(passed, Member::First, 11, false))
+  and sameLedger(firstLanded, observeMerge(firstLanded, 11, 31, Result::Applied, true))
+  and sameLedger(firstLanded, beginMerge(firstLanded, Member::First, 11, true))
+  and forall(g in snapshots:
+    forall(known in flags():
+      forall(matching in flags():
+        forall(finalResult in results:
+          let pending: Group = askDissolve(g, true) in
+          let exactIntent: Integer = (if matching then g.intent else 999) in
+          let read: Group = observeMerge(pending, exactIntent, 41, finalResult, known) in
+          let close: Group = accountDissolution(read, true) in
+          let qualified: Boolean = matching and known and finalResult != Result::Unknown in
+          pending.inFlight = g.inFlight and pending.intent = g.intent
+          and sameLedger(pending, beginMerge(pending, Member::Second, 88, true))
+          and sameLedger(pending, accountDissolution(pending, true))
+          and (not qualified implies sameLedger(pending, read))
+          and (g.firstOutcome = Outcome::Landed implies (close.firstOutcome = Outcome::Landed and close.firstReceipt = g.firstReceipt))
+          and (qualified implies (read.inFlight = Slot::Empty and read.intent = 0))
+          and (qualified and g.inFlight = Slot::First and finalResult = Result::Applied implies
+            (close.phase = Phase::Dissolved and close.firstOutcome = Outcome::Landed and close.firstReceipt = 41
+              and close.secondOutcome = Outcome::Returned and close.secondReceipt = 0))
+          and (qualified and g.inFlight = Slot::Second and finalResult = Result::Applied implies
+            (close.phase = Phase::Landed and close.firstOutcome = Outcome::Landed and close.secondOutcome = Outcome::Landed
+              and close.firstReceipt = 31 and close.secondReceipt = 41))
+          and (qualified and finalResult = Result::NotApplied implies
+            (close.phase = Phase::Dissolved and close.secondOutcome = Outcome::Returned
+              and (g.inFlight = Slot::First implies close.firstOutcome = Outcome::Returned)))
+        )
+      )
+    )
+  )
+  and sameLedger(firstInFlight, observeMerge(firstInFlight, 11, 0, Result::Applied, true))
+}
+
+function newGroup using v(): Boolean pure {
+  let failed: Group = endTest(requestTest(opened(1, true, true), true), true, false) in
+  let dissolving: Group = askDissolve(failed, true) in
+  let dissolved: Group = accountDissolution(dissolving, true) in
+  let new: Group = replacement(dissolved, 2, true, true) in
+  sameLedger(dissolving, accountDissolution(dissolving, false))
+  and sameLedger(failed, replacement(failed, 2, true, true))
+  and sameLedger(dissolved, replacement(dissolved, 1, true, true))
+  and dissolved.phase = Phase::Dissolved and dissolved.firstOutcome = Outcome::Returned and dissolved.secondOutcome = Outcome::Returned
+  and new.groupId = 2 and new.phase = Phase::Forming and new.inFlight = Slot::Empty
+  and new.firstOutcome = Outcome::Unlanded and new.secondOutcome = Outcome::Unlanded and new.firstReceipt = 0 and new.secondReceipt = 0
+  and sameLedger(new, beginMerge(new, Member::First, 77, true))
+}
+
+function partialLandingPreservesOutcomes using v(): Boolean pure {
+  formationAndTest() and orderedResults() and newGroup()
+}
