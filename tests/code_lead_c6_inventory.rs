@@ -121,6 +121,25 @@ fn queue_job_number_cannot_hide_an_admission_change() {
 
 #[test]
 #[trace("FR-062-AC-2")]
+fn a_job_that_finishes_during_capture_leaves_the_empty_sample_unverified() {
+    let terminal = queue("succeeded");
+    for first in [json!({"jobs":[]}), queue("queued"), queue("running")] {
+        let error = evaluate_empty(
+            PROGRAM,
+            LANE,
+            EMPTY,
+            LIVE_WINDOW,
+            sample(&first, 100),
+            sample(&terminal, 200),
+        )
+        .unwrap_err();
+        assert!(error.contains("SWM-1388") && error.contains("11970"));
+        assert!(error.contains("empty result is unverified"));
+    }
+}
+
+#[test]
+#[trace("FR-062-AC-2")]
 fn archived_core_case_uses_the_host_interval_instead_of_later_terminal_reads() {
     let central = queue("running");
     let first = QueueSample {

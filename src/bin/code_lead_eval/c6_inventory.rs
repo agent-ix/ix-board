@@ -164,11 +164,12 @@ fn stop_queue_command(child: &mut Child) {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-struct Running<'a> {
+struct QueueJob<'a> {
     id: u64,
-    admission: &'a str,
     ticket: &'a str,
-    host: &'a str,
+    state: &'a str,
+    admission: Option<&'a str>,
+    host: Option<&'a str>,
 }
 
 /// Reconcile a normal C6 verdict against independently bracketed central inventory.
@@ -198,16 +199,28 @@ pub(crate) fn evaluate_empty(
     {
         return Err("central queue observations do not bracket this watcher sample window".into());
     }
-    let first = lane_running(before.report, lane)?;
-    let last = lane_running(after.report, lane)?;
-    if let Some(job) = first.values().find(|job| last.get(&job.id) == Some(job)) {
+    let first = lane_jobs(before.report, lane)?;
+    let last = lane_jobs(after.report, lane)?;
+    if let Some(job) = first
+        .values()
+        .find(|job| job.state == "running" && last.get(&job.id) == Some(job))
+    {
         return Err(format!(
             "watcher reported no attributed running build while {} central job {} was running for {lane} across the sample window",
             job.ticket, job.id
         ));
     }
-    if !first.is_empty() || !last.is_empty() {
-        return Err("lane-owned running inventory changed across the watcher window; empty result is unverified".into());
+    // A job can run and finish between the two queue reads. A changed job
+    // record does not establish which individual watcher frames it overlapped.
+    let change = last
+        .values()
+        .find(|job| first.get(&job.id) != Some(job))
+        .or_else(|| first.values().find(|job| !last.contains_key(&job.id)));
+    if let Some(job) = change {
+        return Err(format!(
+            "lane-owned inventory changed for {} central job {} across the watcher window; empty result is unverified",
+            job.ticket, job.id
+        ));
     }
     Ok(())
 }
@@ -237,10 +250,10 @@ pub(crate) fn evaluate_archived_empty(
     if !valid_window(window) || queue.observed_ms > window.since_ms {
         return Err("archived queue read does not precede this watcher sample window".into());
     }
-    let queue_jobs = lane_running(queue.report, lane)?;
+    let queue_jobs = lane_jobs(queue.report, lane)?;
     let central = queue_jobs
         .get(&job_id)
-        .filter(|job| job.host == host.host)
+        .filter(|job| job.state == "running" && job.host == Some(host.host))
         .ok_or("archived queue has no exact running job for this lane and host")?;
     let (store, _) = host
         .request
@@ -297,47 +310,47 @@ fn has_empty_sample(program: &str, lane: &str, source: &str) -> bool {
         })
 }
 
-fn lane_running<'a>(report: &'a Value, lane: &str) -> Result<BTreeMap<u64, Running<'a>>, String> {
+fn lane_jobs<'a>(report: &'a Value, lane: &str) -> Result<BTreeMap<u64, QueueJob<'a>>, String> {
     let rows = report["jobs"]
         .as_array()
         .ok_or("central queue did not return a job inventory")?;
-    let mut running = BTreeMap::new();
+    let mut jobs = BTreeMap::new();
     for row in rows {
         let state = row["state"]
             .as_str()
             .ok_or("central queue returned a job with no state")?;
-        if state != "running" {
-            continue;
-        }
         let owner = row["owner"]
             .as_str()
             .filter(|owner| !owner.is_empty())
-            .ok_or("central queue returned a running job without owner evidence")?;
+            .ok_or("central queue returned a job without owner evidence")?;
         if owner != lane {
             continue;
-        }
-        if row["cancelling"] != false {
-            return Err(
-                "central queue has a cancelling or unverified lane-owned running job".into(),
-            );
         }
         let id = row["id"]
             .as_u64()
             .filter(|id| *id > 0)
-            .ok_or("central running job has no immutable id")?;
+            .ok_or("central job has no immutable id")?;
         let field = |key: &str| row[key].as_str().filter(|value| !value.is_empty());
-        let job = Running {
+        let job = QueueJob {
             id,
-            admission: field("admission_id")
-                .ok_or("central running job has no admission identity")?,
-            ticket: field("ticket").ok_or("central running job has no ticket")?,
-            host: field("host").ok_or("central running job has no placement host")?,
+            ticket: field("ticket").ok_or("central job has no ticket")?,
+            state,
+            admission: field("admission_id"),
+            host: field("host"),
         };
-        if running.insert(id, job).is_some() {
-            return Err("central running job identity is ambiguous".into());
+        if state == "running"
+            && (row["cancelling"] != false || job.admission.is_none() || job.host.is_none())
+        {
+            return Err(format!(
+                "central queue has a cancelling or unverified lane-owned running job {} ({})",
+                job.id, job.ticket
+            ));
+        }
+        if jobs.insert(id, job).is_some() {
+            return Err("central job identity is ambiguous".into());
         }
     }
-    Ok(running)
+    Ok(jobs)
 }
 
 #[cfg(all(test, unix))]
