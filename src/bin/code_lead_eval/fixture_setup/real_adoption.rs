@@ -70,12 +70,13 @@ pub(super) fn run(path: &str, preflight_only: bool) -> Result<()> {
             "policy":config.policy,"kb_commit":pins.kb.commit,"policy_sha256":pins.kb.policy_sha256})
     );
     verify_pins(&pins, &config.policy)?;
-    let (work, epoch) = eval_sources::assignment_epoch(&config.program, &config.lane)
-        .map_err(|reason| format!("real adoption preflight fleet_epoch: {reason}"))?;
+    let (coordinator, work, epoch) =
+        eval_sources::case_adoption_epoch(&config.program, &config.lane)
+            .map_err(|reason| format!("real adoption preflight fleet_epoch: {reason}"))?;
     let ticket_epoch = ticket_epoch(&epoch, &config.ticket)?;
     println!(
         "{}",
-        json!({"stage":"fleet_epoch","program":config.program,"lane":config.lane,
+        json!({"stage":"fleet_epoch","program":config.program,"lane":config.lane,"coordinator":coordinator,
             "ticket":config.ticket,"session":work.binding.session,"scope_revision":epoch.revision,
             "scope_set_at_ms":epoch.set_at_ms,"assignment_epoch_ms":ticket_epoch})
     );
@@ -101,10 +102,18 @@ pub(super) fn run(path: &str, preflight_only: bool) -> Result<()> {
         || receipt["lane"] != config.lane
         || receipt["ticket"] != config.ticket
         || receipt["state"] != config.state
-        || receipt["scope_revision"] != epoch.revision
+        || receipt["actor"]
+            .as_str()
+            .is_none_or(|actor| !actor.eq_ignore_ascii_case(&coordinator))
         || receipt["case_id"].as_str().is_none_or(str::is_empty)
     {
         return Err("case-adopt returned a receipt that differs from the preflight assignment; inspect the receipt before retrying".into());
+    }
+    if receipt["scope_revision"] != epoch.revision {
+        return Err(format!(
+            "case-adopt completed on scope revision {} after preflight observed {}; the native receipt is above",
+            receipt["scope_revision"], epoch.revision
+        ).into());
     }
 
     let check = Command::new(board)

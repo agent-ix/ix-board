@@ -34,11 +34,26 @@ pub fn assignment(program: &str, lane: &str) -> Result<Snapshot, &'static str> {
     Ok(work)
 }
 
-/// Read the protected Relay generation and fence it on the same native assignment.
-pub fn assignment_epoch(
+/// Verify the native coordinator, its target lane, and the current protected epoch.
+pub fn case_adoption_epoch(
     program: &str,
     lane: &str,
-) -> Result<(Snapshot, AssignmentEpochs), &'static str> {
+) -> Result<(String, Snapshot, AssignmentEpochs), &'static str> {
+    use crate::fleet::{FleetConfig, WhenRelayUnreachable, ledger::declared_cases::adopt, live};
+
+    let settings = crate::settings_value().map_err(|_| "Board settings unavailable")?;
+    let (_, registered) = FleetConfig::for_program(
+        settings.as_ref(),
+        None,
+        Some(program),
+        WhenRelayUnreachable::Refuse,
+    )
+    .map_err(|_| "registered program unavailable")?;
+    let registered = registered.ok_or("registered program unavailable")?;
+    let (_, caller) = live::relay_time_and_caller(Duration::from_secs(2))
+        .map_err(|_| "coordinator identity unavailable")?;
+    let caller = caller.ok_or("verified coordinator identity required")?;
+    adopt::authorize(&registered, &caller, lane)?;
     let work = assignment(program, lane)?;
     let generation = super::epochs::read_assignment_revision(&work)
         .ok_or("current target assignment revision unavailable")?;
@@ -54,7 +69,7 @@ pub fn assignment_epoch(
         set_at_ms: generation.set_at_ms,
         tickets: generation.tickets,
     };
-    Ok((current, epoch))
+    Ok((caller, current, epoch))
 }
 
 /// Fixed read-only commands allowed against a configured role's Board.

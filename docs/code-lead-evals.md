@@ -54,6 +54,9 @@ ix-board-lead-eval fixture adopt-real adoption.json
 The preflight verifies both hashes and checks that the executable contains the
 approved policy digest. It prints the exact ticket's protected epoch. Applying
 the adoption prints the Board's native receipt and its subsequent lead check.
+The Board authorizes the assignment current inside its own atomic adoption.
+If that assignment advanced after preflight, the tool reports the completed
+write and both revisions.
 If the lead check fails after adoption, use the printed receipt to establish
 which case was already recorded.
 
