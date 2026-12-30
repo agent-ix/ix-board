@@ -30,7 +30,9 @@ impl GraphQl for History {
                 .as_str()
                 .map(|cursor| cursor.parse::<usize>().unwrap())
                 .unwrap_or_default();
-            let nodes: Vec<_> = comments.iter().skip(start).take(100).copied().collect();
+            let nodes: Vec<_> = comments.iter().skip(start).take(100).map(|comment| {
+                json!({"id": comment.id, "createdAt": comment.created_at, "body": comment.body})
+            }).collect();
             let next = start + nodes.len();
             let more = next < comments.len();
             return Ok(json!({"issue": {
