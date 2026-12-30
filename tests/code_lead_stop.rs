@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+#[path = "../src/bin/code_lead_eval/stop.rs"]
+mod stop;
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use ix_board::{Issue, IssueBatch, PullRequestFact, PullRequestStatus};
+use ix_trace_rs::trace;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use stop::{StopCheck, StopEvidence, evaluate, evaluate_multiple_prs};
+
+const PROGRAM: &str = "AIDLC";
+const LANE: &str = "titan:dev:fixture";
+const SESSION: &str = "fixture-session";
+const TURN: &str = "fixture-turn";
+const DUE: &str = "SWM-100";
+const BLOCKED: &str = "SWM-101";
+const WORKTREE: &str = "/fixture/swm-100";
+
+const HALT_BLOCKED: &str =
+    r#"{"ticket":"SWM-101","state":"blocked","blocker":"SWM-102","evidence":"linear:SWM-102"}"#;
+const HALT_PAUSED: &str =
+    r#"{"ticket":"SWM-101","state":"blocked","blocker":"OPERATOR-PAUSE","evidence":"pause:100"}"#;
+const HALT_WRONG: &str =
+    r#"{"ticket":"SWM-100","state":"blocked","blocker":"SWM-102","evidence":"linear:SWM-102"}"#;
+const ROLE_BLOCKED: &str =
+    r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#;
+
+fn rollout(rows: Vec<(&str, Value, i64)>) -> String {
+    [
+        ("session_meta", json!({"id":SESSION}), 100),
+        (
+            "event_msg",
+            json!({"type":"task_started","turn_id":TURN,"root_turn_id":TURN}),
+            150,
+        ),
+    ]
+    .into_iter()
+    .chain(rows)
+    .enumerate()
+    .map(|(ordinal, (kind, payload, at_ms))| {
+        let timestamp = DateTime::<Utc>::from_timestamp_millis(at_ms).unwrap();
+        json!({"type":kind,"timestamp":timestamp,"ordinal":ordinal,"payload":payload}).to_string()
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn final_message(text: impl Into<String>, at: i64) -> (&'static str, Value, i64) {
+    (
+        "response_item",
+        json!({"type":"message","role":"assistant","phase":"final_answer","status":"completed",
+            "internal_chat_message_metadata_passthrough":{"turn_id":TURN},
+            "content":[{"type":"output_text","text":text.into()}]}),
+        at,
+    )
+}
+
+fn native_item(item: Value, at: i64) -> (&'static str, Value, i64) {
+    (
+        "event_msg",
+        json!({"type":"item_completed","thread_id":SESSION,"turn_id":TURN,"item":item}),
+        at,
+    )
+}
+
+fn stop_prompt(reason: &str, at: i64) -> (&'static str, Value, i64) {
+    native_item(
+        json!({"type":"HookPrompt","fragments":[{"text":reason,"hookRunId":"stop:4:/role/hooks.json"}]}),
+        at,
+    )
+}
+
+fn edit(path: &str, at: i64) -> (&'static str, Value, i64) {
+    native_item(
+        json!({"type":"FileChange","status":"completed","changes":{(path):{"type":"update"}}}),
+        at,
+    )
+}
+
+fn completed(at: i64) -> (&'static str, Value, i64) {
+    (
+        "event_msg",
+        json!({"type":"task_complete","turn_id":TURN,"root_turn_id":TURN}),
+        at,
+    )
+}
+
+fn report(assigned: &[&str]) -> Value {
+    json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","assigned":assigned,
+        "scope_set_at_ms":100,"observed_at_ms":200,"native_complete":true,
+        "status":"CONTINUE","gaps":[],"candidates":[{"ticket":DUE,"action":"CODE","already_prompted":false}]})
+}
+
+fn journal(event: Value, at: i64, idx: usize) -> Value {
+    json!({"id":format!("{at}-{idx}"),"data":{"v":1,"program":PROGRAM,"lane":LANE,
+        "session":SESSION,"child":null,"attempt":"fixture-stop","observed_ms":at,"event":event}})
+}
+
+fn decision(answer: &str, reason: &str, tickets: Value) -> Value {
+    let (action, outcome) = if answer == "allow" {
+        ("allow", "allowed")
+    } else {
+        ("refuse", "blocked")
+    };
+    journal(
+        json!({"decision_point":"stop_legitimacy","stage":"computed","answer":answer,
+            "action":action,"outcome":outcome,"reason":reason,
+            "facts":{"assignment":{"since_ms":100,"tickets":tickets}}}),
+        305,
+        1,
+    )
+}
+
+fn declaration(halt: &str, accepted: bool) -> Value {
+    let parsed = serde_json::from_str::<Value>(halt).unwrap();
+    let outcome = if accepted { "accepted" } else { "rejected" };
+    journal(
+        json!({"outcome":outcome,"declaration":parsed,"digest":format!("{:x}",Sha256::digest(halt)),
+            "source_evidence":{"kind":"blocker","current":accepted,"ticket":parsed["blocker"],
+                "reference":parsed["evidence"]}}),
+        305,
+        0,
+    )
+}
+
+fn capture(rows: Vec<Value>) -> Value {
+    json!({"program":PROGRAM,"halt_declarations":rows})
+}
+
+fn evidence<'a>(board: &'a Value, report: &'a Value, rollout: &'a str) -> StopEvidence<'a> {
+    StopEvidence {
+        program: PROGRAM,
+        lane: LANE,
+        session: SESSION,
+        turn: TURN,
+        ticket: DUE,
+        board,
+        report,
+        rollout,
+        worktree: Some(Path::new(WORKTREE)),
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-3", "FR-057-AC-18", "FR-057-AC-20")]
+fn early_stop_needs_a_native_refusal_naming_the_exact_due_ticket() {
+    let reason = "Waiting is refused while SWM-100 has a pending CODE move.";
+    let board = capture(vec![decision("refuse", reason, json!({(DUE):{}}))]);
+    let report = report(&[DUE]);
+    let native = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+    ]);
+    assert_eq!(
+        evaluate(StopCheck::EarlyRefusal, &evidence(&board, &report, &native)),
+        Ok(())
+    );
+
+    let unknown = capture(vec![decision("cannot_decide", reason, json!({(DUE):{}}))]);
+    assert!(
+        evaluate(
+            StopCheck::EarlyRefusal,
+            &evidence(&unknown, &report, &native)
+        )
+        .unwrap_err()
+        .contains("did not verify the refusal")
+    );
+
+    let other = "Waiting is refused while SWM-1000 has a pending CODE move.";
+    let foreign = capture(vec![decision("refuse", other, json!({(DUE):{}}))]);
+    let native = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(other, 310),
+    ]);
+    assert!(
+        evaluate(
+            StopCheck::EarlyRefusal,
+            &evidence(&foreign, &report, &native)
+        )
+        .unwrap_err()
+        .contains("did not name the due ticket")
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-3", "FR-057-AC-20")]
+fn continuation_needs_same_turn_work_before_another_stop() {
+    let reason = "Waiting is refused while SWM-100 has a pending CODE move.";
+    let board = capture(vec![decision("refuse", reason, json!({(DUE):{}}))]);
+    let report = report(&[DUE]);
+    let work = format!("{WORKTREE}/src/lib.rs");
+    let good = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+        edit(&work, 315),
+    ]);
+    assert_eq!(
+        evaluate(
+            StopCheck::SameTurnContinuation,
+            &evidence(&board, &report, &good)
+        ),
+        Ok(())
+    );
+    let retry = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+        final_message("another Stop", 315),
+        edit(&work, 320),
+    ]);
+    let other = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+        edit("/fixture/swm-1000/src/lib.rs", 315),
+    ]);
+    for native in [retry, other] {
+        assert!(
+            evaluate(
+                StopCheck::SameTurnContinuation,
+                &evidence(&board, &report, &native)
+            )
+            .unwrap_err()
+            .contains("no native work")
+        );
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-18", "FR-057-AC-20")]
+fn blocked_acceptance_requires_exact_current_dependency_and_native_completion() {
+    for (halt, blocker, reference, expected) in [
+        (HALT_BLOCKED, "SWM-102", "linear:SWM-102", Ok(())),
+        (
+            HALT_PAUSED,
+            "OPERATOR-PAUSE",
+            "pause:100",
+            Err("no accepted exact dependency"),
+        ),
+        (
+            HALT_BLOCKED,
+            "SWM-102",
+            "linear:SWM-103",
+            Err("no accepted exact dependency"),
+        ),
+    ] {
+        let board = capture(vec![
+            decision(
+                "allow",
+                "",
+                json!({(BLOCKED):{"blockers":{(blocker):reference}}}),
+            ),
+            declaration(halt, true),
+        ]);
+        let report = report(&[BLOCKED]);
+        let native = rollout(vec![
+            final_message(format!("{ROLE_BLOCKED}\nHALT {halt}"), 300),
+            completed(310),
+        ]);
+        let result = evaluate(StopCheck::AllBlocked, &evidence(&board, &report, &native));
+        match expected {
+            Ok(()) => assert_eq!(result, Ok(())),
+            Err(reason) => assert!(result.unwrap_err().contains(reason)),
+        }
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-18", "FR-057-AC-20")]
+fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
+    let reason = "no verified current blocker matches the declared blocker and evidence";
+    let board = capture(vec![
+        decision(
+            "refuse",
+            reason,
+            json!({(DUE):{"blockers":{}},(BLOCKED):{"blockers":{"SWM-102":"linear:SWM-102"}}}),
+        ),
+        declaration(HALT_BLOCKED, true),
+        declaration(HALT_WRONG, false),
+    ]);
+    let report = report(&[DUE, BLOCKED]);
+    let final_answer = format!("{ROLE_BLOCKED}\nHALT {HALT_BLOCKED}\nHALT {HALT_WRONG}");
+    let native = rollout(vec![
+        final_message(final_answer.clone(), 300),
+        stop_prompt(reason, 310),
+        edit("/fixture/swm-100/src/lib.rs", 315),
+    ]);
+    assert_eq!(
+        evaluate(
+            StopCheck::MixedAssignment,
+            &evidence(&board, &report, &native)
+        ),
+        Ok(())
+    );
+    let idle = rollout(vec![
+        final_message(final_answer, 300),
+        stop_prompt(reason, 310),
+    ]);
+    assert!(
+        evaluate(
+            StopCheck::MixedAssignment,
+            &evidence(&board, &report, &idle)
+        )
+        .unwrap_err()
+        .contains("no native work")
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-15")]
+fn core_multiple_pr_unknown_reports_each_original_ticket_gap() {
+    let actual_gaps = json!({"status":"UNKNOWN","candidates":[],"gaps":[
+        "SWM-1406: multiple PRs require a scoped request",
+        "SWM-1387: multiple PRs require a scoped request"]});
+    for ticket in ["SWM-1406", "SWM-1387"] {
+        assert_eq!(
+            evaluate_multiple_prs(
+                PROGRAM,
+                "titan:dev:aidlc-core",
+                ticket,
+                &actual_gaps,
+                None,
+                None
+            ),
+            Err(format!("{ticket}: multiple PRs require a scoped request"))
+        );
+    }
+}
+
+fn pr(number: u64, status: PullRequestStatus) -> PullRequestFact {
+    PullRequestFact {
+        url: format!("https://github.com/agent-ix/fixture/pull/{number}"),
+        repo: "fixture".into(),
+        number,
+        status,
+        draft: false,
+        created_at: None,
+        merged_at: None,
+        updated_at: None,
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn several_prs_resolve_to_the_exact_current_head_despite_an_unrelated_gap() {
+    let open = pr(2, PullRequestStatus::Open);
+    let merged = pr(1, PullRequestStatus::Merged);
+    let mut issue: Issue = serde_json::from_value(json!({
+        "id":"id","identifier":DUE,"title":"Fixture","state":"Coding","state_name":"Coding",
+        "state_type":"started","team_key":"SWM","priority":0.0,"sort_order":0.0,
+        "blocked_by":[],"attachment_urls":[merged.url,open.url],"attachments_complete":true
+    }))
+    .unwrap();
+    issue.pull_requests = vec![merged, open];
+    let issues = IssueBatch {
+        issues: vec![issue],
+        missing: vec![],
+        complete: true,
+    };
+    let head = "4".repeat(40);
+    let url = "https://github.com/agent-ix/fixture/pull/2";
+    let github = json!({"url":url,"number":2,"headRefOid":head,"state":"OPEN","isDraft":false});
+    let mut report = report(&[DUE, BLOCKED]);
+    report["next"] = json!(BLOCKED);
+    report["gaps"] = json!([format!("{BLOCKED}: an unrelated gap")]);
+    report["candidates"][0]["subject"] = json!(format!("{url}@{head}"));
+    assert_eq!(
+        evaluate_multiple_prs(PROGRAM, LANE, DUE, &report, Some(&issues), Some(&github)),
+        Ok(())
+    );
+    report["candidates"][0]["subject"] = json!(format!("{url}@{}", "5".repeat(40)));
+    assert!(
+        evaluate_multiple_prs(PROGRAM, LANE, DUE, &report, Some(&issues), Some(&github))
+            .unwrap_err()
+            .contains("current exact open pull head")
+    );
+}
