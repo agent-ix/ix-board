@@ -4,7 +4,8 @@
 //! The no-ticket native main Stop, before tracker-dependent scoped evaluation.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
+    os::unix::fs::MetadataExt,
     path::Path,
     time::{Duration, Instant},
 };
@@ -45,6 +46,34 @@ struct Origin {
 struct NativeProof {
     origin: Origin,
     first_model_turn: String,
+    rollout: RolloutRevision,
+}
+
+/// Exact protected native record generation, held only while qualifying the Stop.
+#[derive(Eq, PartialEq)]
+struct RolloutRevision {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl RolloutRevision {
+    fn read(path: &Path) -> Result<Self, &'static str> {
+        let record = std::fs::symlink_metadata(path)
+            .map_err(|_| "verified native parent rollout unavailable")?;
+        if !record.is_file() || record.len() > MAX_INITIAL_ROLLOUT_BYTES {
+            return Err("complete initial native Stop history is unavailable");
+        }
+        Ok(Self {
+            device: record.dev(),
+            inode: record.ino(),
+            bytes: record.len(),
+            modified: (record.mtime(), record.mtime_nsec()),
+            changed: (record.ctime(), record.ctime_nsec()),
+        })
+    }
 }
 
 #[implements("FR-057-AC-25")]
@@ -53,25 +82,35 @@ pub(super) fn response(target: &Target, event: &Event, deadline: Instant) -> Opt
     if !policy.rule_ids().any(|rule| rule == RULE) {
         return None;
     }
-    let work = super::read_work(target, Some(event)).ok()?;
+    respond_with_work(super::read_work(target, Some(event)), |work| {
+        verify_and_commit(target, event, work, deadline, policy)
+    })
+}
+
+fn respond_with_work(
+    work: Result<Snapshot, &'static str>,
+    on_empty: impl FnOnce(&Snapshot) -> Result<(), &'static str>,
+) -> Option<Value> {
+    let work = match work {
+        Ok(work) => work,
+        Err(reason) => return Some(refusal(reason)),
+    };
     if work.scope.is_some() {
         return None;
     }
-    Some(
-        match verify_and_commit(target, event, &work, deadline, policy) {
-            Ok(()) => {
-                let declaration = DeclaredDeclaration {
-                    role: Role::CodeLead,
-                    state: "awaiting_assignment".into(),
-                    result: TurnResult::Waiting,
-                    next_move: None,
-                };
-                let status = serde_json::to_string(&declaration).ok()?;
-                json!({"systemMessage":format!("Declared ROLE_STATE {status}.")})
-            }
-            Err(reason) => refusal(reason),
-        },
-    )
+    Some(match on_empty(&work) {
+        Ok(()) => {
+            let declaration = DeclaredDeclaration {
+                role: Role::CodeLead,
+                state: "awaiting_assignment".into(),
+                result: TurnResult::Waiting,
+                next_move: None,
+            };
+            let status = serde_json::to_string(&declaration).ok()?;
+            json!({"systemMessage":format!("Declared ROLE_STATE {status}.")})
+        }
+        Err(reason) => refusal(reason),
+    })
 }
 
 fn exact_empty_work(target: &Target, work: &Snapshot) -> Result<(), &'static str> {
@@ -96,6 +135,8 @@ fn verify_and_commit(
     policy: &declared_policy::Policy,
 ) -> Result<(), &'static str> {
     exact_empty_work(target, work)?;
+    let binding = super::codex_wake::work_binding(&work.binding)
+        .ok_or("native Relay work binding is invalid")?;
     let (callback, spawn_granted) = lead_eval::lead_stop_caller(&target.program, &work.binding)?;
     let native = authenticated_native_stop(target, work, event, &callback, spawn_granted)?;
     let settings = crate::settings_value().map_err(|_| "fleet settings unavailable")?;
@@ -143,8 +184,7 @@ fn verify_and_commit(
             &selected,
             || {
                 exact_unassigned(&mut relay, &target.lane)?;
-                let fresh = super::read_work_with_timeout(target, Some(event), IO_TIMEOUT)?;
-                exact_empty_work(target, &fresh)?;
+                let fresh = recheck_work(&mut relay, target, &binding)?;
                 if fresh.binding != native.origin.binding
                     || authenticated_native_stop(target, &fresh, event, &callback, spawn_granted)?
                         != native
@@ -156,6 +196,21 @@ fn verify_and_commit(
             },
         )
     })
+}
+
+fn recheck_work(
+    relay: &mut relay_core::Relay,
+    target: &Target,
+    binding: &relay_core::work::WorkBinding,
+) -> Result<Snapshot, &'static str> {
+    let now = relay
+        .relay_now_ms()
+        .map_err(|_| "protected Relay clock unavailable")?;
+    let work = relay
+        .work_snapshot(binding, now)
+        .map_err(|_| "protected Relay work snapshot unavailable")?;
+    exact_empty_work(target, &work)?;
+    Ok(work)
 }
 
 fn exact_unassigned(relay: &mut relay_core::Relay, lane: &str) -> Result<(), &'static str> {
@@ -188,6 +243,11 @@ fn commit(
     let program = target.program.to_ascii_lowercase();
     let lane = target.lane.to_ascii_lowercase();
     let session = &proof.origin.binding.session;
+    // Exact source keys from Relay's work_snapshot, including both pause producers.
+    let incarnation = proof.origin.binding.key();
+    let work = format!("{prefix}work:{incarnation}");
+    let activity = format!("{prefix}work-activity:{incarnation}");
+    let operator_pause = format!("{prefix}lane:pause");
     let child = format!("{prefix}board:declared-child:v2:{program}:{lane}:{session}");
     let initial_key =
         format!("{prefix}board:halt:awaiting-assignment:v1:{program}:{lane}:{session}");
@@ -197,6 +257,9 @@ fn commit(
         .arg(&[
             &scope,
             &scope_versions,
+            &work,
+            &activity,
+            &operator_pause,
             &program_key,
             &child,
             &initial_key,
@@ -365,13 +428,11 @@ fn authenticated_native_stop(
             != Some(files.parent.as_path())
         || !relay_core::scope::is_uuid(&binding.session)
         || !files.children.is_empty()
-        || std::fs::metadata(&files.parent)
-            .map_or(true, |metadata| metadata.len() > MAX_INITIAL_ROLLOUT_BYTES)
     {
         return Err("native Stop parent or complete initial history is unverified");
     }
     verify_generated_hooks(&files.home, target, spawn_granted)?;
-    let records = declared_child::read_parent_records(&files.parent)?;
+    let (records, rollout) = native_history(&files.parent)?;
     let (first_model_turn, assistant_item_id) =
         verified_turn(&records, &binding.session, turn, message)
             .ok_or("native Stop or complete empty work evidence is unverified")?;
@@ -384,7 +445,17 @@ fn authenticated_native_stop(
             assistant_item_id,
         },
         first_model_turn,
+        rollout,
     })
+}
+
+fn native_history(path: &Path) -> Result<(Vec<Value>, RolloutRevision), &'static str> {
+    let before = RolloutRevision::read(path)?;
+    let records = declared_child::read_parent_records(path)?;
+    if RolloutRevision::read(path)? != before {
+        return Err("native parent rollout changed during the exact Stop read");
+    }
+    Ok((records, before))
 }
 
 fn verify_generated_hooks(
@@ -477,7 +548,7 @@ fn verified_turn(
     let mut first_model = None;
     let mut model = false;
     let mut user_input = false;
-    let mut pending = BTreeSet::new();
+    let mut pending = BTreeMap::new();
     let mut assistant = None;
     for record in &records[1..] {
         let payload = &record["payload"];
@@ -510,21 +581,33 @@ fn verified_turn(
             ("event_msg", Some("item_completed")) if payload["item"]["type"] == "HookPrompt" => {
                 assistant = None;
             }
-            ("response_item", Some("function_call" | "custom_tool_call")) => {
+            ("response_item", Some(kind @ ("function_call" | "custom_tool_call"))) => {
+                let expected = if kind == "function_call" {
+                    "function_call_output"
+                } else {
+                    "custom_tool_call_output"
+                };
                 if !model
                     || payload["namespace"] == "multi_agent_v1"
                     || matches!(
                         payload["name"].as_str(),
                         Some("spawn_agent" | "resume_agent" | "send_input" | "close_agent")
                     )
-                    || !pending.insert(payload["call_id"].as_str()?)
+                    || pending
+                        .insert(payload["call_id"].as_str()?, expected)
+                        .is_some()
                 {
                     return None;
                 }
                 assistant = None;
             }
-            ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
-                if !pending.remove(payload["call_id"].as_str()?) {
+            (
+                "response_item",
+                Some(kind @ ("function_call_output" | "custom_tool_call_output")),
+            ) => {
+                if pending.remove(payload["call_id"].as_str()?) != Some(kind)
+                    || !text_tool_output(&payload["output"])
+                {
                     return None;
                 }
             }
@@ -571,6 +654,17 @@ fn verified_turn(
         .then_some((first_model?.to_owned(), assistant?.to_owned()))
 }
 
+/// The stock textual result forms observed in native lead tool settlement.
+fn text_tool_output(output: &Value) -> bool {
+    output.is_string()
+        || output.as_array().is_some_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item["type"] == "input_text" && item["text"].is_string())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +672,38 @@ mod tests {
 
     fn native_record(kind: &str, payload: Value) -> Value {
         json!({"type":kind,"payload":payload})
+    }
+
+    #[test]
+    #[trace("FR-057-AC-25")]
+    fn unavailable_first_work_snapshot_returns_a_pre_tracker_refusal() {
+        let outcome = respond_with_work(Err("work snapshot unavailable"), |_| {
+            panic!("an unavailable work snapshot cannot reach the Stop commit");
+        });
+        assert_eq!(outcome, Some(refusal("work snapshot unavailable")));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-25")]
+    fn protected_rollout_generation_changes_even_when_the_final_item_does_not() {
+        use std::io::Write;
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session_meta","payload":{"id":"session"}})
+        )
+        .unwrap();
+        let (_, first) = native_history(file.path()).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"token_count"}})
+        )
+        .unwrap();
+        let (_, changed) = native_history(file.path()).unwrap();
+        assert!(changed != first);
     }
 
     #[test]
@@ -613,7 +739,7 @@ mod tests {
             ),
             r(
                 "response_item",
-                json!({"type":"custom_tool_call_output","call_id":"check"}),
+                json!({"type":"custom_tool_call_output","call_id":"check","output":[{"type":"input_text","text":"checked"}]}),
             ),
             r(
                 "response_item",
@@ -636,6 +762,21 @@ mod tests {
             None
         );
         records.insert(8, output);
+        let exact_output = records[8]["payload"]["output"].take();
+        for invalid in [Value::Null, json!([{"type":"input_text","text":false}])] {
+            records[8]["payload"]["output"] = invalid;
+            assert_eq!(
+                verified_turn(&records, "root", "model", "Awaiting assignment"),
+                None
+            );
+        }
+        records[8]["payload"]["output"] = exact_output;
+        records[8]["payload"]["type"] = json!("function_call_output");
+        assert_eq!(
+            verified_turn(&records, "root", "model", "Awaiting assignment"),
+            None
+        );
+        records[8]["payload"]["type"] = json!("custom_tool_call_output");
         records[7]["payload"]["name"] = json!("spawn_agent");
         assert_eq!(
             verified_turn(&records, "root", "model", "Awaiting assignment"),
@@ -657,7 +798,7 @@ mod tests {
             origin: Origin {
                 binding: Binding {
                     machine: "test".into(),
-                    pane: "pane".into(),
+                    pane: "workspace:pane".into(),
                     session: "session".into(),
                     process_id: 42,
                     kind: "codex".into(),
@@ -668,6 +809,13 @@ mod tests {
                 assistant_item_id: format!("final-{turn}"),
             },
             first_model_turn: "first".into(),
+            rollout: RolloutRevision {
+                device: 1,
+                inode: 1,
+                bytes: 1,
+                modified: (1, 0),
+                changed: (1, 0),
+            },
         }
     }
 
@@ -752,5 +900,116 @@ mod tests {
         let recheck = || exact_unassigned(&mut assignment_source, &target.lane);
         commit(&mut conn, prefix, &target, 2, &proof, &result, recheck).unwrap();
         assert_eq!(length(&mut writer), 1);
+    }
+
+    #[cfg(feature = "declared-lead-policy")]
+    #[test]
+    #[trace("FR-057-AC-25")]
+    fn work_and_both_pause_producers_veto_the_stop_after_the_final_snapshot() {
+        use relay_core::{
+            LanePause, LaneWriter, PauseEnd,
+            work::{AgentWork, WorkStatus},
+        };
+
+        let policy = declared_policy::embedded().unwrap();
+        if !policy.rule_ids().any(|id| id == RULE) {
+            return;
+        }
+        let selected = decision(policy).unwrap();
+        let fixture = test_relay::TestRelay::isolated([]);
+        let prefix = &fixture.prefix;
+        let client = redis::Client::open(fixture.url.as_str()).unwrap();
+        let mut observer = client.get_connection().unwrap();
+        let source = || {
+            relay_core::Relay::connect(&fixture.url, IO_TIMEOUT)
+                .unwrap()
+                .with_prefix(prefix.clone())
+        };
+        let mut reader = source();
+        let mut writer = source();
+        redis::cmd("HSET")
+            .arg(format!("{prefix}program:TST"))
+            .arg("revision")
+            .arg(2)
+            .exec(&mut observer)
+            .unwrap();
+        let observed = writer.relay_now_ms().unwrap();
+        for (index, lane) in [
+            "test:workspace:work",
+            "test:workspace:self-pause",
+            "test:workspace:operator-pause",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target = Target {
+                program: "TST".into(),
+                lane: lane.into(),
+            };
+            let mut proof = native_proof(lane, "first");
+            proof.origin.binding.process_id += u32::try_from(index).unwrap();
+            let binding = super::super::codex_wake::work_binding(&proof.origin.binding).unwrap();
+            let mut conn = client.get_connection().unwrap();
+            let result = commit(&mut conn, prefix, &target, 2, &proof, &selected, || {
+                recheck_work(&mut reader, &target, &binding)?;
+                match index {
+                    0 => writer
+                        .report_work_agent(
+                            &binding,
+                            &AgentWork {
+                                agent_id: "assigned-child".into(),
+                                name: "child".into(),
+                                ticket: "TST-1".parse().unwrap(),
+                                role: "coder".into(),
+                                status: WorkStatus::Running,
+                                pane: None,
+                                session: None,
+                                reported_at_ms: observed,
+                            },
+                        )
+                        .unwrap(),
+                    1 => writer
+                        .report_work_activity(
+                            &binding,
+                            Some(&LanePause {
+                                until_ms: None,
+                                reason: None,
+                                by: lane.into(),
+                                at_ms: observed,
+                            }),
+                        )
+                        .unwrap(),
+                    _ => {
+                        let operator = LaneWriter::new(&binding.machine, None);
+                        writer
+                            .pause_lane(&operator, lane, PauseEnd::After(60_000), "fixture pause")
+                            .unwrap();
+                    }
+                }
+                assert!(recheck_work(&mut reader, &target, &binding).is_err());
+                Ok(())
+            });
+            assert_eq!(
+                result,
+                Err("assignment or protected Stop authority changed during commit"),
+                "{lane}"
+            );
+            assert!(
+                !redis::cmd("EXISTS")
+                    .arg(format!(
+                        "{prefix}board:halt:awaiting-assignment:v1:tst:{lane}:{}:first",
+                        binding.session
+                    ))
+                    .query::<bool>(&mut observer)
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            redis::cmd("XLEN")
+                .arg(format!("{prefix}board:halt:events:v1:tst"))
+                .query::<u32>(&mut observer)
+                .unwrap(),
+            0
+        );
     }
 }
