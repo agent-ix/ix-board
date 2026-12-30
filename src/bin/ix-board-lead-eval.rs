@@ -27,7 +27,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Read the current evidence for a named Codex role lane.
-    Lane {
+    Run {
         /// Exact fully-qualified Herdr lane on this host.
         #[arg(long)]
         lane: String,
@@ -484,7 +484,7 @@ fn run(cli: Cli) -> ExitCode {
         lifecycle_capture,
     } = cli.command
     else {
-        let Command::Lane {
+        let Command::Run {
             lane,
             program,
             only,

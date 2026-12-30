@@ -27,6 +27,9 @@ pub(crate) fn role_files(
         .ok_or("home is unavailable")?;
     let role =
         RoleHomeScope::verified_environment(home.clone(), socket.clone(), binding.address.clone());
+    if !RoleHomeScope::matches_home(&owner_home, &role) {
+        return Err("native Codex process does not have the exact verified lane role home".into());
+    }
     let (parent, children) = evaluation_rollouts(&owner_home, &role, &binding.session)?;
     if !process.still_current() {
         return Err("verified Codex process changed during rollout discovery".into());

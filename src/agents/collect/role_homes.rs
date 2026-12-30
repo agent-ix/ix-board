@@ -53,7 +53,7 @@ impl RoleHomeScope {
         Self::matches_home(&owner_home, &scope)
     }
 
-    fn matches_home(owner_home: &Path, scope: &Self) -> bool {
+    pub(crate) fn matches_home(owner_home: &Path, scope: &Self) -> bool {
         if !scope.role_home.is_absolute() || !scope.socket.is_absolute() {
             return false;
         }

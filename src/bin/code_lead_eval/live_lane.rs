@@ -178,7 +178,7 @@ impl Verdict {
         match self {
             Self::Pass(_) => "PASS",
             Self::Fail(_) => "FAIL",
-            Self::Skip(_) => "SKIP",
+            Self::Skip(_) => "NO DATA",
         }
     }
 

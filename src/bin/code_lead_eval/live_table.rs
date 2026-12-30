@@ -11,12 +11,13 @@ use super::{
     live_capture::WatcherSource,
     live_history::{check_before_stop, parse_time, ticket_worktree},
     live_lane::{self, LaneObservation, Verdict},
-    live_wait,
+    live_lifecycle, live_wait,
     stop::{self, StopCheck, StopEvidence},
 };
 
 pub(crate) const CHECKS: &[&str] = &[
-    "B1", "B2", "B3", "B4", "C1", "C2", "C3", "C5", "C6", "D1", "D2",
+    "A1", "A2", "A3", "B1", "B2", "B3", "B4", "C1", "C2", "C3", "C4", "C5", "C6", "D1", "D2", "E1",
+    "E2",
 ];
 
 pub(crate) struct WatcherOptions<'a> {
@@ -33,21 +34,36 @@ pub(crate) fn run(
     options: WatcherOptions<'_>,
 ) -> ExitCode {
     let selected = |check: &str| only.is_empty() || only.iter().any(|name| name == check);
-    let source = options
-        .path
-        .is_none()
-        .then(|| ["C6", "C2", "C3"].into_iter().any(selected))
-        .filter(|value| *value)
-        .map(|_| WatcherSource::discover(program, lane));
+    let source = (options.path.is_none()
+        && ["A3", "C2", "C3", "C4", "C6", "E1", "E2"]
+            .into_iter()
+            .any(selected))
+    .then(|| WatcherSource::discover(program, lane));
     let path = match &source {
         Some(Ok(source)) => Ok(source.path.as_path()),
         Some(Err(reason)) => Err(reason.as_str()),
         _ => options.path.ok_or("no watcher source requested"),
     };
-    let needs_history = ["B1", "B2", "B3", "C1", "C2", "C3", "D1", "D2"]
-        .into_iter()
-        .any(selected);
+    let needs_history = [
+        "A1", "A2", "B1", "B2", "B3", "C1", "C2", "C3", "C4", "D1", "D2", "E1", "E2",
+    ]
+    .into_iter()
+    .any(selected);
+    let baseline = selected("A3").then(|| live_lifecycle::restart_baseline(program, lane));
+    let c5_before =
+        (selected("C5") && (needs_history || selected("B4"))).then(live_lane::build_status);
     let current = (needs_history || selected("B4")).then(|| live_lane::observe(program, lane));
+    let c5_live = c5_before.map(|before| {
+        let after = live_lane::build_status();
+        match (current.as_ref(), before, after) {
+            (Some(Ok(sample)), Ok(before), Ok(after)) => {
+                c5::evaluate_live(sample, before, after, live_lane::events(program, lane))
+            }
+            (Some(Err(reason)), _, _) => Verdict::Fail(reason.clone()),
+            (_, Err(reason), _) | (_, _, Err(reason)) => Verdict::Fail(reason),
+            _ => Verdict::Fail("configured lane read was unavailable".into()),
+        }
+    });
     let c6 = selected("C6").then(|| match path {
         Ok(path) => {
             let verdict = crate::evaluate_live_c6(
@@ -82,14 +98,19 @@ pub(crate) fn run(
             Err(reason) => std::array::from_fn(|_| Verdict::Fail(reason.clone())),
         });
     println!("Program {program}   Lane {lane}");
-    println!("{:<6} {:<6} EVIDENCE", "CHECK", "RESULT");
+    println!("{:<6} {:<8} EVIDENCE", "CHECK", "RESULT");
     let mut pass = true;
     for &check in CHECKS.iter().filter(|check| selected(check)) {
         let verdict = match check {
             "C6" => c6
                 .clone()
                 .unwrap_or_else(|| Verdict::Fail("watcher sample missing".into())),
-            "C5" => c5::live(program, lane),
+            "C5" => c5_live.clone().unwrap_or_else(|| c5::live(program, lane)),
+            "A3" => match baseline.as_ref() {
+                Some(Ok(baseline)) => live_lifecycle::restart(program, lane, baseline, path),
+                Some(Err(reason)) => Verdict::Fail(reason.clone()),
+                _ => Verdict::Fail("pre-restart evidence was unavailable".into()),
+            },
             "C1" | "C2" | "C3" => {
                 let index = usize::from(check.as_bytes()[1] - b'1');
                 waits
@@ -103,13 +124,18 @@ pub(crate) fn run(
                 _ => Verdict::Fail("current lead check is unavailable".into()),
             },
             _ => match history.as_ref() {
-                Some(Ok(history)) => evaluate_stop(check, history),
+                Some(Ok(history)) => match check {
+                    "A1" | "A2" => live_lifecycle::launch(check, history),
+                    "C4" => live_wait::long_and_failed(history, path),
+                    "E1" | "E2" => live_lifecycle::continuity(check, history, path),
+                    _ => evaluate_stop(check, history),
+                },
                 Some(Err(reason)) => Verdict::Fail(reason.clone()),
                 _ => Verdict::Fail("native Stop history is unavailable".into()),
             },
         };
         println!(
-            "{check:<6} {:<6} {}",
+            "{check:<6} {:<8} {}",
             verdict.status(),
             verdict.reason().replace(['\r', '\n'], " ")
         );
@@ -238,7 +264,7 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         Ok(report) => report,
         Err(reason) => return Verdict::Fail(reason.clone()),
     };
-    if current["native_complete"] != true {
+    if current["native_complete"] != true || current["status"] == "UNKNOWN" {
         return Verdict::Fail(format!(
             "current native decision evidence incomplete: {}",
             current["gaps"]
@@ -258,13 +284,20 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
                 && data["event"]["facts"]["assignment"]["since_ms"] == current["scope_set_at_ms"]
         });
     let Some(decision) = decision else {
-        return Verdict::Skip("no native Stop audit was retained for the current session and assignment".into());
+        return Verdict::Skip(
+            "no native Stop audit was retained for the current session and assignment".into(),
+        );
     };
     let Some(at) = decision["observed_ms"].as_i64() else {
         return Verdict::Fail("native Stop audit has no time".into());
     };
-    let Some(report) = check_before_stop(&history.parent, history.program, history.lane,
-        &current["scope_set_at_ms"], at) else {
+    let Some(report) = check_before_stop(
+        &history.parent,
+        history.program,
+        history.lane,
+        &current["scope_set_at_ms"],
+        at,
+    ) else {
         return Verdict::Skip("no independent Board decision was retained in the native Stop's exact scope and time window".into());
     };
     let Some(turn) = enclosing_turn(&history.parent, at) else {
