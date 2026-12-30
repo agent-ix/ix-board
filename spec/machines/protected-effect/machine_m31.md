@@ -78,7 +78,7 @@ operating_contract:
   owner: ix://agent-ix/ix-board/FR-1592
   subject: ix://agent-ix/ix-board/subject_m31
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "cb47d0f26688218a040805a6b18180415979c130"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Proposed
   terminal_states: ["Committed","Refused","Abandoned"]
   actors:
@@ -1109,7 +1109,7 @@ operating_contract:
 
 Normative transition model for SWM-1592. Join first E160, current Board-selected transition, assigned role/grant, case revision, policy, native generation and unused contention key. Key the resulting local decisions to that exact original attempt.
 
-The [acceptance contract](FR-1592.md) binds the scoped authority and the [protected subject](subject_m31.md) defines the instance identity. FR-020 revision `cb47d0f26688218a040805a6b18180415979c130` provides the operating contract. Public E-number kinds use the SWM-1546 catalogue namespace. Final catalogue approval and owner codec verification remain prerequisites for operational qualification.
+The [acceptance contract](FR-1592.md) binds the scoped authority and the [protected subject](subject_m31.md) defines the instance identity. FR-020 revision `aba3ce767b18eb268c1bbbb18876d9297d0da7a9` provides the operating contract. Public E-number kinds use the SWM-1546 catalogue namespace. Final catalogue approval and owner codec verification remain prerequisites for operational qualification.
 
 ## Properties
 

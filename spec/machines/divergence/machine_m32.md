@@ -56,7 +56,7 @@ operating_contract:
   owner: ix://agent-ix/ix-board/FR-1593
   subject: ix://agent-ix/ix-board/subject_m32
   common_contract: ix://agent-ix/dev-team/FR-020
-  common_revision: "cb47d0f26688218a040805a6b18180415979c130"
+  common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
   initial_state: Detected
   terminal_states: ["Closed"]
   actors:
@@ -970,7 +970,7 @@ operating_contract:
 
 Normative transition model for SWM-1593. Record one occurrence per original observation and retain every proved classification and qualified immediate control. Unreadability preserves a named investigation rather than creating a confirmed type.
 
-The [acceptance contract](FR-1593.md) binds the scoped authority and the [protected subject](subject_m32.md) defines the instance identity. FR-020 revision `cb47d0f26688218a040805a6b18180415979c130` provides the operating contract. Public E-number kinds use the SWM-1546 catalogue namespace. Final catalogue approval and owner codec verification remain prerequisites for operational qualification.
+The [acceptance contract](FR-1593.md) binds the scoped authority and the [protected subject](subject_m32.md) defines the instance identity. FR-020 revision `aba3ce767b18eb268c1bbbb18876d9297d0da7a9` provides the operating contract. Public E-number kinds use the SWM-1546 catalogue namespace. Final catalogue approval and owner codec verification remain prerequisites for operational qualification.
 
 ## Properties
 
