@@ -378,10 +378,7 @@ fn verify_replacement(
         fence_recipient(
             former,
             binding,
-            |former| {
-                std::fs::metadata(format!("/proc/{former}"))
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            },
+            former_pid_absent,
             crate::agents::lead_eval::verify_resume_attachment,
         )
     }
@@ -390,6 +387,14 @@ fn verify_replacement(
         let _ = (former, binding);
         Err("local replacement Codex process fencing unavailable")
     }
+}
+
+#[cfg(target_os = "linux")]
+fn former_pid_absent(pid: u32) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH))
 }
 
 pub(super) fn resume_projection_binding(report: &Report) -> Result<FencedRecipient, &'static str> {
@@ -641,14 +646,17 @@ impl Watch {
                     .filter(|lease| same_assignment(lease, &report, watcher, &recipient))
                     .ok_or("replacement Codex lease differs from the accepted wait")?;
                 declared_case_for_delivery(&report, wait, &expected)?;
-                let exact_build = completion_for(builds, &expected, source_time).is_some()
-                    || running_request(&report, source_time, Some(&expected))?.is_some();
-                if !exact_build || !recovery::eligible_row(row, &report) {
-                    return Err("replacement Codex requires an exact build and verified idle lane");
+                if !report.wake_tickets.contains(&expected.request.ticket)
+                    || !resumed_attempt_is_current(builds, wait, &expected, source_time)
+                {
+                    return Err("replacement Codex build differs from the accepted attempt");
                 }
                 if stored == expected {
                     Some(stored)
                 } else {
+                    if !recovery::eligible_row(row, &report) {
+                        return Err("replacement Codex lease rebind requires a verified idle lane");
+                    }
                     let readback = relay
                         .rebind_scoped_codex_wake(&stored, &recipient)
                         .map_err(|_| "replacement Codex wake lease rebind unavailable")?;
@@ -798,7 +806,28 @@ fn read_accepted_lease(
         .read_codex_wake(&report.lane, &wait.id)
         .map_err(|_| "accepted Codex wake lease unavailable")?
         .filter(|lease| lease.expires_at_ms > now)
-        .ok_or("accepted Codex wake lease is missing or expired")
+        .ok_or("accepted Codex wake lease is missing, expired, or no longer current")
+}
+
+fn resumed_attempt_is_current(
+    builds: &[super::sources::Build],
+    wait: &AcceptedWait,
+    lease: &CodexWakeLease,
+    observed_at_ms: i64,
+) -> bool {
+    let request = &lease.request;
+    if let Some(completion) = completion_for(builds, lease, observed_at_ms) {
+        return wait.stop.observed_at_ms <= completion.finished_at_ms;
+    }
+    let mut running = builds
+        .iter()
+        .filter(|build| build.ticket == request.ticket)
+        .filter_map(|build| build.running_attempt(request.ticket_epoch_ms, observed_at_ms));
+    running.next().is_some_and(|attempt| {
+        attempt.attempt_sha256 == request.attempt_sha256
+            && attempt.queued_at_ms == request.queued_at_ms
+            && attempt.running_at_ms == request.running_at_ms
+    }) && running.next().is_none()
 }
 
 fn rebound_lease(

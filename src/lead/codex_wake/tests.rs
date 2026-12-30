@@ -348,6 +348,8 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
 #[test]
 #[trace("FR-058-AC-5")]
 fn declared_build_resume_requires_fenced_pid_and_exact_attached_thread() {
+    #[cfg(target_os = "linux")]
+    assert!(!former_pid_absent(std::process::id()));
     let fixture = Fixture::delivery(None);
     let report = fixture.classify("running");
     let lease = fixture.register(&report);
@@ -507,6 +509,21 @@ fn declared_build_resume_readback_uses_original_stop_and_same_spent_claim() {
         .is_none()
     );
     let mut changed = rebound.clone();
+    let running_builds = running.builds.as_deref().unwrap();
+    assert!(resumed_attempt_is_current(
+        running_builds,
+        &accepted,
+        &rebound,
+        NOW
+    ));
+    changed.request.running_at_ms += 1;
+    assert!(!resumed_attempt_is_current(
+        running_builds,
+        &accepted,
+        &changed,
+        NOW
+    ));
+    changed = rebound.clone();
     changed.scope_revision += 1;
     assert!(rebound_lease(&accepted, &changed, &replacement).is_none());
     changed = rebound.clone();
