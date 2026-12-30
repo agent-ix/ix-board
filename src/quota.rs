@@ -77,7 +77,7 @@ pub struct RequestCallerCount {
 
 const REQUEST_CALLER_RETENTION_MS: i64 = 48 * 60 * 60 * 1000;
 
-fn safe_label(value: &str) -> bool {
+pub(crate) fn safe_label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 160
         && value

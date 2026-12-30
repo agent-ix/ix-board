@@ -598,7 +598,7 @@ fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Comma
             .strip_prefix("cadence.run.")
             .unwrap_or("unknown")
             .to_owned();
-        format!("plan.controller.{job}")
+        format!("plan.controller{job}")
     } else {
         cadence_caller_label(job_id)
     };
@@ -956,8 +956,21 @@ mod tests {
                 .get_envs()
                 .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
                 .and_then(|(_, value)| value),
-            Some(std::ffi::OsStr::new("plan.controller.fpc-controller"))
+            Some(std::ffi::OsStr::new("plan.controllerfpc-controller"))
         );
+
+        let max_job_id = "j".repeat(145);
+        let child = super::attributed_command(executable, &controller, &max_job_id);
+        let label = child
+            .get_envs()
+            .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+            .and_then(|(_, value)| value)
+            .expect("cadence controller caller label");
+        let expected = format!("plan.controller{max_job_id}");
+        assert_eq!(label, std::ffi::OsStr::new(&expected));
+        assert_eq!(expected.len(), 160);
+        assert!(crate::quota::safe_label(&expected));
+        assert_ne!(label, std::ffi::OsStr::new("plan.controller"));
     }
 
     #[test]

@@ -3483,6 +3483,14 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-29")]
     fn controller_request_total_drops_from_paginated_refresh_to_review_reads() {
+        let issue_page = |nodes: Value| {
+            serde_json::json!({
+                "data": { "issues": {
+                    "nodes": nodes,
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }}
+            })
+        };
         let workspace_pages = |project_page_count: usize| {
             let project_page = |has_next: bool, cursor: Option<String>| {
                 serde_json::json!({
@@ -3496,12 +3504,7 @@ mod tests {
                 .map(|index| project_page(true, Some(format!("project-cursor-{index}"))))
                 .collect::<Vec<_>>();
             responses.push(project_page(false, None));
-            responses.push(serde_json::json!({
-                "data": { "issues": {
-                    "nodes": [],
-                    "pageInfo": { "hasNextPage": false, "endCursor": null }
-                }}
-            }));
+            responses.push(issue_page(serde_json::json!([])));
             responses
         };
         let review_response = || {
@@ -3616,6 +3619,27 @@ mod tests {
         // The fixed controller reads the same stale cache without sending a refresh; its required
         // review search remains a real, counted tracker request.
         let mut after_responses = workspace_pages(0);
+        let stale_closed_issue = serde_json::json!({
+            "id": "issue-ex-1",
+            "identifier": "EX-1",
+            "title": "Closed fixture issue",
+            "description": null,
+            "priority": 0.0,
+            "sortOrder": 0.0,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z",
+            "state": { "name": "Done", "type": "completed" },
+            "team": { "key": "EX" },
+            "assignee": null,
+            "project": null,
+            "projectMilestone": null,
+            "parent": null,
+            "relations": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "inverseRelations": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "attachments": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "labels": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } }
+        });
+        *after_responses.last_mut().unwrap() = issue_page(serde_json::json!([stale_closed_issue]));
         after_responses.push(review_response());
         let (after_source, after_server) = make_source(after_responses);
         let after_clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_767_225_600)));
@@ -3668,6 +3692,14 @@ mod tests {
                 .unwrap();
         pack.operations.get_mut("finish").unwrap().when =
             [("closed".to_owned(), true)].into_iter().collect();
+        let original_lifecycle_json =
+            std::fs::read_to_string(pack.lifecycle_file.as_ref().unwrap()).unwrap();
+        let lifecycle_json =
+            original_lifecycle_json.replace("\"guard\": \"FinishOnlyChecked\"", "\"guard\": null");
+        assert_ne!(lifecycle_json, original_lifecycle_json);
+        let unguarded_lifecycle_path = after_dir.path().join("unguarded-lifecycle.json");
+        std::fs::write(&unguarded_lifecycle_path, lifecycle_json).unwrap();
+        pack.lifecycle_file = Some(unguarded_lifecycle_path);
         let lifecycle = crate::plan::lifecycle::Lifecycle::load(&pack).unwrap();
         let rules = crate::plan::rules::Rules::from_kinds(
             [(
@@ -3681,8 +3713,8 @@ mod tests {
         .with_observations(Box::new(controller));
         let mut editor = crate::plan::edit::Editor::new(due_plan, &rules, "controller", "test", 0)
             .for_program("FPC");
-        // The controller's move is due only when Linear says the ticket is closed. With the
-        // stale snapshot, it cannot associate this pull request to the ticket or supply `closed`.
+        // The seeded stale cache says EX-1 is closed, which would make this unguarded move due.
+        // The controller must reject that fact because the snapshot is stale.
         editor.controller().unwrap();
         assert!(editor.events().is_empty());
         assert_eq!(editor.plan.change("EX-1").unwrap().status.state, "Checking");
