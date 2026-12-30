@@ -13,8 +13,14 @@ use serde_json::Value;
 
 use super::stop::{self, StopCheck, StopEvidence};
 
+#[path = "stop_series.rs"]
+mod series;
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
+    /// Saved native series for B2, B3, and D2 with exact producer artifacts.
+    #[arg(long)]
+    stop_series: Option<PathBuf>,
     /// Saved `ix-board lead check --json` decision, or a fleet capture for a historical B4 failure.
     #[arg(long)]
     lead_check: Option<PathBuf>,
@@ -41,12 +47,12 @@ pub(crate) struct Inputs<'a> {
 }
 
 pub(crate) fn includes(check: &str) -> bool {
-    check == "B4" || native_check(check).is_some()
+    matches!(check, "B2" | "B4") || native_check(check).is_some()
 }
 
 fn native_check(check: &str) -> Option<StopCheck> {
     match check {
-        "B1" | "B2" => Some(StopCheck::EarlyRefusal),
+        "B1" => Some(StopCheck::EarlyRefusal),
         "B3" => Some(StopCheck::SameTurnContinuation),
         "D1" => Some(StopCheck::AllBlocked),
         "D2" => Some(StopCheck::MixedAssignment),
@@ -57,6 +63,30 @@ fn native_check(check: &str) -> Option<StopCheck> {
 pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &Args) -> ExitCode {
     if checks.iter().any(|check| !includes(check)) {
         eprintln!("Stop checks cannot share an invocation with wait and watcher checks");
+        return ExitCode::from(2);
+    }
+    if let Some(path) = &args.stop_series {
+        if checks
+            .iter()
+            .any(|check| !matches!(check.as_str(), "B2" | "B3" | "D2"))
+            || inputs.lane.is_some()
+            || inputs.ticket.is_some()
+            || inputs.session.is_some()
+            || inputs.board.is_some()
+            || inputs.rollout.is_some()
+            || args.lead_check.is_some()
+            || args.turn.is_some()
+            || args.worktree.is_some()
+            || args.issues_capture.is_some()
+            || args.pr_capture.is_some()
+        {
+            eprintln!("--stop-series accepts only B2, B3, and D2 and supplies their exact inputs");
+            return ExitCode::from(2);
+        }
+        return series::run(program, checks, path);
+    }
+    if checks.iter().any(|check| check == "B2") {
+        eprintln!("B2 requires --stop-series with Core, Sandbox and Process evidence");
         return ExitCode::from(2);
     }
     let Some(lane) = inputs.lane.filter(|lane| crate::valid_lane(lane)) else {
@@ -97,6 +127,22 @@ pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &A
                     "--issues-capture",
                 )?;
                 let pr = optional_json::<Value>(args.pr_capture.as_deref(), "--pr-capture")?;
+                if let Some(provider) = pr
+                    .as_ref()
+                    .filter(|value| value.get("pull_requests").is_some())
+                {
+                    return super::live_b4::evaluate_fixture(
+                        program,
+                        lane,
+                        ticket,
+                        report,
+                        issues.as_ref().ok_or(
+                            "B4 fixture requires an independent ticket attachment capture",
+                        )?,
+                        provider,
+                        ix_board::work_scope::now_ms(),
+                    );
+                }
                 return stop::evaluate_multiple_prs(
                     program,
                     lane,
