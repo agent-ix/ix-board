@@ -1511,6 +1511,8 @@ fn seed_private_program(
                 coordinator,
                 "--planner",
                 coordinator,
+                "--linear-team",
+                "SWM",
             ]
             .into_iter()
             .map(str::to_owned),
