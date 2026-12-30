@@ -1,0 +1,151 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum CasePhase { Missing, Planned, Ready, OutsideReadiness }
+enum RuleEvidence { Missing, AllPass, NamedFailure }
+enum CauseClass { Unresolved, HoldSet, ReleaseOrDependent, TrackerChange }
+enum Outcome { Unresolved, Gain, Loss, Unchanged }
+enum PublicationSource { OrdinaryReadiness, GoverningCancellation }
+enum Coverage { Unreadable, LostWithoutSuccessor, CoveredBySuccessor }
+record Coordinates {
+  causeId: Integer;
+  planRevision: Integer;
+  caseId: Integer;
+  caseRevision: Integer;
+}
+record Receipt {
+  disposition: Outcome;
+  journalId: Integer;
+}
+record ReadinessEvent {
+  coordinates: Coordinates;
+  journalId: Integer;
+  disposition: Outcome;
+  evidenceId: Integer;
+}
+record ConsumerReceipt {
+  published: ReadinessEvent;
+  source: PublicationSource;
+  ownerReadbackProved: Boolean;
+  cancellationOutboxExact: Boolean;
+}
+
+function lookupMatches using v(a: Coordinates, b: Coordinates): Boolean pure {
+  a.causeId = b.causeId and a.planRevision = b.planRevision
+    and a.caseId = b.caseId and a.caseRevision = b.caseRevision
+}
+
+function decision using v(phase: CasePhase, cause: CauseClass, rules: RuleEvidence): Outcome pure {
+  if phase = CasePhase::Missing or cause = CauseClass::Unresolved then Outcome::Unresolved
+  else if phase = CasePhase::OutsideReadiness then Outcome::Unchanged
+  else if (phase = CasePhase::Planned and cause = CauseClass::HoldSet)
+    or (phase = CasePhase::Ready and cause = CauseClass::ReleaseOrDependent) then Outcome::Unchanged
+  else if rules = RuleEvidence::Missing then Outcome::Unresolved
+  else if phase = CasePhase::Planned and rules = RuleEvidence::AllPass then Outcome::Gain
+  else if phase = CasePhase::Ready and rules = RuleEvidence::NamedFailure then Outcome::Loss
+  else Outcome::Unchanged
+}
+
+function evaluate using v(prior: Receipt, coordinates: Coordinates, requested: Coordinates,
+  ownerCurrent: Boolean, governingScopeCurrent: Boolean, affectedScopeProved: Boolean,
+  phase: CasePhase, cause: CauseClass, rules: RuleEvidence, candidateJournal: Integer): Receipt pure {
+  if lookupMatches(coordinates,requested) = false then Receipt { disposition: Outcome::Unresolved, journalId: 0 }
+  else if prior.disposition != Outcome::Unresolved then prior
+  else if ownerCurrent and governingScopeCurrent and affectedScopeProved
+  then let now: Outcome = decision(phase,cause,rules) in
+    Receipt { disposition: now, journalId: if now = Outcome::Gain or now = Outcome::Loss then candidateJournal else 0 }
+  else prior
+}
+
+function emptyReceipt using v(): Receipt pure {
+  Receipt { disposition: Outcome::Unresolved, journalId: 0 }
+}
+
+function selectConsumer using v(input: ReadinessEvent, originalReceipt: ConsumerReceipt, liveCase: Integer, liveRevision: Integer,
+  phase: CasePhase, rules: RuleEvidence, readback: Coverage): CasePhase pure {
+  if originalReceipt.ownerReadbackProved
+    and lookupMatches(input.coordinates,originalReceipt.published.coordinates)
+    and input.journalId = originalReceipt.published.journalId
+    and input.disposition = originalReceipt.published.disposition
+    and input.evidenceId = originalReceipt.published.evidenceId
+    and input.coordinates.caseId = liveCase and input.coordinates.caseRevision = liveRevision
+  then
+    if phase = CasePhase::Planned and input.disposition = Outcome::Gain and rules = RuleEvidence::AllPass
+      and originalReceipt.source = PublicationSource::OrdinaryReadiness then CasePhase::Ready
+    else if phase = CasePhase::Ready and input.disposition = Outcome::Loss and rules = RuleEvidence::NamedFailure
+      and (originalReceipt.source = PublicationSource::OrdinaryReadiness
+        or (originalReceipt.cancellationOutboxExact and readback = Coverage::LostWithoutSuccessor)) then CasePhase::Planned
+    else phase
+  else phase
+}
+
+function consumerBoundaries using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let coverages: Sequence<Coverage>[3, 3] = sequence[Coverage::Unreadable,Coverage::LostWithoutSuccessor,Coverage::CoveredBySuccessor] in
+  let sources: Sequence<PublicationSource>[2, 2] = sequence[PublicationSource::OrdinaryReadiness,PublicationSource::GoverningCancellation] in
+  let eventCoordinates: Coordinates = Coordinates { causeId: 1, planRevision: 2, caseId: 3, caseRevision: 4 } in
+  let gainInput: ReadinessEvent = ReadinessEvent { coordinates: eventCoordinates, journalId: 7, disposition: Outcome::Gain, evidenceId: 9 } in
+  let lossInput: ReadinessEvent = ReadinessEvent { coordinates: eventCoordinates, journalId: 8, disposition: Outcome::Loss, evidenceId: 10 } in
+  forall(caseMatches in flags: forall(revisionMatches in flags: forall(causeMatches in flags: forall(journalMatches in flags:
+    forall(readbackProved in flags: forall(caseCurrent in flags: forall(revisionCurrent in flags:
+      let proofCoordinates: Coordinates = Coordinates { causeId: if causeMatches then 1 else 11, planRevision: 2,
+        caseId: if caseMatches then 3 else 13, caseRevision: if revisionMatches then 4 else 14 } in
+      let gainProof: ConsumerReceipt = ConsumerReceipt { published: ReadinessEvent { coordinates: proofCoordinates,
+        journalId: if journalMatches then 7 else 17, disposition: Outcome::Gain, evidenceId: 9 },
+        source: PublicationSource::OrdinaryReadiness, ownerReadbackProved: readbackProved, cancellationOutboxExact: false } in
+      let lossProof: ConsumerReceipt = ConsumerReceipt { published: ReadinessEvent { coordinates: proofCoordinates,
+        journalId: if journalMatches then 8 else 18, disposition: Outcome::Loss, evidenceId: 10 },
+        source: PublicationSource::OrdinaryReadiness, ownerReadbackProved: readbackProved, cancellationOutboxExact: false } in
+      let liveCase: Integer = if caseCurrent then 3 else 23 in
+      let liveRevision: Integer = if revisionCurrent then 4 else 24 in
+      let qualifies: Boolean = caseMatches and revisionMatches and causeMatches and journalMatches
+        and readbackProved and caseCurrent and revisionCurrent in
+      (selectConsumer(gainInput,gainProof,liveCase,liveRevision,CasePhase::Planned,RuleEvidence::AllPass,Coverage::Unreadable) = CasePhase::Ready) = qualifies
+        and (selectConsumer(lossInput,lossProof,liveCase,liveRevision,CasePhase::Ready,RuleEvidence::NamedFailure,Coverage::Unreadable)
+          = CasePhase::Planned) = qualifies
+  )))))))
+    and forall(source in sources: forall(outboxExact in flags: forall(readback in coverages:
+      let proof: ConsumerReceipt = ConsumerReceipt { published: lossInput, source: source, ownerReadbackProved: true,
+        cancellationOutboxExact: outboxExact } in
+      (selectConsumer(lossInput,proof,3,4,CasePhase::Ready,RuleEvidence::NamedFailure,readback) = CasePhase::Planned)
+        = (source = PublicationSource::OrdinaryReadiness or (outboxExact and readback = Coverage::LostWithoutSuccessor))
+      and selectConsumer(lossInput,proof,3,4,CasePhase::Ready,RuleEvidence::Missing,readback) = CasePhase::Ready
+    )))
+}
+
+function checkReadiness using v(): Boolean pure {
+  let phases: Sequence<CasePhase>[4, 4] = sequence[CasePhase::Missing,CasePhase::Planned,CasePhase::Ready,CasePhase::OutsideReadiness] in
+  let causes: Sequence<CauseClass>[4, 4] = sequence[CauseClass::Unresolved,CauseClass::HoldSet,CauseClass::ReleaseOrDependent,CauseClass::TrackerChange] in
+  let evidence: Sequence<RuleEvidence>[3, 3] = sequence[RuleEvidence::Missing,RuleEvidence::AllPass,RuleEvidence::NamedFailure] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let id: Coordinates = Coordinates { causeId: 1, planRevision: 2, caseId: 3, caseRevision: 4 } in
+  let otherCase: Coordinates = Coordinates { causeId: 1, planRevision: 2, caseId: 5, caseRevision: 4 } in
+  let laterRevision: Coordinates = Coordinates { causeId: 1, planRevision: 2, caseId: 3, caseRevision: 5 } in
+  let otherCause: Coordinates = Coordinates { causeId: 2, planRevision: 2, caseId: 3, caseRevision: 4 } in
+  forall(phase in phases: forall(cause in causes: forall(rules in evidence:
+    forall(ownerCurrent in flags: forall(scopeCurrent in flags: forall(affectedProved in flags:
+      let got: Receipt = evaluate(emptyReceipt(),id,id,ownerCurrent,scopeCurrent,affectedProved,phase,cause,rules,7) in
+      let supported: Boolean = ownerCurrent and scopeCurrent and affectedProved and cause != CauseClass::Unresolved in
+      let canGain: Boolean = phase = CasePhase::Planned and (cause = CauseClass::ReleaseOrDependent or cause = CauseClass::TrackerChange) in
+      let canLose: Boolean = phase = CasePhase::Ready and (cause = CauseClass::HoldSet or cause = CauseClass::TrackerChange) in
+      let gain: Boolean = supported and canGain and rules = RuleEvidence::AllPass in
+      let lostReadiness: Boolean = supported and canLose and rules = RuleEvidence::NamedFailure in
+      let knownNoChange: Boolean = supported and (phase = CasePhase::OutsideReadiness
+        or (phase = CasePhase::Planned and (canGain = false or rules = RuleEvidence::NamedFailure))
+        or (phase = CasePhase::Ready and (canLose = false or rules = RuleEvidence::AllPass))) in
+      (got.disposition = Outcome::Gain) = gain
+        and (got.disposition = Outcome::Loss) = lostReadiness
+        and (got.disposition = Outcome::Unchanged) = knownNoChange
+        and (got.journalId = 7) = (gain or lostReadiness)
+        and (got.disposition = Outcome::Unresolved) = (gain = false and lostReadiness = false and knownNoChange = false)
+        and (got.disposition = Outcome::Unresolved
+          or evaluate(got,id,id,true,true,true,CasePhase::Ready,CauseClass::TrackerChange,RuleEvidence::NamedFailure,8) = got)
+        and evaluate(got,id,otherCase,true,true,true,phase,cause,rules,8) = emptyReceipt()
+        and evaluate(got,id,laterRevision,true,true,true,phase,cause,rules,8) = emptyReceipt()
+        and evaluate(got,id,otherCause,true,true,true,phase,cause,rules,8) = emptyReceipt()
+    ))))))
+  and evaluate(evaluate(emptyReceipt(),id,id,true,true,true,CasePhase::Planned,CauseClass::TrackerChange,RuleEvidence::Missing,7),
+    id,id,true,true,true,CasePhase::Planned,CauseClass::TrackerChange,RuleEvidence::AllPass,8).journalId = 8
+  and evaluate(emptyReceipt(),otherCase,otherCase,true,true,true,CasePhase::Ready,CauseClass::TrackerChange,RuleEvidence::NamedFailure,9).journalId = 9
+  and consumerBoundaries()
+}
