@@ -49,6 +49,9 @@ pub(crate) fn evaluate_launch(launch: &Launch<'_>) -> Result<(), String> {
     let argv = process["argv"]
         .as_array()
         .ok_or("Codex foreground argv is unavailable")?;
+    if !argv.iter().any(|arg| arg == "--no-daemon") {
+        return Err("foreground Codex was not launched through the direct role command".into());
+    }
     for (flag, value) in [("-s", "danger-full-access"), ("-a", "never")] {
         if argv
             .windows(2)

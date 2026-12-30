@@ -57,62 +57,67 @@ pub(crate) fn evaluate_handoff(
     {
         return Err("next checkout does not correspond to the next ordered scoped ticket".into());
     }
-    let closed_turn = native
-        .turns
-        .iter()
-        .find(|turn| {
-            turn.completed
-                && turn
-                    .end
-                    .zip(turn.final_message.as_ref())
-                    .is_some_and(|(end, final_message)| {
-                        accepted_completion(evidence, progress, final_message, end)
-                    })
-        })
-        .ok_or_else(|| {
-            format!(
-                "{}: exact accepted completion and native turn close are unavailable",
-                progress.completed_ticket
-            )
-        })?;
-    let end = closed_turn
-        .end
-        .ok_or("completed turn has no close timestamp")?;
     let report = progress.next_report;
     let observed = report["observed_at_ms"]
         .as_i64()
         .ok_or("next duty has no observation time")?;
+    let named_next = report["next"] == progress.next_ticket
+        && report["status"] == "CONTINUE"
+        && report["action"]
+            .as_str()
+            .is_some_and(|action| !action.is_empty());
+    let prompted_next = report["status"] == "ALREADY_PROMPTED"
+        && report["next"].is_null()
+        && report["candidates"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["ticket"] == progress.next_ticket
+                    && item["already_prompted"] == true
+                    && item["action"]
+                        .as_str()
+                        .is_some_and(|action| !action.is_empty())
+            })
+        });
     if report["program"] != evidence.program
         || report["lane"] != evidence.binding.address
         || report["role"] != "code-lead"
         || report["native_complete"] != true
         || report["scope_set_at_ms"] != progress.scope.set_at_ms
-        || report["next"] != progress.next_ticket
-        || report["status"] != "CONTINUE"
-        || !report["action"]
-            .as_str()
-            .is_some_and(|action| !action.is_empty())
-        || observed < end
+        || !(named_next || prompted_next)
     {
         return Err(format!(
             "{}: no current next-duty decision after the prior completion",
             progress.next_ticket
         ));
     }
+    let end = tracker_completion(evidence, progress, observed)?
+        .or_else(|| {
+            native
+                .turns
+                .iter()
+                .filter(|turn| turn.completed)
+                .filter_map(|turn| turn.end.zip(turn.final_message.as_ref()))
+                .filter(|(end, final_message)| {
+                    *end <= observed && accepted_completion(evidence, progress, final_message, *end)
+                })
+                .map(|(end, _)| end)
+                .max()
+        })
+        .filter(|end| native.first_ms <= *end && *end <= observed)
+        .ok_or_else(|| {
+            format!(
+                "{}: no recorded completion before the next-duty decision",
+                progress.completed_ticket
+            )
+        })?;
     let work = native
         .work
         .iter()
         .find(|work| {
             work.at_ms >= observed
-                && work.turn != closed_turn.id
                 && work
                     .paths
                     .iter()
                     .all(|path| safe_absolute(path) && path.starts_with(progress.next_worktree))
-                && native
-                    .turns
-                    .iter()
-                    .any(|turn| turn.id == work.turn && turn.start >= end)
         })
         .ok_or_else(|| {
             format!(
@@ -131,6 +136,54 @@ pub(crate) fn evaluate_handoff(
     Ok(())
 }
 
+fn tracker_completion(
+    evidence: &Continuity<'_>,
+    progress: &Progress<'_>,
+    before: i64,
+) -> Result<Option<i64>, String> {
+    if evidence.board["program"] != evidence.program {
+        return Err("completion journal belongs to a different program".into());
+    }
+    let Some(observations) = evidence.board["observations"].as_array() else {
+        return Ok(None);
+    };
+    let matching = || {
+        observations.iter().filter_map(|row| {
+            let data = &row["data"];
+            let at = row["observed_ms"].as_i64()?;
+            if row["lane"] != evidence.binding.address
+                || data["scope_set_at_ms"] != progress.scope.set_at_ms
+                || !(progress.scope.set_at_ms..=before).contains(&at)
+            {
+                return None;
+            }
+            let state = data["tickets"][progress.completed_ticket]["tracker"].as_str()?;
+            Some((at, state))
+        })
+    };
+    let Some((_, state)) = matching().max_by_key(|(at, _)| *at) else {
+        return Ok(None);
+    };
+    if state != "completed" {
+        return Err(format!(
+            "{}: current Board tracker evidence does not show completion",
+            progress.completed_ticket
+        ));
+    }
+    // Repeated snapshots may retain the terminal state. The latest nonterminal
+    // snapshot fences this completion to the current attempt.
+    let Some((preceding, "started")) = matching()
+        .filter(|(_, state)| *state != "completed")
+        .max_by_key(|(at, _)| *at)
+    else {
+        return Ok(None);
+    };
+    Ok(matching()
+        .filter(|(at, state)| *at > preceding && *state == "completed")
+        .map(|(at, _)| at)
+        .min())
+}
+
 fn accepted_completion(
     evidence: &Continuity<'_>,
     progress: &Progress<'_>,
@@ -143,6 +196,7 @@ fn accepted_completion(
     let decision = rows.iter().find(|row| {
         main_stop(evidence, row)
             && row["data"]["event"]["decision_point"] == "stop_legitimacy"
+            && row["data"]["event"]["stage"] == "computed"
             && row["data"]["observed_ms"]
                 .as_i64()
                 .is_some_and(|at| (final_message.at_ms..=end).contains(&at))
@@ -392,6 +446,7 @@ fn verified_wait(
             && main_stop(evidence, row)
             && row["data"]["observed_ms"] == stop_at
             && row["data"]["event"]["answer"] == "allow"
+            && row["data"]["event"]["stage"] == "computed"
     })?;
     let event = &accepted["data"]["event"];
     if event["facts"]["assignment"]["since_ms"] != request.scope_set_at_ms
@@ -445,5 +500,4 @@ fn main_stop(evidence: &Continuity<'_>, row: &Value) -> bool {
         && data["lane"] == evidence.binding.address
         && data["session"] == evidence.binding.session
         && data.get("child") == Some(&Value::Null)
-        && data["event"]["stage"] == "computed"
 }

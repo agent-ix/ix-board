@@ -111,7 +111,7 @@ impl Lead {
             role: json!({"role":"code_lead","program":PROGRAM,"lane":LANE,"socket":SOCKET,
                 "hooks":["board_stop","herdr_session","relay"]}),
             process: json!({"result":{"process_info":{"pane_id":"w1:p1","foreground_processes":[
-                {"pid":12,"name":"codex","argv":["codex","resume","-s","danger-full-access","-a","never",SESSION]}]}}}),
+                {"pid":12,"name":"codex","argv":["codex","resume","--no-daemon","-s","danger-full-access","-a","never",SESSION]}]}}}),
             agent: serde_json::from_value(json!({"agent":"codex","agent_state":"working",
                 "agent_status":"working","agent_session":{"value":SESSION},"pane_id":"w1:p1"}))
             .unwrap(),
@@ -374,6 +374,35 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         run(&build("Operator: start the next ticket"))
             .unwrap_err()
             .contains("operator input")
+    );
+    let snapshot = |at, state| {
+        json!({"lane":LANE,"observed_ms":at,"data":{
+        "scope_set_at_ms":120,"tickets":{(FIRST):{"tracker":state},(NEXT):{"tracker":"started"}}}})
+    };
+    let observed = json!({"program":PROGRAM,"observations":[snapshot(380,"completed"),snapshot(310,"started")]});
+    let same_turn = rollout(vec![
+        task("task_started", "first", 200),
+        item(
+            "first",
+            480,
+            json!({"type":"FileChange","status":"completed","changes":{"/fixture/swm-101/code.rs":{}}}),
+        ),
+    ]);
+    let coverage = json!({"complete":true,"has_more":false,"covered_since_ms":300,
+        "covered_until_ms":500,"events":[]});
+    assert_eq!(
+        evaluate_handoff(
+            &Continuity {
+                program: PROGRAM,
+                binding: &binding,
+                rollout: &same_turn,
+                board: &observed,
+                receipts: &coverage,
+                wakes: &[]
+            },
+            &progress
+        ),
+        Ok(())
     );
 }
 

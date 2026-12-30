@@ -40,7 +40,6 @@ pub(super) struct Turn {
 
 pub(super) struct Work {
     pub(super) at_ms: i64,
-    pub(super) turn: String,
     pub(super) paths: Vec<PathBuf>,
 }
 
@@ -218,11 +217,7 @@ impl Native {
                 if item["status"] == "completed" {
                     let paths = work_paths(item);
                     if !paths.is_empty() {
-                        self.work.push(Work {
-                            at_ms,
-                            turn: turn.id.clone(),
-                            paths,
-                        });
+                        self.work.push(Work { at_ms, paths });
                     }
                 }
             }
