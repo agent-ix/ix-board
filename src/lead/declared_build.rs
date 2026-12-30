@@ -317,7 +317,7 @@ mod tests {
     fn terminal_companion_requires_the_exact_accepted_stop_and_unspent_attempt() {
         let expected = identity("case", "QSL-2", "session", "generation", &"a".repeat(64)).unwrap();
         let case = CaseLease {
-            policy_sha256: declared_policy::embedded_sha256().unwrap().into(),
+            policy_sha256: declared_policy::embedded_legacy_sha256().unwrap().into(),
             state: "Building".into(),
             identity: expected.clone(),
         };

@@ -1611,7 +1611,7 @@ fn read_recipient_wait(
     let spent = relay
         .recovery_spent(&report.lane)
         .map_err(|_| "Codex wake delivery claim unavailable")?;
-    Ok(recipient_task(
+    let task = recipient_task(
         report,
         &lease,
         accepted,
@@ -1619,7 +1619,46 @@ fn read_recipient_wait(
         builds,
         &spent,
         crate::work_scope::now_ms(),
-    ))
+    );
+    if task.is_some()
+        && report.declared_build_route
+        && super::declared_policy::embedded()
+            .is_ok_and(|policy| policy.format() == super::declared_policy::PolicyFormat::V2)
+    {
+        release_after_readback(
+            &mut relay,
+            &report.binding,
+            CodexWakeRegistration::V1(lease),
+        );
+    }
+    Ok(task)
+}
+
+#[implements("FR-058-AC-5")]
+fn release_after_readback(
+    relay: &mut relay_core::Relay,
+    binding: &Binding,
+    registration: CodexWakeRegistration,
+) {
+    #[cfg(target_os = "linux")]
+    let independent = crate::agents::lead_eval::independent_native_attachment(binding);
+    #[cfg(not(target_os = "linux"))]
+    let independent = {
+        let _ = binding;
+        false
+    };
+    release_independently_attached(relay, &registration, independent);
+}
+
+fn release_independently_attached(
+    relay: &mut relay_core::Relay,
+    registration: &CodexWakeRegistration,
+    independently_attached: bool,
+) -> bool {
+    independently_attached
+        && relay
+            .release_settled_codex_wake(registration)
+            .is_ok_and(|released| released)
 }
 
 #[implements("FR-057-AC-8", "FR-058-AC-1", "FR-058-AC-2")]

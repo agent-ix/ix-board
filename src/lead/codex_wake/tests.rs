@@ -1105,12 +1105,27 @@ fn explicit_readback_samples_the_local_source_without_a_fleet_row_or_halt() {
 #[test]
 #[trace("FR-058-AC-5")]
 fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry() {
+    exercise_scoped_rebound_wait(false);
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_wait_settlement_keeps_scoped_restore_until_readback_and_independent_attachment() {
+    exercise_scoped_rebound_wait(true);
+}
+
+fn exercise_scoped_rebound_wait(settle: bool) {
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
         return;
     };
     if std::env::var("IX_RELAY_CODEX_WAKE_ROUTE").as_deref() != Ok("scoped") {
+        let test = if settle {
+            "lead::codex_wake::tests::declared_wait_settlement_keeps_scoped_restore_until_readback_and_independent_attachment"
+        } else {
+            "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"
+        };
         let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"])
+            .args(["--exact", test])
             .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
             .status()
             .unwrap();
@@ -1307,6 +1322,33 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
     report.binding.pane = renewed.recipient.pane.to_string();
     report.binding.process_id = renewed.recipient.process_id;
     report.program_revision = program.revision;
+    if settle {
+        let unplaced = relay_core::Registration {
+            place: None,
+            ..recipients[0].clone()
+        };
+        relay.register(&unplaced).unwrap();
+        let publication = relay.begin_directory_observation(&former.machine).unwrap();
+        relay
+            .publish_directory(&former.machine, publication, &recipients[1..])
+            .unwrap();
+        assert!(matches!(
+            relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
+            relay_core::DirectoryRead::Absent
+        ));
+        assert!(
+            relay
+                .publish_scoped_codex_resume(
+                    &renewed.recipient,
+                    "QSL",
+                    publication,
+                    &unplaced,
+                    recipients[0].place.as_ref().unwrap(),
+                )
+                .unwrap()
+                .is_some()
+        );
+    }
     report.observed_at_ms = relay.relay_now_ms().unwrap();
     relay
         .record_activity(
@@ -1346,6 +1388,18 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
         RecoveryOutcome::Duplicate
     );
     assert!(relay.recovery_spent(LANE).unwrap().contains(&wake.claim));
+    if settle {
+        exercise_request_settlement(
+            &mut relay,
+            &url,
+            &renewed,
+            &wait,
+            old_report,
+            &completion,
+            &wake.claim,
+        );
+        return;
+    }
     let mut after_claim = renewal.clone();
     after_claim.observed_at_ms += 1;
     assert!(
@@ -1373,6 +1427,141 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
             .renew_scoped_codex_wake_lease(&renewed, &renewal)
             .unwrap()
             .is_none()
+    );
+}
+
+fn exercise_request_settlement(
+    relay: &mut relay_core::Relay,
+    url: &str,
+    lease: &CodexWakeLease,
+    accepted: &AcceptedWait,
+    mut report: Report,
+    completion: &CodexWakeCompletion,
+    claim: &str,
+) {
+    use crate::lead::sources::tests::status_payload_for;
+    use relay_core::{Claim, Popper};
+    use std::num::NonZeroUsize;
+
+    let registration = CodexWakeRegistration::V1(lease.clone());
+    assert!(!release_independently_attached(relay, &registration, true));
+    let scoped = relay
+        .scoped_codex_wake_prefix(&lease.request.program)
+        .unwrap();
+    let mut scoped_relay = relay_core::Relay::connect(url, Duration::from_secs(1))
+        .unwrap()
+        .with_prefix(scoped);
+    let target =
+        relay_core::AgentName::for_session(&lease.recipient.machine, &lease.recipient.session);
+    let delivery = scoped_relay
+        .pop_inbox_budget(
+            &target,
+            NonZeroUsize::new(1).unwrap(),
+            8192,
+            Claim::new(Popper::Watcher).scoped_codex_wake(),
+        )
+        .unwrap();
+    assert_eq!(delivery.messages.len(), 1);
+    assert!(!release_independently_attached(relay, &registration, true));
+    assert!(
+        scoped_relay
+            .ack(&target, delivery.batch.unwrap(), Popper::Watcher)
+            .unwrap()
+    );
+    assert!(!release_independently_attached(relay, &registration, false));
+    assert!(
+        relay
+            .retains_codex_resume_registration(&lease.recipient, &lease.request.program)
+            .unwrap()
+    );
+
+    let former = FencedRecipient(report.binding.clone());
+    report.binding.process_id = lease.recipient.process_id;
+    report.declared_build_route = true;
+    report.resumed_build = Some(ResumedBuild {
+        former,
+        cases: Projection::default(),
+        pending_move: false,
+    });
+    let mut status = status_payload_for(
+        LANE,
+        TICKET,
+        "succeeded",
+        lease.request.queued_at_ms,
+        ORIGINAL,
+    );
+    status["requests"][0]["running_at_ms"] = json!(lease.request.running_at_ms);
+    status["requests"][0]["finished_at_ms"] = json!(completion.finished_at_ms);
+    let now = relay.relay_now_ms().unwrap();
+    let builds = crate::fleet::activity::parse_builds(
+        &status.to_string(),
+        LANE,
+        &Default::default(),
+        (now / 1000) as u64,
+    )
+    .unwrap()
+    .tickets;
+    let task = exact_recipient_task(&report, accepted, &lease.id, |report, wait| {
+        Ok(recipient_task(
+            report,
+            lease,
+            wait,
+            &lease.recipient,
+            &builds,
+            &[claim.to_owned()],
+            now,
+        ))
+    })
+    .unwrap();
+    assert_eq!(task.ticket, TICKET);
+    assert!(!release_independently_attached(relay, &registration, false));
+
+    let entries = relay
+        .directory_entries(&lease.recipient.machine)
+        .unwrap()
+        .unwrap();
+    let native = relay
+        .begin_directory_observation(&lease.recipient.machine)
+        .unwrap();
+    assert!(
+        relay
+            .publish_directory(&lease.recipient.machine, native, &entries)
+            .unwrap()
+    );
+    assert!(release_independently_attached(relay, &registration, true));
+    assert!(relay.read_current_codex_wake(LANE).unwrap().is_none());
+    assert!(
+        !relay
+            .retains_codex_resume_registration(&lease.recipient, &lease.request.program)
+            .unwrap()
+    );
+    assert!(matches!(
+        relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
+        relay_core::DirectoryRead::Unique(_)
+    ));
+
+    let next = relay_core::CodexWakeRequestV2 {
+        version: 2,
+        program: lease.request.program.clone(),
+        program_revision: lease.request.program_revision,
+        lane: lease.request.lane.clone(),
+        scope_set_at_ms: lease.request.scope_set_at_ms,
+        ticket: lease.request.ticket.clone(),
+        ticket_epoch_ms: lease.request.ticket_epoch_ms,
+        case_id: "request-case".into(),
+        request_id: "next-accepted-provider-request".into(),
+        provider: relay_core::CodexWakeProvider {
+            host: "draco".into(),
+            store_id: "fixture-store".into(),
+        },
+        queued_at_ms: now,
+        observed_at_ms: now,
+    };
+    assert!(
+        relay
+            .register_codex_wake_v2(&next, &lease.watcher, &lease.recipient)
+            .unwrap()
+            .is_some()
     );
 }
 
