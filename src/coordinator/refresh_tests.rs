@@ -584,6 +584,72 @@ fn swm1474_role_replay_coordinator_tracks_other_eligible_work_and_wait_evidence(
 }
 
 #[test]
+#[trace("FR-054-AC-26")]
+fn swm1474_a3_restart_keeps_running_swm1388_duty_open() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/swm1474-real-failures.json"
+    ))
+    .unwrap();
+    let ticket = fixture["A3"]["ticket"].as_str().unwrap();
+    let session = fixture["A3"]["pre_restart_session"].as_str().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let (config, entry) = setup(directory.path());
+    let at = crate::coordinator::now_ms();
+    let mut sample = fault_observation(at, Some(binding(at)));
+    sample.faults.clear();
+    sample.inventory.unavailable.clear();
+    sample.inventory.evidence_complete = true;
+    sample.inventory.member_tickets.insert(ticket.into());
+    sample.inventory.actionable_tickets.insert(ticket.into());
+    sample.lanes[0].class = ClassKind::Working;
+    sample.lanes[0].unavailable = None;
+    sample.lanes[0].assignments = Some(vec![ticket.into()]);
+    sample.lanes[0].observed = Some(ticket.into());
+    sample.lanes[0].signals = Some(crate::fleet::signals::Signals {
+        turn_open: Some(true),
+        continuation: Some(crate::fleet::signals::Continuation {
+            native_complete: true,
+            session: Some(session.into()),
+            status: "CONTINUE".into(),
+            ticket: Some(ticket.into()),
+            action: Some("CHECK_WORK".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let report = Store::open(&config.state_path)
+        .unwrap()
+        .observe(PROGRAM, &entry, sample)
+        .unwrap();
+    let eligible = BTreeSet::from([ticket.to_owned()]);
+    let before_restart = coordinator_open_obligation(&report, at, Some(&eligible));
+    assert!(before_restart.is_none());
+
+    let mut restarted = report;
+    let signals = restarted.lanes[0].signals.as_mut().unwrap();
+    signals.turn_open = Some(false);
+    let continuation = signals.continuation.as_mut().unwrap();
+    continuation.native_complete = false;
+    continuation.session = None;
+    let after_restart = coordinator_open_obligation(&restarted, at, Some(&eligible));
+    let observed = if before_restart.is_none()
+        && after_restart
+            .as_deref()
+            .is_some_and(|reason| reason.contains(ticket))
+    {
+        "restart_ended_supervision;running_ticket_remains_open"
+    } else {
+        "supervision_or_ticket_state_differed"
+    };
+    crate::role_state::replay_case(
+        "A3-restart-ended-supervision-of-running-SWM-1388-task",
+        "restart_ended_supervision;running_ticket_remains_open",
+        observed,
+        &[],
+    );
+}
+
+#[test]
 #[trace("FR-054-AC-25")]
 fn strict_stop_cannot_accept_complete_evidence_after_its_deadline() {
     let directory = tempfile::tempdir().unwrap();

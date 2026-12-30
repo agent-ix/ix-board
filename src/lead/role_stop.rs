@@ -112,6 +112,8 @@ impl Check {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use ix_trace_rs::trace;
 
     use super::*;
@@ -148,6 +150,133 @@ mod tests {
             };
             crate::role_state::replay_case(name, expected, observed, &[]);
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20", "FR-062-AC-2")]
+    fn swm1474_c5_native_timeout_keeps_completed_wait_turn_open_without_wake() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/swm1474-real-failures.json"
+        ))
+        .unwrap();
+        let job = fixture["C5"]["job"].as_str().unwrap();
+        let message = format!(
+            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\",\"next_move\":null}}\nHALT {{\"ticket\":\"SWM-1458\",\"state\":\"waiting\",\"job\":\"{job}\",\"wake\":\"redacted-wake\"}}"
+        );
+        let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"redacted-session", "last_assistant_message":message,
+            "session_crons":[]})
+        .to_string();
+        let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+        let refusal = fixture["C5"]["stop_refusal"].as_str().unwrap();
+        let answer = Check::unavailable(Role::CodeLead, refusal).apply(json!({}));
+        let stop_refused = answer["decision"] == "block"
+            && answer["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(refusal));
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:aidlc-process",
+            session: "redacted-session",
+            child: None,
+        };
+        let facts = Facts {
+            tickets: [(
+                "SWM-1458".into(),
+                TicketFacts {
+                    builds: BTreeSet::new(),
+                    builds_available: true,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let wait_verified = event.halt.verify_declaration(
+            &context,
+            &format!(
+                "{{\"ticket\":\"SWM-1458\",\"state\":\"waiting\",\"job\":\"{job}\",\"wake\":\"redacted-wake\"}}"
+            ),
+            &facts,
+        );
+        let turn_open = answer["decision"] == "block";
+        let build_readback = fixture["C5"]["build_state"].as_str().unwrap();
+        let wake_registered = fixture["C5"]["wake_registered"].as_bool().unwrap();
+        let observed = if stop_refused
+            && turn_open
+            && build_readback == "succeeded"
+            && !wake_registered
+            && !wait_verified
+        {
+            "native_timeout_refused;turn_open;build_succeeded_without_wake"
+        } else {
+            "other_stop_or_wake_result"
+        };
+        crate::role_state::replay_case(
+            "C5-native-timeout-refused-wait-after-build-completion",
+            "native_timeout_refused;turn_open;build_succeeded_without_wake",
+            observed,
+            &[],
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    fn swm1474_d1_truthful_blocked_refusal_replays_current_dependency() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/swm1474-real-failures.json"
+        ))
+        .unwrap();
+        let ticket = fixture["D1"]["ticket"].as_str().unwrap();
+        let blocker = fixture["D1"]["blocker"].as_str().unwrap();
+        let evidence = fixture["D1"]["evidence"].as_str().unwrap();
+        let refusal = fixture["D1"]["refusal"].as_str().unwrap();
+        let message = format!(
+            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"blocked\",\"result\":\"blocked\",\"next_move\":null}}\nHALT {{\"ticket\":\"{ticket}\",\"state\":\"blocked\",\"blocker\":\"{blocker}\",\"evidence\":\"{evidence}\"}}"
+        );
+        let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"redacted-session", "last_assistant_message":message})
+        .to_string();
+        let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+        let gate = Check::read(Role::CodeLead, Some(&event), false).unwrap();
+        assert!(gate.refusal().is_none());
+        let facts = Facts {
+            tickets: [(
+                ticket.into(),
+                TicketFacts {
+                    blockers: [(blocker.into(), evidence.into())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:aidlc-process",
+            session: "redacted-session",
+            child: None,
+        };
+        let observed_refusal =
+            event
+                .halt
+                .check_with_journal(&context, Ok(&facts), Some(refusal), |_| Ok(()));
+        let observed = if observed_refusal
+            .as_deref()
+            .is_some_and(|reason| reason.contains(refusal))
+        {
+            "truthful_blocked_refused"
+        } else if observed_refusal.is_none() {
+            "truthful_blocked_allowed"
+        } else {
+            "different_refusal"
+        };
+        crate::role_state::replay_case(
+            "D1-truthful-blocked-refused-despite-current-blocker",
+            "truthful_blocked_refused",
+            observed,
+            &[],
+        );
     }
 
     #[test]
