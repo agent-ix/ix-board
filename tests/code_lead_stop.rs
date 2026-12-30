@@ -347,6 +347,27 @@ fn blocked_acceptance_requires_exact_current_dependency_and_native_completion() 
 
 #[test]
 #[trace("FR-057-AC-18", "FR-057-AC-20")]
+fn blocked_refusal_retains_the_exact_recorded_reason() {
+    let reason = "no verified current blocker matches the declared blocker and evidence";
+    let board = capture(vec![decision(
+        "refuse",
+        reason,
+        json!({(BLOCKED):{"blockers":{"SWM-102":"linear:SWM-102"}}}),
+    )]);
+    let mut report = report(&[BLOCKED]);
+    report["status"] = json!("BLOCKED");
+    let native = rollout(vec![
+        final_message(format!("{ROLE_BLOCKED}\nHALT {HALT_BLOCKED}"), 300),
+        stop_prompt(reason, 310),
+    ]);
+    assert_eq!(
+        evaluate(StopCheck::AllBlocked, &evidence(&board, &report, &native)),
+        Err(format!("truthful blocked Stop was not accepted: {reason}"))
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-18", "FR-057-AC-20")]
 fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
     let reason = "no verified current blocker matches the declared blocker and evidence";
     let board = capture(vec![
@@ -430,6 +451,26 @@ fn core_multiple_pr_unknown_reports_each_original_ticket_gap() {
             );
         }
     }
+}
+
+#[test]
+#[trace("FR-057-AC-15", "FR-057-AC-18")]
+fn diagnostic_and_cleanup_moves_do_not_verify_an_open_head() {
+    let mut report = report(&[DUE]);
+    for action in ["CHECK_CLEANUP", "SCOPE_PR", "RECONCILE_PR"] {
+        report["candidates"][0]["action"] = json!(action);
+        let reason =
+            evaluate_multiple_prs(PROGRAM, LANE, DUE, &report, None, None, 220).unwrap_err();
+        assert!(reason.starts_with(&format!("{DUE}: {action} ")), "{reason}");
+    }
+    report["status"] = json!("UNKNOWN");
+    report["native_complete"] = json!(false);
+    report["gaps"] = json!(["incomplete or conflicting native graph"]);
+    report.as_object_mut().unwrap().remove("candidates");
+    assert_eq!(
+        evaluate_multiple_prs(PROGRAM, LANE, DUE, &report, None, None, 220),
+        Err(format!("{DUE}: incomplete or conflicting native graph"))
+    );
 }
 
 fn pr(number: u64, status: PullRequestStatus) -> PullRequestFact {

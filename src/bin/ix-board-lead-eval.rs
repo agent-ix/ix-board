@@ -76,7 +76,7 @@ enum Command {
         /// Number of fresh watcher rows to collect for each --watcher-log.
         #[arg(long)]
         samples: Option<usize>,
-        /// Poll interval for --watcher-log, in milliseconds.
+        /// Poll interval for --watcher-log, in milliseconds (maximum 10000).
         #[arg(long, default_value_t = 250)]
         interval_ms: u64,
         /// Collection timeout for --watcher-log, in milliseconds.

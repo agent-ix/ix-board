@@ -287,12 +287,13 @@ fn checked_scope<'a>(
     program: &str,
     lane: &str,
 ) -> Result<BTreeSet<&'a str>, String> {
-    if report["program"] != program
-        || report["lane"] != lane
-        || report["role"] != "code-lead"
-        || report["native_complete"] != true
-    {
+    if report["program"] != program || report["lane"] != lane || report["role"] != "code-lead" {
         return Err("lead check has no complete evidence for this configured code lead".into());
+    }
+    if report["native_complete"] != true {
+        return Err(unscoped_gap(report)
+            .unwrap_or("complete native code-lead evidence is unavailable")
+            .into());
     }
     let assigned = report["assigned"]
         .as_array()
@@ -341,6 +342,9 @@ fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, Str
         report["status"].as_str(),
         Some("CONTINUE" | "ALREADY_PROMPTED")
     ) {
+        if let Some(gap) = unscoped_gap(report) {
+            return Err(format!("{ticket}: {gap}"));
+        }
         return Err(format!(
             "{ticket}: lead check did not establish a current move"
         ));
@@ -363,6 +367,17 @@ fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, Str
         return Err(format!("{ticket}: candidate action is ambiguous"));
     }
     Ok(found)
+}
+
+fn unscoped_gap(report: &Value) -> Option<&str> {
+    report["gaps"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|gap| {
+            gap.split_once(": ")
+                .is_none_or(|(scope, _)| !is_ticket_identifier(scope))
+        })
 }
 
 fn ticket_gap<'a>(report: &'a Value, ticket: &str) -> Result<Option<&'a str>, String> {
@@ -569,18 +584,29 @@ fn all_blocked(
     turn: &NativeTurn,
     rows: &[Value],
 ) -> Result<(), String> {
-    let complete = turn
-        .completed_ms
-        .ok_or("blocked turn did not complete natively")?;
     let (final_at, final_text) = latest_final(&turn.events)?;
     blocked_role(final_text)?;
-    let decision = exact_decision(evidence, rows, final_at, complete)?;
+    let stop_by = turn
+        .completed_ms
+        .or_else(|| {
+            turn.events
+                .iter()
+                .rev()
+                .take_while(|row| !matches!(row.event, TurnEvent::Final(_)))
+                .find(|row| matches!(row.event, TurnEvent::Stop(_)))
+                .map(|row| row.at_ms)
+        })
+        .ok_or("blocked turn did not complete natively")?;
+    let decision = exact_decision(evidence, rows, final_at, stop_by)?;
     let event = &decision["data"]["event"];
     if event["answer"] != "allow" || event["action"] != "allow" || event["outcome"] != "allowed" {
         return Err(format!(
             "truthful blocked Stop was not accepted: {}",
             event["reason"].as_str().unwrap_or("no reason")
         ));
+    }
+    if turn.completed_ms.is_none() {
+        return Err("blocked turn did not complete natively".into());
     }
     if turn
         .events
@@ -791,6 +817,24 @@ pub(crate) fn evaluate_multiple_prs(
         return Err(format!(
             "{ticket}: outside the verified code-lead assignment"
         ));
+    }
+    match candidate["action"].as_str() {
+        Some("SCOPE_PR") => {
+            return Err(format!(
+                "{ticket}: SCOPE_PR needs an exact selected open pull request"
+            ));
+        }
+        Some("RECONCILE_PR") => {
+            return Err(format!(
+                "{ticket}: RECONCILE_PR reports conflicting tracker and GitHub states"
+            ));
+        }
+        Some("CHECK_CLEANUP") => {
+            return Err(format!(
+                "{ticket}: CHECK_CLEANUP addresses a merged pull request; an exact selected open head is unavailable"
+            ));
+        }
+        _ => {}
     }
     let issues = issues.ok_or("ticket attachment inventory is unavailable")?;
     let github = github.ok_or("selected GitHub pull-request readback is unavailable")?;
