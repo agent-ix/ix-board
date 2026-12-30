@@ -39,6 +39,7 @@ pub(super) struct Job {
     pub after: Vec<(String, Constraint)>,
     pub landing_after: Option<String>,
     pub paths: Result<Vec<Vec<Step>>, Finish>,
+    /// The parts of this item that are placed as jobs of their own.
     pub members: Vec<String>,
     pub running: bool,
     pub window: Option<(i64, i64)>,
@@ -579,7 +580,16 @@ pub(super) fn simulate_reserved(
                     } else {
                         &paths[draw(&mut seed, paths.len())][..]
                     };
-                    place(job, path, now, &done, &mut calendar)
+                    place(job, path, now, &done, &mut calendar).map(|mut end| {
+                        // An item with parts begins with the first of them.
+                        end.started = job
+                            .members
+                            .iter()
+                            .filter_map(|part| done.get(part.as_str())?.as_ref().ok()?.started)
+                            .min()
+                            .or(end.started);
+                        end
+                    })
                 }
             };
             match &result {

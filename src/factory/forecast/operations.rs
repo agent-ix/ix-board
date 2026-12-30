@@ -120,6 +120,12 @@ pub(super) fn jobs(
             {
                 job.after.push((last.to_string(), Constraint::Dependency));
             }
+            job.members = path
+                .operations
+                .iter()
+                .filter_map(|op| operations.get(op))
+                .map(ToString::to_string)
+                .collect();
             job.paths = Ok(Vec::new());
         }
     }
@@ -218,7 +224,7 @@ pub(super) fn results(
     operations: BTreeMap<Operation, ItemId>,
     projection: &Projection,
     items: &mut BTreeMap<ItemId, Finish>,
-    mut starts: BTreeMap<ItemId, super::Span>,
+    starts: &mut BTreeMap<ItemId, super::Span>,
 ) -> Vec<OperationForecast> {
     operations
         .into_iter()

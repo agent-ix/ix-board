@@ -42,7 +42,7 @@ Work is placed by a serial schedule generation scheme in plan order, with batch 
 
 ### Issued forecasts
 
-An issued forecast, `forecast-issued/1`, holds: its id, the plan revision, the observation cut-off, the model version, the seed and run count, the resources and whether each was known, for each item its range and sample count or its `no estimate` reason, the binding chain, and the goals and targets of [FR-100](./FR-100-forecast-what-is-delivered.md). It is appended once. A later plan or log change leaves it as it was. `plan project` appends it to the forecast history that SWM-1161 built (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger) and, unless `--no-record` is given, appends a `forecast_issued` event to the factory log naming it by id; the history is the record and the event holds no range. The lifecycle `SM-CODE-FACTORY-FORECAST` declares its states: `Issued`, `PartlyMatured` (some items ended), `Matured` (all ended) and `Voided`, the last moved by a `forecast_voided` event when a cancelled item voids it.
+An issued forecast, `forecast-issued/1`, holds: its id, the plan revision, the observation cut-off, the model version, the seed and run count, the resources and whether each was known, for each item its range and sample count or its `no estimate` reason, for each item with a range when its remaining work can begin, the binding chain, and the goals and targets of [FR-100](./FR-100-forecast-what-is-delivered.md). It is appended once. A later plan or log change leaves it as it was. `plan project` appends it to the forecast history that SWM-1161 built (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger) and, unless `--no-record` is given, appends a `forecast_issued` event to the factory log naming it by id; the history is the record and the event holds no range. The lifecycle `SM-CODE-FACTORY-FORECAST` declares its states: `Issued`, `PartlyMatured` (some items ended), `Matured` (all ended) and `Voided`, the last moved by a `forecast_voided` event when a cancelled item voids it.
 
 `forecast-issued/2` adds typed operation placements with proposed start and finish ranges, the scheduler identity used by binding constraints, and confirmed bookings. A preview may include an explicit scenario. The archive accepts forecasts from both versions and stores only issued calculations.
 
@@ -76,6 +76,7 @@ Place typed operations using the scheduler's full dependency graph, comparable s
 | FR-091-AC-12 | Alternative orders are replayed without issuing, and issue nothing. | Test |
 | FR-091-AC-13 | The command changes neither the plan, the program nor the tracker. | Inspection |
 | FR-091-AC-14 | Alternative compatible slot counts, occupied windows and unknown resources affect placement at the same plan revision and evidence cut. A mandatory external handoff without a qualifying release stays undated under every scenario. | Test |
+| FR-091-AC-15 | The record gives the 10th, 50th and 90th percentile of the start of each item with a range: the placement of its first remaining stage, and for a batch or a ticket with named steps the earliest of its open parts. A record without starts is read as before. | Test |
 
 ## Dependencies
 

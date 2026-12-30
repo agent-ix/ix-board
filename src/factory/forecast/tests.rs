@@ -872,3 +872,37 @@ fn a_goal_names_what_came_before_its_end() {
     let (own, _) = goals_of(delivered(&json!([])), &jobs);
     assert!(own[0].waits.is_empty(), "{:?}", own[0]);
 }
+
+#[test]
+#[trace("FR-091-AC-15")]
+fn a_batch_begins_with_the_first_of_its_members() {
+    let lanes = vec![LaneRef {
+        address: "t:w:code".into(),
+        slots: Some(1),
+        binding: None,
+    }];
+    let mut resources = Resources::new(&Plan::default(), &lanes, &[]);
+    let mut coding = || resources.stage("Coding", None, Some("t:w:code"), "o/r");
+    let running = work("running", coding());
+    let first = work("first", coding());
+    let second = work("second", coding());
+    // The closeout of this batch takes time of its own, and that of the other takes none.
+    let mut batch = work("batch", vec![vec![]]);
+    batch.members = vec!["first".into(), "second".into()];
+    batch.after = batch
+        .members
+        .iter()
+        .map(|member| (member.clone(), Constraint::Dependency))
+        .collect();
+    let mut brief = batch.clone();
+    brief.id = id("brief");
+    brief.paths = Ok(vec![]);
+    let simulated =
+        super::schedule::simulate_reserved(&[running, first, second, batch, brief], &[], 0, 1, 10);
+    let start = |name| simulated.starts[&id(name)].median_ms;
+    assert_eq!(start("running"), 0);
+    assert_eq!((start("first"), start("second")), (10, 20));
+    assert_eq!((start("batch"), start("brief")), (10, 10));
+    assert_eq!(median(&simulated.items[&id("brief")]), 30);
+    assert_eq!(median(&simulated.items[&id("batch")]), 40);
+}
