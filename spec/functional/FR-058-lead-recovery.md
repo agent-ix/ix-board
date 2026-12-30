@@ -93,7 +93,11 @@ uses the existing Relay lease and its remaining retention window. The rebind
 preserves expiry and the one delivery claim. On a later watch observation,
 within two 20-second watch intervals of expiry, a verified running attempt
 can renew that exact live, unspent scoped lease and its original case receipt.
-Renewal keeps the lease ID and attempt. An expired lease cannot be renewed.
+Before Relay renews the lease, Board conditionally retains the exact existing
+case receipt through the latest possible renewal expiry. A process exit after
+the Relay commit leaves the original receipt available. Retention cannot
+authorise recovery without the same live lease. Renewal keeps the lease ID and
+attempt. An expired lease cannot be renewed.
 The first accepted
 declared Stop is indexed by the exact scoped lease and verified build attempt.
 Later Stops cannot supersede that receipt. Lease expiry, removal or replacement
