@@ -519,6 +519,236 @@ fn forecast_duplicate_hosts_do_not_turn_two_journeys_into_three() {
     }
 }
 
+/// Open tickets `W-1` to `W-n` in one lane, or none, and three finished ones that give durations.
+fn open_tickets(count: usize, lane: Option<&str>) -> (World, Vec<Event>) {
+    let mut fixture = world();
+    fixture.plan.batches.clear();
+    fixture.plan.landing_groups.clear();
+    for number in 1..=count {
+        let mut open = fixture.plan.changes[0].clone();
+        open.ticket = format!("W-{number}");
+        open.status.state = "Building".into();
+        open.status.lane = lane.map(str::to_owned);
+        fixture.plan.changes.push(open);
+    }
+    let mut facts = Vec::new();
+    for i in 1..=3 {
+        for (n, (op, from, to)) in [
+            ("approve_queue", "Planned", "Ready"),
+            ("start_build", "Ready", "Building"),
+            ("freeze_for_review", "Building", "InReview"),
+            ("merge", "InReview", "Merged"),
+            ("close", "Merged", "Closed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (at, id) = (1 + i * i64::try_from(n).unwrap(), format!("plan:P:{i}:{n}"));
+            facts.push(plan_move(&id, at, &format!("T-{i}"), op, from, to));
+        }
+    }
+    (fixture, facts)
+}
+
+fn asked(
+    (world, facts): &(World, Vec<Event>),
+    lanes: &serde_json::Value,
+    question: &serde_json::Value,
+) -> Result<super::forecast::Comparison, super::error::FactoryError> {
+    let input = Replay {
+        rules: &world.rules,
+        plan: &world.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let lanes: Vec<crate::program_review::LaneRef> = serde_json::from_value(lanes.clone()).unwrap();
+    let question = serde_json::from_value(question.clone()).unwrap();
+    super::forecast::compare(
+        &input,
+        &lanes,
+        facts,
+        secs(20),
+        (17, 1000),
+        &question,
+        false,
+    )
+}
+
+fn median_of(column: &super::forecast::Column) -> i64 {
+    match &column.finish {
+        super::forecast::Finish::Range { range, .. } => range.median_ms,
+        other @ super::forecast::Finish::NoEstimate { .. } => panic!("{}: {other:?}", column.name),
+    }
+}
+
+/// One worker has six open tickets, of which two wait for two others.
+#[test]
+#[trace("FR-101-AC-1", "FR-101-AC-3", "FR-101-AC-4", "FR-101-AC-5")]
+fn a_comparison_says_what_more_workers_bring_and_where_needs_hold_the_work() {
+    use super::forecast::Constraint;
+
+    let mut fixture = open_tickets(6, None);
+    fixture.0.plan.delivery = serde_json::from_value(json!({
+        "deliverables":[
+            {"name":"base", "title":"Base", "done_when":"it is there"},
+            {"name":"top", "title":"Top", "done_when":"it is there"}
+        ],
+        "delivers":[
+            {"ticket":"W-1", "deliverable":"base"}, {"ticket":"W-2", "deliverable":"base"},
+            {"ticket":"W-3", "deliverable":"top"}, {"ticket":"W-4", "deliverable":"top"},
+            {"ticket":"W-5", "deliverable":"top"}, {"ticket":"W-6", "deliverable":"top"}
+        ],
+        "needs":[
+            {"ticket":"W-5", "deliverable":"base", "reason":"it stands on it"},
+            {"ticket":"W-6", "deliverable":"base", "reason":"it stands on it"}
+        ],
+        "milestones":[{"name":"all", "title":"All", "contents":[{"deliverable":"base"}, {"deliverable":"top"}]}],
+        "targets":[{"name":"fair", "title":"Fair", "on":{"milestone":"all"}, "by":"1970-01-01T00:00:37Z"}]
+    }))
+    .unwrap();
+    let lanes = json!([{"address":"h:s:w", "slots":1}]);
+    let ask = |question| asked(&fixture, &lanes, &question);
+    let plans = json!([
+        {"name":"The same"},
+        {"name":"Two more", "add":{"workers":2}},
+        {"name":"A faster worker", "lane_slots":{"h:s:w":3}},
+        {"name":"Late start", "order":["W-3", "W-4", "W-1", "W-2"]}
+    ]);
+    let told = ask(json!({"about":{"target":"fair"}, "plans":plans})).unwrap();
+    assert_eq!(
+        told,
+        ask(json!({"about":{"target":"fair"}, "plans":plans})).unwrap()
+    );
+    let [now, same, more, slots, late] = told.plans.as_slice() else {
+        panic!("{:?}", told.plans);
+    };
+    // The same capacity and order give the same replays.
+    assert_eq!((&same.finish, same.sooner_ms), (&now.finish, Some(0)));
+    assert!(now.waits[&Constraint::Lane] > 9_000, "{now:?}");
+    assert!(median_of(more) < median_of(now));
+    assert_eq!(more.sooner_ms, Some(median_of(now) - median_of(more)));
+    assert!(more.chance_basis_points > now.chance_basis_points);
+    // Two workers beside one do what three slots do.
+    assert_eq!(slots.finish, more.finish);
+    assert!(late.sooner_ms.unwrap() <= 0, "{late:?}");
+    assert!(median_of(&told.needs_only) <= median_of(more));
+
+    let workers = &told.adding[0];
+    let enough = workers.enough.unwrap();
+    assert_eq!(workers.then, Some(Constraint::Dependency));
+    // One fewer is not enough, and many more bring less than a fiftieth of the time left.
+    let around = ask(json!({"about":{"target":"fair"}, "plans":[
+        {"name":"fewer", "add":{"workers":enough - 1}},
+        {"name":"enough", "add":{"workers":enough}},
+        {"name":"many", "add":{"workers":50}}
+    ]}))
+    .unwrap();
+    let [now, fewer, few, many] = around.plans.as_slice() else {
+        panic!("{:?}", around.plans);
+    };
+    let little = (median_of(now) - 20_000) / 50;
+    assert!(median_of(few) - median_of(many) <= little, "{around:?}");
+    assert!(median_of(fewer) - median_of(many) > little, "{around:?}");
+    assert_eq!(workers.sooner_ms, few.sooner_ms);
+    for (row, reason) in told.adding[1..]
+        .iter()
+        .zip(["no build machine", "no reviewer"])
+    {
+        assert!(row.reason.as_deref().unwrap().contains(reason), "{row:?}");
+    }
+    assert_eq!(told.unknown, ["reviewers of o/r"]);
+    let text = told.to_string();
+    assert!(
+        text.contains("Target fair of P, plan revision 10"),
+        "{text}"
+    );
+    assert!(
+        text.contains("what the tickets need from each other hold it"),
+        "{text}"
+    );
+
+    assert_eq!(ask(json!({})).unwrap().plans.len(), 1);
+    for (question, reason) in [
+        (json!({"about":{"milestone":"none"}}), "none is not open"),
+        (json!({"about":{"target":"none"}}), "no target none"),
+        (
+            json!({"plans":[{"name":"X", "lane_slots":{"nobody":2}}]}),
+            "X: no worker nobody",
+        ),
+        (
+            json!({"plans":[{"name":"X", "add":{"reviewers":1}}]}),
+            "X: no reviewer",
+        ),
+        (
+            json!({"plans":[{"name":"X", "add":{"workers":4_000_000}}]}),
+            "at most 100",
+        ),
+    ] {
+        let error = ask(question).unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+    }
+}
+
+#[test]
+#[trace("FR-101-AC-6")]
+fn a_resource_that_does_not_help_names_what_holds_the_work_instead() {
+    use super::forecast::{Constraint, Finish};
+
+    // Many workers and one reviewer.
+    let roster = json!([
+        {"address":"h:s:w", "slots":20},
+        {"address":"h:s:r", "slots":1, "binding":{"domain":"o/r", "role":"reviewer"}}
+    ]);
+    let told = asked(&open_tickets(8, None), &roster, &json!({})).unwrap();
+    let [workers, _, reviewers] = told.adding.as_slice() else {
+        panic!("{:?}", told.adding);
+    };
+    assert_eq!(
+        (workers.enough, workers.sooner_ms, workers.then),
+        (Some(0), Some(0), Some(Constraint::Reviewer))
+    );
+    assert!(reviewers.enough.unwrap() > 1 && reviewers.sooner_ms.unwrap() > 0);
+    assert_eq!(reviewers.then, Some(Constraint::Dependency));
+    let text = told.to_string();
+    assert!(
+        text.contains("More workers bring little: reviewers hold it."),
+        "{text}"
+    );
+
+    // One worker and one reviewer hold the work together, and more of one leaves the other.
+    let both = json!([
+        {"address":"h:s:w", "slots":1},
+        {"address":"h:s:r", "slots":1, "binding":{"domain":"o/r", "role":"reviewer"}}
+    ]);
+    let told = asked(&open_tickets(8, None), &both, &json!({})).unwrap();
+    assert_eq!(told.adding[0].then, Some(Constraint::Reviewer));
+    assert_eq!(told.adding[2].then, Some(Constraint::Lane));
+
+    // Every ticket is assigned to one worker, and no other may take it.
+    let one = json!([{"address":"h:s:w", "slots":1}]);
+    let told = asked(&open_tickets(8, Some("h:s:w")), &one, &json!({})).unwrap();
+    assert_eq!(
+        (told.adding[0].enough, told.adding[0].then),
+        (Some(0), Some(Constraint::Lane))
+    );
+    let text = told.to_string();
+    assert!(
+        text.contains("the tickets wait for particular workers"),
+        "{text}"
+    );
+
+    // Without history there is no finish, and nothing to say about more of anything.
+    let (world, _) = open_tickets(2, None);
+    let told = asked(&(world, Vec::new()), &one, &json!({"plans":[{"name":"X"}]})).unwrap();
+    assert!(
+        told.plans
+            .iter()
+            .all(|column| matches!(column.finish, Finish::NoEstimate { .. }))
+    );
+    assert!(told.adding.is_empty());
+}
+
 impl World {
     fn replay(&self, events: &[Event]) -> ReplayReport {
         self.replay_cut(events, Cut::default())

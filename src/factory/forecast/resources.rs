@@ -10,6 +10,7 @@ use ix_trace_rs::implements;
 use super::{Availability, Constraint};
 use crate::{
     factory::{
+        error::FactoryError,
         event::{Event, Payload},
         model::{Coverage, Resource, Subject},
     },
@@ -41,6 +42,8 @@ pub(super) struct Resources {
     lanes: BTreeMap<String, u64>,
     reviewers: BTreeMap<String, u64>,
     hosts: BTreeMap<String, (u64, Option<u64>)>,
+    /// The whole size of each host, in use or not.
+    sizes: BTreeMap<String, (u64, Option<u64>)>,
     targets: BTreeMap<String, Build>,
     tokens: Vec<String>,
 }
@@ -77,6 +80,10 @@ impl Resources {
                     let last = samples.entry(host.as_str()).or_insert(at);
                     if at >= *last {
                         *last = at;
+                        result.sizes.insert(
+                            host.to_string(),
+                            (u64::from(sample.units_total), sample.memory_total),
+                        );
                         result.hosts.insert(
                             host.to_string(),
                             (
@@ -209,6 +216,39 @@ impl Resources {
                 *current = u64::from(*slots);
             }
         }
+    }
+
+    /// Capacity that nobody has yet. An added worker takes any work that no lane has; an added build
+    /// machine is like the largest one seen; an added reviewer serves every repository that has one.
+    #[implements("FR-101-AC-2")]
+    pub(super) fn add(&mut self, added: &super::compare::Added) -> Result<(), FactoryError> {
+        let nothing = |what: &str| super::invalid(format!("no {what} is known to add to"));
+        if added.workers > 0 && self.lanes.is_empty() {
+            return Err(nothing("worker"));
+        }
+        for number in 1..=added.workers {
+            self.lanes.insert(format!("added worker {number}"), 1);
+        }
+        if added.build_machines > 0 {
+            let largest = self.sizes.values().max().copied();
+            let largest = largest.ok_or_else(|| nothing("build machine"))?;
+            for number in 1..=added.build_machines {
+                self.hosts
+                    .insert(format!("added build machine {number}"), largest);
+            }
+        }
+        if added.reviewers > 0 && self.reviewers.is_empty() {
+            return Err(nothing("reviewer"));
+        }
+        for slots in self.reviewers.values_mut() {
+            *slots += u64::from(added.reviewers);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn machine(&self, name: &str) -> Option<(u64, Option<u64>)> {
+        self.hosts.get(name).copied()
     }
 
     fn build(&mut self, batch: Option<&Batch>) -> Choices {

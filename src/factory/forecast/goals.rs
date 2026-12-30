@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Constraint, Finish,
+    Constraint, Finish, Issued, OperationForecast,
     durations::missing,
     schedule::{Replays, span},
 };
@@ -235,6 +235,34 @@ pub(super) fn forecast(
     (goals, targets)
 }
 
+/// All open tickets and batches as one goal.
+pub(super) fn everything(record: &Issued, replays: &Replays) -> GoalForecast {
+    let goal = Goal {
+        kind: GoalKind::Milestone,
+        name: "all open work",
+        tickets: record.items.keys().map(ItemId::as_str).collect(),
+        gap: None,
+    };
+    let (finish, waits) = match finish(&goal, replays, &owners(&record.operations)) {
+        Ok((finish, waits, _)) => (finish, waits),
+        Err(reason) => (reason, BTreeMap::new()),
+    };
+    GoalForecast {
+        kind: goal.kind,
+        name: goal.name.to_owned(),
+        finish,
+        waits,
+    }
+}
+
+/// The ticket of each operation.
+pub(super) fn owners(operations: &[OperationForecast]) -> BTreeMap<&str, &str> {
+    operations
+        .iter()
+        .map(|row| (row.key.as_str(), row.operation.change.as_str()))
+        .collect()
+}
+
 fn share(part: usize, whole: usize) -> u16 {
     let share = part.saturating_mul(10_000) / whole.max(1);
     u16::try_from(share).unwrap_or(10_000)
@@ -293,7 +321,7 @@ fn finish(
     for end in &last {
         for kind in end
             .chain
-            .iter()
+            .back()
             .filter(|wait| {
                 wait.kind != Constraint::Dependency || ticket(&wait.item) != ticket(&wait.on)
             })
@@ -310,7 +338,7 @@ fn finish(
         Finish::Range {
             range,
             samples,
-            chain: middle.chain.clone(),
+            chain: middle.chain.list(),
         },
         waits
             .into_iter()
