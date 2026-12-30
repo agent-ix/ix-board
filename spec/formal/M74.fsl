@@ -413,6 +413,115 @@ function intakeChecks using v(): Boolean pure {
     and openCandidate(unsupported, true, true, true).phase = Phase::Unopened
 }
 
+record ClaimPin {
+  intentKey: Integer; claimKey: Integer; providerKey: Integer;
+  releaseKey: Integer; candidateRevision: Integer; write: WriteRef;
+  timerKey: Integer; timerPolicyRevision: Integer; clockDomain: Integer; deadline: Integer;
+}
+
+function sameClaimPin using v(a: ClaimPin, b: ClaimPin): Boolean pure {
+  a.intentKey = b.intentKey and a.claimKey = b.claimKey and a.providerKey = b.providerKey
+    and a.releaseKey = b.releaseKey and a.candidateRevision = b.candidateRevision and sameWrite(a.write, b.write)
+    and a.timerKey = b.timerKey and a.timerPolicyRevision = b.timerPolicyRevision
+    and a.clockDomain = b.clockDomain and a.deadline = b.deadline
+}
+
+function originalClaimMatches using v(progress: Progress, original: ClaimPin, observed: ClaimPin, ownerVerified: Boolean): Boolean pure {
+  ownerVerified and sameClaimPin(original, observed) and sameWrite(progress.original, original.write)
+    and original.releaseKey = progress.candidate.releaseKey and original.candidateRevision = progress.candidate.revisionKey
+}
+
+// The in-flight slot denotes the durable one-use M31 claim. No E005 receipt is needed by either readback.
+function readOwnerUncertainty using v(progress: Progress, original: ClaimPin, observed: ClaimPin, ownerVerified: Boolean): Progress pure {
+  if originalClaimMatches(progress, original, observed, ownerVerified) then reportUncertain(progress, original.write) else progress
+}
+
+function readOwnerOutcome using v(progress: Progress, original: ClaimPin, observed: ClaimPin, ownerVerified: Boolean,
+                                 outcome: ProviderResult, originalProviderProof: Boolean): Progress pure {
+  settleOriginal(progress, original.write, outcome,
+                 originalClaimMatches(progress, original, observed, ownerVerified) and originalProviderProof, true)
+}
+
+function claimFixture using v(c: Candidate, write: WriteRef, timerKey: Integer, timerRevision: Integer): ClaimPin pure {
+  ClaimPin {intentKey: 8, claimKey: 9, providerKey: 7, releaseKey: c.releaseKey, candidateRevision: c.revisionKey,
+    write: write, timerKey: timerKey, timerPolicyRevision: timerRevision, clockDomain: 12, deadline: 25}
+}
+
+function originalClockChecks using v(): Boolean pure {
+  let candidate: Candidate = fixtureCandidate(ReasonClass::ProjectFinished, 11, 80) in
+  let staleScope: Candidate = fixtureCandidate(ReasonClass::ProjectFinished, 10, 80) in
+  let acceptance: AcceptanceProof = verifiedAcceptance(candidate, true) in
+  let authority: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::StandingEvaluator, true, true) in
+  let start: Progress = authorizedFixture(candidate, acceptance, authority) in
+  let write: WriteRef = writeRequest(1, WriteKind::TagPush, candidate.upstream) in
+  let running: Progress = dispatch(start, write, 3, true, true, true, acceptance, authority) in
+  let original: ClaimPin = claimFixture(candidate, write, 10, 6) in
+  let uncertain: Progress = readOwnerUncertainty(running, original, original, true) in
+  let wrongTimer: ClaimPin = claimFixture(candidate, write, 11, 6) in
+  let staleTimer: ClaimPin = claimFixture(candidate, write, 10, 5) in
+  let wrongScope: ClaimPin = claimFixture(staleScope, write, 10, 6) in
+  let nextWrite: WriteRef = writeRequest(2, WriteKind::TagPush, candidate.upstream) in
+  let applied: Progress = readOwnerOutcome(running, original, original, true, ProviderResult::Applied, true) in
+  let provedAbsent: Progress = readOwnerOutcome(uncertain, original, original, true, ProviderResult::VerifiedNoEffect, true) in
+  uncertain.slot = SlotState::Uncertain and uncertain.published = 0
+    and readOwnerUncertainty(running, original, wrongTimer, true).slot = SlotState::InFlight
+    and readOwnerUncertainty(running, original, staleTimer, true).slot = SlotState::InFlight
+    and readOwnerUncertainty(running, original, wrongScope, true).slot = SlotState::InFlight
+    and readOwnerUncertainty(running, original, original, false).slot = SlotState::InFlight
+    and readOwnerOutcome(uncertain, original, wrongTimer, true, ProviderResult::VerifiedNoEffect, true).slot = SlotState::Uncertain
+    and readOwnerOutcome(uncertain, original, original, true, ProviderResult::VerifiedNoEffect, false).slot = SlotState::Uncertain
+    and readOwnerOutcome(uncertain, original, original, true, ProviderResult::UnknownResult, true).slot = SlotState::Uncertain
+    and dispatch(uncertain, nextWrite, 3, true, true, true, acceptance, authority).slot = SlotState::Uncertain
+    and provedAbsent.slot = SlotState::NoEffect
+    and dispatch(provedAbsent, nextWrite, 3, true, true, true, acceptance, authority).slot = SlotState::InFlight
+    and applied.published = 1 and applied.slot = SlotState::Settled
+    and readOwnerOutcome(applied, original, original, true, ProviderResult::Applied, true).published = 1
+    and dispatch(applied, nextWrite, 3, true, true, true, acceptance, authority).slot = SlotState::Settled
+}
+
+enum DutyPhase { AwaitingAdmission, AdmittedDuty, SettledDuty }
+enum DutyProof { AdmissionAck, SettlementAck, OverdueNotice }
+record DutyKey { openingIssuer: Integer; openingId: Integer; releaseKey: Integer; openingRevision: Integer; programKey: Integer; }
+record DutyProgress { phase: DutyPhase; instanceKey: Integer; }
+
+function sameDutyKey using v(a: DutyKey, b: DutyKey): Boolean pure {
+  a.openingIssuer = b.openingIssuer and a.openingId = b.openingId and a.releaseKey = b.releaseKey
+    and a.openingRevision = b.openingRevision and a.programKey = b.programKey
+}
+
+function readDutyOwner using v(progress: DutyProgress, original: DutyKey, observed: DutyKey, oneShotRouteVerified: Boolean,
+                              ownerVerified: Boolean, proof: DutyProof, instanceKey: Integer,
+                              exactTerminalOutcome: Boolean): DutyProgress pure {
+  if not oneShotRouteVerified or not ownerVerified or not sameDutyKey(original, observed) then progress
+  else if proof = DutyProof::AdmissionAck and progress.phase = DutyPhase::AwaitingAdmission and instanceKey > 0
+  then DutyProgress {phase: DutyPhase::AdmittedDuty, instanceKey: instanceKey}
+  else if proof = DutyProof::SettlementAck and progress.phase = DutyPhase::AdmittedDuty
+    and progress.instanceKey = instanceKey and exactTerminalOutcome
+  then DutyProgress {phase: DutyPhase::SettledDuty, instanceKey: instanceKey}
+  else progress
+}
+
+function dutyOwnerChecks using v(): Boolean pure {
+  let original: DutyKey = DutyKey {openingIssuer: 1, openingId: 2, releaseKey: 3, openingRevision: 4, programKey: 5} in
+  let foreignKey: DutyKey = DutyKey {openingIssuer: 1, openingId: 2, releaseKey: 3, openingRevision: 4, programKey: 6} in
+  let awaiting: DutyProgress = DutyProgress {phase: DutyPhase::AwaitingAdmission, instanceKey: 0} in
+  let admitted: DutyProgress = readDutyOwner(awaiting, original, original, true, true, DutyProof::AdmissionAck, 7, false) in
+  let settled: DutyProgress = readDutyOwner(admitted, original, original, true, true, DutyProof::SettlementAck, 7, true) in
+  admitted.phase = DutyPhase::AdmittedDuty and settled.phase = DutyPhase::SettledDuty
+    and readDutyOwner(awaiting, original, original, false, true, DutyProof::AdmissionAck, 7, false).phase = DutyPhase::AwaitingAdmission
+    and readDutyOwner(awaiting, original, original, true, false, DutyProof::AdmissionAck, 7, false).phase = DutyPhase::AwaitingAdmission
+    and readDutyOwner(awaiting, original, foreignKey, true, true, DutyProof::AdmissionAck, 7, false).phase = DutyPhase::AwaitingAdmission
+    and readDutyOwner(admitted, original, original, true, true, DutyProof::AdmissionAck, 8, false).instanceKey = 7
+    and readDutyOwner(admitted, original, original, true, true, DutyProof::OverdueNotice, 7, true).phase = DutyPhase::AdmittedDuty
+    and readDutyOwner(admitted, original, original, true, true, DutyProof::SettlementAck, 8, true).phase = DutyPhase::AdmittedDuty
+    and readDutyOwner(admitted, original, foreignKey, true, true, DutyProof::SettlementAck, 7, true).phase = DutyPhase::AdmittedDuty
+    and readDutyOwner(admitted, original, original, true, false, DutyProof::SettlementAck, 7, true).phase = DutyPhase::AdmittedDuty
+    and readDutyOwner(admitted, original, original, true, true, DutyProof::SettlementAck, 7, false).phase = DutyPhase::AdmittedDuty
+    and readDutyOwner(awaiting, original, original, true, true, DutyProof::SettlementAck, 7, true).phase = DutyPhase::AwaitingAdmission
+    and readDutyOwner(settled, original, original, true, true, DutyProof::SettlementAck, 7, true).phase = DutyPhase::SettledDuty
+}
+
 function checkRelease using v(): Boolean pure {
-  intakeChecks() and standingAndOwnerChecks() and orderedPublicationChecks() and holdAndRevisionChecks() and missingOwnerOrderChecks()
+  intakeChecks() and standingAndOwnerChecks() and orderedPublicationChecks() and holdAndRevisionChecks()
+    and missingOwnerOrderChecks() and originalClockChecks() and dutyOwnerChecks()
 }
