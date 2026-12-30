@@ -313,7 +313,7 @@ fn strict_stop_refreshes_clear_cache_before_accepting_new_idle_assignment() {
 
 #[test]
 #[trace("FR-054-AC-25", "FR-054-AC-26", "FR-057-AC-20")]
-fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
+fn swm1474_role_replay_verified_operator_pause_allows_blocked_stop() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
     let at = crate::coordinator::now_ms();
@@ -387,11 +387,21 @@ fn strict_stop_combined_halt_gate_allows_verified_operator_pause() {
     assert_eq!(declaration.role, Role::Coordinator);
     assert_eq!(declaration.state, State::Blocked);
     assert_eq!(declaration.result, TurnResult::Blocked);
+    crate::role_state::replay_case(
+        "blocked-stop-with-verified-operator-pause",
+        "blocked_allowed",
+        if declaration.result == TurnResult::Blocked && value["decision"].is_null() {
+            "blocked_allowed"
+        } else {
+            "blocked_refused"
+        },
+        &[],
+    );
 }
 
 #[test]
 #[trace("FR-054-AC-26")]
-fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
+fn swm1474_role_replay_coordinator_tracks_other_eligible_work_and_wait_evidence() {
     let directory = tempfile::tempdir().unwrap();
     let (config, entry) = setup(directory.path());
     let at = crate::coordinator::now_ms();
@@ -408,10 +418,21 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
     let mut report = store.observe(PROGRAM, &entry, observation).unwrap();
     let eligible = BTreeSet::from(["SWM-1".to_owned()]);
     assert!(report.findings.iter().all(|finding| !finding.eligible));
+    let idle_work = coordinator_open_obligation(&report, at, Some(&eligible));
     assert!(
-        coordinator_open_obligation(&report, at, Some(&eligible))
-            .unwrap()
-            .contains("SWM-1")
+        idle_work
+            .as_deref()
+            .is_some_and(|reason| reason.contains("SWM-1"))
+    );
+    crate::role_state::replay_case(
+        "other-eligible-work-on-idle-lane",
+        "move",
+        if idle_work.is_some() {
+            "move"
+        } else {
+            "no_move"
+        },
+        &[],
     );
 
     let lane = &mut report.lanes[0];
@@ -434,18 +455,103 @@ fn halt_replays_quiet_wake_queued_work_and_unknown_staffing() {
         }),
         ..Default::default()
     });
+    let queued_without_turn = coordinator_open_obligation(&report, at, Some(&eligible));
     assert!(
-        coordinator_open_obligation(&report, at, Some(&eligible))
-            .unwrap()
-            .contains("SWM-1")
+        queued_without_turn
+            .as_deref()
+            .is_some_and(|reason| reason.contains("SWM-1"))
+    );
+    crate::role_state::replay_case(
+        "CHECK_WORK-queued-but-no-native-turn",
+        "move_remains_pending",
+        if queued_without_turn.is_some() {
+            "move_remains_pending"
+        } else {
+            "completed"
+        },
+        &["new native turn start"],
+    );
+
+    let acknowledged_case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/codex-wait/short-ack-no-native-turn.json"
+    ))
+    .unwrap();
+    let receipt: relay_core::receipts::ReceiptEvent =
+        serde_json::from_value(acknowledged_case["relay_receipt"].clone()).unwrap();
+    let before_turn = crate::fleet::contract::Fact::known(
+        Some(
+            acknowledged_case["native_turns"]["before"]["turn_started_at"]
+                .as_u64()
+                .unwrap(),
+        ),
+        acknowledged_case["native_turns"]["before"]["observed_at"]
+            .as_u64()
+            .unwrap(),
+    );
+    let after_turn = crate::fleet::contract::Fact::known(
+        Some(
+            acknowledged_case["native_turns"]["after"]["turn_started_at"]
+                .as_u64()
+                .unwrap(),
+        ),
+        acknowledged_case["native_turns"]["after"]["observed_at"]
+            .as_u64()
+            .unwrap(),
+    );
+    let acknowledged = receipt.outcome == relay_core::receipts::ReceiptOutcome::Acknowledged;
+    let native_turn_started = match (before_turn.value(), after_turn.value()) {
+        (Some(before), Some(after)) => after > before,
+        _ => false,
+    };
+    let recovery = &acknowledged_case["recovery"];
+    assert!(acknowledged);
+    assert_eq!(recovery["outcome"], "QUEUED");
+    assert_eq!(recovery["action"], "CHECK_WORK");
+    report.lanes[0].signals.as_mut().unwrap().relay_input =
+        Some(crate::fleet::signals::RelayInput {
+            queued: 0,
+            in_flight: 0,
+            oldest_sent_at_ms: None,
+        });
+    report.lanes[0].signals.as_mut().unwrap().turn_open = Some(native_turn_started);
+    let acknowledged_obligation = coordinator_open_obligation(&report, at, Some(&eligible));
+    let move_remains_pending = acknowledged
+        && recovery["action"] == "CHECK_WORK"
+        && !native_turn_started
+        && acknowledged_obligation
+            .as_deref()
+            .is_some_and(|reason| reason.contains("SWM-1"));
+    let observed = if move_remains_pending {
+        "move_remains_pending"
+    } else if acknowledged_obligation.is_none() {
+        "no_open_obligation"
+    } else {
+        "contradictory_evidence"
+    };
+    crate::role_state::replay_case(
+        "check_work-acknowledged-with-no-new-native-turn",
+        "move_remains_pending",
+        observed,
+        &[],
     );
 
     report.lanes[0].signals.as_mut().unwrap().turn_open = Some(true);
     report.lanes[0].observed = Some("SWM-2".into());
+    let other_ticket_turn = coordinator_open_obligation(&report, at, Some(&eligible));
     assert!(
-        coordinator_open_obligation(&report, at, Some(&eligible))
-            .unwrap()
-            .contains("SWM-1")
+        other_ticket_turn
+            .as_deref()
+            .is_some_and(|reason| reason.contains("SWM-1"))
+    );
+    crate::role_state::replay_case(
+        "other-ticket-native-turn-does-not-satisfy-eligible-work",
+        "move_remains_pending",
+        if other_ticket_turn.is_some() {
+            "move_remains_pending"
+        } else {
+            "eligible_work_misattributed"
+        },
+        &[],
     );
     report.lanes[0].observed = Some("SWM-1".into());
     assert!(coordinator_open_obligation(&report, at, Some(&eligible)).is_none());

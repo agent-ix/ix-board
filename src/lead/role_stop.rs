@@ -118,8 +118,41 @@ mod tests {
     use crate::halt::{Context, Facts, TicketFacts};
 
     #[test]
+    #[trace("FR-057-AC-20")]
+    fn swm1474_role_replay_early_stop_refuses_pending_move_and_missing_declaration() {
+        for (name, role, message, expected) in [
+            (
+                "pending-start-build",
+                Role::Coder,
+                r#"ROLE_STATE {"role":"coder","state":"assigned","result":"move","next_move":"start_build"}"#,
+                "pending_move",
+            ),
+            ("missing-role-state", Role::Coder, "", "missing_declaration"),
+            (
+                "reviewer-pending-record-findings",
+                Role::Reviewer,
+                r#"ROLE_STATE {"role":"reviewer","state":"in_review","result":"move","next_move":"record_findings"}"#,
+                "pending_move",
+            ),
+        ] {
+            let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+                "session_id":"fixture-session", "last_assistant_message":message})
+            .to_string();
+            let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+            let gate = Check::read(role, Some(&event), false).unwrap();
+            let observed = match gate.refusal() {
+                Some(reason) if reason.contains("next move is pending") => "pending_move",
+                Some(reason) if reason.contains("Include one ROLE_STATE") => "missing_declaration",
+                Some(_) => "other_refusal",
+                None => "allowed",
+            };
+            crate::role_state::replay_case(name, expected, observed, &[]);
+        }
+    }
+
+    #[test]
     #[trace("FR-057-AC-18", "FR-057-AC-20")]
-    fn scoped_role_stop_leaves_registered_blocker_verification_with_halt() {
+    fn swm1474_role_replay_truthful_blocked_turn_needs_current_blocker_not_pause() {
         let message = concat!(
             r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
             "\n",
@@ -138,22 +171,100 @@ mod tests {
             session: "session-1",
             child: None,
         };
-        for (evidence, allowed) in [("current blocker", true), ("superseded blocker", false)] {
-            let facts = Facts {
-                tickets: [(
-                    "QSL-123".into(),
-                    TicketFacts {
-                        blockers: [("QSL-124".into(), evidence.into())].into(),
-                        ..Default::default()
-                    },
-                )]
-                .into(),
-                ..Default::default()
-            };
-            let refusal = event
+        let facts = Facts {
+            tickets: [(
+                "QSL-123".into(),
+                TicketFacts {
+                    blockers: [("QSL-124".into(), "current blocker".into())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let allowed = event
+            .halt
+            .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
+        assert!(allowed.is_none());
+        let stale = Facts {
+            tickets: [(
+                "QSL-123".into(),
+                TicketFacts {
+                    blockers: [("QSL-124".into(), "superseded blocker".into())].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let refused = event
+            .halt
+            .check_with_journal(&context, Ok(&stale), None, |_| Ok(()));
+        assert!(refused.is_some());
+        crate::role_state::replay_case(
+            "truthful-blocked-without-operator-pause",
+            "blocked_accepted",
+            if allowed.is_none() {
+                "blocked_accepted"
+            } else {
+                "blocked_refused"
+            },
+            &[],
+        );
+        crate::role_state::replay_case(
+            "code-lead-blocked-without-current-blocker-evidence",
+            "blocked_refused",
+            if refused.is_some() {
+                "blocked_refused"
+            } else {
+                "blocked_accepted"
+            },
+            &["current blocker evidence"],
+        );
+
+        let coder_message = message.replace("\"role\":\"code_lead\"", "\"role\":\"coder\"");
+        let coder_raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"session-1", "last_assistant_message":coder_message})
+        .to_string();
+        let (_, coder_event) = super::super::read_stop_event(coder_raw.as_bytes(), true).unwrap();
+        let coder_gate = Check::read(Role::Coder, Some(&coder_event), false).unwrap();
+        assert!(coder_gate.refusal().is_none());
+        let coder_stop =
+            coder_event
                 .halt
-                .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
-            assert_eq!(refusal.is_none(), allowed);
-        }
+                .check_with_journal(&context, Ok(&stale), None, |_| Ok(()));
+        crate::role_state::replay_case(
+            "coder-blocked-declaration-with-stale-blocker-evidence",
+            "blocked_refused",
+            if coder_stop.is_some() {
+                "blocked_refused"
+            } else {
+                "blocked_allowed"
+            },
+            &[],
+        );
+
+        let reviewer_message = concat!(
+            r#"ROLE_STATE {"role":"reviewer","state":"in_review","result":"move","next_move":"record_findings"}"#,
+            "\n",
+            r#"HALT {"ticket":"QSL-123","state":"waiting","job":"review-check","wake":"review-wake"}"#,
+        );
+        let reviewer_raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"reviewer-session", "last_assistant_message":reviewer_message})
+        .to_string();
+        let (_, reviewer_event) =
+            super::super::read_stop_event(reviewer_raw.as_bytes(), true).unwrap();
+        let reviewer_gate = Check::read(Role::Reviewer, Some(&reviewer_event), false).unwrap();
+        let reviewer_observed = match reviewer_gate.refusal() {
+            Some(reason) if reason.contains("next move is pending") => "pending_move",
+            Some(_) => "other_refusal",
+            None => "allowed",
+        };
+        crate::role_state::replay_case(
+            "reviewer-stop-with-pending-review-move",
+            "pending_move",
+            reviewer_observed,
+            &[],
+        );
     }
 }

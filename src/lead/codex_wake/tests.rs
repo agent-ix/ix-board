@@ -103,13 +103,22 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
 
 #[test]
 #[trace("FR-058-AC-2", "FR-062-AC-2")]
-fn registration_uses_the_exact_producer_clock_and_refuses_later_running_transitions() {
+fn swm1474_role_replay_completion_before_watcher_registration_is_rejected() {
     let fixture = Fixture::delivery(None);
     let report = fixture.classify("running");
-    assert!(
-        running_request(&report, NOW - 1001, None)
-            .unwrap()
-            .is_none()
+    let completed_before_registration = fixture.classify("succeeded");
+    let request = running_request(&completed_before_registration, NOW, None).unwrap();
+    assert!(request.is_none());
+    let observed = if request.is_none() {
+        "not_registered"
+    } else {
+        "registered"
+    };
+    crate::role_state::replay_case(
+        "completion-before-watcher-registration",
+        "not_registered",
+        observed,
+        &[],
     );
     let request = running_request(&report, NOW - 999, None).unwrap().unwrap();
     assert_eq!(request.running_at_ms, NOW - 1000);
@@ -118,7 +127,7 @@ fn registration_uses_the_exact_producer_clock_and_refuses_later_running_transiti
 
 #[test]
 #[trace("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
-fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
+fn swm1474_role_replay_stop_rejects_a_replaced_registered_session() {
     let fixture = Fixture::delivery(None);
     let report = fixture.classify("running");
     let lease = fixture.register(&report);
@@ -145,14 +154,25 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
     assert!(!stop_match(&lease, &expected, lease.expires_at_ms));
     let mut replacement = report.binding.clone();
     replacement.session = "replacement".into();
-    assert!(!stop_match(
+    let replacement_session_rejected = !stop_match(
         &lease,
         &StopExpected {
             recipient: &replacement,
             ..expected
         },
-        NOW
-    ));
+        NOW,
+    );
+    assert!(replacement_session_rejected);
+    crate::role_state::replay_case(
+        "replacement-session-cannot-reuse-registered-wake",
+        "refused",
+        if replacement_session_rejected {
+            "refused"
+        } else {
+            "accepted"
+        },
+        &[],
+    );
     replacement = report.binding.clone();
     replacement.process_id += 1;
     assert!(!stop_match(
@@ -195,7 +215,7 @@ fn stop_requires_the_live_lease_for_the_exact_native_session_and_attempt() {
 
 #[test]
 #[trace("FR-058-AC-2", "FR-062-AC-2")]
-fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
+fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
     let stop: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/codex-wait/long-build-stop.json"
     ))
@@ -239,6 +259,8 @@ fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
         completion.finished_at_ms - accepted.stop.observed_at_ms,
         129_300
     );
+    let mut effective_claims = std::collections::BTreeSet::new();
+    let mut effective_deliveries = 0;
     let outcome = recover(
         true,
         &report,
@@ -251,12 +273,55 @@ fn the_live_long_build_wake_uses_its_accepted_stop_after_129_seconds() {
                 wake.session.as_str(),
                 "01a2c3b2-2b55-7583-813a-72189606510d"
             );
-            Ok(RecoveryOutcome::Queued)
+            Ok(if effective_claims.insert(wake.claim.clone()) {
+                effective_deliveries += 1;
+                RecoveryOutcome::Queued
+            } else {
+                RecoveryOutcome::Duplicate
+            })
         },
     )
     .unwrap();
     assert_eq!(outcome.outcome, "QUEUED");
     assert_eq!(outcome.action.as_deref(), Some("CHECK_WORK"));
+    crate::role_state::replay_case(
+        "long-build-completion-after-120-second-readback-window",
+        "check_work_queued_from_accepted_stop",
+        if outcome.outcome == "QUEUED" && outcome.action.as_deref() == Some("CHECK_WORK") {
+            "check_work_queued_from_accepted_stop"
+        } else {
+            "wake_not_queued"
+        },
+        &[],
+    );
+    let duplicate = recover(
+        true,
+        &report,
+        &lease,
+        &completion,
+        Some(&accepted),
+        |wake| {
+            if effective_claims.insert(wake.claim.clone()) {
+                effective_deliveries += 1;
+                Ok(RecoveryOutcome::Queued)
+            } else {
+                Ok(RecoveryOutcome::Duplicate)
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(duplicate.outcome, "DUPLICATE");
+    assert_eq!(effective_deliveries, 1);
+    crate::role_state::replay_case(
+        "duplicate-completion-delivery-is-deduplicated",
+        "duplicate_delivery",
+        if duplicate.outcome == "DUPLICATE" {
+            "duplicate_delivery"
+        } else {
+            "another_delivery"
+        },
+        &[],
+    );
 }
 
 #[test]

@@ -289,9 +289,28 @@ fn progress_and_candidates_follow_assignment_order_and_readiness() {
 
 #[test]
 #[trace("FR-057-AC-2", "FR-057-AC-11")]
-fn only_current_unambiguous_lane_evidence_permits_a_start() {
+fn swm1474_role_replay_ambiguous_lane_evidence_does_not_permit_a_start() {
     let (mut program, mut work, mut data) = fixture();
-    assert!(evaluate("other:QSL:code", &program, &work, &data, NOW).is_err());
+    let ambiguous_lane = evaluate("other:QSL:code", &program, &work, &data, NOW).is_err();
+    assert!(ambiguous_lane);
+    crate::role_state::replay_case(
+        "ambiguous-lane-evidence",
+        "unknown",
+        if ambiguous_lane { "unknown" } else { "ready" },
+        &["current lane binding"],
+    );
+    let mut same_lane_conflict = program.clone();
+    same_lane_conflict.lanes[0].slots = Some(2);
+    same_lane_conflict.lanes.push(program.lanes[0].clone());
+    let conflict = evaluate(LANE, &same_lane_conflict, &work, &data, NOW);
+    let conflicting = matches!(conflict, Err("ambiguous or conflicting session"));
+    assert!(conflicting);
+    crate::role_state::replay_case(
+        "conflicting-evidence-for-the-same-lane",
+        "unknown",
+        if conflicting { "unknown" } else { "ready" },
+        &[],
+    );
     assert!(evaluate(LANE, &program, &work, &data, NOW + 11_000).is_err());
     data.fetched_at -= 301;
     assert!(evaluate(LANE, &program, &work, &data, NOW).is_err());
@@ -326,6 +345,52 @@ fn only_current_unambiguous_lane_evidence_permits_a_start() {
     work.assignments.clear();
     data.issues[2].project_id = None;
     assert!(evaluate(LANE, &program, &work, &data, NOW).is_err());
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-14", "FR-057-AC-20")]
+fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
+    let (mut program, work, mut data, pulls) = pr_fixture(5655);
+    assert!(work.paused.is_none());
+    let mut body = program.to_body().unwrap();
+    body["lanes"][0]["binding"] = json!({
+        "role":"coder",
+        "domain":"agent-ix/example",
+        "request":{"id":"driver","ticket":"QSL-2","scope_set_at_ms":42,"pr":5655}
+    });
+    program = ProgramScope::from_body("QSL", &body).unwrap();
+    data.issues[1]
+        .blocked_by
+        .push(crate::IssueId("id-3".into()));
+    let blocked = crate::role_state::Declaration::parse_final_message(
+        Some(
+            r#"ROLE_STATE {"role":"coder","state":"blocked","result":"blocked","next_move":null}"#,
+        ),
+        crate::role_state::Role::Coder,
+    )
+    .unwrap();
+    assert_eq!(blocked.result, crate::role_state::TurnResult::Blocked);
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    let refusal = report
+        .gaps
+        .iter()
+        .any(|gap| gap == "QSL-2: paused project or unresolved dependencies");
+    assert!(
+        refusal,
+        "the truthful blocked case must remain held: {report:?}"
+    );
+    assert!(report.action.is_none());
+    crate::role_state::replay_case(
+        "truthful-blocked-dependency-prevents-new-start",
+        "start_refused",
+        if refusal {
+            "start_refused"
+        } else {
+            "start_allowed"
+        },
+        &["operator pause evidence"],
+    );
 }
 
 #[test]

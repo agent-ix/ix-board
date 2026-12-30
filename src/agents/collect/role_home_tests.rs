@@ -110,7 +110,7 @@ impl ResumedRole {
 
 #[test]
 #[trace("FR-018-AC-13", "FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
-fn resumed_role_collects_completed_children_from_same_lane_history() {
+fn swm1474_role_replay_resumed_role_collects_children_from_previous_home() {
     let fixture = ResumedRole::new();
     let registry = fixture.scope.role_home.parent().unwrap();
     for (index, manifest) in [
@@ -149,6 +149,20 @@ fn resumed_role_collects_completed_children_from_same_lane_history() {
         "{:?}",
         scoped.workers
     );
+    crate::role_state::replay_case(
+        "child-in-previous-role-home-after-resume",
+        "children_completed",
+        if scoped
+            .workers
+            .iter()
+            .all(|worker| worker.state == WorkerState::Completed)
+        {
+            "children_completed"
+        } else {
+            "children_unresolved"
+        },
+        &[],
+    );
     let counts = count_workers(
         &AgentId(PARENT.into()),
         &scoped.workers,
@@ -159,7 +173,7 @@ fn resumed_role_collects_completed_children_from_same_lane_history() {
 
 #[test]
 #[trace("FR-018-AC-14", "FR-018-AC-20", "FR-057-AC-9")]
-fn configured_role_leaves_distinct_duplicate_and_missing_children_unresolved() {
+fn swm1474_role_replay_keeps_duplicate_and_missing_children_unresolved() {
     let fixture = ResumedRole::new();
     let duplicate = fixture.scope.role_home.join("sessions").join(CODER_ROLLOUT);
     fs::write(&duplicate, CODER_RECORDS).unwrap();
@@ -171,6 +185,21 @@ fn configured_role_leaves_distinct_duplicate_and_missing_children_unresolved() {
             .iter()
             .any(|issue| issue == "referenced_child_ambiguous")
     }));
+    crate::role_state::replay_case(
+        "conflicting-duplicate-child-identities",
+        "ambiguous",
+        if scoped.workers.iter().any(|worker| {
+            worker
+                .issues
+                .iter()
+                .any(|issue| issue == "referenced_child_ambiguous")
+        }) {
+            "ambiguous"
+        } else {
+            "resolved"
+        },
+        &["one authoritative child identity"],
+    );
 
     fs::remove_file(duplicate).unwrap();
     fs::remove_file(fixture.previous.join("sessions").join(CODER_ROLLOUT)).unwrap();
@@ -181,6 +210,21 @@ fn configured_role_leaves_distinct_duplicate_and_missing_children_unresolved() {
             .iter()
             .any(|issue| issue == "referenced_child_missing")
     }));
+    crate::role_state::replay_case(
+        "missing-child-after-resume",
+        "unknown",
+        if scoped.workers.iter().any(|worker| {
+            worker
+                .issues
+                .iter()
+                .any(|issue| issue == "referenced_child_missing")
+        }) {
+            "unknown"
+        } else {
+            "resolved"
+        },
+        &["child rollout"],
+    );
 }
 
 #[cfg(target_os = "linux")]
