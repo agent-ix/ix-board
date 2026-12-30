@@ -1091,6 +1091,43 @@ pub(super) fn inspect_with_native_mode(
         return Err("verified native lifecycle unavailable");
     }
     let mut now = crate::work_scope::now_ms();
+    #[cfg(target_os = "linux")]
+    if declared
+        && check_receipt
+        && let (Some(native), Ok(policy)) = (native, declared_policy::embedded())
+        && let Some(closure) = merge_recovery::stale_after_verified_close(
+            &program, policy, &work, native, &snapshot, now,
+        )
+    {
+        let refreshed = service
+            .force_refresh_workspace_bounded(&crate::ReadPolicy {
+                max_age: Duration::from_secs(
+                    u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300),
+                ),
+                deadline: TRACKER_REFRESH,
+            })
+            .map_err(|_| "tracker refresh could not verify the current protected case closure")?;
+        if !closure.snapshot_confirms_closure(&refreshed) {
+            return Err(
+                "the refreshed tracker snapshot does not confirm the exact protected case closure",
+            );
+        }
+        let current = read_work(target, event.as_ref())?;
+        now = crate::work_scope::now_ms();
+        if current.binding != work.binding
+            || current.scope != work.scope
+            || epochs::read_assignment_revision(&current).as_ref() != Some(&closure.assignment)
+            || !native.matches(&current, now)
+            || fetch(&mut relay, &target.program)
+                .ok()
+                .is_none_or(|latest| latest.revision() != program.revision())
+        {
+            return Err("protected case authority changed during the closure tracker refresh");
+        }
+        work = current;
+        *snapshot_age_secs = Some((now / 1000).saturating_sub(refreshed.fetched_at));
+        snapshot = std::borrow::Cow::Owned(refreshed);
+    }
     if legacy_receipt_check && !declared {
         if let Ok(mut report) = decide_with_workers_mode(
             &target.lane,
@@ -1780,7 +1817,7 @@ fn attach_declared_evaluation(
                 policy,
                 program_name,
                 lane,
-                &evaluation.lane,
+                &evaluation,
                 projection.as_ref()?,
             )
         })
@@ -1811,21 +1848,31 @@ fn attach_declared_evaluation(
 
 #[implements("FR-057-AC-27")]
 #[cfg(target_os = "linux")]
-fn declared_close_command(
+pub(crate) fn declared_close_command(
     policy: &declared_policy::Policy,
     program: &str,
     lane: &str,
-    decision: &declared_policy::Decision,
+    evaluation: &declared_lane::Evaluation,
     cases: &crate::fleet::ledger::declared_cases::Projection,
 ) -> Option<Value> {
     policy.verified_merge_trigger_facts()?;
+    let decision = &evaluation.lane;
     if decision.effect.result != declared_policy::EffectResult::Move
         || decision.effect.operation.as_deref() != Some("close")
-        || decision.effect.owner != Some(declared_policy::Owner::CodeLead)
     {
         return None;
     }
     let ticket = decision.ticket.as_deref()?;
+    if !evaluation.cases.iter().any(|case| {
+        case.ticket.as_deref() == Some(ticket)
+            && case.rule_id.as_deref() == Some("CL-STOP-07")
+            && case.resolution == declared_policy::Resolution::Matched
+            && case.effect.result == declared_policy::EffectResult::Move
+            && case.effect.operation.as_deref() == Some("close")
+            && case.effect.owner == Some(declared_policy::Owner::CodeLead)
+    }) {
+        return None;
+    }
     let case = cases.cases.iter().find(|case| case.ticket == ticket)?;
     Some(json!({
         "ticket":ticket, "case_id":case.case_id, "case_revision":case.revision,

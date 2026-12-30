@@ -3,12 +3,13 @@
 
 //! Corroborate a previously adopted merge on an explicit check from its native lead.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use ix_trace_rs::implements;
 
 use super::{Target, declared_policy::Policy, epochs};
 use crate::{
+    WorkflowStateType, WorkspaceSnapshot,
     agents::lead_eval,
     fleet::{
         FleetConfig,
@@ -16,6 +17,7 @@ use crate::{
     },
     program_registry::{ProgramDefinition, connect_within, fetch},
 };
+use relay_work_wire::Snapshot;
 
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -94,4 +96,88 @@ pub(super) fn recover(
 
 fn needs_merge_proof(case: &CaseRecord) -> bool {
     case.state == "Merged" && adopt::verified_merge_for_case(case).is_none()
+}
+
+pub(super) struct ClosureRefresh {
+    pub(super) assignment: epochs::AssignmentRevision,
+    closed: BTreeSet<String>,
+}
+
+impl ClosureRefresh {
+    pub(super) fn snapshot_confirms_closure(&self, snapshot: &WorkspaceSnapshot) -> bool {
+        self.closed.iter().all(|ticket| {
+            let mut matching = snapshot
+                .issues
+                .iter()
+                .filter(|issue| issue.identifier.eq_ignore_ascii_case(ticket));
+            matching
+                .next()
+                .is_some_and(|issue| issue.state_type == WorkflowStateType::Completed)
+                && matching.next().is_none()
+        })
+    }
+}
+
+/// Veto a cached tracker result only for an exact, already verified protected closure.
+#[implements("FR-057-AC-27")]
+pub(super) fn stale_after_verified_close(
+    program: &ProgramDefinition,
+    policy: &Policy,
+    work: &Snapshot,
+    native: &super::native::Evidence,
+    snapshot: &WorkspaceSnapshot,
+    now_ms: i64,
+) -> Option<ClosureRefresh> {
+    policy.verified_merge_trigger_facts()?;
+    let assignment = epochs::read_assignment_revision(work)?;
+    let settings = crate::settings_value().ok()?;
+    let mut fleet = FleetConfig::from_toml(settings.as_ref(), None).ok()?;
+    fleet.apply_program(program).ok()?;
+    let cases = CaseStore::reader_for_fleet(&fleet)
+        .ok()??
+        .project(
+            policy,
+            program.name(),
+            &work.binding.address,
+            work,
+            native,
+            &assignment,
+            now_ms,
+        )
+        .ok()?;
+    let closed = cases
+        .cases
+        .iter()
+        .filter(|case| adopt::verified_close_for_case(case))
+        .map(|case| case.ticket.clone())
+        .collect();
+    let witness = ClosureRefresh { assignment, closed };
+    (!witness.snapshot_confirms_closure(snapshot)).then_some(witness)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-27")]
+    fn a_refreshed_snapshot_must_confirm_the_exact_protected_closed_ticket() {
+        let (_, _, mut snapshot) = crate::lead::tests::fixture();
+        let ticket = snapshot.issues[0].identifier.clone();
+        let witness = ClosureRefresh {
+            assignment: epochs::AssignmentRevision {
+                revision: "1".into(),
+                set_at_ms: 42,
+                tickets: [(ticket.clone(), 42)].into(),
+            },
+            closed: [ticket].into(),
+        };
+        snapshot.issues[0].state_type = WorkflowStateType::Started;
+        assert!(!witness.snapshot_confirms_closure(&snapshot));
+        snapshot.issues[0].state_type = WorkflowStateType::Completed;
+        assert!(witness.snapshot_confirms_closure(&snapshot));
+        snapshot.issues.push(snapshot.issues[0].clone());
+        assert!(!witness.snapshot_confirms_closure(&snapshot));
+    }
 }
