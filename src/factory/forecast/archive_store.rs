@@ -224,6 +224,7 @@ mod tests {
             )]),
             chain: vec![],
             operations: vec![],
+            starts: Default::default(),
             goals: vec![],
             targets: vec![],
             scenario: None,

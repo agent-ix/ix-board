@@ -127,7 +127,14 @@ fn work(name: &str, choices: Vec<Vec<Demand>>) -> Job {
         id: id(name),
         after: vec![],
         landing_after: None,
-        paths: Ok(vec![vec![Step { ms: 10, choices }]; 3]),
+        paths: Ok(vec![
+            vec![Step {
+                ms: 10,
+                choices,
+                queue: false
+            }];
+            3
+        ]),
         members: vec![],
         running: false,
         window: None,
@@ -651,6 +658,7 @@ fn distinct_journeys_give_a_repeatable_distribution() {
             vec![Step {
                 ms,
                 choices: vec![vec![]],
+                queue: false,
             }]
         })
         .to_vec());
@@ -692,6 +700,7 @@ fn varied(name: &str, lengths: &[i64], choices: &[Vec<Demand>]) -> Job {
                 vec![Step {
                     ms: *ms,
                     choices: choices.to_vec(),
+                    queue: false,
                 }]
             })
             .collect()),
@@ -941,4 +950,55 @@ fn added_machines_are_like_the_largest_and_added_reviewers_join_those_there_are(
         ..Added::default()
     };
     assert!(pool.add(&more).is_err(), "no worker is on the roster");
+}
+
+#[test]
+#[trace("FR-091-AC-15")]
+fn a_batch_begins_with_the_first_of_its_members() {
+    let lanes = vec![LaneRef {
+        address: "t:w:code".into(),
+        slots: Some(1),
+        binding: None,
+    }];
+    let mut resources = Resources::new(&Plan::default(), &lanes, &[]);
+    let mut coding = || resources.stage("Coding", None, Some("t:w:code"), "o/r");
+    let running = work("running", coding());
+    let mut first = work("first", coding());
+    // It could be taken at once, and nobody works on it while it is queued.
+    let queued = Step {
+        ms: 4,
+        choices: vec![vec![]],
+        queue: true,
+    };
+    first.paths = first.paths.map(|paths| {
+        let with = |path: Vec<Step>| [vec![queued.clone()], path].concat();
+        paths.into_iter().map(with).collect()
+    });
+    let second = work("second", coding());
+    // The closeout of this batch takes time of its own, and that of the other takes none.
+    let mut batch = work("batch", vec![vec![]]);
+    batch.members = vec!["first".into(), "second".into()];
+    batch.after = batch
+        .members
+        .iter()
+        .map(|member| (member.clone(), Constraint::Dependency))
+        .collect();
+    let mut brief = batch.clone();
+    brief.id = id("brief");
+    brief.paths = Ok(vec![]);
+    let simulated = super::schedule::simulate_reserved(
+        &[running, first, second, batch, brief],
+        &[],
+        0,
+        1,
+        10,
+        super::schedule::Draws::InTurn,
+    );
+    assert_eq!(simulated.starts[&id("first")].median_ms, 0);
+    let start = |name| simulated.begins[&id(name)].median_ms;
+    assert_eq!(start("running"), 0);
+    assert_eq!((start("first"), start("second")), (10, 20));
+    assert_eq!((start("batch"), start("brief")), (10, 10));
+    assert_eq!(median(&simulated.items[&id("brief")]), 30);
+    assert_eq!(median(&simulated.items[&id("batch")]), 40);
 }

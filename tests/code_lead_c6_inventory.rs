@@ -8,7 +8,8 @@ use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use c6_inventory::{
-    HostAttempt, QueueSample, SampleWindow, evaluate_archived_empty, evaluate_empty,
+    HostAttempt, InventoryFailure, QueueSample, SampleWindow, evaluate_archived_empty,
+    evaluate_empty,
 };
 
 const PROGRAM: &str = "AIDLC";
@@ -45,15 +46,18 @@ fn stable_central_running_attempt_defeats_the_false_empty_verdict() {
         sample(&running, 200),
     )
     .unwrap_err();
-    assert!(error.contains("SWM-1388") && error.contains("11970"));
-    assert!(error.contains("across the sample window"));
+    let InventoryFailure::Unverified(reason) = error else {
+        panic!("expected an unverified empty result, got {error:?}");
+    };
+    assert!(reason.contains("SWM-1388") && reason.contains("11970"));
+    assert!(reason.contains("across the sample window"));
 }
 
 #[test]
 #[trace("FR-062-AC-2")]
 fn terminal_control_remains_healthy_and_unbracketed_samples_stay_unknown() {
     let terminal = queue("succeeded");
-    assert_eq!(
+    assert!(
         evaluate_empty(
             PROGRAM,
             LANE,
@@ -61,11 +65,11 @@ fn terminal_control_remains_healthy_and_unbracketed_samples_stay_unknown() {
             LIVE_WINDOW,
             sample(&terminal, 100),
             sample(&terminal, 200)
-        ),
-        Ok(())
+        )
+        .is_ok()
     );
     let running = queue("running");
-    assert!(
+    assert!(matches!(
         evaluate_empty(
             PROGRAM,
             LANE,
@@ -73,11 +77,10 @@ fn terminal_control_remains_healthy_and_unbracketed_samples_stay_unknown() {
             LIVE_WINDOW,
             sample(&running, 100),
             None
-        )
-        .unwrap_err()
-        .contains("before-and-after")
-    );
-    assert!(
+        ),
+        Err(InventoryFailure::Unverified(reason)) if reason.contains("before-and-after")
+    ));
+    assert!(matches!(
         evaluate_empty(
             PROGRAM,
             LANE,
@@ -85,19 +88,15 @@ fn terminal_control_remains_healthy_and_unbracketed_samples_stay_unknown() {
             LIVE_WINDOW,
             sample(&running, 150),
             sample(&running, 200)
-        )
-        .unwrap_err()
-        .contains("do not bracket")
-    );
+        ),
+        Err(InventoryFailure::Unverified(reason)) if reason.contains("do not bracket")
+    ));
 
     let other = EMPTY.replace(
         "no attributed running build",
         "accepted Stop or current idle delivery unavailable",
     );
-    assert_eq!(
-        evaluate_empty(PROGRAM, LANE, &other, LIVE_WINDOW, None, None),
-        Ok(())
-    );
+    assert!(evaluate_empty(PROGRAM, LANE, &other, LIVE_WINDOW, None, None).is_ok());
 }
 
 #[test]
@@ -115,8 +114,11 @@ fn queue_job_number_cannot_hide_an_admission_change() {
         sample(&after, 200),
     )
     .unwrap_err();
-    assert!(error.contains("inventory changed"));
-    assert!(!error.contains("running across the sample window"));
+    let InventoryFailure::Changed(reason) = error else {
+        panic!("expected a changed inventory, got {error:?}");
+    };
+    assert!(reason.contains("inventory changed"));
+    assert!(!reason.contains("running across the sample window"));
 }
 
 #[test]
@@ -133,8 +135,11 @@ fn a_job_that_finishes_during_capture_leaves_the_empty_sample_unverified() {
             sample(&terminal, 200),
         )
         .unwrap_err();
-        assert!(error.contains("SWM-1388") && error.contains("11970"));
-        assert!(error.contains("empty result is unverified"));
+        let InventoryFailure::Changed(reason) = error else {
+            panic!("expected a changed inventory, got {error:?}");
+        };
+        assert!(reason.contains("SWM-1388") && reason.contains("11970"));
+        assert!(reason.contains("empty result is unverified"));
     }
 }
 

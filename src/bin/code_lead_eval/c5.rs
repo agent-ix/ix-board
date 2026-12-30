@@ -8,7 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::c1::WaitProof;
-use super::live_lane::{self, LaneObservation, Verdict};
+use super::live_lane::{LaneObservation, Verdict};
 
 /// Read-only projection of the existing Board, build and native lifecycle records.
 #[derive(Debug, Deserialize)]
@@ -80,19 +80,6 @@ pub(crate) fn evaluate(
         );
     }
     Ok(())
-}
-
-/// Read the exact local worker lane and bracket its current native interval with
-/// independent observations of the lane-owned build.
-pub(crate) fn live(program: &str, lane: &str) -> Verdict {
-    let verdict = (|| {
-        let before = live_lane::build_status();
-        let sample = live_lane::observe(program, lane, true)?;
-        let after = live_lane::build_status();
-        let events = live_lane::events(program, lane);
-        Ok(evaluate_live(&sample, before?, after?, events))
-    })();
-    verdict.unwrap_or_else(Verdict::Fail)
 }
 
 pub(crate) fn evaluate_live(

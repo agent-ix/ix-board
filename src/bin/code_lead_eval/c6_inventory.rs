@@ -172,6 +172,32 @@ struct QueueJob<'a> {
     host: Option<&'a str>,
 }
 
+#[derive(Debug)]
+pub(crate) enum InventoryFailure {
+    Unverified(String),
+    Changed(String),
+}
+
+impl From<String> for InventoryFailure {
+    fn from(reason: String) -> Self {
+        Self::Unverified(reason)
+    }
+}
+
+impl From<&str> for InventoryFailure {
+    fn from(reason: &str) -> Self {
+        Self::Unverified(reason.into())
+    }
+}
+
+impl InventoryFailure {
+    pub(crate) fn reason(self) -> String {
+        match self {
+            Self::Unverified(reason) | Self::Changed(reason) => reason,
+        }
+    }
+}
+
 /// Reconcile a normal C6 verdict against independently bracketed central inventory.
 ///
 /// Call after the regular watcher evaluator accepts the capture. This check
@@ -184,7 +210,7 @@ pub(crate) fn evaluate_empty(
     window: SampleWindow,
     before: Option<QueueSample<'_>>,
     after: Option<QueueSample<'_>>,
-) -> Result<(), String> {
+) -> Result<(), InventoryFailure> {
     if !has_empty_sample(program, lane, watcher_jsonl) {
         return Ok(());
     }
@@ -205,10 +231,10 @@ pub(crate) fn evaluate_empty(
         .values()
         .find(|job| job.state == "running" && last.get(&job.id) == Some(job))
     {
-        return Err(format!(
+        return Err(InventoryFailure::Unverified(format!(
             "watcher reported no attributed running build while {} central job {} was running for {lane} across the sample window",
             job.ticket, job.id
-        ));
+        )));
     }
     // A job can run and finish between the two queue reads. A changed job
     // record does not establish which individual watcher frames it overlapped.
@@ -217,10 +243,10 @@ pub(crate) fn evaluate_empty(
         .find(|job| first.get(&job.id) != Some(job))
         .or_else(|| first.values().find(|job| !last.contains_key(&job.id)));
     if let Some(job) = change {
-        return Err(format!(
+        return Err(InventoryFailure::Changed(format!(
             "lane-owned inventory changed for {} central job {} across the watcher window; empty result is unverified",
             job.ticket, job.id
-        ));
+        )));
     }
     Ok(())
 }

@@ -108,6 +108,7 @@ impl Program<'_> {
             ),
             sent_at_ms: now_ms(),
             forwarded: false,
+            assignment: None,
         };
         self.relay
             .send_directory(&msg, &r)

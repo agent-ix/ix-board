@@ -1044,6 +1044,7 @@ mod operation_view_tests {
             .into(),
             chain: vec![],
             operations: vec![],
+            starts: Default::default(),
             goals: vec![],
             targets: vec![],
             scenario: None,
@@ -1262,6 +1263,7 @@ mod operation_view_tests {
             order: vec![],
             items: Default::default(),
             chain: vec![],
+            starts: Default::default(),
             goals: vec![],
             targets: vec![],
             operations: vec![OperationForecast {
@@ -1469,6 +1471,9 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             Some(now_ms()),
             snapshot.filter(|_| args.gantt_details),
         );
+        if let Some(details) = &mut view.gantt {
+            details.lanes = super::view::gantt::slots(&program.scope().lanes);
+        }
         if let Some(snapshot) = snapshot.filter(|_| args.planning_details) {
             view.planning = Some(crate::plan::analysis::live(
                 &program,

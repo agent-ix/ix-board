@@ -11,6 +11,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "linux")]
+use ix_trace_rs::implements;
+
 use super::{Operation, OperationSubject, Scope};
 use crate::{flow::pack::Trigger, plan::rules::KindRules};
 
@@ -90,6 +93,8 @@ impl Binding {
     }
 
     /// Whether the export has the protected runtime check this operation before `effect`.
+    #[cfg(target_os = "linux")]
+    #[implements("FR-094-AC-5")]
     pub(super) fn checked_by_runtime(&self, effect: Effect) -> bool {
         self.is_before(effect)
             && self.checks.iter().any(|check| {

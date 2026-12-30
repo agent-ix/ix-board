@@ -29,6 +29,10 @@ impl CodexProcess {
         &self,
         pane: &str,
     ) -> Result<Option<RoleEnvironment>, &'static str> {
+        role_environment(&self.environment()?, pane)
+    }
+
+    fn environment(&self) -> Result<Vec<u8>, &'static str> {
         let mut bytes = Vec::new();
         File::open(format!(
             "/proc/self/fd/{}/environ",
@@ -39,7 +43,12 @@ impl CodexProcess {
         if bytes.len() as u64 > MAX_ENV_BYTES {
             return Err("Codex recipient process environment exceeds limit");
         }
-        role_environment(&bytes, pane)
+        Ok(bytes)
+    }
+
+    /// Read only tracker cache path settings from the verified role process.
+    pub(super) fn board_cache(&self, owner_home: &Path) -> Result<PathBuf, &'static str> {
+        board_cache_from_environment(&self.environment()?, owner_home)
     }
 
     pub(super) fn still_current(&self) -> bool {
@@ -48,6 +57,29 @@ impl CodexProcess {
                 .is_ok_and(|after| before.dev() == after.dev() && before.ino() == after.ino())
         })
     }
+}
+
+fn board_cache_from_environment(bytes: &[u8], owner_home: &Path) -> Result<PathBuf, &'static str> {
+    let setting = |key: &[u8]| {
+        let mut values = bytes
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| entry.strip_prefix(key));
+        let value = values.next().filter(|value| !value.is_empty());
+        if values.next().is_some() {
+            return Err("ambiguous tracker cache setting in verified role process");
+        }
+        Ok(value.map(|value| PathBuf::from(OsStr::from_bytes(value))))
+    };
+    if let Some(path) = setting(b"IX_BOARD_CACHE_PATH=")? {
+        return path
+            .is_absolute()
+            .then_some(path)
+            .ok_or("verified role tracker cache path is not absolute");
+    }
+    let directory = setting(b"XDG_CACHE_HOME=")?
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| owner_home.join(".cache"));
+    Ok(directory.join("ix-board/linear.sqlite3"))
 }
 
 pub(super) struct RoleEnvironment {
@@ -117,6 +149,36 @@ mod tests {
             role_environment(b"HERDR_PANE_ID=w1:p2\0", "w1:p2")
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-4")]
+    fn role_cache_is_bound_to_native_environment_and_has_a_host_default() {
+        let owner = Path::new("/home/role");
+        assert_eq!(
+            board_cache_from_environment(
+                b"IX_BOARD_CACHE_PATH=/private/tracker.sqlite3\0XDG_CACHE_HOME=/different\0",
+                owner
+            )
+            .unwrap(),
+            Path::new("/private/tracker.sqlite3")
+        );
+        assert_eq!(
+            board_cache_from_environment(b"XDG_CACHE_HOME=/private/cache\0", owner).unwrap(),
+            Path::new("/private/cache/ix-board/linear.sqlite3")
+        );
+        assert_eq!(
+            board_cache_from_environment(b"", owner).unwrap(),
+            Path::new("/home/role/.cache/ix-board/linear.sqlite3")
+        );
+        assert!(board_cache_from_environment(b"IX_BOARD_CACHE_PATH=relative\0", owner).is_err());
+        assert!(
+            board_cache_from_environment(
+                b"IX_BOARD_CACHE_PATH=/one\0IX_BOARD_CACHE_PATH=/two\0",
+                owner
+            )
+            .is_err()
         );
     }
 }

@@ -34,6 +34,15 @@ use crate::{
 pub(super) struct Step {
     pub ms: i64,
     pub choices: Choices,
+    /// Time in a queue, before anybody works on the item.
+    pub queue: bool,
+}
+
+/// The states of an item that nobody works on yet.
+pub(super) fn is_queue(state: &str) -> bool {
+    ["planned", "ready", "assigned", "queued", "pending"]
+        .iter()
+        .any(|name| state.eq_ignore_ascii_case(name))
 }
 
 #[derive(Clone)]
@@ -42,6 +51,7 @@ pub(super) struct Job {
     pub after: Vec<(String, Constraint)>,
     pub landing_after: Option<String>,
     pub paths: Result<Vec<Vec<Step>>, Finish>,
+    /// The parts of this item that are placed as jobs of their own.
     pub members: Vec<String>,
     pub running: bool,
     pub window: Option<(i64, i64)>,
@@ -216,6 +226,7 @@ pub(super) fn jobs(
                                 .map(|stage| Step {
                                     ms: stage.ms,
                                     choices: pool.stage(&stage.name, batch, lane, repo),
+                                    queue: is_queue(&stage.name),
                                 })
                                 .collect()
                         })
@@ -297,7 +308,10 @@ pub(super) fn placement_order(
 pub(super) struct End {
     pub at: i64,
     pub chain: Chain,
-    started: Option<i64>,
+    /// The placement of the first stage.
+    placed: Option<i64>,
+    /// The start of the first stage that is not a queue.
+    begun: Option<i64>,
 }
 
 /// The waits that led to an end, the last one first. Ends share what came before them, since a
@@ -604,7 +618,8 @@ fn place<'a>(
     let mut end = End {
         at: now,
         chain: Chain::default(),
-        started: None,
+        placed: None,
+        begun: None,
     };
     for (on, kind) in &job.after {
         depend(&mut end, &job.id, on, *kind, done)?;
@@ -632,7 +647,8 @@ fn place<'a>(
             .min_by_key(|(start, _)| start.at)
             .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
         let at = start.at;
-        start.started = Some(end.started.unwrap_or(at));
+        start.placed = Some(end.placed.unwrap_or(at));
+        start.begun = end.begun.or((!stage.queue).then_some(at));
         start.at = at
             .checked_add(stage.ms)
             .ok_or_else(|| missing("finish out of range", 0, 1))?;
@@ -733,10 +749,24 @@ fn summary(ends: &[End], samples: usize) -> Finish {
     )
 }
 
+fn times(all: impl Iterator<Item = i64>) -> Option<Span> {
+    let mut all: Vec<_> = all.collect();
+    all.sort_unstable();
+    let last = all.len().checked_sub(1)?;
+    Some(Span {
+        low_ms: all[last / 10],
+        median_ms: all[last / 2],
+        high_ms: all[last * 9 / 10],
+    })
+}
+
 /// The result of all replays.
 pub(super) struct Simulated {
     pub items: BTreeMap<ItemId, Finish>,
+    /// The placement of the first stage of each item.
     pub starts: BTreeMap<ItemId, Span>,
+    /// When the work on each item begins, after its queues.
+    pub begins: BTreeMap<ItemId, Span>,
     pub chain: Vec<Binding>,
     pub replays: Replays,
 }
@@ -792,7 +822,16 @@ pub(super) fn simulate_reserved(
                     } else {
                         &paths[draw(&mut seed, paths.len())][..]
                     };
-                    place(job, path, now, &done, &mut calendar)
+                    place(job, path, now, &done, &mut calendar).map(|mut end| {
+                        // An item with parts begins with the first of them.
+                        end.begun = job
+                            .members
+                            .iter()
+                            .filter_map(|part| done.get(part.as_str())?.as_ref().ok()?.begun)
+                            .min()
+                            .or(end.begun);
+                        end
+                    })
                 }
             };
             match &result {
@@ -815,6 +854,7 @@ pub(super) fn simulate_reserved(
         }
     }
     let mut starts = BTreeMap::new();
+    let mut begins = BTreeMap::new();
     let mut items = BTreeMap::new();
     let mut ends = BTreeMap::new();
     for job in jobs {
@@ -825,17 +865,12 @@ pub(super) fn simulate_reserved(
         }
         let samples = job.paths.as_ref().map_or(0, Vec::len);
         let results = finishes.remove(&job.id).unwrap_or_default();
-        let mut times: Vec<_> = results.iter().filter_map(|result| result.started).collect();
-        times.sort_unstable();
-        if let Some(last) = times.len().checked_sub(1) {
-            starts.insert(
-                job.id.clone(),
-                Span {
-                    low_ms: times[last / 10],
-                    median_ms: times[last / 2],
-                    high_ms: times[last * 9 / 10],
-                },
-            );
+        if let Some(span) = times(results.iter().filter_map(|end| end.placed)) {
+            starts.insert(job.id.clone(), span);
+        }
+        // Work that is nothing but a queue ends where it would have begun.
+        if let Some(span) = times(results.iter().map(|end| end.begun.unwrap_or(end.at))) {
+            begins.insert(job.id.clone(), span);
         }
         items.insert(job.id.clone(), summary(&results, samples));
         ends.insert(
@@ -854,6 +889,7 @@ pub(super) fn simulate_reserved(
     Simulated {
         items,
         starts,
+        begins,
         chain,
         replays: Replays {
             runs: runs as usize,

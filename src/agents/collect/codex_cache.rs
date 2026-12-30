@@ -5,6 +5,7 @@
 
 use super::{Budget, Lifecycle, WorkerRole, WorkerState};
 use crate::agents::lifecycle::AgentId;
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -368,6 +369,7 @@ impl CodexTerminalCache {
             .then(|| (binding.ticket.clone(), binding.verified_at))
     }
 
+    #[implements("FR-057-AC-12")]
     pub(super) fn ticket_binding_matches_file(
         &self,
         parent: &str,
@@ -378,9 +380,10 @@ impl CodexTerminalCache {
             .ticket_bindings
             .get(&ticket_binding_key(parent, child))?;
         (binding.parent == parent && binding.child == child && binding.valid())
-            .then(|| binding.rollout_dev == stamp.dev && binding.rollout_ino == stamp.ino)
+            .then_some(binding.rollout_dev == stamp.dev && binding.rollout_ino == stamp.ino)
     }
 
+    #[implements("FR-057-AC-12")]
     pub(super) fn remember_ticket_binding(
         &mut self,
         parent: &str,
@@ -401,15 +404,14 @@ impl CodexTerminalCache {
             return;
         }
         let key = ticket_binding_key(parent, child);
-        if let Some(previous) = self.ticket_bindings.get(&key) {
-            if previous.rollout_dev == binding.rollout_dev
-                && previous.rollout_ino == binding.rollout_ino
-                && (previous.verified_at > binding.verified_at
-                    || (previous.verified_at == binding.verified_at
-                        && previous.ticket == binding.ticket))
-            {
-                return;
-            }
+        if let Some(previous) = self.ticket_bindings.get(&key)
+            && previous.rollout_dev == binding.rollout_dev
+            && previous.rollout_ino == binding.rollout_ino
+            && (previous.verified_at > binding.verified_at
+                || (previous.verified_at == binding.verified_at
+                    && previous.ticket == binding.ticket))
+        {
+            return;
         }
         if !self.ticket_bindings.contains_key(&key)
             && self.ticket_bindings.len() >= MAX_TICKET_BINDINGS

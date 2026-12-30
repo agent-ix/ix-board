@@ -279,6 +279,7 @@ mod tests {
             )]),
             chain: vec![],
             operations: vec![],
+            starts: BTreeMap::new(),
             goals: vec![],
             targets: vec![],
             scenario: None,

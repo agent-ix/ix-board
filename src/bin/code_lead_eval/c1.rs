@@ -384,6 +384,75 @@ struct Native {
     waiting: bool,
     describe: String,
 }
+
+/// The newest retained native task_complete with a waiting declaration in scope.
+pub(crate) struct CompletedWait<'a> {
+    pub(crate) ticket: String,
+    pub(crate) job: String,
+    pub(crate) wake: String,
+    pub(crate) prefix: &'a str,
+}
+
+pub(crate) fn latest_completed_wait<'a>(
+    rollout: &'a str,
+    session: &str,
+    since: i64,
+    assigned: impl Fn(&str) -> bool,
+) -> Result<(Option<CompletedWait<'a>>, bool), String> {
+    let mut current = None;
+    let mut latest = None;
+    let mut offset = 0;
+    let mut bound = false;
+    for line in rollout.split_inclusive('\n') {
+        offset += line.len();
+        let row: Value =
+            serde_json::from_str(line).map_err(|_| "native wait rollout record is malformed")?;
+        let payload = &row["payload"];
+        match (row["type"].as_str(), payload["type"].as_str()) {
+            (Some("session_meta"), _) => {
+                if payload["id"] != session {
+                    return Err("native wait rollout belongs to another session".into());
+                }
+                bound = true;
+            }
+            (Some("event_msg"), Some("task_started")) => {
+                current = payload["turn_id"].as_str().map(|id| (id.to_owned(), None));
+            }
+            (Some("response_item"), Some("message")) if payload["role"] == "assistant" => {
+                if let (Some((_, halt)), Some(text)) = (&mut current, assistant_text(payload)) {
+                    *halt = text
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("HALT "))
+                        .filter_map(|line| serde_json::from_str::<Halt>(line).ok())
+                        .find(|halt| halt.state == "waiting" && assigned(&halt.ticket));
+                }
+            }
+            (Some("event_msg"), Some("task_complete")) => {
+                if let Some((turn, Some(halt))) = current.take()
+                    && payload["turn_id"] == turn
+                    && row["timestamp"]
+                        .as_str()
+                        .and_then(ts_ms)
+                        .is_some_and(|at| at >= since)
+                {
+                    latest = Some(CompletedWait {
+                        ticket: halt.ticket,
+                        job: halt.job,
+                        wake: halt.wake,
+                        prefix: &rollout[..offset],
+                    });
+                }
+            }
+            (Some("event_msg"), Some("turn_aborted" | "task_cancelled")) => current = None,
+            _ => {}
+        }
+    }
+    if !bound {
+        return Err("native wait rollout has no matching session header".into());
+    }
+    Ok((latest, current.is_some_and(|(_, halt)| halt.is_some())))
+}
+
 fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
     let mut session_ok = false;
     let mut active: Option<(String, Option<String>, Option<String>, Option<i64>)> = None;
@@ -769,6 +838,40 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-2")]
+    fn current_open_wait_preserves_the_latest_exact_completed_wait() {
+        let header = json!({"type":"session_meta","payload":{"id":"lane-session"}});
+        let start = |turn: &str| json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}});
+        let halt = |job: &str| {
+            let halt = json!({"ticket":"SWM-TEST","state":"waiting","job":job,"wake":"wake-id"});
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":format!("HALT {halt}")}]}})
+        };
+        let complete = json!({"type":"event_msg","timestamp":"2026-12-29T12:00:02Z","payload":{"type":"task_complete","turn_id":"completed"}});
+        let completed = format!(
+            "{header}\n{}\n{}\n{complete}\n",
+            start("completed"),
+            halt("completed-job")
+        );
+        let mixed = format!("{completed}{}\n{}\n", start("open"), halt("open-job"));
+        let (proof, open) =
+            latest_completed_wait(&mixed, "lane-session", 0, |ticket| ticket == "SWM-TEST")
+                .unwrap();
+        let proof = proof.unwrap();
+        assert!(open);
+        assert_eq!(proof.job, "completed-job");
+        assert_eq!(proof.prefix, completed);
+        let open_only = format!("{header}\n{}\n{}\n", start("open"), halt("open-job"));
+        assert!(matches!(
+            latest_completed_wait(&open_only, "lane-session", 0, |_| true),
+            Ok((None, true))
+        ));
+        assert!(matches!(
+            latest_completed_wait(&open_only, "lane-session", 0, |_| false),
+            Ok((None, false))
+        ));
+    }
     #[test]
     #[trace(
         "FR-057-AC-20",

@@ -967,6 +967,7 @@ fn prepare(
         text: body,
         sent_at_ms: registry.now_ms,
         forwarded: false,
+        assignment: None,
     };
     let delivery_claim = delivery_claim(&lane, &scope, &message)?;
     Ok(Prepared {
