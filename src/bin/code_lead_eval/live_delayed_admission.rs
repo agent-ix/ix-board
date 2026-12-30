@@ -174,9 +174,11 @@ impl PrivateQueue {
                 });
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("private ix-build command exceeded its evidence deadline".into());
+                return super::require_fixture_proof([
+                    Err("private ix-build command exceeded its evidence deadline".into()),
+                    super::runtime::stop_child(&mut child),
+                ])
+                .map(|()| unreachable!());
             }
             thread::sleep(Duration::from_millis(25));
         }
@@ -275,18 +277,19 @@ impl PrivateQueue {
     }
 
     pub(super) fn cleanup(&mut self) -> Result<(), String> {
-        let result = self.cancel_owned();
-        if let Some(mut supervisor) = self.supervisor.take() {
-            if supervisor.try_wait().ok().flatten().is_none() {
-                let _ = supervisor.kill();
-                let _ = supervisor.wait();
-            }
-        }
+        let cancelled = self.cancel_owned();
+        let stopped = self
+            .supervisor
+            .take()
+            .map_or(Ok(()), |mut child| super::runtime::stop_child(&mut child));
         self.cleaned = true;
-        result
+        match cancelled {
+            Ok(status) => stopped.and_then(|()| retain(&self.root, "cleanup-status.json", &status)),
+            Err(error) => super::require_fixture_proof([Err(error), stopped]),
+        }
     }
 
-    fn cancel_owned(&self) -> Result<(), String> {
+    fn cancel_owned(&self) -> Result<Value, String> {
         let status = self.status()?;
         for id in self.active_requests(&status) {
             let mut command = self.command("cancel");
@@ -298,7 +301,7 @@ impl PrivateQueue {
         loop {
             let status = self.status()?;
             if self.active_requests(&status).is_empty() {
-                return retain(&self.root, "cleanup-status.json", &status);
+                return Ok(status);
             }
             if Instant::now() >= deadline {
                 return Err(
