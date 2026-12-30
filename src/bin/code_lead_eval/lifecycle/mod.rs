@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use ix_board::agents::HerdrAgent;
 use ix_trace_rs::implements;
@@ -40,6 +40,13 @@ pub(crate) struct HookPaths<'a> {
     pub(crate) relay: &'a str,
     pub(crate) launcher: &'a str,
     pub(crate) association: &'a str,
+}
+
+/// A native hooks/list request and response for the loaded thread.
+pub(crate) struct HookInventory<'a> {
+    pub(crate) request: &'a Value,
+    pub(crate) response: &'a Value,
+    pub(crate) observed_ms: i64,
 }
 
 /// A1 checks the foreground command and its effective native permission profile.
@@ -141,9 +148,10 @@ pub(crate) fn evaluate_hooks(
     launch: &Launch<'_>,
     paths: &HookPaths<'_>,
     hooks: &Value,
+    effective: &HookInventory<'_>,
     board: &Value,
 ) -> Result<(), String> {
-    launch_identity(launch)?;
+    let process = launch_identity(launch)?;
     if launch.role["hooks"] != json!(["board_stop", "herdr_session", "relay"])
         || ![paths.board, paths.relay, paths.launcher, paths.association]
             .iter()
@@ -154,6 +162,7 @@ pub(crate) fn evaluate_hooks(
             "active role home does not have exactly the three canonical hook facilities".into(),
         );
     }
+    effective_hooks(launch, effective, process, hooks)?;
     let native = Native::read(launch.rollout, &launch.binding.session)?;
     let hook_path = launch.codex_home.join("hooks.json");
     for id in native
@@ -189,6 +198,87 @@ pub(crate) fn evaluate_hooks(
         return Err(
             "this role launch has no native main Stop audit in the exact bound session".into(),
         );
+    }
+    Ok(())
+}
+
+fn effective_hooks(
+    launch: &Launch<'_>,
+    native: &HookInventory<'_>,
+    process: &Value,
+    configured: &Value,
+) -> Result<(), String> {
+    if native.request["method"] != "hooks/list"
+        || native.request["params"]["threadId"] != launch.binding.session
+        || native.request["params"].get("cwds").is_some()
+        || native.request["id"].is_null()
+        || native.response["id"] != native.request["id"]
+        || !(launch.started_ms..=launch.observed_ms).contains(&native.observed_ms)
+    {
+        return Err("native effective hook inventory is unavailable for this loaded thread".into());
+    }
+    let rows = native.response["result"]["data"]
+        .as_array()
+        .ok_or("loaded thread did not provide an effective hook inventory")?;
+    let [scope] = rows.as_slice() else {
+        return Err(
+            "effective hook inventory does not identify one exact execution environment".into(),
+        );
+    };
+    if scope["cwd"].as_str().is_none()
+        || scope["cwd"] != process["cwd"]
+        || !scope["errors"].as_array().is_some_and(Vec::is_empty)
+        || !scope["warnings"].as_array().is_some_and(Vec::is_empty)
+    {
+        return Err(
+            "effective hook inventory is incomplete or belongs to a different checkout".into(),
+        );
+    }
+    let active = scope["hooks"]
+        .as_array()
+        .ok_or("loaded thread has no hook handler list")?;
+    let mut expected = BTreeSet::new();
+    for (local, wire) in [
+        ("SessionStart", "sessionStart"),
+        ("UserPromptSubmit", "userPromptSubmit"),
+        ("PostToolUse", "postToolUse"),
+        ("Stop", "stop"),
+    ] {
+        let handlers = configured["hooks"][local][0]["hooks"]
+            .as_array()
+            .ok_or("canonical handlers unavailable")?;
+        for handler in handlers {
+            expected.insert((
+                wire,
+                handler["command"].as_str().unwrap_or_default(),
+                handler["timeout"].as_u64().unwrap_or(0),
+            ));
+        }
+    }
+    let hook_file = launch.codex_home.join("hooks.json");
+    for hook in active {
+        if hook["enabled"] == false {
+            continue;
+        }
+        let key = (
+            hook["eventName"].as_str().unwrap_or_default(),
+            hook["command"].as_str().unwrap_or_default(),
+            hook["timeoutSec"].as_u64().unwrap_or(0),
+        );
+        if hook["enabled"] != true
+            || hook["handlerType"] != "command"
+            || hook["source"] != "user"
+            || hook["trustStatus"] != "trusted"
+            || !hook["matcher"].is_null()
+            || hook["async"] == true
+            || hook["sourcePath"].as_str().map(Path::new) != Some(hook_file.as_path())
+            || !expected.remove(&key)
+        {
+            return Err("loaded thread has an extra, duplicate or untrusted effective hook".into());
+        }
+    }
+    if !expected.is_empty() {
+        return Err("loaded thread is missing a required trusted hook".into());
     }
     Ok(())
 }

@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use lifecycle::{
-    Continuity, HookPaths, Launch, Progress, RestartSample, Wake, evaluate_handoff, evaluate_hooks,
-    evaluate_launch, evaluate_restart, evaluate_run,
+    Continuity, HookInventory, HookPaths, Launch, Progress, RestartSample, Wake, evaluate_handoff,
+    evaluate_hooks, evaluate_launch, evaluate_restart, evaluate_run,
 };
 
 const PROGRAM: &str = "AIDLC";
@@ -111,7 +111,7 @@ impl Lead {
             role: json!({"role":"code_lead","program":PROGRAM,"lane":LANE,"socket":SOCKET,
                 "hooks":["board_stop","herdr_session","relay"]}),
             process: json!({"result":{"process_info":{"pane_id":"w1:p1","foreground_processes":[
-                {"pid":12,"name":"codex","argv":["codex","resume","--no-daemon","-s","danger-full-access","-a","never",SESSION]}]}}}),
+                {"pid":12,"name":"codex","cwd":"/fixture/work","argv":["codex","resume","--no-daemon","-s","danger-full-access","-a","never",SESSION]}]}}}),
             agent: serde_json::from_value(json!({"agent":"codex","agent_state":"working",
                 "agent_status":"working","agent_session":{"value":SESSION},"pane_id":"w1:p1"}))
             .unwrap(),
@@ -201,18 +201,59 @@ fn five_canonical_handlers_for_three_facilities_require_a_bound_native_stop() {
         315,
         json!({"decision_point":"stop_legitimacy","stage":"computed"}),
     )]);
+    let request = json!({"id":2,"method":"hooks/list","params":{"threadId":SESSION}});
+    let mut handlers = Vec::new();
+    for (local, wire) in [
+        ("Stop", "stop"),
+        ("UserPromptSubmit", "userPromptSubmit"),
+        ("PostToolUse", "postToolUse"),
+        ("SessionStart", "sessionStart"),
+    ] {
+        for handler in hooks["hooks"][local][0]["hooks"].as_array().unwrap() {
+            handlers.push(json!({"eventName":wire,"command":handler["command"],"timeoutSec":handler["timeout"],
+                "source":"user","sourcePath":"/fixture/role-home/hooks.json","handlerType":"command",
+                "enabled":true,"trustStatus":"trusted","async":false}));
+        }
+    }
+    let response = json!({"id":2,"result":{"data":[{"cwd":"/fixture/work","errors":[],"warnings":[],"hooks":handlers}]}});
+    let effective = HookInventory {
+        request: &request,
+        response: &response,
+        observed_ms: 330,
+    };
     assert_eq!(
-        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &recorded),
+        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &effective, &recorded),
         Ok(())
     );
     assert!(
-        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &board(vec![]))
+        evaluate_hooks(
+            &lead.launch(&native),
+            &paths,
+            &hooks,
+            &effective,
+            &board(vec![])
+        )
+        .unwrap_err()
+        .contains("no native main Stop")
+    );
+    let mut extra = response.clone();
+    extra["result"]["data"][0]["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"enabled":true,"source":"project","trustStatus":"trusted"}));
+    let inventory = HookInventory {
+        request: &request,
+        response: &extra,
+        observed_ms: 330,
+    };
+    assert!(
+        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &inventory, &recorded)
             .unwrap_err()
-            .contains("no native main Stop")
+            .contains("extra, duplicate or untrusted effective hook")
     );
     hooks["hooks"]["PreToolUse"] = json!([{"hooks":[relay]}]);
     assert!(
-        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &recorded)
+        evaluate_hooks(&lead.launch(&native), &paths, &hooks, &effective, &recorded)
             .unwrap_err()
             .contains("canonical hook facilities")
     );
