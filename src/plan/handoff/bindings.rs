@@ -90,6 +90,7 @@ impl Binding {
     }
 
     /// Whether the export has the protected runtime check this operation before `effect`.
+    #[cfg(target_os = "linux")]
     pub(super) fn checked_by_runtime(&self, effect: Effect) -> bool {
         self.is_before(effect)
             && self.checks.iter().any(|check| {
