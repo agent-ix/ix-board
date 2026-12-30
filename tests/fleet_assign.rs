@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 
 //! `fleet assign`: send, store the FR-072 list, record the ledger row and return. Most cases run
-//! on an in-memory bus; one runs relay-core's real paths against a throwaway Redis (`docker`,
-//! redis:7).
+//! on an in-memory bus; consumer controls use a throwaway Redis fixture.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/relay.rs"]
+mod relay_support;
 
 use ix_board::block::BlockSlug;
 use ix_board::fleet::FleetConfig;
@@ -16,17 +18,19 @@ use ix_board::fleet::assign::{
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::fleet::observed::ObservedEvent;
 use ix_board::program_review::AssignmentMode;
+use ix_board::retro::sources::RelaySource;
 use ix_board::tracker::{LabelChange, Ticket, Tracker};
 use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_board::{Issue, IssueBatch, IssueId, ProjectId, TeamKey, WorkflowStateType};
 use ix_trace_rs::trace;
+use redis::Commands;
 use relay_core::fleet::FleetLane;
 use relay_core::receipts::ReceiptEvent;
 use relay_core::{AgentName, HerdrPlaceIds, Message, Place, Registration, Relay};
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
 
 const LANE: &str = "host-c:SWM:one";
 const OTHER: &str = "host-c:SWM:two";
@@ -734,50 +738,6 @@ fn same_millisecond_orders_retain_each_distinct_claim_and_replay_once() {
     assert_eq!(rows[5].3, None);
 }
 
-struct Container(String);
-
-impl Container {
-    fn start() -> (Self, u16) {
-        let out = Command::new("docker")
-            .args(["run", "-d", "--rm", "-p", "127.0.0.1::6379", "redis:7"])
-            .output()
-            .expect("docker");
-        assert!(out.status.success(), "docker run failed");
-        let me = Self(String::from_utf8(out.stdout).unwrap().trim().to_owned());
-        let port = Command::new("docker")
-            .args(["port", &me.0, "6379/tcp"])
-            .output()
-            .unwrap();
-        let text = String::from_utf8(port.stdout).unwrap();
-        let port = text
-            .lines()
-            .next()
-            .and_then(|l| l.rsplit(':').next())
-            .and_then(|p| p.trim().parse().ok())
-            .expect("mapped port");
-        (me, port)
-    }
-}
-
-impl Drop for Container {
-    fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
-    }
-}
-
-fn connect(port: u16) -> Relay {
-    let url = format!("redis://127.0.0.1:{port}");
-    for _ in 0..50 {
-        if let Ok(mut relay) = Relay::connect(&url, Duration::from_secs(5))
-            && relay.lane_lists().is_ok()
-        {
-            return relay.with_prefix("t:".to_owned());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    panic!("redis did not come up");
-}
-
 fn register(relay: &mut Relay, session: &str, tab: &str) -> (AgentName, String) {
     let machine = "host-c".parse().unwrap();
     let session_id: relay_core::SessionId = session.parse().unwrap();
@@ -811,8 +771,8 @@ fn register(relay: &mut Relay, session: &str, tab: &str) -> (AgentName, String) 
 #[trace("FR-035-AC-7", "FR-055-AC-14")]
 #[test]
 fn the_relay_holds_the_sent_message_and_the_ordered_list() {
-    let (_container, port) = Container::start();
-    let mut relay = connect(port);
+    let fixture = relay_support::TestRelay::with_programs([]);
+    let mut relay = fixture.connect();
     let (name, addr) = register(&mut relay, "s-one", "one");
     let ledger = Ledger::new();
     let report = assign(
@@ -849,6 +809,168 @@ fn the_relay_holds_the_sent_message_and_the_ordered_list() {
     assert_eq!(relay.lane_scope(&addr).unwrap(), Some(scope));
     assert_eq!(relay.inbox_len(&name).unwrap(), 1);
     assert_eq!(ledger.rows().len(), 1);
+    let first = relay
+        .peek_inbox(&name, NonZeroUsize::new(10).unwrap())
+        .unwrap();
+    assert!(first.rejected.is_empty());
+    let stamp = first.messages[0].assignment.as_ref().unwrap();
+    assert_eq!(
+        stamp.authority.as_ref(),
+        Some(&ORCHESTRATOR.parse().unwrap())
+    );
+    assert_eq!(stamp.lane, addr.parse().unwrap());
+    assert_eq!(stamp.recipient, name);
+    assert_eq!(stamp.session.as_str(), "s-one");
+    assert_eq!(stamp.revision, revision);
+    assert_eq!(
+        stamp.digest,
+        report
+            .delivery_claim
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let original = stamp.clone();
+    let next = assign(
+        &mut relay,
+        &mut ledger.sink(),
+        &request(&addr, &["SWM-213"]),
+        &batch(vec![open("SWM-213")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    let queued = relay
+        .peek_inbox(&name, NonZeroUsize::new(10).unwrap())
+        .unwrap();
+    assert!(queued.rejected.is_empty());
+    assert_eq!(queued.messages.len(), 2);
+    assert_eq!(queued.messages[0].assignment.as_ref(), Some(&original));
+    let replacement = queued.messages[1].assignment.as_ref().unwrap();
+    assert_eq!(replacement.authority, original.authority);
+    assert_eq!(replacement.recipient, original.recipient);
+    assert_eq!(replacement.session, original.session);
+    assert_eq!(replacement.revision, revision + 1);
+    assert_ne!(replacement.digest, original.digest);
+    assert_eq!(relay.lane_scope(&addr).unwrap().unwrap().refs[0].id, "SWM-213");
+    assert_eq!(ledger.rows().len(), 2);
+    assert_ne!(report.delivery_claim, next.delivery_claim);
+    let replay = assign(
+        &mut relay,
+        &mut ledger.sink(),
+        &request(&addr, &["SWM-213"]),
+        &batch(vec![open("SWM-213")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(replay.sent_at_ms, next.sent_at_ms);
+    assert_eq!(relay.inbox_len(&name).unwrap(), 2);
+    assert_eq!(ledger.rows().len(), 2);
+}
+
+fn relay_namespace(fixture: &relay_support::TestRelay) -> BTreeMap<String, Vec<u8>> {
+    let mut connection = redis::Client::open(fixture.url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let keys: Vec<String> = connection.keys(format!("{}*", fixture.prefix)).unwrap();
+    keys.into_iter()
+        .map(|key| {
+            let bytes = redis::cmd("DUMP").arg(&key).query(&mut connection).unwrap();
+            (key, bytes)
+        })
+        .collect()
+}
+
+fn assert_retro_peek(
+    fixture: &relay_support::TestRelay,
+    address: &str,
+    expected: Result<Vec<i64>, String>,
+) {
+    let before = relay_namespace(fixture);
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "retro_peek_reads_legacy_and_managed_envelopes_without_settlement",
+            "--nocapture",
+            "--test-threads=4",
+        ])
+        .env("IX_BOARD_RELAY_PEEK_PROBE", address)
+        .env("IX_BOARD_RELAY_PEEK_EXPECTED", serde_json::to_string(&expected).unwrap());
+    fixture.env(&mut command);
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    assert_eq!(relay_namespace(fixture), before, "peek must change no relay record");
+    eprintln!("retro peek child executed: {expected:?}; namespace unchanged");
+}
+
+#[trace("FR-024-AC-11")]
+#[test]
+fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
+    if let Ok(address) = std::env::var("IX_BOARD_RELAY_PEEK_PROBE") {
+        let expected: Result<Vec<i64>, String> =
+            serde_json::from_str(&std::env::var("IX_BOARD_RELAY_PEEK_EXPECTED").unwrap()).unwrap();
+        assert_eq!(
+            ix_board::retro::live::LiveRelay.pending_sent_at_ms(&address),
+            expected
+        );
+        return;
+    }
+    let fixture = relay_support::TestRelay::with_programs([]);
+    let mut relay = fixture.connect();
+    let (name, address) = register(&mut relay, "peek-recipient", "one");
+    assign(
+        &mut relay,
+        &mut NoLedger,
+        &request(&address, &["SWM-211"]),
+        &batch(vec![open("SWM-211")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    // The legacy wire has neither optional field; use the shared decoder.
+    let legacy: Message = serde_json::from_str(&format!(
+        r#"{{"from":"fixture","to":"{name}","text":"legacy","sent_at_ms":111}}"#
+    ))
+    .unwrap();
+    assert!(legacy.assignment.is_none());
+    relay.send(&legacy).unwrap();
+    let peek = relay
+        .peek_inbox(&name, NonZeroUsize::new(10).unwrap())
+        .unwrap();
+    assert!(peek.rejected.is_empty());
+    assert_eq!(peek.messages.len(), 2);
+    assert!(peek.messages[0].assignment.is_some());
+    assert!(peek.messages[1].assignment.is_none());
+    let expected = peek.messages.iter().map(|message| message.sent_at_ms).collect();
+    assert_retro_peek(&fixture, &address, Ok(expected));
+
+    let mut raw = redis::Client::open(fixture.url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let inbox = format!("{}inbox:{name}", fixture.prefix);
+    let stored: String = raw.lindex(&inbox, 0).unwrap();
+    let valid: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    for corruption in ["missing_time", "invalid_time", "unknown_stamp_field", "unknown_schema"] {
+        let mut malformed = valid.clone();
+        match corruption {
+            "missing_time" => { malformed.as_object_mut().unwrap().remove("sent_at_ms"); }
+            "invalid_time" => malformed["sent_at_ms"] = "yesterday".into(),
+            "unknown_stamp_field" => malformed["assignment"]["unknown"] = true.into(),
+            "unknown_schema" => malformed["assignment"]["schema"] = "future_schema".into(),
+            _ => unreachable!(),
+        }
+        let _: () = raw.lset(&inbox, 0, serde_json::to_string(&malformed).unwrap()).unwrap();
+        assert_retro_peek(
+            &fixture,
+            &address,
+            Err(format!("1 queue entr(ies) for {address} do not decode")),
+        );
+    }
+    let _: () = raw.lset(&inbox, 0, stored).unwrap();
+    assert_eq!(relay.inbox_len(&name).unwrap(), 2);
 }
 
 /// A tracker in memory: labels and comments per ticket, and every call in order.

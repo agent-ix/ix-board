@@ -342,6 +342,7 @@ fn recovery_message(ticket: &str, time: i64) -> Message {
         text: format!("Recheck {PROGRAM} {ticket}"),
         sent_at_ms: time,
         forwarded: false,
+        assignment: None,
     }
 }
 
