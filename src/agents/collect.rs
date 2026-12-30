@@ -15,6 +15,7 @@ use super::lifecycle::{
 use super::probe::{GitTimes, PaneProcess, Probe, ProbeRequest, SessionFiles, run};
 use crate::fleet::contract::{Rule, rollout};
 use ix_trace_rs::implements;
+use memchr::memmem;
 pub(crate) use role_homes::RoleHomeScope;
 use serde::Deserialize;
 use serde_json::Value;
@@ -287,8 +288,9 @@ fn claude_identity(path: &Path, budget: &mut Budget) -> Result<Lifecycle, &'stat
 /// Bytes read per backward step when looking for the latest turn start.
 const TAIL_WINDOW: u64 = 1024 * 1024;
 fn starts_turn(line: &[u8]) -> bool {
-    let mentions = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
-    if !(mentions(b"task_started") || mentions(b"turn_started")) {
+    if memmem::find(line, b"task_started").is_none()
+        && memmem::find(line, b"turn_started").is_none()
+    {
         return false;
     }
     serde_json::from_slice::<Value>(line).is_ok_and(|value| {
@@ -298,6 +300,27 @@ fn starts_turn(line: &[u8]) -> bool {
                 Some("task_started" | "turn_started")
             )
     })
+}
+
+#[cfg(test)]
+mod turn_marker_tests {
+    use super::starts_turn;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-018-AC-20", "FR-053-AC-6")]
+    fn optimized_turn_marker_prefilter_keeps_json_record_semantics() {
+        assert!(starts_turn(
+            br#"{"type":"event_msg","payload":{"type":"task_started"}}"#
+        ));
+        assert!(starts_turn(
+            br#"{"type":"event_msg","payload":{"type":"turn_started"}}"#
+        ));
+        assert!(!starts_turn(
+            br#"{"type":"event_msg","payload":{"type":"other","text":"task_started"}}"#
+        ));
+        assert!(!starts_turn(b"not json task_started"));
+    }
 }
 
 /// The records from the latest turn start to the end of the file, as the scanned chunks.
