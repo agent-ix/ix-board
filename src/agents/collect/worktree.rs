@@ -5,6 +5,7 @@
 //! command, prompt, inherited session cwd or worker nickname.
 
 use super::{Budget, read_bytes};
+use crate::agents::lifecycle::ToolDirectoryGeneration;
 use ix_trace_rs::implements;
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -68,6 +69,115 @@ pub(crate) struct Attribution {
     pub block: Option<String>,
     pub dir_ticket: Option<String>,
     pub branch_ticket: Option<String>,
+}
+
+pub(crate) enum TicketBindingEvidence {
+    Missing,
+    Conflict,
+    Verified {
+        ticket: String,
+        verified_at: u64,
+        carried: bool,
+    },
+}
+
+/// Resolve the latest ticket from current and earlier structured Codex turns.
+#[implements("FR-057-AC-12")]
+pub(crate) fn ticket_binding(
+    history: &[ToolDirectoryGeneration],
+    current: &ToolDirectoryGeneration,
+    history_complete: bool,
+    budget: &mut Budget,
+) -> TicketBindingEvidence {
+    if let Some(evidence) = ticket_in_generation(current, false, budget) {
+        return evidence;
+    }
+    for generation in history.iter().rev() {
+        if let Some(evidence) = ticket_in_generation(generation, true, budget) {
+            return evidence;
+        }
+    }
+    if history_complete {
+        TicketBindingEvidence::Missing
+    } else {
+        TicketBindingEvidence::Conflict
+    }
+}
+
+fn ticket_in_generation(
+    generation: &ToolDirectoryGeneration,
+    carried: bool,
+    budget: &mut Budget,
+) -> Option<TicketBindingEvidence> {
+    if generation.directories.is_empty() {
+        return None;
+    }
+    if generation.directories.len() > 4 {
+        return Some(TicketBindingEvidence::Conflict);
+    }
+    let mut found: Option<(Attribution, String, u64)> = None;
+    for directory in &generation.directories {
+        let attribution = match linked_attribution(directory, budget) {
+            Ok(Some(attribution)) => attribution,
+            Ok(None) => continue,
+            Err(()) => return Some(TicketBindingEvidence::Conflict),
+        };
+        let Some(ticket) = attribution.ticket.clone() else {
+            if attribution.block.is_some()
+                || attribution.dir_ticket.is_some()
+                || attribution.branch_ticket.is_some()
+            {
+                return Some(TicketBindingEvidence::Conflict);
+            }
+            continue;
+        };
+        let Some(verified_at) = generation
+            .directory_times
+            .get(directory)
+            .copied()
+            .filter(|at| *at > 0)
+        else {
+            return Some(TicketBindingEvidence::Conflict);
+        };
+        if found
+            .as_ref()
+            .is_some_and(|(old, old_ticket, _)| old != &attribution || old_ticket != &ticket)
+        {
+            return Some(TicketBindingEvidence::Conflict);
+        }
+        if found
+            .as_ref()
+            .is_none_or(|(_, _, old_at)| verified_at > *old_at)
+        {
+            found = Some((attribution, ticket, verified_at));
+        }
+    }
+    found.map(|(_, ticket, verified_at)| TicketBindingEvidence::Verified {
+        ticket,
+        verified_at,
+        carried,
+    })
+}
+
+#[implements("FR-057-AC-12")]
+fn linked_attribution(dir: &str, budget: &mut Budget) -> Result<Option<Attribution>, ()> {
+    budget.check().map_err(|_| ())?;
+    let Some(worktree) = root(dir)? else {
+        return Ok(None);
+    };
+    if fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(None);
+    }
+    let attribution = verified(worktree, budget).ok_or(())?;
+    if attribution
+        .dir_ticket
+        .as_ref()
+        .zip(attribution.branch_ticket.as_ref())
+        .is_some_and(|(dir, branch)| dir != branch)
+    {
+        return Err(());
+    }
+    Ok(Some(attribution))
 }
 
 impl Attribution {
@@ -135,7 +245,11 @@ fn linked_branch(root: &Path, budget: &mut Budget) -> Option<String> {
 /// The attribution every Git directory of the current generation agrees on; none when a
 /// directory fails the link check, attributes nothing, or disagrees with another.
 #[implements("FR-057-AC-12")]
-pub(super) fn attribution(dirs: &BTreeSet<String>, budget: &mut Budget) -> Option<Attribution> {
+pub(super) fn attribution(
+    dirs: &BTreeSet<String>,
+    budget: &mut Budget,
+    skip_main_checkout: bool,
+) -> Option<Attribution> {
     if dirs.len() > 4 {
         return None;
     }
@@ -145,6 +259,11 @@ pub(super) fn attribution(dirs: &BTreeSet<String>, budget: &mut Budget) -> Optio
         let Some(worktree) = root(dir).ok()? else {
             continue;
         };
+        if skip_main_checkout
+            && fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir())
+        {
+            continue;
+        }
         let attribution = verified(worktree, budget).filter(|a| !a.is_empty())?;
         if found.as_ref().is_some_and(|old| old != &attribution) {
             return None;
@@ -162,7 +281,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn ticket_of(dirs: &BTreeSet<String>, budget: &mut Budget) -> Option<String> {
-        attribution(dirs, budget).and_then(|a| a.ticket)
+        attribution(dirs, budget, false).and_then(|a| a.ticket)
     }
 
     fn budget() -> Budget {
@@ -198,19 +317,22 @@ mod tests {
     fn a_block_branch_attributes_its_block_whatever_the_directory_name() {
         let root = tempfile::tempdir().unwrap();
         let plain = linked(root.path(), "limits-work", "block/limits/tidy");
-        let found = attribution(&BTreeSet::from([plain]), &mut budget()).unwrap();
+        let found = attribution(&BTreeSet::from([plain]), &mut budget(), false).unwrap();
         assert_eq!(found.block.as_deref(), Some("limits"));
         assert_eq!(found.ticket, None);
         assert_eq!(found.provenance(), ["worktree_block:limits"]);
 
         let both = linked(root.path(), "ix-qsl-11", "dev/qsl-12-next");
-        let found = attribution(&BTreeSet::from([both]), &mut budget()).unwrap();
+        let found = attribution(&BTreeSet::from([both]), &mut budget(), false).unwrap();
         assert_eq!(found.ticket, None);
         assert_eq!(found.dir_ticket.as_deref(), Some("QSL-11"));
         assert_eq!(found.branch_ticket.as_deref(), Some("QSL-12"));
 
         let neutral = linked(root.path(), "scratch", "main");
-        assert_eq!(attribution(&BTreeSet::from([neutral]), &mut budget()), None);
+        assert_eq!(
+            attribution(&BTreeSet::from([neutral]), &mut budget(), false),
+            None
+        );
     }
 
     #[test]
@@ -238,6 +360,20 @@ mod tests {
         assert_eq!(
             ticket_of(&life.tool_directories, &mut budget).as_deref(),
             Some("QSL-4419")
+        );
+        assert_eq!(
+            attribution(
+                &BTreeSet::from([
+                    root.path().to_string_lossy().into_owned(),
+                    dir.to_string_lossy().into_owned(),
+                ]),
+                &mut budget,
+                true,
+            )
+            .and_then(|value| value.ticket)
+            .as_deref(),
+            Some("QSL-4419"),
+            "the linked ticket worktree remains attributable beside the neutral repository root"
         );
         assert!(!serde_json::to_string(&life).unwrap().contains("qsl-4419"));
         fs::write(admin.join("HEAD"), "ref: refs/heads/qsl-4420").unwrap();
@@ -298,5 +434,117 @@ mod tests {
         fs::write(other_admin.join("HEAD"), "ref: refs/heads/qsl-4420").unwrap();
         adapter.observe_record(&command(&other), &mut life);
         assert_eq!(ticket_of(&life.tool_directories, &mut budget), None);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn verified_ticket_binding_carries_across_root_only_turns_and_replaces_on_new_ticket() {
+        let root = tempfile::tempdir().unwrap();
+        let old = linked(
+            root.path(),
+            "swm-1388-supervised-readiness",
+            "peter/swm-1388-supervised-readiness",
+        );
+        let history = [ToolDirectoryGeneration {
+            directories: BTreeSet::from([old]),
+            directory_times: std::collections::BTreeMap::from([(
+                root.path()
+                    .join("swm-1388-supervised-readiness")
+                    .to_string_lossy()
+                    .into_owned(),
+                1_800_000_000,
+            )]),
+        }];
+        let root_only = ToolDirectoryGeneration::default();
+        assert!(matches!(
+            ticket_binding(&history, &root_only, true, &mut budget()),
+            TicketBindingEvidence::Verified {
+                ticket,
+                verified_at: 1_800_000_000,
+                carried: true,
+            } if ticket == "SWM-1388"
+        ));
+
+        let new = linked(
+            root.path(),
+            "swm-1387-production-recovery",
+            "peter/swm-1387-production-recovery",
+        );
+        let current = ToolDirectoryGeneration {
+            directories: BTreeSet::from([new]),
+            directory_times: std::collections::BTreeMap::from([(
+                root.path()
+                    .join("swm-1387-production-recovery")
+                    .to_string_lossy()
+                    .into_owned(),
+                1_800_000_100,
+            )]),
+        };
+        assert!(matches!(
+            ticket_binding(&history, &current, true, &mut budget()),
+            TicketBindingEvidence::Verified {
+                ticket,
+                verified_at: 1_800_000_100,
+                carried: false,
+            } if ticket == "SWM-1387"
+        ));
+        let mut over_limit = current.clone();
+        for number in 0..4 {
+            let directory = root.path().join(format!("lab-{number}"));
+            fs::create_dir(&directory).unwrap();
+            over_limit
+                .directories
+                .insert(directory.to_string_lossy().into_owned());
+        }
+        assert!(matches!(
+            ticket_binding(&[over_limit], &root_only, true, &mut budget()),
+            TicketBindingEvidence::Conflict
+        ));
+
+        let block = linked(root.path(), "limits-work", "block/limits/tidy");
+        let block_generation = ToolDirectoryGeneration {
+            directories: BTreeSet::from([block.clone()]),
+            directory_times: std::collections::BTreeMap::from([(block, 1_800_000_200)]),
+        };
+        assert!(matches!(
+            ticket_binding(&history, &block_generation, true, &mut budget()),
+            TicketBindingEvidence::Conflict
+        ));
+
+        let malformed = ToolDirectoryGeneration {
+            directories: BTreeSet::from([String::new()]),
+            directory_times: std::collections::BTreeMap::from([(String::new(), 1_800_000_200)]),
+        };
+        assert!(matches!(
+            ticket_binding(&history, &malformed, true, &mut budget()),
+            TicketBindingEvidence::Conflict
+        ));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn later_neutral_root_command_does_not_renew_ticket_binding_age() {
+        let root = tempfile::tempdir().unwrap();
+        let ticket_cwd = linked(
+            root.path(),
+            "swm-1388-supervised-readiness",
+            "peter/swm-1388-supervised-readiness",
+        );
+        let neutral_cwd = root.path().join("workspace").to_string_lossy().into_owned();
+        let generation = ToolDirectoryGeneration {
+            directories: BTreeSet::from([ticket_cwd.clone(), neutral_cwd.clone()]),
+            directory_times: std::collections::BTreeMap::from([
+                (ticket_cwd, 1_800_000_000),
+                (neutral_cwd, 1_800_000_100),
+            ]),
+        };
+        assert!(matches!(
+            ticket_binding(&[], &generation, true, &mut budget()),
+            TicketBindingEvidence::Verified {
+                ticket,
+                verified_at: 1_800_000_000,
+                carried: false,
+            } if ticket == "SWM-1388"
+        ));
     }
 }

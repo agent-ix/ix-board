@@ -24,6 +24,20 @@ pub struct Reconciliation {
     pub outcome: String,
     /// Evidence supporting this disposition.
     pub reason: String,
+    #[serde(flatten)]
+    carried_binding: Option<CarriedBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct CarriedBinding {
+    binding: BindingSource,
+    binding_age_seconds: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BindingSource {
+    Carried,
 }
 
 pub(super) struct Projection {
@@ -84,6 +98,29 @@ fn attributed(worker: &WorkerObservation) -> Option<&str> {
         .filter_map(|p| p.strip_prefix("worktree_ticket:"));
     let ticket = matches.next()?;
     (matches.next().is_none() && crate::work_scope::is_ticket_identifier(ticket)).then_some(ticket)
+}
+
+#[implements("FR-057-AC-12")]
+fn carried_binding(worker: &WorkerObservation, ticket: &str) -> Option<CarriedBinding> {
+    if !attributed(worker).is_some_and(|bound| bound.eq_ignore_ascii_case(ticket)) {
+        return None;
+    }
+    let mut markers = worker
+        .provenance
+        .iter()
+        .filter_map(|part| part.strip_prefix("worktree_binding_carried_at:"));
+    let at = markers.next()?;
+    if markers.next().is_some() || !at.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let at: u64 = at.parse().ok()?;
+    if at == 0 {
+        return None;
+    }
+    Some(CarriedBinding {
+        binding: BindingSource::Carried,
+        binding_age_seconds: worker.observed_at.checked_sub(at)?,
+    })
 }
 
 #[implements("FR-057-AC-18")]
@@ -228,6 +265,11 @@ impl Projection {
                     continue;
                 };
             self.diagnostics.push(Reconciliation {
+                carried_binding: if direct && ids.contains(&ticket) {
+                    carried_binding(worker, &ticket)
+                } else {
+                    None
+                },
                 ticket,
                 worker: digest(&worker.id.0),
                 outcome: outcome.into(),
@@ -308,7 +350,7 @@ fn terminal(
     work: &Snapshot,
     native: Option<&Evidence>,
     now: i64,
-) -> Result<(AssignmentStatus, i64), &'static str> {
+) -> Result<(AssignmentStatus, i64, Option<CarriedBinding>), &'static str> {
     let id = identity(report)?;
     let native = native.ok_or("verified lifecycle unavailable")?;
     if let Some(reason) = native.unavailable() {
@@ -358,7 +400,7 @@ fn terminal(
     {
         return Err("transition does not follow report");
     }
-    Ok((state, ms))
+    Ok((state, ms, carried_binding(worker, &report.ticket)))
 }
 
 #[implements("FR-057-AC-11")]
@@ -469,6 +511,7 @@ pub(super) fn reconcile_with_scope(
                             worker: digest(&row.agent_id),
                             outcome: "retired".into(),
                             reason: "no current native child".into(),
+                            carried_binding: None,
                         });
                     }
                     false
@@ -485,8 +528,8 @@ pub(super) fn reconcile_with_scope(
             continue;
         }
         let ticket = row.ticket.to_ascii_uppercase();
-        let (outcome, reason) = match terminal(row, work, native, now) {
-            Ok((status, at)) => {
+        let (outcome, reason, carried_binding) = match terminal(row, work, native, now) {
+            Ok((status, at, carried_binding)) => {
                 // A scope rewrite cannot turn an earlier assignment into new
                 // work. Preserve its old timestamp so the duty filter excludes it.
                 if work.scope.as_ref().is_some_and(|s| {
@@ -503,7 +546,7 @@ pub(super) fn reconcile_with_scope(
                 } else {
                     "stopped"
                 };
-                (state, "newer native transition")
+                (state, "newer native transition", carried_binding)
             }
             Err(reason) => {
                 executing.insert(ticket.clone());
@@ -514,7 +557,7 @@ pub(super) fn reconcile_with_scope(
                     continue;
                 };
                 gaps.insert(format!("{ticket}: {gap} ({reason})"));
-                ("unknown", reason)
+                ("unknown", reason, None)
             }
         };
         diagnostics.push(Reconciliation {
@@ -522,6 +565,7 @@ pub(super) fn reconcile_with_scope(
             worker: format!("{:x}", Sha256::digest(row.agent_id.as_bytes()))[..16].to_owned(),
             outcome: outcome.into(),
             reason: reason.into(),
+            carried_binding,
         });
     }
     // Keep original keys during the entire identity and conflict pass above.
@@ -628,6 +672,59 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-12")]
+    fn reconciliation_reports_only_a_verified_carried_binding_and_its_age() {
+        let (_, work, data) = fixture();
+        let ids = BTreeSet::from(["QSL-2".to_owned()]);
+        let mut worker = observation();
+        worker.state = WorkerState::Running;
+        let cases: &[(&[&str], Option<u64>)] = &[
+            (&[], None),
+            (&["worktree_binding_carried_at:4990"], Some(10)),
+            (&["worktree_binding_carried_at:5000"], Some(0)),
+            (&["worktree_binding_carried_at:5001"], None),
+            (&["worktree_binding_carried_at:invalid"], None),
+            (
+                &[
+                    "worktree_binding_carried_at:4990",
+                    "worktree_binding_carried_at:4990",
+                ],
+                None,
+            ),
+        ];
+        for (markers, age) in cases {
+            worker.provenance = std::iter::once("worktree_ticket:QSL-2".to_owned())
+                .chain(markers.iter().map(|marker| (*marker).to_owned()))
+                .collect();
+            let native = native::fixture(&work, vec![worker.clone()]);
+            let projection = reconcile(&work, Some(&native), NOW, &ids, &data);
+            assert_eq!(projection.executing, ids);
+            assert!(!projection.unbound);
+            let diagnostic = &projection.diagnostics[0];
+            let row = json!(diagnostic);
+            assert_eq!(row["outcome"], "running");
+            assert!(!row.to_string().contains("child-id"));
+            assert!(!row.to_string().contains("/root/review"));
+            assert_eq!(
+                &from_value::<Reconciliation>(row.clone()).unwrap(),
+                diagnostic
+            );
+            if let Some(age) = age {
+                assert_eq!(row["binding"], "carried");
+                assert_eq!(row["binding_age_seconds"], *age);
+            } else {
+                assert!(row.get("binding").is_none() && row.get("binding_age_seconds").is_none());
+            }
+        }
+        worker.provenance = vec!["worktree_binding_carried_at:4990".into()];
+        let native = native::fixture(&work, vec![worker]);
+        let projection = reconcile(&work, Some(&native), NOW, &ids, &data);
+        assert!(projection.unbound);
+        assert!(projection.executing.is_empty());
+        assert!(json!(projection.diagnostics[0]).get("binding").is_none());
+    }
+
+    #[test]
     #[trace("FR-057-AC-18")]
     fn halt_child_uses_the_exact_parent_bound_ticket() {
         let (_, work, _) = fixture();
@@ -680,11 +777,15 @@ mod tests {
         }
         data.issues[1].state_type = crate::WorkflowStateType::Started;
         work.assignments = vec![assignment("review", "QSL-2")];
+        worker
+            .provenance
+            .push("worktree_binding_carried_at:4990".into());
         let native = native::fixture(&work, vec![worker]);
         let projected = reconcile(&work, Some(&native), NOW, &ids, &data);
         assert!(projected.executing.is_empty());
         assert_eq!(projected.work.assignments.len(), 1);
         assert_eq!(projected.diagnostics.len(), 1);
+        assert_eq!(json!(projected.diagnostics[0])["binding_age_seconds"], 10);
         let mut report =
             evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
         assert_eq!(report.action, Some("CHECK_REVIEW"));

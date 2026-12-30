@@ -16,6 +16,12 @@ mod codex_cache {
     pub(super) struct CodexTerminalCache;
     pub(super) struct FileStamp;
 
+    impl FileStamp {
+        pub(super) fn same_file(&self, _: &Self) -> bool {
+            false
+        }
+    }
+
     impl CodexTerminalCache {
         pub(super) fn open(
             _: &Path,
@@ -34,6 +40,32 @@ mod codex_cache {
         }
         pub(super) fn retain_current(&mut self, _: &[PathBuf]) {}
         pub(super) fn insert(&mut self, _: &Path, _: &FileStamp, _: &Lifecycle, _: u64) {}
+        pub(super) fn ticket_binding(
+            &self,
+            _: &str,
+            _: &str,
+            _: &FileStamp,
+        ) -> Option<(String, u64)> {
+            None
+        }
+        pub(super) fn ticket_binding_matches_file(
+            &self,
+            _: &str,
+            _: &str,
+            _: &FileStamp,
+        ) -> Option<bool> {
+            None
+        }
+        pub(super) fn remember_ticket_binding(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &FileStamp,
+        ) {
+        }
+        pub(super) fn forget_ticket_binding(&mut self, _: &str, _: &str) {}
         pub(super) fn save(&mut self, _: &mut Budget) {}
     }
 }
@@ -928,13 +960,19 @@ fn observation(
     life: &Lifecycle,
     adapter: &dyn Harness,
     budget: &mut Budget,
+    carried_binding: Option<(String, u64)>,
 ) -> WorkerObservation {
     let mut provenance = vec!["structured_transcript".into()];
-    if let Some(attribution) = worktree::attribution(&life.tool_directories, budget) {
+    let active_codex = adapter.evidence_source() == EvidenceSource::Codex && life.state.is_active();
+    if let Some(attribution) = worktree::attribution(&life.tool_directories, budget, active_codex) {
         provenance.extend(attribution.provenance());
         if let Some(start) = life.execution_started_at {
             provenance.push(format!("assignment_start:{start}"));
         }
+    }
+    if let Some((ticket, verified_at)) = carried_binding {
+        provenance.push(format!("worktree_ticket:{ticket}"));
+        provenance.push(format!("worktree_binding_carried_at:{verified_at}"));
     }
     WorkerObservation {
         id,
@@ -956,6 +994,74 @@ fn observation(
         issues: life.issues.clone(),
     }
 }
+#[implements("FR-057-AC-12")]
+fn codex_ticket_binding(
+    id: &AgentId,
+    life: &Lifecycle,
+    mut cache: Option<&mut codex_cache::CodexTerminalCache>,
+    file_stamp: Option<&codex_cache::FileStamp>,
+    budget: &mut Budget,
+) -> Option<(String, u64)> {
+    let Some((child, Some(parent))) = life.identity.as_ref() else {
+        return None;
+    };
+    if child != id {
+        return None;
+    }
+    if !life.issues.is_empty() {
+        return None;
+    }
+    if matches!(life.state, WorkerState::Completed | WorkerState::Stopped) {
+        if let Some(cache) = cache {
+            cache.forget_ticket_binding(&parent.0, &child.0);
+        }
+        return None;
+    }
+    if !life.state.is_active() {
+        return None;
+    }
+    let rollout_replaced = cache
+        .as_deref()
+        .zip(file_stamp)
+        .and_then(|(cache, stamp)| cache.ticket_binding_matches_file(&parent.0, &child.0, stamp))
+        .is_some_and(|matches| !matches);
+    match worktree::ticket_binding(
+        &life.tool_directory_history,
+        &crate::agents::lifecycle::ToolDirectoryGeneration {
+            directories: life.tool_directories.clone(),
+            directory_times: life.tool_directory_times.clone(),
+        },
+        !life.tool_directory_history_overflowed,
+        budget,
+    ) {
+        worktree::TicketBindingEvidence::Verified {
+            ticket,
+            verified_at,
+            carried,
+        } if verified_at <= epoch_now() => {
+            if carried && rollout_replaced {
+                return None;
+            }
+            if let (Some(cache), Some(file_stamp)) = (cache.as_deref_mut(), file_stamp) {
+                cache.remember_ticket_binding(
+                    &parent.0,
+                    &child.0,
+                    &ticket,
+                    verified_at,
+                    file_stamp,
+                );
+            }
+            carried.then_some((ticket, verified_at))
+        }
+        worktree::TicketBindingEvidence::Missing => cache
+            .zip(file_stamp)
+            .and_then(|(cache, file_stamp)| cache.ticket_binding(&parent.0, &child.0, file_stamp))
+            .filter(|(_, verified_at)| *verified_at <= epoch_now()),
+        worktree::TicketBindingEvidence::Conflict
+        | worktree::TicketBindingEvidence::Verified { .. } => None,
+    }
+}
+
 #[implements("FR-018-AC-20", "FR-057-AC-12")]
 fn collect_claude(
     parent: &Path,
@@ -1051,7 +1157,7 @@ fn collect_claude(
                 }
             };
         merge_parent_facts(files, &life);
-        let mut worker = observation(AgentId(id.into()), &life, adapter, budget);
+        let mut worker = observation(AgentId(id.into()), &life, adapter, budget, None);
         worker.descendants_complete = transcript_complete;
         if !transcript_complete {
             worker.provenance = vec!["identity_header".into()];
@@ -1237,7 +1343,27 @@ fn collect_codex(
         if let Some(time) = mtime(path) {
             files.child_mtimes.push(time);
         }
-        let mut worker = observation(id.clone(), &life, adapter, budget);
+        let after_stamp = terminal_cache
+            .as_ref()
+            .and_then(|cache| cache.snapshot(path));
+        let binding_stamp = stamp
+            .as_ref()
+            .zip(after_stamp.as_ref())
+            .filter(|(before, after)| before.same_file(after))
+            .map(|(_, after)| after);
+        let carried_binding =
+            if binding_stamp.is_none() && (stamp.is_some() || after_stamp.is_some()) {
+                None
+            } else {
+                codex_ticket_binding(
+                    id,
+                    &life,
+                    terminal_cache.as_deref_mut(),
+                    binding_stamp,
+                    budget,
+                )
+            };
+        let mut worker = observation(id.clone(), &life, adapter, budget, carried_binding);
         worker.descendants_complete = transcript_complete;
         files.workers.push(worker);
     }
@@ -1473,6 +1599,172 @@ fn is_work_command_name(command: &str) -> bool {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn codex_observation_carries_only_exact_active_child_ticket_binding() {
+        use std::collections::BTreeSet;
+
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join("swm-1388-supervised-readiness");
+        let admin = root
+            .path()
+            .join(".git/worktrees/swm-1388-supervised-readiness");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        fs::write(
+            admin.join("gitdir"),
+            worktree.join(".git").to_str().unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            admin.join("HEAD"),
+            "ref: refs/heads/peter/swm-1388-supervised-readiness",
+        )
+        .unwrap();
+        let id = AgentId("child-1".into());
+        let verified_at = epoch_now().saturating_sub(60);
+        let mut life = Lifecycle {
+            identity: Some((id.clone(), Some(AgentId("parent-1".into())))),
+            state: WorkerState::Running,
+            execution_started_at: Some(epoch_now()),
+            tool_directory_history: vec![crate::agents::lifecycle::ToolDirectoryGeneration {
+                directories: BTreeSet::from([worktree.to_string_lossy().into_owned()]),
+                directory_times: BTreeMap::from([(
+                    worktree.to_string_lossy().into_owned(),
+                    verified_at,
+                )]),
+            }],
+            ..Lifecycle::default()
+        };
+        let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+            remaining: MAX_READ_BYTES,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let carried = codex_ticket_binding(&id, &life, None, None, &mut budget).unwrap();
+        assert_eq!(carried.0, "SWM-1388");
+        assert!(carried.1 < life.execution_started_at.unwrap());
+        assert_eq!(carried.1, verified_at);
+        let worker = observation(
+            id.clone(),
+            &life,
+            adapter_for("codex").unwrap(),
+            &mut budget,
+            Some(carried),
+        );
+        assert!(
+            worker
+                .provenance
+                .contains(&"worktree_ticket:SWM-1388".into())
+        );
+        assert!(
+            worker
+                .provenance
+                .contains(&format!("worktree_binding_carried_at:{verified_at}"))
+        );
+
+        life.state = WorkerState::Completed;
+        assert_eq!(
+            codex_ticket_binding(&id, &life, None, None, &mut budget),
+            None
+        );
+        life.state = WorkerState::Running;
+        life.identity = Some((
+            AgentId("different-child".into()),
+            Some(AgentId("parent-1".into())),
+        ));
+        assert_eq!(
+            codex_ticket_binding(&id, &life, None, None, &mut budget),
+            None
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12")]
+    fn cached_binding_does_not_cross_a_replaced_rollout_with_reused_child_id() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let owner = tempfile::tempdir().unwrap();
+        let role_home = owner.path().join("role");
+        let sessions = role_home.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::set_permissions(&role_home, fs::Permissions::from_mode(0o700)).unwrap();
+        let old_path = sessions.join("old-rollout.jsonl");
+        let replacement_path = sessions.join("replacement-rollout.jsonl");
+        fs::write(&old_path, b"old incarnation").unwrap();
+        fs::write(&replacement_path, b"replacement incarnation").unwrap();
+        let mut cache = codex_cache::CodexTerminalCache::open(
+            &role_home,
+            "host:dev:lead",
+            vec![sessions],
+            owner.path(),
+            &mut Budget {
+                record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+                remaining: MAX_READ_BYTES,
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
+        )
+        .unwrap();
+        let old_stamp = cache.snapshot(&old_path).unwrap();
+        let replacement_stamp = cache.snapshot(&replacement_path).unwrap();
+        assert!(!old_stamp.same_file(&replacement_stamp));
+        let verified_at = epoch_now().saturating_sub(60);
+        cache.remember_ticket_binding("parent-1", "child-1", "SWM-1388", verified_at, &old_stamp);
+        let repo = owner.path().join("repo");
+        let worktree = repo.join("swm-1388-supervised-readiness");
+        let admin = repo.join(".git/worktrees/swm-1388-supervised-readiness");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        fs::write(
+            admin.join("gitdir"),
+            worktree.join(".git").to_str().unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            admin.join("HEAD"),
+            "ref: refs/heads/peter/swm-1388-supervised-readiness",
+        )
+        .unwrap();
+        let id = AgentId("child-1".into());
+        let life = Lifecycle {
+            identity: Some((id.clone(), Some(AgentId("parent-1".into())))),
+            state: WorkerState::Running,
+            execution_started_at: Some(epoch_now()),
+            tool_directory_history: vec![crate::agents::lifecycle::ToolDirectoryGeneration {
+                directories: BTreeSet::from([worktree.to_string_lossy().into_owned()]),
+                directory_times: BTreeMap::from([(
+                    worktree.to_string_lossy().into_owned(),
+                    verified_at,
+                )]),
+            }],
+            ..Lifecycle::default()
+        };
+        assert_eq!(
+            codex_ticket_binding(
+                &id,
+                &life,
+                Some(&mut cache),
+                Some(&replacement_stamp),
+                &mut Budget {
+                    record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+                    remaining: MAX_READ_BYTES,
+                    deadline: Instant::now() + Duration::from_secs(5),
+                },
+            ),
+            None
+        );
+    }
 
     #[test]
     #[trace("FR-053-AC-6", "FR-034-AC-33")]
