@@ -90,15 +90,14 @@ verified pending move. Name that ticket and move in the refusal. The guard
 still records the declared wait and its evidence. Missing evidence for a duty
 remains unknown and cannot establish a pending move.
 
-For a Codex wait under FR-057-AC-18, verify a fresh registration from an admitted
-enforced watcher for the same native session, ticket assignment epoch and running
-ix-build attempt. A watcher heartbeat, queued build, or wake declaration alone is
-insufficient evidence. Refuse an absent registration as unregistered and report
-an unreadable registry as unavailable. Existing Claude waits use their native
-cron evidence.
+For an ordinary or declared v1 Codex wait under FR-057-AC-18, verify a fresh
+registration from an admitted enforced watcher for the same native session,
+ticket assignment epoch and running ix-build attempt. Refuse an absent
+registration as unregistered and report an unreadable registry as unavailable.
+Existing Claude waits use their native cron evidence.
 
 Under declared build policy v2, the watcher registers an exact accepted ix-build
-request in queued, admitted or running phase for the current Building case,
+request in queued, admitted or running phase for the current Building or Fixing case,
 ticket, assignment generation and native parent. The waiting HALT identifies
 that raw request in `job` and its exact scoped registration in `wake`. Check the
 provider's current status row and preserve its source observation with the first

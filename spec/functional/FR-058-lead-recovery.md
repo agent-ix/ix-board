@@ -128,7 +128,7 @@ one pair, retaining the original source evidence for that binding. A conflicting
 pair or unavailable source leaves the wait unresolved.
 
 After an accepted Stop, resolve the same request using a fresh terminal status
-row and its retained same-store transition or correction event. The event must
+row and its retained same-store transition, refusal or correction event. The event must
 fall at or after the next event sequence from the accepted nonterminal snapshot,
 and before the current snapshot's next sequence. A terminal transition between
 the accepted source observation and Stop journal commit can qualify. A terminal
