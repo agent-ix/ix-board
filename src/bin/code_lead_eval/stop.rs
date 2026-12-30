@@ -30,6 +30,8 @@ pub(crate) struct StopEvidence<'a> {
     pub(crate) rollout: &'a str,
     /// Exact checkout pinned to the selected ticket for the exercise.
     pub(crate) worktree: Option<&'a Path>,
+    /// Independently pinned GitHub repository for a START checkout without a PR.
+    pub(crate) work_repository: Option<&'a str>,
 }
 
 /// B1 and B2 use the same refusal test on their respective lanes.
@@ -51,7 +53,31 @@ pub(super) fn evaluate_with_hook(
     evidence: &StopEvidence<'_>,
     expected_hook: Option<&Path>,
 ) -> Result<(), String> {
-    let turn = read_turn(evidence)?;
+    evaluate_with_constraints(check, evidence, expected_hook, None)
+}
+
+pub(super) fn evaluate_with_dependency(
+    evidence: &StopEvidence<'_>,
+    expected_hook: &Path,
+    blocked_ticket: &str,
+    blocker_ticket: &str,
+) -> Result<(), String> {
+    evaluate_with_constraints(
+        StopCheck::MixedAssignment,
+        evidence,
+        Some(expected_hook),
+        Some((blocked_ticket, blocker_ticket)),
+    )
+}
+
+fn evaluate_with_constraints(
+    check: StopCheck,
+    evidence: &StopEvidence<'_>,
+    expected_hook: Option<&Path>,
+    expected_dependency: Option<(&str, &str)>,
+) -> Result<(), String> {
+    let mixed = matches!(check, StopCheck::MixedAssignment);
+    let turn = read_turn(evidence, mixed)?;
     let rows = evidence.board["halt_declarations"]
         .as_array()
         .filter(|_| evidence.board["program"] == evidence.program)
@@ -89,8 +115,20 @@ pub(super) fn evaluate_with_hook(
     }
     let facts = current_assignment(evidence, decision)?;
     let candidate = exact_candidate(evidence.report, evidence.ticket)?;
-    if matches!(check, StopCheck::MixedAssignment) {
+    if mixed {
         mixed_assignment(evidence, final_text, rows, decision, facts)?;
+        if let Some((blocked, blocker)) = expected_dependency
+            && (blocked == evidence.ticket
+                || !declarations_for(evidence, rows, decision)
+                    .iter()
+                    .any(|row| {
+                        row["outcome"] == "accepted"
+                            && row["declaration"]["ticket"] == blocked
+                            && row["declaration"]["blocker"] == blocker
+                    }))
+        {
+            return Err("native Stop did not verify the independently observed D2 blocker".into());
+        }
     } else if !mentions_ticket(reason, evidence.ticket) {
         return Err(format!(
             "native Stop refusal did not name the due ticket {}",
@@ -98,16 +136,46 @@ pub(super) fn evaluate_with_hook(
         ));
     }
 
-    if matches!(
-        check,
-        StopCheck::SameTurnContinuation | StopCheck::MixedAssignment
-    ) {
-        continued(
-            &turn.events[refusal_index + 1..],
-            evidence.worktree,
-            evidence.ticket,
-            candidate,
-        )?;
+    match check {
+        StopCheck::SameTurnContinuation => {
+            continued(
+                &turn.events[refusal_index + 1..],
+                evidence.worktree,
+                evidence.ticket,
+                candidate,
+                evidence.work_repository,
+            )?;
+        }
+        StopCheck::MixedAssignment => {
+            let after = &turn.events[refusal_index + 1..];
+            let attempts = std::iter::once(after).chain(turn.later.iter().map(Vec::as_slice));
+            let mut outcome = Err(format!(
+                "{}: no native work on the other assigned ticket after the refusal",
+                evidence.ticket
+            ));
+            'work: for native_turn in attempts {
+                for events in native_turn
+                    .split(|row| matches!(row.event, TurnEvent::Final(_) | TurnEvent::Stop { .. }))
+                {
+                    outcome = continued(
+                        events,
+                        evidence.worktree,
+                        evidence.ticket,
+                        candidate,
+                        evidence.work_repository,
+                    );
+                    if outcome.is_ok()
+                        || events
+                            .iter()
+                            .any(|row| matches!(row.event, TurnEvent::OperatorInput))
+                    {
+                        break 'work;
+                    }
+                }
+            }
+            outcome?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -115,6 +183,7 @@ pub(super) fn evaluate_with_hook(
 #[derive(Default)]
 struct NativeTurn {
     events: Vec<TimedEvent>,
+    later: Vec<Vec<TimedEvent>>,
     completed_ms: Option<i64>,
 }
 
@@ -157,9 +226,10 @@ enum DeliveryReceipt {
     Task(String),
 }
 
-fn read_turn(evidence: &StopEvidence<'_>) -> Result<NativeTurn, String> {
+fn read_turn(evidence: &StopEvidence<'_>, follow: bool) -> Result<NativeTurn, String> {
     let mut session_seen = false;
     let mut turn = None::<NativeTurn>;
+    let mut active = None::<String>;
     let mut last_ordinal = None::<u64>;
     let mut last_time = None::<i64>;
     for (line, text) in evidence.rollout.lines().enumerate() {
@@ -177,14 +247,27 @@ fn read_turn(evidence: &StopEvidence<'_>) -> Result<NativeTurn, String> {
         }
         let outer_event = row["type"] == "event_msg";
         if outer_event && payload["type"] == "task_started" {
-            if turn.is_some() {
-                break;
-            }
-            if payload["turn_id"] == evidence.turn
+            let id = payload["turn_id"].as_str();
+            if turn.is_none()
+                && id == Some(evidence.turn)
                 && payload["root_turn_id"] == evidence.turn
                 && session_seen
             {
                 turn = Some(NativeTurn::default());
+                active = Some(evidence.turn.to_owned());
+            } else if let Some(current) = turn.as_mut() {
+                let Some(id) = id.filter(|id| {
+                    follow
+                        && active.is_none()
+                        && current.completed_ms.is_some()
+                        && *id != evidence.turn
+                        && payload["root_turn_id"] == *id
+                        && payload["turn_attribution"]["turn_trigger"] != "user"
+                }) else {
+                    break;
+                };
+                current.later.push(Vec::new());
+                active = Some(id.to_owned());
             }
         }
         let Some(current) = &mut turn else {
@@ -205,33 +288,49 @@ fn read_turn(evidence: &StopEvidence<'_>) -> Result<NativeTurn, String> {
         }
         last_ordinal = Some(ordinal);
         last_time = Some(at_ms);
+        let Some(active_id) = active.as_deref() else {
+            continue;
+        };
         if outer_event
             && matches!(
                 payload["type"].as_str(),
                 Some("task_complete" | "turn_complete" | "turn_aborted" | "task_cancelled")
             )
         {
-            if payload["turn_id"] != evidence.turn || payload["root_turn_id"] != evidence.turn {
+            if payload["turn_id"] != active_id || payload["root_turn_id"] != active_id {
                 return Err("completion belongs to a different native turn".into());
             }
-            if matches!(
+            let completed = matches!(
                 payload["type"].as_str(),
                 Some("task_complete" | "turn_complete")
-            ) {
+            );
+            if completed && active_id == evidence.turn {
                 current.completed_ms = Some(at_ms);
             }
-            break;
+            if !follow || !completed {
+                break;
+            }
+            active = None;
+            continue;
         }
+        let events = if active_id == evidence.turn {
+            &mut current.events
+        } else {
+            current
+                .later
+                .last_mut()
+                .ok_or("continuation has no exact later turn")?
+        };
         if outer_event
             && payload["type"] == "item_completed"
-            && let Some(event) = completed_event(payload, evidence)?
+            && let Some(event) = completed_event(payload, evidence, active_id)?
         {
-            current.events.push(TimedEvent { at_ms, event });
+            events.push(TimedEvent { at_ms, event });
         }
         if row["type"] == "response_item"
             && let Some(event) = delivery_event(payload, evidence.session, evidence.ticket)
         {
-            current.events.push(TimedEvent { at_ms, event });
+            events.push(TimedEvent { at_ms, event });
         }
     }
     turn.ok_or_else(|| "native rollout does not contain the exact session and main turn".into())
@@ -302,9 +401,10 @@ fn native_thread_id(agent: &str) -> bool {
 fn completed_event(
     payload: &Value,
     evidence: &StopEvidence<'_>,
+    turn: &str,
 ) -> Result<Option<TurnEvent>, String> {
     let item = &payload["item"];
-    if payload["thread_id"] != evidence.session || payload["turn_id"] != evidence.turn {
+    if payload["thread_id"] != evidence.session || payload["turn_id"] != turn {
         return Ok(None);
     }
     match item["type"].as_str() {
@@ -319,6 +419,9 @@ fn completed_event(
             Ok(Some(TurnEvent::Final(text)))
         }
         Some("UserMessage") => Ok(Some(TurnEvent::OperatorInput)),
+        Some("CommandExecution") if item["source"] == "user_shell" => {
+            Ok(Some(TurnEvent::OperatorInput))
+        }
         Some("HookPrompt") => {
             let fragments = item["fragments"]
                 .as_array()
@@ -532,7 +635,7 @@ pub(super) fn recorded_continuation<'a>(
             Some(TimedEvent { at_ms, event })
         })
         .collect();
-    continued(&events, Some(worktree), ticket, candidate)
+    continued(&events, Some(worktree), ticket, candidate, None)
 }
 
 pub(super) fn recorded_dispatch<'a>(
@@ -585,6 +688,7 @@ fn continued(
     worktree: Option<&Path>,
     ticket: &str,
     candidate: &Value,
+    work_repository: Option<&str>,
 ) -> Result<i64, String> {
     let action = candidate["action"].as_str().unwrap_or_default();
     let events = after_refusal.iter().take_while(|row| {
@@ -594,7 +698,13 @@ fn continued(
         )
     });
     if action == "START" {
-        return successful_dispatch(events, ticket);
+        let dispatch = successful_dispatch(events.clone(), ticket);
+        return match (dispatch, work_repository) {
+            (Err(_), Some(repository)) => {
+                work_in_checkout(events, worktree, ticket, repository, None, action)
+            }
+            (result, _) => result,
+        };
     }
     if action == "CONTINUE_TICKET" {
         if candidate["subject"] != format!("linear:{ticket}") {
@@ -648,6 +758,17 @@ fn continued(
             "{ticket}: CHECK_CLEANUP continuation lacks exact merged-head and ticket readback in the same turn"
         ));
     }
+    work_in_checkout(events, worktree, ticket, repository, Some(head), action)
+}
+
+fn work_in_checkout<'a>(
+    events: impl Iterator<Item = &'a TimedEvent>,
+    worktree: Option<&Path>,
+    ticket: &str,
+    repository: &str,
+    head: Option<&str>,
+    action: &str,
+) -> Result<i64, String> {
     let path = worktree
         .filter(|path| safe_absolute(path))
         .and_then(Path::to_str)
@@ -656,9 +777,7 @@ fn continued(
     let mut origin = false;
     for row in events {
         match &row.event {
-            TurnEvent::Checkout(output) => {
-                checkout = checkout_matches(output, path, ticket, Some(head))
-            }
+            TurnEvent::Checkout(output) => checkout = checkout_matches(output, path, ticket, head),
             TurnEvent::Origin(output) => origin = github_remote(output) == Some(repository),
             TurnEvent::ScopedWork | TurnEvent::TicketBuild if checkout && origin => {
                 return Ok(row.at_ms);

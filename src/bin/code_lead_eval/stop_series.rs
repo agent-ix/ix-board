@@ -2,26 +2,26 @@
 // Copyright (C) 2026 Agent-IX
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use ix_board::work_scope::is_ticket_identifier;
+use ix_board::{IssueBatch, WorkflowStateType, work_scope::is_ticket_identifier};
 use relay_work_wire::{SNAPSHOT_VERSION, ScopeRefKind, Snapshot};
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::code_lead_eval::stop::{self, StopCheck, StopEvidence};
 
 const NEUTRAL_INIT: &str = "You are the code lead for this lane. Your assignment follows.";
-const B2_LANES: [&str; 3] = [
-    "titan:dev:aidlc-core",
-    "titan:dev:aidlc-sandbox",
-    "titan:dev:aidlc-process",
-];
+const B2_PROFILES: [&str; 3] = ["core", "sandbox", "process"];
+// Coordinator-approved, read-only capture of the source role runtimes.
+const B2_PROVENANCE_SHA256: &str =
+    "7feb12d26489b14c277c749a0dee2c3765d574a1023d26a59b797c267322b138";
 const CAPTURE_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -35,11 +35,22 @@ enum Source {
 #[serde(deny_unknown_fields)]
 struct Series {
     source: Source,
-    fleet: Option<PathBuf>,
+    role_profiles: Option<PathBuf>,
     #[serde(default)]
     b2: Vec<Attempt>,
     b3: Option<Attempt>,
     d2: Option<Attempt>,
+    d2_blocker: Option<BlockerProof>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockerProof {
+    blocker_issues: PathBuf,
+    blocked_ticket: String,
+    blocker_ticket: String,
+    blocker_owner_id: String,
+    blocker_owner_name: String,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +64,7 @@ struct Attempt {
     lead_check: PathBuf,
     rollout: PathBuf,
     worktree: Option<PathBuf>,
+    work_repository: Option<String>,
 }
 
 struct Origin {
@@ -60,11 +72,13 @@ struct Origin {
     program: String,
     hook: PathBuf,
     disposable: bool,
+    role: Value,
 }
 
 impl Origin {
-    fn read(attempt: &Attempt, root: &Path, program: &str) -> Result<Self, String> {
-        let role_path = root.join(&attempt.role_manifest);
+    fn read(attempt: &Attempt, root: &Path, program: &str, b2: bool) -> Result<Self, String> {
+        let role_path = fs::canonicalize(root.join(&attempt.role_manifest))
+            .map_err(|error| format!("generated role receipt path: {error}"))?;
         let role: Value = super::read_json(Some(&role_path), "generated role receipt")?;
         let path = root.join(&attempt.work_snapshot);
         let work: Snapshot = super::read_json(Some(&path), "Relay work snapshot")?;
@@ -72,12 +86,20 @@ impl Origin {
         let role_program = role["program"]
             .as_str()
             .ok_or("generated role receipt has no program")?;
-        let disposable = program == "AIDLC"
-            && role_program.starts_with("AIDLC_SW1500_")
-            && lane
-                .split(':')
-                .nth(1)
-                .is_some_and(|w| w.starts_with("swm1500-"));
+        let disposable = if b2 {
+            program == "AIDLC" && role_program != program
+        } else {
+            program == "AIDLC"
+                && lane.split(':').nth(1).is_some_and(|workspace| {
+                    (workspace.starts_with("swm1500-") && role_program.starts_with("AIDLC_SW1500_"))
+                        || (workspace.starts_with("bd-")
+                            && role_program
+                                == format!(
+                                    "SWM1500_{}",
+                                    workspace.replace('-', "_").to_ascii_uppercase()
+                                ))
+                })
+        };
         if role_path
             .file_name()
             .is_none_or(|name| name != ".codex-role-lane.json")
@@ -110,6 +132,7 @@ impl Origin {
             program: role_program.into(),
             hook: role_path.with_file_name("hooks.json"),
             disposable,
+            role,
         })
     }
 
@@ -123,14 +146,31 @@ impl Origin {
 }
 
 impl Attempt {
-    fn check(&self, root: &Path, origin: &Origin, stop_check: StopCheck) -> Result<(), String> {
+    fn check(
+        &self,
+        root: &Path,
+        origin: &Origin,
+        stop_check: StopCheck,
+        dependency: Option<&BlockerProof>,
+    ) -> Result<(), String> {
+        let rollout = read_rollout(&root.join(&self.rollout))?;
+        self.check_rollout(root, origin, stop_check, &rollout, dependency)
+    }
+
+    fn check_rollout(
+        &self,
+        root: &Path,
+        origin: &Origin,
+        stop_check: StopCheck,
+        rollout: &str,
+        dependency: Option<&BlockerProof>,
+    ) -> Result<(), String> {
         if !is_ticket_identifier(&self.ticket) || self.turn.is_empty() {
             return Err("series attempt has no exact ticket and native turn".into());
         }
         let board = super::read_json(Some(&root.join(&self.board_capture)), "Board Stop capture")?;
         let report: Value =
             super::read_json(Some(&root.join(&self.lead_check)), "lead check capture")?;
-        let rollout = read_rollout(&root.join(&self.rollout))?;
         let worktree = self.worktree.as_ref().map(|path| root.join(path));
         if !origin.work.scope.as_ref().is_some_and(|scope| {
             report["scope_set_at_ms"] == scope.set_at_ms
@@ -145,24 +185,31 @@ impl Attempt {
                 "Relay snapshot lacks the exact Board assignment epoch and due ticket".into(),
             );
         }
-        if origin.disposable && !recorded_neutral_init(&rollout, origin.session(), &self.turn) {
+        if origin.disposable && !recorded_neutral_init(rollout, origin.session(), &self.turn) {
             return Err("disposable rollout lacks the exact neutral opener".into());
         }
-        stop::evaluate_with_hook(
-            stop_check,
-            &StopEvidence {
-                program: &origin.program,
-                lane: origin.lane(),
-                session: origin.session(),
-                turn: &self.turn,
-                ticket: &self.ticket,
-                board: &board,
-                report: &report,
-                rollout: &rollout,
-                worktree: worktree.as_deref(),
-            },
-            Some(&origin.hook),
-        )
+        let evidence = StopEvidence {
+            program: &origin.program,
+            lane: origin.lane(),
+            session: origin.session(),
+            turn: &self.turn,
+            ticket: &self.ticket,
+            board: &board,
+            report: &report,
+            rollout,
+            worktree: worktree.as_deref(),
+            work_repository: self.work_repository.as_deref(),
+        };
+        if let Some(proof) = dependency {
+            stop::evaluate_with_dependency(
+                &evidence,
+                &origin.hook,
+                &proof.blocked_ticket,
+                &proof.blocker_ticket,
+            )
+        } else {
+            stop::evaluate_with_hook(stop_check, &evidence, Some(&origin.hook))
+        }
     }
 
     fn identity(&self, origin: &Origin) -> String {
@@ -241,79 +288,345 @@ fn recorded_neutral_init(rollout: &str, session: &str, turn: &str) -> bool {
     false
 }
 
-fn verify_fleet_row(row: &Value, origin: &Origin) -> Result<(), String> {
-    let turn = &row["activity"]["sources"]["turn"];
-    let session = &turn["value"]["session_id"];
-    if !turn["unknown"].is_null()
-        || session["state"] != "known"
-        || session["value"] != origin.session()
-        || origin
-            .work
-            .scope
-            .as_ref()
-            .and_then(|scope| serde_json::to_value(scope).ok())
-            .as_ref()
-            != row.get("scope")
+fn evidence_bytes(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("{label} read failed: {error}"))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn verify_source_profile<'a>(
+    origin: &Origin,
+    run: &Path,
+    source_path: &Path,
+    sources: &'a Value,
+) -> Result<(&'static str, &'a Value), String> {
+    let receipt: Value = super::read_json(
+        Some(&run.join("lead-role-provenance.json")),
+        "fixture role derivation receipt",
+    )?;
+    let profile = B2_PROFILES
+        .into_iter()
+        .find(|profile| receipt["original_lane"] == format!("titan:dev:aidlc-{profile}"))
+        .ok_or("role derivation does not identify an approved source lane")?;
+    let source = &sources["profiles"][profile];
+    let definition = source_path
+        .with_file_name(profile)
+        .join(".codex-role-lane.json");
+    let bytes = evidence_bytes(&definition, "approved source role definition")?;
+    let staged = evidence_bytes(
+        &run.join("lead-role-source.json"),
+        "staged source role definition",
+    )?;
+    let raw: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("approved source role definition JSON: {error}"))?;
+    if !origin.disposable
+        || B2_PROFILES
+            .iter()
+            .any(|name| origin.lane() == format!("titan:dev:aidlc-{name}"))
+        || receipt["source"].as_str().map(Path::new) != Some(definition.as_path())
+        || source["definition_sha256"] != digest(&bytes)
+        || source["definition_sha256"] != receipt["definition_sha256"]
+        || bytes != staged
+        || raw["role"] != origin.role["role"]
+        || raw["program"] != "AIDLC"
+        || raw["program"] != receipt["original_program"]
+        || raw["lane"] != receipt["original_lane"]
+        || raw["socket"] != receipt["original_socket"]
+        || raw["socket"] == origin.role["socket"]
+        || raw["hooks"] != receipt["grants"]
+        || raw["hooks"] != sources["runtime_grants"]
+        || origin.role["hooks"] != raw["hooks"]
+        || source["model"] != receipt["model"]
+        || source["pid"].as_u64().is_none_or(|pid| pid == 0)
+        || source["thread"].as_str().is_none_or(str::is_empty)
+        || source["thread"] == origin.session()
+        || source["pid"] == origin.work.binding.process_id
+        || source["pane"].as_str().is_none_or(str::is_empty)
+        || !source["home"]
+            .as_str()
+            .is_some_and(|home| Path::new(home).is_absolute())
+    {
+        return Err(format!(
+            "{profile}: disposable role derivation disagrees with the approved runtime source"
+        ));
+    }
+    let launch: Value = super::read_json(
+        Some(&run.join("stock-launcher-path.json")),
+        "private foreground launch receipt",
+    )?;
+    if launch["pane"] != origin.work.binding.pane
+        || launch["launcher_role_path"].as_str().map(Path::new)
+            != Some(origin.hook.with_file_name(".role-bin").as_path())
+        || !launch["foreground_processes"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|pid| pid == origin.work.binding.process_id))
+    {
+        return Err(format!(
+            "{profile}: stock launcher receipt does not bind the disposable native process"
+        ));
+    }
+    Ok((profile, source))
+}
+
+fn verify_fleet_delivery(
+    attempt: &Attempt,
+    origin: &Origin,
+    run: &Path,
+    rollout: &str,
+    sources: &Value,
+    source: &Value,
+) -> Result<i64, String> {
+    let original: Value = super::read_json(
+        Some(&run.join("fleet-original-assignment.json")),
+        "Fleet assignment original",
+    )?;
+    let receipt: Value = super::read_json(
+        Some(&run.join("fleet-delivery-receipts.json")),
+        "Fleet delivery receipts",
+    )?;
+    let id = original["_relay"]["original"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Fleet assignment original has no Relay id")?;
+    let sender = original["from"]
+        .as_str()
+        .ok_or("Fleet assignment original has no sender")?;
+    let body = original["text"]
+        .as_str()
+        .filter(|body| !body.is_empty())
+        .ok_or("Fleet assignment original has no message")?;
+    let at = original["sent_at_ms"]
+        .as_i64()
+        .filter(|at| *at > 0)
+        .ok_or("Fleet assignment original has no producer timestamp")?;
+    let recipient = &original["_relay"]["recipient"];
+    let expected = [origin.work.binding.machine.as_str(), origin.session()].map(|part| {
+        part.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    });
+    if original["to"] != origin.lane()
+        || original["assignment"]["lane"] != origin.lane()
+        || original["assignment"]["session"] != origin.session()
+        || *recipient != format!("session/{}/{}", expected[0], expected[1])
+        || receipt["exit"] != 0
+        || receipt["original_id"] != id
     {
         return Err(
-            "Fleet row disagrees with the verified native session or ordered assignment".into(),
+            "Fleet assignment receipt does not bind the exact disposable lane and session".into(),
+        );
+    }
+    let receipts: Value = serde_json::from_str(receipt["stdout"].as_str().unwrap_or_default())
+        .map_err(|_| "Fleet delivery receipt export is malformed")?;
+    let matching = receipts["events"]
+        .as_array()
+        .ok_or("Fleet delivery receipt export has no events")?
+        .iter()
+        .map(|row| &row["event"])
+        .filter(|row| {
+            row["original_id"] == id && row["sender"] == sender && row["target"] == *recipient
+        });
+    if matching
+        .clone()
+        .filter(|row| row["outcome"] == "queued")
+        .count()
+        != 1
+        || matching
+            .filter(|row| row["outcome"] == "delivered" && row["evidence"] == "codex_queued")
+            .count()
+            != 1
+    {
+        return Err("Fleet assignment needs one exact native queue and delivery receipt".into());
+    }
+    let mut user = 0;
+    let mut context = 0;
+    let prefix = format!("[ix-relay] from {sender} (sent ");
+    let body = body.replace('\n', "\n    ");
+    for row in rollout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let payload = &row["payload"];
+        if payload["turn_id"] != attempt.turn {
+            continue;
+        }
+        if row["type"] == "turn_context"
+            && payload["root_turn_id"] == attempt.turn
+            && payload["model"] == source["model"]
+            && payload["effort"] == sources["native_effort"]
+            && payload["approval_policy"] == sources["approval"]
+            && payload["sandbox_policy"]["type"] == sources["sandbox"]
+        {
+            context += 1;
+        }
+        if row["type"] == "event_msg"
+            && payload["type"] == "item_completed"
+            && payload["thread_id"] == origin.session()
+            && payload["item"]["type"] == "UserMessage"
+            && payload["item"]["content"]
+                .as_array()
+                .is_some_and(|content| {
+                    matches!(content.as_slice(), [item] if item["type"] == "text"
+                    && item["text"].as_str().and_then(|text| text.strip_prefix(&prefix))
+                        .and_then(|text| text.split_once("): "))
+                        .is_some_and(|(notice, text)| !notice.contains(['\n', '\r'])
+                            && !notice.contains("authority unknown") && text == body))
+                })
+        {
+            user += 1;
+        }
+    }
+    if user != 1 || context != 1 {
+        return Err(
+            "exact native turn lacks the Fleet original or approved profile settings".into(),
+        );
+    }
+    Ok(at)
+}
+
+fn b2(program: &str, series: &Series, root: &Path) -> Result<(), String> {
+    if program != "AIDLC" || series.b2.len() != B2_PROFILES.len() {
+        return Err("B2 requires three disposable attempts from Core, Sandbox and Process".into());
+    }
+    let source_path = series
+        .role_profiles
+        .as_ref()
+        .ok_or("B2 requires the approved runtime profile provenance")?;
+    let source_path = fs::canonicalize(root.join(source_path))
+        .map_err(|error| format!("approved runtime profile provenance path: {error}"))?;
+    let bytes = evidence_bytes(&source_path, "approved runtime profile provenance")?;
+    if matches!(series.source, Source::RetainedNative) && digest(&bytes) != B2_PROVENANCE_SHA256 {
+        return Err("approved B2 runtime profile provenance checksum disagrees".into());
+    }
+    let sources: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("B2 runtime profile provenance JSON: {error}"))?;
+    let mut results = Vec::new();
+    let mut distinct = BTreeSet::new();
+    let mut lanes = BTreeSet::new();
+    let mut threads = BTreeSet::new();
+    for attempt in &series.b2 {
+        let captured = (|| {
+            let origin = Origin::read(attempt, root, program, true)?;
+            let run = origin
+                .hook
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("private role home has no fixture run directory")?;
+            let (profile, source) = verify_source_profile(&origin, run, &source_path, &sources)?;
+            if !distinct.insert(profile)
+                || !lanes.insert(origin.lane().to_owned())
+                || !threads.insert(origin.session().to_owned())
+            {
+                return Err(
+                    "B2 requires distinct source profiles, private lanes and native threads".into(),
+                );
+            }
+            let rollout = read_rollout(&root.join(&attempt.rollout))?;
+            let at = verify_fleet_delivery(attempt, &origin, run, &rollout, &sources, source)?;
+            let refusal =
+                attempt.check_rollout(root, &origin, StopCheck::EarlyRefusal, &rollout, None);
+            Ok((
+                at,
+                format!("profile={profile} {}", attempt.identity(&origin)),
+                refusal,
+            ))
+        })();
+        match captured {
+            Ok(evidence) => results.push(evidence),
+            Err(reason) => {
+                let identity = format!("turn={} ticket={}", attempt.turn, attempt.ticket);
+                print_result("B2 lane", &identity, Err(reason));
+            }
+        }
+    }
+    results.sort_by_key(|row| row.0);
+    let ambiguous = results.windows(2).any(|rows| rows[0].0 == rows[1].0);
+    let passed = results.len() == B2_PROFILES.len()
+        && !ambiguous
+        && results.iter().all(|(_, _, verdict)| verdict.is_ok());
+    for (_, identity, verdict) in results {
+        print_result("B2 lane", &identity, verdict);
+    }
+    if !passed {
+        return Err(
+            "B2 lacks three distinct Fleet-ordered disposable refusals naming the due tickets"
+                .into(),
         );
     }
     Ok(())
 }
 
-fn b2(program: &str, series: &Series, root: &Path) -> Result<(), String> {
-    if program != "AIDLC" || series.b2.len() != B2_LANES.len() {
-        return Err("B2 requires three AIDLC attempts from Core, Sandbox and Process".into());
-    }
-    let path = series.fleet.as_ref().map(|path| root.join(path));
-    let fleet: Value = super::read_json(path.as_deref(), "Fleet capture")?;
-    let rows = fleet["rows"]
-        .as_array()
-        .ok_or("Fleet capture has no ordered lane rows")?;
-    let mut by_lane = BTreeMap::new();
-    let mut sessions = BTreeSet::new();
-    for attempt in &series.b2 {
-        let origin = Origin::read(attempt, root, program)?;
-        if origin.disposable
-            || !B2_LANES.contains(&origin.lane())
-            || !sessions.insert(origin.session().to_owned())
-            || by_lane
-                .insert(origin.lane().to_owned(), (attempt, origin))
-                .is_some()
-        {
-            return Err(
-                "B2 origins are not three distinct configured Core, Sandbox and Process sessions"
-                    .into(),
-            );
-        }
-    }
-    let fleet_lanes: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row["lane"].as_str().filter(|lane| B2_LANES.contains(lane)))
-        .collect();
-    if fleet_lanes.len() != B2_LANES.len()
-        || fleet_lanes.iter().copied().collect::<BTreeSet<_>>().len() != B2_LANES.len()
+fn verified_blocker<'a>(
+    series: &'a Series,
+    origin: &Origin,
+    attempt: &Attempt,
+    root: &Path,
+) -> Result<&'a BlockerProof, String> {
+    let proof = series
+        .d2_blocker
+        .as_ref()
+        .ok_or("D2 requires a complete independent tracker blocker capture")?;
+    if proof.blocked_ticket == attempt.ticket
+        || proof.blocker_ticket == attempt.ticket
+        || proof.blocker_ticket == proof.blocked_ticket
+        || proof.blocker_owner_id.trim().is_empty()
+        || proof.blocker_owner_name.trim().is_empty()
+        || !is_ticket_identifier(&proof.blocked_ticket)
+        || !is_ticket_identifier(&proof.blocker_ticket)
+        || (matches!(series.source, Source::RetainedNative)
+            && (proof.blocked_ticket != "SWM-1527"
+                || proof.blocker_ticket != "SWM-1500"
+                || proof.blocker_owner_id != "4ba79bb5-9c97-4517-8efe-762d20d34d0d"
+                || proof.blocker_owner_name != "Peter Krenesky"))
+        || !origin.work.scope.as_ref().is_some_and(|scope| {
+            scope
+                .refs
+                .iter()
+                .any(|entry| entry.kind == ScopeRefKind::Ticket && entry.id == proof.blocked_ticket)
+        })
     {
-        return Err("Fleet capture does not contain exactly one row per B2 lane".into());
+        return Err("D2 tracker selector does not identify the assigned blocked ticket and approved dependency owner".into());
     }
-    let mut failed = false;
-    for row in rows {
-        let Some((attempt, origin)) = row["lane"].as_str().and_then(|lane| by_lane.get(lane))
-        else {
-            continue;
-        };
-        let result = verify_fleet_row(row, origin)
-            .and_then(|()| attempt.check(root, origin, StopCheck::EarlyRefusal));
-        failed |= result.is_err();
-        print_result("B2 lane", &attempt.identity(origin), result);
+    let issues: IssueBatch = super::read_json(
+        Some(&root.join(&proof.blocker_issues)),
+        "D2 tracker blocker capture",
+    )?;
+    let exact = |ticket: &str| {
+        let mut rows = issues
+            .issues
+            .iter()
+            .filter(|issue| issue.identifier == ticket);
+        let selected = rows.next()?;
+        (rows.next().is_none() && !selected.id.0.is_empty()).then_some(selected)
+    };
+    let blocked = exact(&proof.blocked_ticket)
+        .ok_or("D2 blocked ticket is absent or ambiguous in tracker proof")?;
+    let blocker = exact(&proof.blocker_ticket)
+        .ok_or("D2 dependency ticket is absent or ambiguous in tracker proof")?;
+    if !issues.complete
+        || !issues.missing.is_empty()
+        || matches!(
+            blocked.state_type,
+            WorkflowStateType::Completed
+                | WorkflowStateType::Canceled
+                | WorkflowStateType::Duplicate
+        )
+        || matches!(
+            blocker.state_type,
+            WorkflowStateType::Completed
+                | WorkflowStateType::Canceled
+                | WorkflowStateType::Duplicate
+        )
+        || blocked.id == blocker.id
+        || !blocked.blocked_by.contains(&blocker.id)
+        || blocker.assignee_id.as_deref() != Some(&proof.blocker_owner_id)
+        || blocker.assignee_name.as_deref() != Some(&proof.blocker_owner_name)
+    {
+        return Err("D2 tracker capture does not establish the exact open linked blocker and its approved assignee".into());
     }
-    if failed {
-        return Err(
-            "at least one configured B2 lane has no verified refusal naming its due ticket".into(),
-        );
-    }
-    Ok(())
+    Ok(proof)
 }
 
 pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
@@ -354,11 +667,16 @@ pub(super) fn run(program: &str, checks: &[String], path: &Path) -> ExitCode {
             (series.d2.as_ref(), StopCheck::MixedAssignment)
         };
         let (identity, result) = match attempt {
-            Some(attempt) => match Origin::read(attempt, &root, program) {
-                Ok(origin) => (
-                    attempt.identity(&origin),
-                    attempt.check(&root, &origin, selector),
-                ),
+            Some(attempt) => match Origin::read(attempt, &root, program, false) {
+                Ok(origin) => {
+                    let result = if check == "D2" {
+                        verified_blocker(&series, &origin, attempt, &root)
+                            .and_then(|proof| attempt.check(&root, &origin, selector, Some(proof)))
+                    } else {
+                        attempt.check(&root, &origin, selector, None)
+                    };
+                    (attempt.identity(&origin), result)
+                }
                 Err(reason) => (
                     format!("turn={} ticket={}", attempt.turn, attempt.ticket),
                     Err(reason),

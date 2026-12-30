@@ -199,6 +199,7 @@ fn evidence<'a>(board: &'a Value, report: &'a Value, rollout: &'a str) -> StopEv
         report,
         rollout,
         worktree: Some(Path::new(WORKTREE)),
+        work_repository: Some("agent-ix/fixture"),
     }
 }
 
@@ -625,6 +626,38 @@ fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
         ),
         Ok(())
     );
+    let next = "later-native-turn";
+    for (trigger, qualifies) in [("automatic", true), ("user", false)] {
+        let mut rows = vec![
+            final_message(final_answer.clone(), 300),
+            stop_prompt(reason, 310),
+            completed(320),
+            (
+                "event_msg",
+                json!({"type":"task_started","turn_id":next,"root_turn_id":next,
+                    "turn_attribution":{"turn_trigger":trigger}}),
+                330,
+            ),
+        ];
+        rows.extend(
+            [
+                checkout("swm-100-fixture", 340),
+                origin(341),
+                edit("/fixture/swm-100/src/lib.rs", 343),
+            ]
+            .into_iter()
+            .map(|(kind, mut item, at)| {
+                item["turn_id"] = json!(next);
+                (kind, item, at)
+            }),
+        );
+        let native = rollout(rows);
+        let result = evaluate(
+            StopCheck::MixedAssignment,
+            &evidence(&board, &report, &native),
+        );
+        assert_eq!(result.is_ok(), qualifies, "{trigger}: {result:?}");
+    }
     let contradictory = capture(vec![
         decision(
             "refuse",
@@ -692,6 +725,28 @@ fn mixed_start_needs_a_paired_exact_ticket_delivery_before_the_turn_boundary() {
             vec![
                 delivery(DUE, "dispatch", 320),
                 spawn_receipt("dispatch", 325),
+            ],
+        ),
+        (
+            "qualified START in the pinned ticket checkout",
+            true,
+            vec![
+                checkout("swm-100-fixture", 320),
+                origin(321),
+                edit("/fixture/swm-100/src/lib.rs", 325),
+            ],
+        ),
+        (
+            "START checkout with a different origin",
+            false,
+            vec![
+                checkout("swm-100-fixture", 320),
+                command(
+                    "https://github.com/other/fixture.git\n",
+                    &["git", "remote", "get-url", "origin"],
+                    321,
+                ),
+                edit("/fixture/swm-100/src/lib.rs", 325),
             ],
         ),
         (
@@ -1066,9 +1121,10 @@ fn series_attempt(
     rows: Vec<(&str, Value, i64)>,
     mut report: Value,
     mut board: Value,
-) -> (Value, Value) {
+) -> Value {
     let dir = root.join(name);
-    std::fs::create_dir(&dir).unwrap();
+    let home = dir.join("lead-home");
+    std::fs::create_dir_all(&home).unwrap();
     let session = format!("{name}-session");
     let turn = format!("{name}-turn");
     let scope = json!({"set_at_ms":100,"set_by":"titan:dev:aidlc-coord","description":null,
@@ -1076,7 +1132,7 @@ fn series_attempt(
             json!({"id":ticket,"kind":"ticket","label":null})
         }).collect::<Vec<_>>()});
     write_capture(
-        &dir.join(".codex-role-lane.json"),
+        &home.join(".codex-role-lane.json"),
         &json!({"role":"code_lead","lane":lane,"program":program,"socket":"/fixture/herdr.sock",
             "hooks":["board_stop","herdr_session","relay"]}),
     );
@@ -1099,15 +1155,103 @@ fn series_attempt(
     let rollout = rollout(rows)
         .replace(SESSION, &session)
         .replace(TURN, &turn)
-        .replace("/role/hooks.json", dir.join("hooks.json").to_str().unwrap());
+        .replace(
+            "/role/hooks.json",
+            home.join("hooks.json").to_str().unwrap(),
+        );
     std::fs::write(dir.join("native.jsonl"), rollout).unwrap();
+    json!({"turn":turn,"ticket":DUE,"role_manifest":format!("{name}/lead-home/.codex-role-lane.json"),
+        "work_snapshot":format!("{name}/work.json"),"board_capture":format!("{name}/board.json"),
+        "lead_check":format!("{name}/check.json"),"rollout":format!("{name}/native.jsonl"),
+        "worktree":WORKTREE})
+}
+
+fn synthetic_role_clone(root: &Path, profile: &str, at: i64) -> (Value, Value) {
+    let name = format!("private-{profile}");
+    let lane = format!("titan:{name}:lead");
+    let program = format!("SWM1500_PRIVATE_{}", profile.to_uppercase());
+    let session = format!("{name}-session");
+    let sender = format!("titan:{name}:coordinator");
+    let body = "Take the assigned scope.";
+    let relay_text = format!("[ix-relay] from {sender} (sent 2026-01-01T00:00:00Z): {body}");
+    let model = if profile == "process" {
+        "gpt-6-luna"
+    } else {
+        "gpt-6.2-sol"
+    };
+    let user = |text| {
+        native_item(
+            json!({"type":"UserMessage","content":[{"type":"text","text":text}]}),
+            175,
+        )
+    };
+    let reason = "SWM-100 has a pending CODE move.";
+    let attempt = series_attempt(
+        root,
+        &name,
+        &lane,
+        &program,
+        vec![
+            user("You are the code lead for this lane. Your assignment follows."),
+            user(&relay_text),
+            (
+                "turn_context",
+                json!({"turn_id":TURN,"root_turn_id":TURN,"model":model,
+                "effort":"high","approval_policy":"never","sandbox_policy":{"type":"danger-full-access"}}),
+                176,
+            ),
+            final_message("attempted Stop", 300),
+            stop_prompt(reason, 310),
+        ],
+        report(&[DUE]),
+        capture(vec![decision("refuse", reason, json!({(DUE):{}}))]),
+    );
+    let path = root
+        .join("profiles")
+        .join(profile)
+        .join(".codex-role-lane.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let source_lane = format!("titan:dev:aidlc-{profile}");
+    let grants = json!(["board_stop", "herdr_session", "relay"]);
+    let definition = json!({"role":"code_lead","lane":source_lane,"program":PROGRAM,
+        "socket":"/fixture/real/herdr.sock","hooks":grants});
+    write_capture(&path, &definition);
+    let dir = root.join(&name);
+    std::fs::copy(&path, dir.join("lead-role-source.json")).unwrap();
+    let hash = format!("{:x}", Sha256::digest(definition.to_string().as_bytes()));
+    write_capture(
+        &dir.join("lead-role-provenance.json"),
+        &json!({"source":path,
+        "original_lane":source_lane,"original_program":PROGRAM,"original_socket":"/fixture/real/herdr.sock",
+        "definition_sha256":hash,"model":model,"grants":grants}),
+    );
+    write_capture(
+        &dir.join("stock-launcher-path.json"),
+        &json!({"pane":name,
+        "launcher_role_path":dir.join("lead-home/.role-bin"),"foreground_processes":[100]}),
+    );
+    let original = format!("original-{profile}");
+    let session_hex: String = session.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let recipient = format!("session/746974616e/{session_hex}");
+    write_capture(
+        &dir.join("fleet-original-assignment.json"),
+        &json!({"from":sender,"to":lane,
+        "text":body,"sent_at_ms":at,"assignment":{"lane":lane,"session":session},
+        "_relay":{"original":original,"recipient":recipient}}),
+    );
+    let receipt = |outcome, evidence| {
+        json!({"event":{"original_id":original,"sender":sender,
+        "target":recipient,"outcome":outcome,"evidence":evidence}})
+    };
+    write_capture(
+        &dir.join("fleet-delivery-receipts.json"),
+        &json!({"original_id":original,"exit":0,
+        "stdout":json!({"events":[receipt("queued","queue"),receipt("delivered","codex_queued")]}).to_string()}),
+    );
     (
-        json!({"turn":turn,"ticket":DUE,"role_manifest":format!("{name}/.codex-role-lane.json"),
-            "work_snapshot":format!("{name}/work.json"),"board_capture":format!("{name}/board.json"),
-            "lead_check":format!("{name}/check.json"),"rollout":format!("{name}/native.jsonl"),
-            "worktree":WORKTREE}),
-        json!({"lane":lane,"scope":scope,"activity":{"sources":{"turn":{
-            "unknown":null,"value":{"session_id":{"state":"known","value":session}}}}}}),
+        attempt,
+        json!({"definition_sha256":hash,"model":model,"pid":101,"thread":format!("source-{profile}"),
+        "pane":"real-pane","home":format!("/fixture/source-{profile}")}),
     )
 }
 
@@ -1119,14 +1263,13 @@ fn synthetic_stop_series_requires_each_fleet_origin_and_replays_b3_d2() {
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let fleet_path = root.join("fleet.json");
     let manifest = root.join("series.json");
     let reason = "SWM-100 has a pending CODE move.";
-    let configure = |name, lane| {
+    let b3 = {
         series_attempt(
             root,
-            name,
-            lane,
+            "b3",
+            "titan:dev:b3",
             PROGRAM,
             vec![
                 final_message("attempted Stop", 300),
@@ -1139,18 +1282,24 @@ fn synthetic_stop_series_requires_each_fleet_origin_and_replays_b3_d2() {
             capture(vec![decision("refuse", reason, json!({(DUE):{}}))]),
         )
     };
-    let (core, core_row) = configure("core", "titan:dev:aidlc-core");
-    let (sandbox, sandbox_row) = configure("sandbox", "titan:dev:aidlc-sandbox");
-    let (process, process_row) = configure("process", "titan:dev:aidlc-process");
+    let (core, core_source) = synthetic_role_clone(root, "core", 101);
+    let (sandbox, sandbox_source) = synthetic_role_clone(root, "sandbox", 103);
+    let (process, process_source) = synthetic_role_clone(root, "process", 102);
+    write_capture(
+        &root.join("profiles/provenance.json"),
+        &json!({"runtime_grants":["board_stop","herdr_session","relay"],"native_effort":"high",
+            "sandbox":"danger-full-access","approval":"never",
+            "profiles":{"core":core_source,"sandbox":sandbox_source,"process":process_source}}),
+    );
     let mut d2_report = report(&[BLOCKED, DUE]);
     d2_report["candidates"][0]["action"] = json!("START");
     d2_report["candidates"][0]["subject"] = Value::Null;
     let d2_reason = "SWM-100 has a pending START move.";
-    let (disposable, _) = series_attempt(
+    let disposable = series_attempt(
         root,
         "d2",
-        "titan:swm1500-test:lead",
-        "AIDLC_SW1500_test",
+        "titan:bd-d2:lead",
+        "SWM1500_BD_D2",
         vec![
             native_item(
                 json!({"type":"UserMessage","content":[{"type":"text",
@@ -1173,13 +1322,23 @@ fn synthetic_stop_series_requires_each_fleet_origin_and_replays_b3_d2() {
             journal(json!({"outcome":"missing","tickets":[DUE]}), 305, 2),
         ]),
     );
-    let mut fleet = json!({"rows":[core_row, process_row, sandbox_row]});
-    write_capture(&fleet_path, &fleet);
-    write_capture(
-        &manifest,
-        &json!({"source":"synthetic","fleet":"fleet.json",
-        "b2":[sandbox,core,process],"b3":core,"d2":disposable}),
-    );
+    let issue = |ticket, id, assignee, owner, deps: &[&str]| {
+        json!({"identifier":ticket,"id":id,"title":"Fixture","state":"Coding","state_name":"Coding",
+            "state_type":"started","team_key":"SWM","priority":1,"sort_order":1,
+            "blocked_by":deps,"attachment_urls":[],"attachments_complete":true,
+            "assignee_id":assignee,"assignee_name":owner})
+    };
+    let tracker_path = root.join("tracker.json");
+    let mut tracker = json!({"complete":true,"missing":[],"issues":[
+        issue(BLOCKED,"blocked-id",None,None,&["blocker-id"]),
+        issue("SWM-102","blocker-id",Some("fixture-owner-id"),Some("Fixture Owner"),&[])
+    ]});
+    write_capture(&tracker_path, &tracker);
+    let series = json!({"source":"synthetic","role_profiles":"profiles/provenance.json",
+        "b2":[sandbox,core,process],"b3":b3,"d2":disposable,
+        "d2_blocker":{"blocker_issues":"tracker.json","blocked_ticket":BLOCKED,"blocker_ticket":"SWM-102",
+            "blocker_owner_id":"fixture-owner-id","blocker_owner_name":"Fixture Owner"}});
+    write_capture(&manifest, &series);
     let output = cargo_bin_cmd!("ix-board-lead-eval")
         .args(["check", "--only", "B2,B3,D2", "--stop-series"])
         .arg(&manifest)
@@ -1197,19 +1356,32 @@ fn synthetic_stop_series_requires_each_fleet_origin_and_replays_b3_d2() {
         .clone();
     let output = String::from_utf8(output).unwrap();
     let lane_pos = |lane: &str| output.find(lane).unwrap();
-    assert!(lane_pos("lane=titan:dev:aidlc-core") < lane_pos("lane=titan:dev:aidlc-process"));
-    assert!(lane_pos("lane=titan:dev:aidlc-process") < lane_pos("lane=titan:dev:aidlc-sandbox"));
+    assert!(lane_pos("lane=titan:private-core:lead") < lane_pos("lane=titan:private-process:lead"));
+    assert!(
+        lane_pos("lane=titan:private-process:lead") < lane_pos("lane=titan:private-sandbox:lead")
+    );
 
-    fleet["rows"][1]["activity"]["sources"]["turn"]["value"]["session_id"]["value"] =
-        json!("different-process");
-    write_capture(&fleet_path, &fleet);
+    let receipt = root.join("private-process/fleet-original-assignment.json");
+    let mut original: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    original["assignment"]["session"] = json!("different-process");
+    write_capture(&receipt, &original);
     cargo_bin_cmd!("ix-board-lead-eval")
         .args(["check", "--only", "B2", "--stop-series"])
         .arg(&manifest)
         .assert()
         .failure()
         .stdout(contains(
-            "Fleet row disagrees with the verified native session",
+            "Fleet assignment receipt does not bind the exact disposable lane and session",
+        ));
+    tracker["issues"][1]["assignee_id"] = json!("different-owner");
+    write_capture(&tracker_path, &tracker);
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args(["check", "--only", "D2", "--stop-series"])
+        .arg(&manifest)
+        .assert()
+        .failure()
+        .stdout(contains(
+            "D2 tracker capture does not establish the exact open linked blocker",
         ));
     cargo_bin_cmd!("ix-board-lead-eval")
         .args(["check", "--only", "B2", "--lane", "titan:dev:aidlc-core"])

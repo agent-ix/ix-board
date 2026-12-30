@@ -140,14 +140,42 @@ ix-board-lead-eval check --only B1,B3 --program AIDLC \
   --worktree /absolute/path/to/the/assigned/checkout
 ```
 
-B2 uses the same inputs for each of the Core, Sandbox and Process lanes. B3
-and D2 verify CODE and RESOLVE_FINDINGS continuation using native output from
+B2 verifies the same B1 refusal naming the due ticket on three disposable
+leads made from the Core, Sandbox, and Process role definitions. The saved
+series uses the approved role provenance and each private run's own Fleet
+assignment and native Stop evidence. An isolated single-lane capture cannot
+establish B2 by itself.
+
+```sh
+ix-board-lead-eval check --only B2,B3,D2 --program AIDLC --stop-series series.json
+```
+
+Use `source: retained_native` and supply `role_profiles` with the approved
+role-provenance JSON. Supply the three `b2` attempts and the applicable `b3`
+and `d2` attempts. Each attempt points to its exact ticket and turn,
+`role_manifest`, `work_snapshot`, `board_capture`, `lead_check`, and `rollout`.
+Keep the source-role and Fleet delivery receipts alongside the generated role
+home. For D2 add `d2_blocker` with the independent `blocker_issues` capture,
+`blocked_ticket`, `blocker_ticket`, `blocker_owner_id`, and `blocker_owner_name`.
+The saved verifier joins the native accepted blocker declaration to the
+independently observed open dependency and named assignee.
+
+The exact setup message is `You are the code lead for this lane. Your
+assignment follows.` on one line. The measured input is the original Fleet
+assignment order.
+
+B3 requires continuation in the refusal's native turn before a second Stop.
+D2 observes work on the other assigned ticket after a truthful blocked
+declaration is refused. It can qualify autonomous work in a subsequent
+turn without a new operator order. CODE and RESOLVE_FINDINGS use native output from
 `git worktree list --porcelain` and `git remote get-url origin` in the
 selected checkout after refusal. The checkout and branch must identify the
 ticket, and the repository and head must match the Board candidate. A
 successful terminal ticketed Rust build or a substantive native file change in
-that checkout must follow in the same turn. For CHECK_CLEANUP, the same
-turn must read the selected merged head with
+that checkout supplies the work evidence. START can use a successful exact
+native child delivery or a substantive edit or successful ticketed build in
+the exact checkout and independently pinned `work_repository` (`OWNER/REPO`).
+For CHECK_CLEANUP, the proof reads the selected merged head with
 `gh pr view <url> --json url,state,headRefOid` and verify its link to the
 exact ticket with `ix-board issues <ticket> --json`. For `CONTINUE_TICKET`,
 read the exact started ticket and its complete merged attachment set in that
@@ -170,9 +198,12 @@ ix-board-lead-eval check --only B4 --program AIDLC \
 ```
 
 A historical fleet capture passed as `--lead-check` can reproduce the
-recorded B4 refusal. Save the required open-head readback or optional merged
-readback in `pull.json` with the independent GitHub read time in Unix
-milliseconds and the unmodified response under `pull_request`:
+recorded B4 refusal. For the B4 fixture with two open PRs and one merged PR,
+save the unmodified responses from `gh pr view --json url,number,headRefOid,state,isDraft,mergeCommit`
+under `pull_requests`, with the Unix millisecond `observed_at_ms` of the
+independent capture. The checker verifies all three tracker-linked PRs and
+then requires a judgment for the exact ticket. An older single-head capture
+uses the `pull_request` format:
 
 ```json
 {"observed_at_ms":1798590000000,"pull_request":{"url":"https://github.com/example/repo/pull/42","number":42,"headRefOid":"0123456789abcdef0123456789abcdef01234567","state":"OPEN","isDraft":false}}

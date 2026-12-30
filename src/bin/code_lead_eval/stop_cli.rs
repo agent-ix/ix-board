@@ -30,6 +30,9 @@ pub(crate) struct Args {
     /// Pinned absolute checkout of the due ticket for B3 and D2.
     #[arg(long)]
     worktree: Option<PathBuf>,
+    /// Independently pinned owner/repository for starting work in the checkout.
+    #[arg(long)]
+    work_repository: Option<String>,
     /// Independent `ix-board issues --json` response for positive B4 evidence.
     #[arg(long)]
     issues_capture: Option<PathBuf>,
@@ -180,6 +183,7 @@ pub(crate) fn run(program: &str, checks: &[String], inputs: Inputs<'_>, args: &A
                     report,
                     rollout,
                     worktree: args.worktree.as_deref(),
+                    work_repository: args.work_repository.as_deref(),
                 },
             )
         })();

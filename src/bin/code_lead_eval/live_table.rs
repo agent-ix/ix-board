@@ -367,6 +367,7 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         report: &report,
         rollout: &history.parent,
         worktree: worktree.as_deref(),
+        work_repository: None,
     };
     match stop::evaluate(selector, &evidence) {
         Ok(()) => Verdict::Pass(format!(
