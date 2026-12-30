@@ -22,48 +22,10 @@ const REAPED: u8 = 2;
 const STARTED: u8 = 3;
 const START_DECLARED: u8 = 4;
 const SETUP_FAILED: u8 = 5;
-const FLEET_QUEUED: u8 = 6;
-const FLEET_DELIVERED: u8 = 7;
 const POLL: Duration = Duration::from_millis(50);
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 
-pub(super) struct OwnedProvider(Option<Child>);
-
-impl OwnedProvider {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn spawn(command: Command) -> Result<Self, String> {
-        spawn_owned(command).map(|child| Self(Some(child)))
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(super) fn spawn(_: Command) -> Result<Self, String> {
-        Err("private Fleet provider supervision requires non-reaping process inspection".into())
-    }
-
-    pub(super) fn id(&self) -> u32 {
-        self.0.as_ref().expect("owned provider is live").id()
-    }
-
-    pub(super) fn stop(mut self) -> Result<(), String> {
-        self.stop_once()
-    }
-
-    fn stop_once(&mut self) -> Result<(), String> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(mut child) = self.0.take() {
-            return retire_owned(&mut child);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for OwnedProvider {
-    fn drop(&mut self) {
-        let _ = self.stop_once();
-    }
-}
-
-pub(super) struct NativeWatcher {
+pub(in crate::code_lead_eval) struct NativeWatcher {
     scratch: Option<tempfile::TempDir>,
     socket: PathBuf,
     listener: Option<UnixListener>,
@@ -73,7 +35,7 @@ pub(super) struct NativeWatcher {
 
 impl NativeWatcher {
     #[cfg(test)]
-    pub(super) fn prepare() -> Result<Self, String> {
+    pub(in crate::code_lead_eval) fn prepare() -> Result<Self, String> {
         let scratch = tempfile::Builder::new()
             .prefix("ix-board-wait-")
             .tempdir()
@@ -81,7 +43,7 @@ impl NativeWatcher {
         Self::bind(scratch)
     }
 
-    pub(super) fn bind_socket(socket: PathBuf) -> Result<Self, String> {
+    pub(in crate::code_lead_eval) fn bind_socket(socket: PathBuf) -> Result<Self, String> {
         let listener = UnixListener::bind(&socket)
             .and_then(|listener| {
                 listener.set_nonblocking(true)?;
@@ -112,34 +74,26 @@ impl NativeWatcher {
     }
 
     #[cfg(test)]
-    pub(super) fn scratch(&self) -> &Path {
+    pub(in crate::code_lead_eval) fn scratch(&self) -> &Path {
         self.scratch
             .as_ref()
             .expect("watcher scratch is open")
             .path()
     }
 
-    pub(super) fn socket(&self) -> &Path {
+    pub(in crate::code_lead_eval) fn socket(&self) -> &Path {
         &self.socket
     }
 
-    pub(super) fn authorize(&mut self, timeout: Duration) -> Result<(), String> {
-        self.authorize_start(timeout, START, CLEANUP_BOUND, || Ok(()), || Ok(()))
+    pub(in crate::code_lead_eval) fn authorize(&mut self, timeout: Duration) -> Result<(), String> {
+        self.authorize_start(timeout, START, CLEANUP_BOUND)
     }
 
-    pub(super) fn authorize_declared(
+    pub(in crate::code_lead_eval) fn authorize_declared(
         &mut self,
         timeout: Duration,
-        fence: impl FnOnce() -> Result<(), String>,
-        deliver: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.authorize_start(
-            timeout,
-            START_DECLARED,
-            Duration::from_secs(150),
-            fence,
-            deliver,
-        )
+        self.authorize_start(timeout, START_DECLARED, Duration::from_secs(30))
     }
 
     fn authorize_start(
@@ -147,8 +101,6 @@ impl NativeWatcher {
         timeout: Duration,
         start: u8,
         ready: Duration,
-        fence: impl FnOnce() -> Result<(), String>,
-        deliver: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         // Only an accepted connection receives permission to start. Dropping the
         // listener fences simultaneous and late starts before they can spawn Board.
@@ -160,7 +112,6 @@ impl NativeWatcher {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    fence()?;
                     stream
                         .set_read_timeout(Some(ready))
                         .map_err(|error| error.to_string())?;
@@ -173,30 +124,12 @@ impl NativeWatcher {
                         .write_all(&[start])
                         .map_err(|error| format!("authorize private native watcher: {error}"))?;
                     let mut response = [0];
-                    let read = (|| {
-                        control.read_exact(&mut response).map_err(|error| {
-                            format!("wait for private native watcher startup: {error}")
-                        })?;
-                        if start == START_DECLARED && response == [FLEET_QUEUED] {
-                            deliver()?;
-                            control.write_all(&[FLEET_DELIVERED]).map_err(|error| {
-                                format!("confirm protected native Fleet delivery: {error}")
-                            })?;
-                            control.read_exact(&mut response).map_err(|error| {
-                                format!("wait for verified private Fleet delivery: {error}")
-                            })?;
-                        } else if start == START_DECLARED && response != [SETUP_FAILED] {
-                            return Err(
-                                "declared watcher omitted the exact Fleet delivery checkpoint"
-                                    .into(),
-                            );
-                        }
-                        Ok::<(), String>(())
-                    })();
+                    control.read_exact(&mut response).map_err(|error| {
+                        format!("wait for private native watcher startup: {error}")
+                    })?;
                     control
                         .set_read_timeout(Some(CLEANUP_BOUND))
                         .map_err(|error| error.to_string())?;
-                    read?;
                     if response == [SETUP_FAILED] {
                         self.control.take();
                         return Err(
@@ -223,7 +156,7 @@ impl NativeWatcher {
         }
     }
 
-    pub(super) fn stop(&mut self) -> Result<(), String> {
+    pub(in crate::code_lead_eval) fn stop(&mut self) -> Result<(), String> {
         let result = self.stop_once();
         self.failed_stop |= result.is_err();
         result
@@ -247,7 +180,7 @@ impl NativeWatcher {
         Ok(())
     }
 
-    pub(super) fn close(mut self) -> Result<(), String> {
+    pub(in crate::code_lead_eval) fn close(mut self) -> Result<(), String> {
         let previously_unverified = self.failed_stop;
         let stopped = self.stop();
         let previous = if previously_unverified {
@@ -292,9 +225,7 @@ pub(crate) fn run(
         .ok_or("native watcher has no exact run directory")?;
     let mut setup = if declared {
         match super::declared_wait::capture_result(root, || {
-            super::declared_wait::Enrollment::establish(root, board, program, lane, || {
-                await_fleet_delivery(&mut control)
-            })
+            super::declared_wait::Enrollment::establish(root, board, program, lane)
         }) {
             Ok(setup) => Some(setup),
             Err(error) => {
@@ -344,25 +275,6 @@ fn board_recovery(board: &Path, program: &str, lane: &str) -> Command {
         ])
         .stdin(Stdio::null());
     command
-}
-
-fn await_fleet_delivery(control: &mut UnixStream) -> Result<(), String> {
-    control
-        .set_read_timeout(Some(Duration::from_secs(270)))
-        .map_err(|error| format!("bound protected native Fleet delivery: {error}"))?;
-    control
-        .write_all(&[FLEET_QUEUED])
-        .map_err(|error| format!("announce authenticated Fleet assignment: {error}"))?;
-    let mut response = [0];
-    let result = control.read_exact(&mut response);
-    control
-        .set_read_timeout(Some(POLL))
-        .map_err(|error| error.to_string())?;
-    result.map_err(|error| format!("wait for exact protected native Fleet delivery: {error}"))?;
-    if response != [FLEET_DELIVERED] {
-        return Err("private evaluator did not confirm its protected native Fleet delivery".into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -556,22 +468,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declared_watcher_fences_ordinary_delivery_and_waits_for_protected_delivery() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
+    fn declared_watcher_starts_under_its_single_authorized_profile() {
         let mut watcher = NativeWatcher::prepare().unwrap();
         let socket = watcher.socket().to_owned();
-        let fenced = Arc::new(AtomicBool::new(false));
-        let delivered = Arc::new(AtomicBool::new(false));
-        let expected_fence = fenced.clone();
-        let expected_delivery = delivered.clone();
         let provider = thread::spawn(move || {
             let (mut control, declared) = authorized_start(&socket).unwrap();
-            assert!(declared && expected_fence.load(Ordering::SeqCst));
-            await_fleet_delivery(&mut control).unwrap();
-            assert!(expected_delivery.load(Ordering::SeqCst));
+            assert!(declared);
             control.write_all(&[STARTED]).unwrap();
             control
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -579,19 +481,7 @@ mod tests {
             assert_eq!(control.read(&mut [0]).unwrap(), 0);
             control.write_all(&[REAPED]).unwrap();
         });
-        watcher
-            .authorize_declared(
-                Duration::from_secs(5),
-                || {
-                    fenced.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-                || {
-                    delivered.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .unwrap();
+        watcher.authorize_declared(Duration::from_secs(5)).unwrap();
         watcher.close().unwrap();
         provider.join().unwrap();
     }

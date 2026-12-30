@@ -300,46 +300,6 @@ pub(super) fn stage_executable(
     Ok(destination.to_owned())
 }
 
-pub(super) fn stage_launcher(source: &Path, pin: &str, runtime: &Path) -> Result<PathBuf, String> {
-    let checkout = source
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("launcher source requires its dev-team checkout")?;
-    let root = runtime.join("dev-team");
-    let scripts = root.join("scripts");
-    fs::create_dir_all(&scripts)
-        .map_err(|error| format!("stage dev-team scripts directory: {error}"))?;
-    for dependency in ["skills", "spec", "setup.md"] {
-        copy_role_source(&checkout.join(dependency), &root.join(dependency))?;
-    }
-    stage_executable(
-        source,
-        &scripts.join("codex-role-lane"),
-        Some(pin),
-        "approved role launcher",
-    )
-}
-
-fn copy_role_source(source: &Path, destination: &Path) -> Result<(), String> {
-    let result = (|| -> io::Result<()> {
-        let kind = fs::symlink_metadata(source)?.file_type();
-        if kind.is_dir() {
-            fs::create_dir(destination)?;
-            for child in fs::read_dir(source)? {
-                let child = child?;
-                copy_role_source(&child.path(), &destination.join(child.file_name()))
-                    .map_err(io::Error::other)?;
-            }
-        } else if kind.is_file() {
-            fs::copy(source, destination)?;
-        } else {
-            return Err(io::Error::other("expected a regular file or directory"));
-        }
-        Ok(())
-    })();
-    result.map_err(|error| format!("stage approved role source {}: {error}", source.display()))
-}
-
 pub(super) fn digest(path: &Path) -> Result<String, String> {
     let mut digest = Sha256::new();
     let mut source =

@@ -22,7 +22,7 @@ use super::{path_arg, runtime, write_once};
 const RPC_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_REPLY_BYTES: u64 = 256 * 1024;
 
-pub(super) struct VerifiedHookTrust {
+pub(in crate::code_lead_eval) struct VerifiedHookTrust {
     file: PathBuf,
     content: Vec<u8>,
     hooks: Vec<ExpectedHook>,
@@ -37,7 +37,7 @@ struct ExpectedHook {
 }
 
 impl VerifiedHookTrust {
-    pub(super) fn for_profile(
+    pub(in crate::code_lead_eval) fn for_profile(
         file: &Path,
         content: Vec<u8>,
         configured: &Value,
@@ -148,25 +148,108 @@ impl VerifiedHookTrust {
         Ok(())
     }
 
-    pub(super) fn read_before_approval(
+    pub(in crate::code_lead_eval) fn verify_loaded(
         &self,
         home: &Path,
         cwd: &Path,
         foreground: &Value,
-    ) -> Result<ApprovedInventory, String> {
+    ) -> Result<(), String> {
         self.verify_file()?;
         let response = read_native_inventory(home, cwd, foreground)?;
         let raw = serde_json::to_vec_pretty(&response)
             .map_err(|error| format!("encode native startup hook inventory: {error}"))?;
-        write_once(&home.join("launch-hook-inventory.json"), &raw)?;
+        write_once(&home.join("launch-loaded-hook-inventory.json"), &raw)?;
         self.verify_file()?;
-        self.verify_inventory(cwd, &response)
+        let loaded = self.verify_inventory_with_status(cwd, &response, "trusted")?;
+        let config =
+            fs::read_to_string(home.join("config.toml")).map_err(|error| error.to_string())?;
+        let config = toml::from_str(&config).map_err(|error| error.to_string())?;
+        if !loaded.matches_state(&config) {
+            return Err("stock lead does not retain the exact approved active hook hashes".into());
+        }
+        Ok(())
+    }
+
+    pub(in crate::code_lead_eval) fn preapprove_private(
+        &self,
+        command: &mut Command,
+        home: &Path,
+        cwd: &Path,
+    ) -> Result<(), String> {
+        self.verify_file()?;
+        if self.file != home.join("hooks.json")
+            || command.get_envs().find(|(key, _)| *key == "CODEX_HOME")
+                != Some((OsStr::new("CODEX_HOME"), Some(home.as_os_str())))
+        {
+            return Err("hook approval requires the exact private role home".into());
+        }
+        let config_path = home.join("config.toml");
+        let mut config: toml::Value =
+            toml::from_str(&fs::read_to_string(&config_path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        if config
+            .get("hooks")
+            .and_then(|hooks| hooks.get("state"))
+            .is_some()
+        {
+            return Err("fresh private role unexpectedly already has a hook trust state".into());
+        }
+        let response = run_inventory(command, home, cwd)?;
+        let approved = self.verify_inventory(cwd, &response)?;
+        write_once(
+            &home.join("launch-hook-inventory.json"),
+            &serde_json::to_vec_pretty(&response).map_err(|error| error.to_string())?,
+        )?;
+        self.verify_file()?;
+        let hashes = approved
+            .hashes
+            .iter()
+            .map(|(key, hash)| {
+                (
+                    key.clone(),
+                    toml::Value::Table(toml::Table::from_iter([(
+                        "trusted_hash".into(),
+                        toml::Value::String(hash.clone()),
+                    )])),
+                )
+            })
+            .collect::<toml::Table>();
+        let hooks = config
+            .as_table_mut()
+            .ok_or("private role config is not a TOML table")?
+            .entry("hooks")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        hooks
+            .as_table_mut()
+            .ok_or("private role hook settings are not a TOML table")?
+            .insert("state".into(), toml::Value::Table(hashes));
+        fs::write(
+            &config_path,
+            toml::to_string(&config).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let stored: toml::Value =
+            toml::from_str(&fs::read_to_string(&config_path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        if !approved.matches_state(&stored) {
+            return Err("private role hook trust did not read back the exact native hashes".into());
+        }
+        self.verify_file()
     }
 
     pub(super) fn verify_inventory(
         &self,
         cwd: &Path,
         response: &Value,
+    ) -> Result<ApprovedInventory, String> {
+        self.verify_inventory_with_status(cwd, response, "untrusted")
+    }
+
+    fn verify_inventory_with_status(
+        &self,
+        cwd: &Path,
+        response: &Value,
+        trust_status: &str,
     ) -> Result<ApprovedInventory, String> {
         let entry = response["result"]["data"]
             .as_array()
@@ -198,7 +281,7 @@ impl VerifiedHookTrust {
                 || hook["source"] != "user"
                 || hook["isManaged"] != false
                 || hook["enabled"] != true
-                || hook["trustStatus"] != "untrusted"
+                || hook["trustStatus"] != trust_status
                 || hook["handlerType"] != "command"
                 || hook["eventName"] != expected.event
                 || hook["command"] != expected.command
@@ -286,23 +369,10 @@ fn read_native_inventory(home: &Path, cwd: &Path, foreground: &Value) -> Result<
     let argv = foreground["argv"]
         .as_array()
         .ok_or("native hook inventory has no launch arguments")?;
-    let (client, server) =
-        UnixStream::pair().map_err(|error| format!("open native hook inventory pipe: {error}"))?;
-    let stdin = server
-        .try_clone()
-        .map_err(|error| format!("duplicate native hook inventory input: {error}"))?;
     // Match the foreground binary, config overrides, environment and exact checkout. The
     // startup TUI uses this same read-only hooks/list request without a thread.
     let mut command = Command::new(format!("/proc/{pid}/exe"));
-    command
-        .env_clear()
-        .envs(variables)
-        .current_dir(cwd)
-        .args(["app-server", "--listen", "stdio://", "--log-dir"])
-        .arg(home.join("hook-inventory-logs"))
-        .stdin(Stdio::from(OwnedFd::from(stdin)))
-        .stdout(Stdio::from(OwnedFd::from(server)))
-        .stderr(Stdio::null());
+    command.env_clear().envs(variables);
     for entry in argv.windows(2).filter(|pair| pair[0] == "-c") {
         command.args([
             "-c",
@@ -311,7 +381,22 @@ fn read_native_inventory(home: &Path, cwd: &Path, foreground: &Value) -> Result<
                 .ok_or("malformed native config override")?,
         ]);
     }
+    run_inventory(&mut command, home, cwd)
+}
+
+fn run_inventory(command: &mut Command, home: &Path, cwd: &Path) -> Result<Value, String> {
+    let (client, server) =
+        UnixStream::pair().map_err(|error| format!("open native hook inventory pipe: {error}"))?;
+    let stdin = server
+        .try_clone()
+        .map_err(|error| format!("duplicate native hook inventory input: {error}"))?;
     let mut child = command
+        .current_dir(cwd)
+        .args(["app-server", "--listen", "stdio://", "--log-dir"])
+        .arg(home.join("hook-inventory-logs"))
+        .stdin(Stdio::from(OwnedFd::from(stdin)))
+        .stdout(Stdio::from(OwnedFd::from(server)))
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("start native hook inventory provider: {error}"))?;
     let readback = inventory_rpc(client, home, cwd);

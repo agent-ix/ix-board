@@ -15,9 +15,10 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    DECLARED_WAIT_TICKET, FIXTURE_TICKET, LiveArgs, find_executable, lane_parts, output_json,
-    read_text, wait_driver, write_once,
+    DECLARED_WAIT_TICKET, FIXTURE_TICKET, find_executable, lane_parts, output_json, read_text,
+    wait_driver, write_once,
 };
+use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
 use crate::code_lead_eval::{c1, live_lane, live_wait::fixture_build};
 use relay_work_wire::Snapshot;
 
@@ -28,7 +29,7 @@ const SENTINEL_LIMIT: Duration = Duration::from_secs(480);
 const IO_LIMIT: Duration = Duration::from_secs(8);
 const PREFLIGHT_KIND: &str = "swm1500-private-queue-preflight-v1";
 
-pub(super) struct PrivateQueue {
+pub(in crate::code_lead_eval) struct PrivateQueue {
     root: PathBuf,
     state: PathBuf,
     config: PathBuf,
@@ -41,15 +42,15 @@ pub(super) struct PrivateQueue {
     cleaned: bool,
 }
 
-pub(super) fn private_paths(run: &Path) -> (PathBuf, PathBuf) {
+pub(in crate::code_lead_eval) fn private_paths(run: &Path) -> (PathBuf, PathBuf) {
     let directory = run.join(PRIVATE_NAME);
     (directory.join("state"), directory.join("policy.json"))
 }
 
 impl PrivateQueue {
-    pub(super) fn new(
+    pub(in crate::code_lead_eval) fn new(
         run: &Path,
-        runtime: &Path,
+        scratch: &Path,
         lane: &str,
         ticket: &str,
     ) -> Result<Self, String> {
@@ -78,7 +79,7 @@ impl PrivateQueue {
                 "disk_path":root, "disk_reserve_bytes":100000000000_u64, "maximum_load":32.0,
                 "max_wait_ms":360000, "hold_ms":540000, "termination_grace_ms":2000,
                 "cargo_build_jobs":4, "rust_test_threads":4,
-                "target_root":runtime.join("build-targets"), "tmpdir":runtime.join("scratch"),
+                "target_root":scratch.join("build-targets"), "tmpdir":scratch,
                 "cache":{"enabled":false}
             }))
             .map_err(|error| format!("encode private build policy: {error}"))?,
@@ -105,7 +106,7 @@ impl PrivateQueue {
         Ok(queue)
     }
 
-    pub(super) fn env(&self) -> [(&'static str, String); 4] {
+    pub(in crate::code_lead_eval) fn env(&self) -> [(&'static str, String); 4] {
         [
             ("IX_BUILD_STATE", self.state.display().to_string()),
             ("IX_BUILD_CONFIG", self.config.display().to_string()),
@@ -114,7 +115,10 @@ impl PrivateQueue {
         ]
     }
 
-    pub(super) fn verify_native_environment(&self, process: &Value) -> Result<(), String> {
+    pub(in crate::code_lead_eval) fn verify_native_environment(
+        &self,
+        process: &Value,
+    ) -> Result<(), String> {
         let pid = process["pid"]
             .as_u64()
             .filter(|pid| *pid > 0)
@@ -147,7 +151,7 @@ impl PrivateQueue {
         command
     }
 
-    pub(super) fn status(&self) -> Result<Value, String> {
+    pub(in crate::code_lead_eval) fn status(&self) -> Result<Value, String> {
         let status = output_json(
             "read private ix-build status",
             self.output(self.command("status"))?,
@@ -192,7 +196,7 @@ impl PrivateQueue {
         }
     }
 
-    pub(super) fn occupy(&mut self) -> Result<(), String> {
+    pub(in crate::code_lead_eval) fn occupy(&mut self) -> Result<(), String> {
         let evaluator =
             env::current_exe().map_err(|error| format!("resolve slot sentinel: {error}"))?;
         // A foreground ix-build supervisor supports a private store with no
@@ -284,7 +288,7 @@ impl PrivateQueue {
         Ok(at)
     }
 
-    pub(super) fn cleanup(&mut self) -> Result<(), String> {
+    pub(in crate::code_lead_eval) fn cleanup(&mut self) -> Result<(), String> {
         let cancelled = self.cancel_owned();
         let stopped = self
             .supervisor
@@ -420,14 +424,14 @@ pub(crate) fn hold_slot(release: &Path) -> Result<(), String> {
     Err("private slot sentinel exceeded its release bound".into())
 }
 
-pub(super) fn fixture_queue_status(lane: &str) -> Result<Value, String> {
+pub(in crate::code_lead_eval) fn fixture_queue_status(lane: &str) -> Result<Value, String> {
     if env::var("IX_BUILD_OWNER").as_deref() != Ok(lane) {
         return Err("native tool does not belong to the exact fixture owner".into());
     }
     verify_private_build_queue(lane)
 }
 
-pub(in super::super) fn verify_private_build_queue(lane: &str) -> Result<Value, String> {
+pub(in crate::code_lead_eval) fn verify_private_build_queue(lane: &str) -> Result<Value, String> {
     let parts = lane_parts(lane)?;
     let state = env::var_os("IX_BUILD_STATE")
         .map(PathBuf::from)
@@ -483,11 +487,11 @@ pub(crate) fn fixture_queue_check(lane: &str) -> Result<Value, String> {
     }))
 }
 
-pub(super) fn preflight_command(evaluator: &str, lane: &str) -> String {
+pub(in crate::code_lead_eval) fn preflight_command(evaluator: &str, lane: &str) -> String {
     format!("{evaluator} fixture-queue-check --lane {lane}")
 }
 
-pub(super) fn queued_at(row: &Value) -> Result<i64, String> {
+pub(in crate::code_lead_eval) fn queued_at(row: &Value) -> Result<i64, String> {
     if row["suspect"] != false
         || row["lifecycle_state"] != "queued"
         || !row["admitted_at_ms"].is_null()
@@ -502,9 +506,9 @@ pub(super) fn queued_at(row: &Value) -> Result<i64, String> {
         .ok_or_else(|| "private queue row has no exact queue timestamp".into())
 }
 
-pub(super) fn observe(
+pub(in crate::code_lead_eval) fn observe(
     queue: &PrivateQueue,
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     run: &Path,
     work: &Snapshot,
     since: i64,
@@ -581,8 +585,7 @@ pub(super) fn observe(
             work,
             request,
             queued,
-        )? && (args.ticket != DECLARED_WAIT_TICKET
-            || wait_driver::v2_provider_matches(&candidate, &status))
+        )? && wait_driver::v2_provider_matches(&candidate, &status)
             && let Some(job) = candidate["job"].as_str()
             && let Some(wait) = c1::completed_wait_for_job(rollout, session, since, job)?.0
             && wait.ticket == args.ticket
@@ -708,7 +711,7 @@ fn closed_during_queue(closed: i64, candidate: &Value, queued: i64, through: i64
 
 fn wait_terminal(
     queue: &PrivateQueue,
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     run: &Path,
     request: &str,
     queued: i64,

@@ -6,6 +6,7 @@ pub(super) mod c2;
 pub(super) mod c3;
 pub(super) mod c5;
 pub(super) mod c6_inventory;
+pub(super) mod fixture_setup;
 pub(super) mod lifecycle;
 pub(super) mod lifecycle_cli;
 pub(super) mod live;

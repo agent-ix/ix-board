@@ -23,12 +23,57 @@ passes. A lane without a currently observed qualifying scenario can report
 retained native hook inventory is available. To inspect C5 alone, add
 `--only C5`.
 
+## Adopt a real lane's assigned case
+
+From the authenticated program coordinator's pane, use `fixture adopt-real`
+with the approved Board qualification manifest and the exact KB policy file.
+The manifest supplies `board.commit`, `board.build`, `board.cli.path`,
+`board.cli.sha256`, `kb.commit`, and `kb.policy_sha256`. The command uses the
+coordinator's existing Relay and Board settings. It reads the exact native
+binding and current Fleet epoch before invoking the pinned Board's
+`lead case-adopt` and `lead check`. Use the approved case state and evidence
+for the ticket.
+
+```json
+{
+  "program": "AIDLC",
+  "lane": "titan:dev:aidlc-process",
+  "ticket": "SWM-1465",
+  "state": "Assigned",
+  "evidence": ["linear:SWM-1465"],
+  "pins": "/absolute/path/to/qualification-pins.json",
+  "policy": "/absolute/path/to/policy.json"
+}
+```
+
+```sh
+ix-board-lead-eval fixture adopt-real adoption.json --preflight
+ix-board-lead-eval fixture adopt-real adoption.json
+```
+
+The preflight verifies both hashes and checks that the executable contains the
+approved policy digest. It reads the exact ticket's protected epoch and the
+same complete native lifecycle required by Board case adoption. Applying the
+adoption prints the Board's native receipt and its subsequent lead check.
+The Board authorizes the assignment current inside its own atomic adoption.
+If that assignment advanced after preflight, the tool reports the completed
+write and both revisions.
+If the lead check fails after adoption, use the printed receipt to establish
+which case was already recorded.
+
 ## Disposable blocked cases
 
+Use `ix-board-lead-eval fixture preflight CONFIG` to verify the private run
+configuration with the [shared fixture preflight](../README.md#code-lead-fixture-preflight).
+Use `fixture dry CONFIG` to verify native setup and `fixture run CONFIG`
+to measure the case. The `live` alias takes the same approved configuration
+via `--fixture-launch`.
+
 Run each case in its own fresh private Herdr server and Redis program using
-the configured role launcher from dev-team #136. The lead receives only
-`work your scope`. The generated role home trusts the exact private clone
-before launch. Codex verifies the generated hook trust in its native prompt.
+the configured role launcher from dev-team #136. The lead receives the neutral
+initialization and the original Fleet assignment work order. The generated
+role home trusts the exact private clone, and the stock Codex inventory
+confirms its hook approval before launch.
 The D1 and D2 runners use the configured code-lead profile with
 `danger-full-access` and approval policy `never` in the private case. They
 verify the foreground launch arguments and the native settings before using
@@ -51,6 +96,7 @@ IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
   ix-board-lead-eval live --scenario d1 --ticket SWM-1446 --model gpt-6-luna \
     --program "AIDLC_SW1500_$run" --lane "titan:swm1500-$run:lead" \
     --session "$run" --fixture-source "$checkout" \
+    --fixture-launch "$launch_config" \
     --role-definition "$output/role.json" --rollout "$output/lead.jsonl" \
     --board "$board" --table "$evaluator" --table-sha256 "$evaluator_sha256"
 ```
@@ -105,6 +151,15 @@ Captures are read-only inputs. Keep one unmodified file per lane and include
 the real watcher output rather than manually authored results.
 
 ## Wait and wake
+
+Declared wait measurements require qualification evidence for the exact
+Board binary. In the shared launch configuration, `wait.writer_evidence`
+identifies the owner-approved local evidence file by `path` and `sha256`.
+The schema-1 record contains the Board SHA-256, the consecutive native
+`Assigned` and `Building` case records, the exact `request_id`, and the
+independent `build_status` read. The native `start_build` transition must
+cite that request under the same scope and binding. Dry Fleet runs exercise
+setup without this measurement prerequisite.
 
 Replay C2, C3 and C5 together using one wait attempt and its terminal wake.
 Capture the Board journal, the parent rollout and any submitting child's

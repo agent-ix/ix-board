@@ -5,9 +5,8 @@
 
 use std::io::Write;
 
-use super::{
-    DECLARED_WAIT_TICKET, FIXTURE_TICKET, LiveArgs, git_checked, lane_parts, read_text, write_once,
-};
+use super::{DECLARED_WAIT_TICKET, FIXTURE_TICKET, git_checked, lane_parts, read_text, write_once};
+use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
 use crate::code_lead_eval::{c1, c2::native_turn_id, live_history::parse_time, live_lane};
 use clap::ValueEnum;
 use ix_board::{lead::eval_sources, work_scope::now_ms};
@@ -29,18 +28,32 @@ const RESTART_SECONDS: u64 = 240;
 const TEST: &str = "c1_live_registered_wait";
 const BOARD_PROBE: &str = "readlink -e -- \"$(command -v ix-board)\"";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub(super) enum Check {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Check {
     Short,
     LongAndFailed,
     Restart,
     DelayedAdmission,
 }
 
-pub(super) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
+pub(in crate::code_lead_eval) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
     let directory = checkout.join("tests");
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("create local wait fixture test directory: {error}"))?;
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(
+                "the wait fixture tests directory must be a real directory in the clone".into(),
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&directory)
+            .map_err(|error| format!("create local wait fixture test directory: {error}"))?,
+        Err(error) => {
+            return Err(format!(
+                "verify local wait fixture tests directory: {error}"
+            ));
+        }
+    }
     let source = format!(
         "use std::{{thread, time::Duration}};\n\
          #[test]\nfn short_success() {{ thread::sleep(Duration::from_secs({SHORT_SECONDS})); }}\n\
@@ -50,11 +63,34 @@ pub(super) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
          #[test]\nfn restart_success() {{ thread::sleep(Duration::from_secs({RESTART_SECONDS})); }}\n"
     );
     let file = format!("tests/{TEST}.rs");
-    write_once(&checkout.join(&file), source.as_bytes())?;
+    let destination = checkout.join(&file);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.is_file() => {
+            if fs::read(&destination)
+                .map_err(|error| format!("read local wait fixture test: {error}"))?
+                != source.as_bytes()
+            {
+                return Err(
+                    "the existing local wait fixture differs from the approved test source".into(),
+                );
+            }
+        }
+        Ok(_) => {
+            return Err("the local wait fixture test must be a regular file in the clone".into());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            write_once(&destination, source.as_bytes())?
+        }
+        Err(error) => return Err(format!("verify local wait fixture test: {error}")),
+    }
     git_checked(checkout, ["add", "--", &file])
 }
 
-pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
+pub(in crate::code_lead_eval) fn prompt(
+    args: &WaitRun<'_>,
+    board: &str,
+    evaluator: &str,
+) -> String {
     if args.wait_check == Check::DelayedAdmission {
         return delayed_prompt(args, board, evaluator);
     }
@@ -110,12 +146,8 @@ pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
     )
 }
 
-fn delayed_prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
-    let run = args
-        .role_definition
-        .parent()
-        .expect("verified role definition has a parent");
-    let (state, config) = super::delayed_admission::private_paths(run);
+fn delayed_prompt(args: &WaitRun<'_>, board: &str, evaluator: &str) -> String {
+    let (state, config) = super::delayed_admission::private_paths(args.root);
     let submit = format!(
         "ix-build run --state {} --config {} --ticket {} --class point --units 4 --memory 8GB -- cargo test -j 4 --test {TEST} delayed_success -- --exact --test-threads=1",
         super::shell_word(&state.display().to_string()),
@@ -181,9 +213,13 @@ pub(crate) fn fixture_wait(
         return Err("native pane or single-ticket fixture scope could not be verified".into());
     }
     let files = eval_sources::role_files(&work.binding)?;
-    if files.home.file_name().and_then(|name| name.to_str()) != Some("lead-codex-home") {
+    if !matches!(
+        files.home.file_name().and_then(|name| name.to_str()),
+        Some("lead-codex-home" | "lead-home")
+    ) {
         return Err("current native home is outside the disposable wait fixture".into());
     }
+    let declared = env::var("IX_RELAY_CODEX_WAKE_ROUTE").as_deref() == Ok("scoped");
     let watcher = files
         .home
         .parent()
@@ -199,7 +235,7 @@ pub(crate) fn fixture_wait(
             let enqueued_at = super::delayed_admission::queued_at(build)?;
             if let Some(candidate) =
                 exact_queued_registration(&frames, program, &work, request, enqueued_at)?
-                && (ticket != DECLARED_WAIT_TICKET || v2_provider_matches(&candidate, &status))
+                && v2_provider_matches(&candidate, &status)
             {
                 let after = eval_sources::assignment(program, lane)?;
                 if after.binding != work.binding
@@ -217,7 +253,9 @@ pub(crate) fn fixture_wait(
             thread::sleep(Duration::from_millis(500));
             continue;
         }
-        if let Some(candidate) = latest_exact_registration(&frames, program, &work, request)? {
+        if let Some(candidate) =
+            latest_exact_registration(&frames, program, &work, request, declared)?
+        {
             let status = live_lane::build_status()?;
             let mut builds = status["requests"]
                 .as_array()
@@ -229,7 +267,7 @@ pub(crate) fn fixture_wait(
                     && row["ticket"] == ticket
                     && row["lifecycle_state"] == "running"
                     && row["suspect"] == false
-                    && if ticket == DECLARED_WAIT_TICKET {
+                    && if declared {
                         let admission = &candidate["admission"]["evidence"];
                         let matches_phase = if row["admitted_at_ms"].as_i64().is_some() {
                             admission["admitted_at"] == row["admitted_at_ms"]
@@ -267,7 +305,7 @@ pub(crate) fn fixture_wait(
     )
 }
 
-pub(super) fn v2_provider_matches(wake: &Value, status: &Value) -> bool {
+pub(in crate::code_lead_eval) fn v2_provider_matches(wake: &Value, status: &Value) -> bool {
     let provider = &wake["request"]["provider"];
     ["store_id", "host"].into_iter().all(|key| {
         status[key]
@@ -276,7 +314,7 @@ pub(super) fn v2_provider_matches(wake: &Value, status: &Value) -> bool {
     })
 }
 
-pub(super) fn exact_queued_registration(
+pub(in crate::code_lead_eval) fn exact_queued_registration(
     frames: &str,
     program: &str,
     work: &Snapshot,
@@ -284,7 +322,7 @@ pub(super) fn exact_queued_registration(
     enqueued_at: i64,
 ) -> Result<Option<Value>, String> {
     Ok(
-        latest_exact_registration(frames, program, work, request)?.filter(|wake| {
+        latest_exact_registration(frames, program, work, request, true)?.filter(|wake| {
             wake["request"]["queued_at_ms"].as_i64() == Some(enqueued_at)
                 && wake["request"]["running_at_ms"].is_null()
                 && wake["admission"].is_null()
@@ -298,6 +336,7 @@ fn latest_exact_registration(
     program: &str,
     work: &Snapshot,
     request_id: &str,
+    declared: bool,
 ) -> Result<Option<Value>, String> {
     let recipient = serde_json::to_value(&work.binding)
         .map_err(|_| "exact native recipient cannot be encoded")?;
@@ -326,20 +365,16 @@ fn latest_exact_registration(
     };
     let wake = &row["codex_wake"];
     let request = &wake["request"];
-    let exact_request = match ticket {
-        DECLARED_WAIT_TICKET => {
-            request["version"] == 2
-                && wake["job"] == request_id
-                && request["request_id"] == request_id
-                && request["case_id"].as_str().is_some_and(|id| !id.is_empty())
-                && request["ticket_epoch_ms"] == scope.set_at_ms
-        }
-        FIXTURE_TICKET => {
-            wake["attempt_sha256"] == digest
-                && wake["job"].as_str() == digest.get(..16)
-                && request["attempt_sha256"] == digest
-        }
-        _ => false,
+    let exact_request = if declared {
+        request["version"] == 2
+            && wake["job"] == request_id
+            && request["request_id"] == request_id
+            && request["case_id"].as_str().is_some_and(|id| !id.is_empty())
+            && request["ticket_epoch_ms"] == scope.set_at_ms
+    } else {
+        wake["attempt_sha256"] == digest
+            && wake["job"].as_str() == digest.get(..16)
+            && request["attempt_sha256"] == digest
     };
     let exact = row["lane"] == work.binding.address
         && row["ticket"] == ticket
@@ -360,8 +395,8 @@ fn latest_exact_registration(
     Ok(exact.then(|| wake.clone()))
 }
 
-pub(super) fn observe(
-    args: &LiveArgs,
+pub(in crate::code_lead_eval) fn observe(
+    args: &WaitRun<'_>,
     root: &Path,
     session: &str,
     since: i64,
@@ -410,8 +445,8 @@ pub(super) fn observe(
     super::require_fixture_proof(results)
 }
 
-pub(super) fn wait_for_closed_turn(
-    args: &LiveArgs,
+pub(in crate::code_lead_eval) fn wait_for_closed_turn(
+    args: &WaitRun<'_>,
     session: &str,
     since: i64,
     window: Duration,
@@ -433,7 +468,7 @@ pub(super) fn wait_for_closed_turn(
 }
 
 fn freeze_short_request(
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     root: &Path,
     session: &str,
     since: i64,
@@ -494,7 +529,7 @@ fn freeze_short_request(
 }
 
 fn wait_for_wake(
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     session: &str,
     since: i64,
     watcher: &Path,
@@ -521,7 +556,7 @@ fn wait_for_wake(
     ))
 }
 
-pub(super) fn continuation_input(rollout: &str, finished: i64) -> bool {
+pub(in crate::code_lead_eval) fn continuation_input(rollout: &str, finished: i64) -> bool {
     let mut turn = None;
     for row in rollout
         .lines()
@@ -546,9 +581,9 @@ pub(super) fn continuation_input(rollout: &str, finished: i64) -> bool {
     false
 }
 
-pub(super) fn terminal_time(
+pub(in crate::code_lead_eval) fn terminal_time(
     frames: &str,
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     session: &str,
     since: i64,
     terminal_state: &str,
@@ -567,7 +602,7 @@ pub(super) fn terminal_time(
                 && row["ticket"] == args.ticket
                 && row["outcome"] == "QUEUED"
                 && wake["recipient"]["session"] == session
-                && if args.ticket == DECLARED_WAIT_TICKET {
+                && if args.declared() {
                     wake["request"]["version"] == 2
                         && request_id.is_some_and(|id| {
                             wake["request"]["request_id"] == id
@@ -588,11 +623,11 @@ pub(super) fn terminal_time(
         })
 }
 
-pub(super) fn whole_lines(source: &str) -> &str {
+pub(in crate::code_lead_eval) fn whole_lines(source: &str) -> &str {
     source.rfind('\n').map_or("", |end| &source[..=end])
 }
 
-pub(super) fn retain_table(
+pub(in crate::code_lead_eval) fn retain_table(
     root: &Path,
     name: &str,
     output: std::io::Result<Output>,
@@ -619,6 +654,16 @@ pub(super) fn retain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_test_staging_refuses_a_tests_symlink_outside_the_private_clone() {
+        let outside = tempfile::tempdir().unwrap();
+        let clone = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), clone.path().join("tests")).unwrap();
+        let error = add_wait_tests(clone.path()).unwrap_err();
+        assert!(error.contains("real directory"), "{error}");
+        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
 
     #[test]
     fn wait_observation_requires_the_wake_turn_input_to_be_written() {
@@ -651,7 +696,7 @@ mod tests {
             "version": 3, "observed_at_ms": 3000,
             "binding":{"address":"titan:swm1500-fixture:lead","kind":"codex","machine":"titan",
               "pane":"w1:p1","process_id":123,"session":"exact-native"},
-            "scope":{"description":null,"refs":[{"id":"SWM-1500","kind":"ticket","label":null}],
+            "scope":{"description":null,"refs":[{"id":DECLARED_WAIT_TICKET,"kind":"ticket","label":null}],
               "set_at_ms":2000,"set_by":"titan:dev:lead"},
             "paused":null,"assignments":[]
         }))
@@ -660,18 +705,30 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
         let frame = json!({
             "program":"AIDLC_SW1500_fixture","complete":true,"recovery":[{
-                "lane":work.binding.address,"ticket":"SWM-1500","outcome":"WAIT_REGISTERED",
+                "lane":work.binding.address,"ticket":DECLARED_WAIT_TICKET,"outcome":"WAIT_REGISTERED",
                 "codex_wake":{"recipient":work.binding,"attempt_sha256":digest,"job":&digest[..16],
                     "wake":format!("codex-wake-v2:{digest}"),"expires_at_ms":i64::MAX,
                     "request":{"program":"AIDLC_SW1500_fixture","lane":work.binding.address,
-                        "ticket":"SWM-1500","attempt_sha256":digest,"scope_set_at_ms":2000}
+                        "ticket":DECLARED_WAIT_TICKET,"attempt_sha256":digest,"scope_set_at_ms":2000}
                 }
             }]
         });
         let select = |frames: &str| {
-            latest_exact_registration(frames, "AIDLC_SW1500_fixture", &work, request).unwrap()
+            latest_exact_registration(frames, "AIDLC_SW1500_fixture", &work, request, false)
+                .unwrap()
         };
         assert!(select(&frame.to_string()).is_some());
+        assert!(
+            latest_exact_registration(
+                &frame.to_string(),
+                "AIDLC_SW1500_fixture",
+                &work,
+                request,
+                true
+            )
+            .unwrap()
+            .is_none()
+        );
         let mut wrong_session = frame.clone();
         wrong_session["recovery"][0]["codex_wake"]["recipient"]["session"] = json!("old-native");
         assert!(select(&format!("{frame}\n{wrong_session}")).is_none());

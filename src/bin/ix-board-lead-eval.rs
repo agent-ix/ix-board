@@ -26,6 +26,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Run a disposable fixture or adopt a real lane's assigned case.
+    Fixture {
+        /// Fixture operation and its launch configuration or run directory.
+        #[arg(value_names = ["OPERATION", "PATH", "ACTION"], num_args = 2..=3)]
+        args: Vec<String>,
+        /// Verify the real-lane adoption prerequisites without writing a case.
+        #[arg(long)]
+        preflight: bool,
+    },
     /// Drive a named scenario on a disposable configured Herdr code lead.
     Live(code_lead_eval::live::LiveArgs),
     #[command(hide = true)]
@@ -560,6 +569,15 @@ fn collect_live_c6(
 
 fn run(cli: Cli) -> ExitCode {
     let command = match cli.command {
+        Command::Fixture { args, preflight } => {
+            return match code_lead_eval::fixture_setup::dispatch(&args, preflight) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Disposable fixture incomplete: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Command::Live(args) => {
             return match code_lead_eval::live::run(args) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -1437,6 +1455,34 @@ mod tests {
             let (_directory, path) = capture(&text);
             assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
         }
+    }
+
+    #[test]
+    fn disposable_fixture_modes_share_the_same_cli_entry() {
+        for mode in ["preflight", "dry", "run"] {
+            let cli = Cli::try_parse_from(["ix-board-lead-eval", "fixture", mode, "fixture.json"])
+                .unwrap();
+            assert!(
+                matches!(cli.command, Command::Fixture { args, preflight: false } if args == [mode, "fixture.json"])
+            );
+            assert!(Cli::try_parse_from(["ix-board-lead-eval", "fixture", mode]).is_err());
+        }
+    }
+
+    #[test]
+    fn real_adoption_accepts_the_documented_read_only_flag() {
+        let cli = Cli::try_parse_from([
+            "ix-board-lead-eval",
+            "fixture",
+            "adopt-real",
+            "adoption.json",
+            "--preflight",
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Command::Fixture { args, preflight: true }
+            if args == ["adopt-real", "adoption.json"])
+        );
     }
 
     #[test]
