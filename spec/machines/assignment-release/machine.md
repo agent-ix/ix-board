@@ -806,7 +806,7 @@ Pre: ResourceChanged
 
 ### m49_t13_publication
 
-M49-T13-Publication applies E182 from SettlingResources. Record the publication receipt and account for ongoing custody.
+M49-T13-Publication applies E182 from SettlingResources. Record the attributable outcome and account for any retained custody. A failed or no-output outcome supplies no artifact identity, integrity or location proof. Only the original independent resource disposition can clear the outstanding custody.
 
 Pre: ResourceChanged
 
