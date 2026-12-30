@@ -6,7 +6,7 @@ profile v = "filament.value.complete/v1";
 
 enum Agent { Intended, Other, Unknown }
 enum Evidence { Missing, Delivered, Read, Acted }
-enum Phase { Offered, DeliveryPending, Read, Accepted, Adopted, Withdrawn, Expired, Ended }
+enum Phase { Unopened, Offered, DeliveryPending, Read, Accepted, Adopted, Withdrawn, Expired, Ended }
 
 function verifiedAcceptance using v(actor: Agent, proof: Evidence, exactHandoff: Boolean,
                                     exactGeneration: Boolean, readVerified: Boolean): Boolean pure {
@@ -25,7 +25,7 @@ enum OfferId { Selected, Competing }
 enum Generation { Original, Successor }
 enum ReadId { Missing, Original, Successor }
 enum ActedId { Missing, Original, Successor }
-enum Origin { Committed, Appended, Transfer }
+enum OpeningKind { DirectCommit, DirectAppend, TransferRequest }
 enum DeadlineState { Armed, Cancelled, Fired, Unset }
 enum ClockProof { Due, Early, Stale }
 enum Commit { Write, Replay, Refuse }
@@ -68,6 +68,13 @@ record OriginalOccurrence {
   contentValue: Integer;
 }
 
+record OpeningEvidence {
+  kind: OpeningKind;
+  original: OriginalOccurrence;
+  authorized: Boolean;
+  exactLaneHandoff: Boolean;
+}
+
 function occurrenceRef using v(issuerKey: Integer, occurrenceId: Integer, contentValue: Integer): OriginalOccurrence pure {
   OriginalOccurrence {issuerKey: issuerKey, occurrenceId: occurrenceId, contentValue: contentValue}
 }
@@ -86,7 +93,7 @@ function sameDefinition using v(a: DefinitionRef, b: DefinitionRef): Boolean pur
 
 record OfferState {
   offer: OfferId;
-  definingKind: Origin;
+  definingOccurrence: OriginalOccurrence;
   phase: Phase;
   generation: Generation;
   readReceipt: ReadId;
@@ -97,23 +104,34 @@ record OfferState {
   adoptionOccurrence: OriginalOccurrence;
 }
 
-function openWithDefinitions using v(offer: OfferId, definingKind: Origin, deadlineState: DeadlineState,
+function openWithDefinitions using v(offer: OfferId, evidence: OpeningEvidence, p20Configured: Boolean,
                                      roleDefinition: DefinitionRef, taskDefinition: DefinitionRef): OfferState pure {
+  let authorizedHandoff: Boolean = evidence.kind = OpeningKind::TransferRequest
+    and evidence.authorized and evidence.exactLaneHandoff in
   OfferState {
-    offer: offer, definingKind: definingKind, phase: Phase::Offered, generation: Generation::Original,
-    readReceipt: ReadId::Missing, actedReceipt: ActedId::Missing, deadlineState: deadlineState,
+    offer: offer, definingOccurrence: evidence.original,
+    phase: if authorizedHandoff then Phase::Offered else Phase::Unopened, generation: Generation::Original,
+    readReceipt: ReadId::Missing, actedReceipt: ActedId::Missing,
+    deadlineState: if authorizedHandoff and p20Configured then DeadlineState::Armed else DeadlineState::Unset,
     roleDefinition: roleDefinition, taskDefinition: taskDefinition, adoptionOccurrence: occurrenceRef(0, 0, 0)
   }
 }
 
-function openOffer using v(offer: OfferId, definingKind: Origin, deadlineState: DeadlineState): OfferState pure {
-  openWithDefinitions(offer, definingKind, deadlineState, definitionRef(7, 81, 3), definitionRef(14, 51, 5))
+function transferRequest using v(): OpeningEvidence pure {
+  OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: occurrenceRef(7, 76, 1),
+    authorized: true, exactLaneHandoff: true
+  }
+}
+
+function openOffer using v(offer: OfferId, evidence: OpeningEvidence, p20Configured: Boolean): OfferState pure {
+  openWithDefinitions(offer, evidence, p20Configured, definitionRef(7, 81, 3), definitionRef(14, 51, 5))
 }
 
 function advanceOffer using v(offer: OfferState, phase: Phase, generation: Generation,
                               readReceipt: ReadId, actedReceipt: ActedId, deadlineState: DeadlineState): OfferState pure {
   OfferState {
-    offer: offer.offer, definingKind: offer.definingKind, phase: phase, generation: generation,
+    offer: offer.offer, definingOccurrence: offer.definingOccurrence, phase: phase, generation: generation,
     readReceipt: readReceipt, actedReceipt: actedReceipt, deadlineState: deadlineState,
     roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition, adoptionOccurrence: offer.adoptionOccurrence
   }
@@ -184,7 +202,7 @@ function recordCommitWithOccurrence using v(offer: OfferState, decision: Commit,
                                             occurrence: OriginalOccurrence): OfferState pure {
   if decision = Commit::Write and offer.phase = Phase::Accepted
   then OfferState {
-    offer: offer.offer, definingKind: offer.definingKind, phase: Phase::Adopted, generation: offer.generation,
+    offer: offer.offer, definingOccurrence: offer.definingOccurrence, phase: Phase::Adopted, generation: offer.generation,
     readReceipt: offer.readReceipt, actedReceipt: offer.actedReceipt, deadlineState: DeadlineState::Cancelled,
     roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition, adoptionOccurrence: occurrence
   }
@@ -209,15 +227,51 @@ function rebindAccepted using v(offer: OfferState, id: OfferId, oldGeneration: G
   else offer
 }
 
-function expireOffer using v(offer: OfferState, id: OfferId, definingKind: Origin, proof: ClockProof): OfferState pure {
-  if offer.offer = id and offer.definingKind = definingKind and offer.deadlineState = DeadlineState::Armed
+function expireOffer using v(offer: OfferState, id: OfferId, definingOccurrence: OriginalOccurrence, proof: ClockProof): OfferState pure {
+  if offer.offer = id and sameOccurrence(offer.definingOccurrence, definingOccurrence)
+    and offer.deadlineState = DeadlineState::Armed
     and proof = ClockProof::Due
   then advanceOffer(offer, Phase::Expired, offer.generation, ReadId::Missing, ActedId::Missing, DeadlineState::Fired)
   else offer
 }
 
+function openingTraces using v(): Boolean pure {
+  let transfer: OpeningEvidence = transferRequest() in
+  let opened: OfferState = openOffer(OfferId::Selected, transfer, true) in
+  let unconfigured: OfferState = openOffer(OfferId::Selected, transfer, false) in
+  let directCommit: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::DirectCommit, original: occurrenceRef(7, 73, 1),
+    authorized: true, exactLaneHandoff: true
+  }, true) in
+  let directAppend: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::DirectAppend, original: occurrenceRef(7, 74, 1),
+    authorized: true, exactLaneHandoff: true
+  }, true) in
+  let unauthorizedTransfer: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: transfer.original,
+    authorized: false, exactLaneHandoff: true
+  }, true) in
+  let noLaneTransfer: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: transfer.original,
+    authorized: true, exactLaneHandoff: false
+  }, true) in
+  opened.phase = Phase::Offered and opened.deadlineState = DeadlineState::Armed
+    and expireOffer(opened, OfferId::Selected, transfer.original, ClockProof::Due).phase = Phase::Expired
+    and unconfigured.phase = Phase::Offered and unconfigured.deadlineState = DeadlineState::Unset
+    and expireOffer(unconfigured, OfferId::Selected, transfer.original, ClockProof::Due).phase = Phase::Offered
+    and directCommit.phase = Phase::Unopened and directCommit.deadlineState = DeadlineState::Unset
+    and expireOffer(directCommit, OfferId::Selected, directCommit.definingOccurrence, ClockProof::Due).phase = Phase::Unopened
+    and directAppend.phase = Phase::Unopened and directAppend.deadlineState = DeadlineState::Unset
+    and expireOffer(directAppend, OfferId::Selected, directAppend.definingOccurrence, ClockProof::Due).phase = Phase::Unopened
+    and recordActed(directCommit, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Unopened
+    and recordActed(directAppend, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Unopened
+    and unauthorizedTransfer.phase = Phase::Unopened and unauthorizedTransfer.deadlineState = DeadlineState::Unset
+    and noLaneTransfer.phase = Phase::Unopened and noLaneTransfer.deadlineState = DeadlineState::Unset
+}
+
 function custodyTraces using v(): Boolean pure {
-  let offered: OfferState = openOffer(OfferId::Selected, Origin::Committed, DeadlineState::Armed) in
+  let transfer: OpeningEvidence = transferRequest() in
+  let offered: OfferState = openOffer(OfferId::Selected, transfer, true) in
   let read: OfferState = recordRead(offered, OfferId::Selected, Generation::Original, ReadId::Original) in
   let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
   let decision: Commit = tryCommit(accepted, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original, true, true, true) in
@@ -227,7 +281,6 @@ function custodyTraces using v(): Boolean pure {
   let rebound: OfferState = rebindAccepted(accepted, OfferId::Selected, Generation::Original, Generation::Successor, true) in
   let successorRead: OfferState = recordRead(rebound, OfferId::Selected, Generation::Successor, ReadId::Successor) in
   let successorAccepted: OfferState = recordActed(successorRead, OfferId::Selected, Generation::Successor, ReadId::Successor, ActedId::Successor) in
-  let origins: Sequence<Origin>[3, 3] = sequence[Origin::Committed, Origin::Appended, Origin::Transfer] in
   accepted.phase = Phase::Accepted
     and recordActed(accepted, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).actedReceipt = ActedId::Original
     and recordActed(read, OfferId::Competing, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Read
@@ -243,16 +296,14 @@ function custodyTraces using v(): Boolean pure {
     and rebound.phase = Phase::DeliveryPending and rebound.actedReceipt = ActedId::Missing and rebound.deadlineState = DeadlineState::Armed
     and recordActed(successorRead, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Read
     and tryCommit(successorAccepted, OfferId::Selected, Generation::Successor, ReadId::Successor, ActedId::Successor, true, true, true) = Commit::Write
-    and expireOffer(accepted, OfferId::Selected, Origin::Committed, ClockProof::Early).phase = Phase::Accepted
-    and expireOffer(accepted, OfferId::Selected, Origin::Committed, ClockProof::Stale).phase = Phase::Accepted
-    and expireOffer(accepted, OfferId::Selected, Origin::Transfer, ClockProof::Due).phase = Phase::Accepted
-    and expireOffer(withdrawn, OfferId::Selected, Origin::Committed, ClockProof::Due).phase = Phase::Withdrawn
-    and expireOffer(adopted, OfferId::Selected, Origin::Committed, ClockProof::Due).phase = Phase::Adopted
-    and expireOffer(openOffer(OfferId::Selected, Origin::Committed, DeadlineState::Unset), OfferId::Selected,
-                    Origin::Committed, ClockProof::Due).phase = Phase::Offered
-    and (forall(definingKind in origins:
-      expireOffer(openOffer(OfferId::Selected, definingKind, DeadlineState::Armed), OfferId::Selected, definingKind, ClockProof::Due).phase = Phase::Expired
-    ))
+    and expireOffer(accepted, OfferId::Selected, transfer.original, ClockProof::Early).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, transfer.original, ClockProof::Stale).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, occurrenceRef(7, 76, 2), ClockProof::Due).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, occurrenceRef(7, 77, 1), ClockProof::Due).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, occurrenceRef(8, 76, 1), ClockProof::Due).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Competing, transfer.original, ClockProof::Due).phase = Phase::Accepted
+    and expireOffer(withdrawn, OfferId::Selected, transfer.original, ClockProof::Due).phase = Phase::Withdrawn
+    and expireOffer(adopted, OfferId::Selected, transfer.original, ClockProof::Due).phase = Phase::Adopted
 }
 
 function matchingReadback using v(roleDefinition: DefinitionRef, taskDefinition: DefinitionRef): BindingReadback pure {
@@ -291,7 +342,7 @@ function definitionAndGrantTraces using v(): Boolean pure {
   let spent: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentHere) in
   let roleDefinition: DefinitionRef = definitionRef(9, 61, 3) in
   let taskDefinition: DefinitionRef = definitionRef(6, 91, 8) in
-  let offer: OfferState = openWithDefinitions(OfferId::Selected, Origin::Committed, DeadlineState::Armed,
+  let offer: OfferState = openWithDefinitions(OfferId::Selected, transferRequest(), true,
                                                 roleDefinition, taskDefinition) in
   let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
   let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
@@ -327,7 +378,7 @@ function exactReplayTraces using v(): Boolean pure {
   let original: OriginalOccurrence = occurrenceRef(7, 45, 81) in
   let roleDefinition: DefinitionRef = definitionRef(9, 61, 3) in
   let taskDefinition: DefinitionRef = definitionRef(6, 91, 8) in
-  let offer: OfferState = openWithDefinitions(OfferId::Selected, Origin::Committed, DeadlineState::Armed,
+  let offer: OfferState = openWithDefinitions(OfferId::Selected, transferRequest(), true,
                                              roleDefinition, taskDefinition) in
   let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
   let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
@@ -372,6 +423,7 @@ function checkHandoff using v(): Boolean pure {
       ))))))))))
   and adopt(Phase::Accepted, Agent::Intended, Evidence::Acted, true, true, true, true, true, true) = Phase::Adopted
   and adopt(Phase::Accepted, Agent::Other, Evidence::Acted, true, true, true, true, true, true) = Phase::Accepted
+  and openingTraces()
   and custodyTraces()
   and definitionAndGrantTraces()
   and exactReplayTraces()
