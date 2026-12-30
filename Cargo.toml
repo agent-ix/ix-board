@@ -53,6 +53,13 @@ signal-hook = "0.3"
 [features]
 # The in-memory program store, for this crate's own tests.
 test-support = []
+# Validate private release inputs and embed the exact conformance-tested policy.
+declared-lead-policy = []
+
+[build-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.10"
 
 [dev-dependencies]
 ix-board = { path = ".", features = ["test-support"] }
