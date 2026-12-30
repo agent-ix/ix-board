@@ -40,7 +40,7 @@ It checks current lane assignments, open pull requests, blocker references and t
 The program's `lanes` list is the roster: the check evaluates exactly those lanes and no others.
 A lane's tickets come only from the ticket references of its ix-relay lane scope.
 A shared human assignee alone does not establish worker ownership. Branch-only ownership remains uncertain until reconciled.
-Missing projects, lanes, references or source coverage produce `UNKNOWN`.
+Missing projects, lanes, references or source coverage produce `UNKNOWN`. There is one exception. When every lane is working or waiting and scope membership was read, an unreadable GitHub source or one lane's failed continuation read gives `WAITING` with `evidence_complete: false`, and the Stop hook still holds.
 
 ## Run the check
 
@@ -61,7 +61,7 @@ The report separates its result, completeness and findings.
 | `WAITING` | Workers have active work or waits | 0 |
 | `NO_READY_WORK` | Complete scope inventory has no unowned ready work | 0 |
 | `ACTION_REQUIRED` | A named coordinator obligation is overdue | 1 |
-| `UNKNOWN` | Required evidence is unavailable | 1 |
+| `UNKNOWN` | Required evidence is unavailable, other than the exception above | 1 |
 
 Read `findings` even when reminders are suppressed. Each finding includes its stable `id`, action, eligibility, suppression and escalation state.
 `inventory.unavailable` names readiness sources that could not be read. A
