@@ -49,9 +49,10 @@ const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
 const EFFORT: &str = "high";
 const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
-const ROLLOUT_LAUNCHER: &str = ".local/state/dev-team/AIDLC/swm-1389/declared-rollout-a3fab3a8/dev-team-bc0e68a5/scripts/codex-role-lane";
+const ROLLOUT_LAUNCHER: &str =
+    ".local/state/dev-team/AIDLC/swm-1389/a3-merged-pins/dev-team-18320800/scripts/codex-role-lane";
 const ROLLOUT_LAUNCHER_SHA256: &str =
-    "0e658c588f972d2cc9c3573ca189993f0d2fc99ff4557008791615850626a37f";
+    "287635b648dfb342983e2c1486bdda0abc9498225e4ba40b2719e8403f792e0d";
 const BLOCKED_CASE_PROMPT: &str = "work your scope";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -116,6 +117,18 @@ pub(crate) struct LiveArgs {
     /// Absolute path to the approved Board binary with native Codex wake support.
     #[arg(long)]
     pub(super) board: PathBuf,
+    /// Absolute path to the pinned Relay CLI, supplied together with the watcher pins.
+    #[arg(long)]
+    agent_msg: Option<PathBuf>,
+    /// SHA-256 of the pinned Relay CLI.
+    #[arg(long)]
+    agent_msg_sha256: Option<String>,
+    /// Absolute path to the pinned Relay watcher, supplied together with the CLI pins.
+    #[arg(long)]
+    relay_watcher: Option<PathBuf>,
+    /// SHA-256 of the pinned Relay watcher.
+    #[arg(long)]
+    relay_watcher_sha256: Option<String>,
     /// Absolute path to the same named-lane evaluator used for the real lanes.
     #[arg(long, required_unless_present = "plan_kb")]
     pub(super) table: Option<PathBuf>,
@@ -128,6 +141,40 @@ pub(crate) struct LiveArgs {
     /// Milliseconds between fixture readiness reads.
     #[arg(long, default_value_t = 3_000, value_parser = clap::value_parser!(u64).range(100..=10_000))]
     pub(super) interval_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct RelayPins<'a> {
+    cli: (&'a Path, &'a str),
+    watcher: (&'a Path, &'a str),
+}
+
+impl LiveArgs {
+    fn relay_pins(&self) -> Result<Option<RelayPins<'_>>, String> {
+        match (
+            self.agent_msg.as_deref(),
+            self.agent_msg_sha256.as_deref(),
+            self.relay_watcher.as_deref(),
+            self.relay_watcher_sha256.as_deref(),
+        ) {
+            (None, None, None, None) => Ok(None),
+            (Some(cli), Some(cli_sha256), Some(watcher), Some(watcher_sha256)) => {
+                if self.scenario == Scenario::DeclaredPlan {
+                    return Err("declared-plan provisioning does not use the Relay executable pair".into());
+                }
+                if !cli.is_absolute() || !watcher.is_absolute() {
+                    return Err("pinned Relay CLI and watcher paths must be absolute".into());
+                }
+                if ![cli_sha256, watcher_sha256].iter().all(|pin| {
+                    pin.len() == 64 && pin.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+                }) {
+                    return Err("Relay executable pins must be lowercase SHA-256 digests".into());
+                }
+                Ok(Some(RelayPins { cli: (cli, cli_sha256), watcher: (watcher, watcher_sha256) }))
+            }
+            _ => Err("supply --agent-msg, --agent-msg-sha256, --relay-watcher and --relay-watcher-sha256 together".into()),
+        }
+    }
 }
 
 struct PrivateRedis {
@@ -499,18 +546,32 @@ fn run_fixture_providers(
     let rollout_wait = is_rollout_wait(args);
     let (launcher_source, launcher_pin) = role_launcher(rollout_wait)?;
     let launcher = runtime::stage_launcher(&launcher_source, &launcher_pin, runtime_dir)?;
-    let relay_tool = runtime::stage_executable(
-        &find_executable("agent-msg")?,
-        &runtime_dir.join("agent-msg"),
-        None,
-        "Relay hook",
-    )?;
-    let relay_watcher = runtime::stage_executable(
-        &find_executable("relay-watcher")?,
-        &runtime_dir.join("relay-watcher"),
-        None,
+    let pins = args.relay_pins()?;
+    let stage_relay = |name: &str, pin: Option<(&Path, &str)>, label: &str| {
+        let destination = runtime_dir.join(name);
+        match pin {
+            Some((path, sha256)) => {
+                runtime::stage_executable(path, &destination, Some(sha256), label)
+            }
+            None => runtime::stage_executable(&find_executable(name)?, &destination, None, label),
+        }
+    };
+    let relay_tool = stage_relay("agent-msg", pins.map(|pins| pins.cli), "Relay CLI")?;
+    let relay_watcher = stage_relay(
+        "relay-watcher",
+        pins.map(|pins| pins.watcher),
         "Relay watcher",
     )?;
+    if let Some(pins) = pins {
+        let sources = json!({
+            "agent_msg": {"path": pins.cli.0, "staged_path": relay_tool, "sha256": pins.cli.1},
+            "relay_watcher": {"path": pins.watcher.0, "staged_path": relay_watcher, "sha256": pins.watcher.1}
+        });
+        write_once(
+            &root.join("relay-source.json"),
+            sources.to_string().as_bytes(),
+        )?;
+    }
     let blocked_case = args.scenario != Scenario::Wait;
     if blocked_case {
         verify_tracker_case(args.scenario, &board)?;
@@ -824,7 +885,8 @@ fn run_fixture_providers(
                 CaseStop::WindowElapsed => Err("NO DATA for the expected blocked attempt. Evidence acquisition ended before a matching attempt or native completion was observed".into()),
             }
         } else {
-            let tables = NamedLaneTable::new(root, args, &table, &board, &redis, &herdr)?;
+            let tables =
+                NamedLaneTable::new(root, args, &table, &board, &relay_tool, &redis, &herdr)?;
             if let Some(queue) = build_queue.as_ref() {
                 let binding = read_table_binding(
                     args,
@@ -988,7 +1050,7 @@ fn run_fixture_providers(
         Some(session) => verify_table_binding(args, &relay_tool, &private_env, &lead_layout.pane_id, session)
             .and_then(|()| {
                 if blocked_case {
-                    let tables = NamedLaneTable::new(root, args, &table, &board, &redis, &herdr)?;
+                    let tables = NamedLaneTable::new(root, args, &table, &board, &relay_tool, &redis, &herdr)?;
                     observe_three_tables(root, || tables.command(None).output())
                 } else {
                     Ok(())
@@ -1110,6 +1172,7 @@ fn require_fixture_proof(
 }
 
 fn validate_args(args: &LiveArgs) -> Result<(), String> {
+    args.relay_pins()?;
     if args.scenario != Scenario::Wait && args.wait_check != wait_driver::Check::Short {
         return Err("--wait-check belongs to the native wait scenario".into());
     }
@@ -2370,21 +2433,36 @@ impl<'a> NamedLaneTable<'a> {
         args: &'a LiveArgs,
         executable: &'a Path,
         board: &Path,
+        relay_tool: &Path,
         relay: &'a PrivateRedis,
         herdr: &'a PrivateHerdr,
     ) -> Result<Self, String> {
-        let path = if is_rollout_wait(args) {
+        let bind_board = !is_rollout_wait(args);
+        let bind_relay = args.agent_msg.is_some();
+        let path = if !bind_board && !bind_relay {
             None
         } else {
-            let board_bin = root.join("table-bin");
-            fs::create_dir(&board_bin)
-                .map_err(|error| format!("create private Board command directory: {error}"))?;
-            std::os::unix::fs::symlink(board, board_bin.join("ix-board")).map_err(|error| {
-                format!("bind the table to the approved Board executable: {error}")
-            })?;
+            // This command directory belongs only to the separate evidence table.
+            // The deployed launcher configures the actual native role's binaries.
+            let table_bin = executable
+                .parent()
+                .ok_or("staged table executable has no private runtime directory")?
+                .join("table-bin");
+            fs::create_dir(&table_bin)
+                .map_err(|error| format!("create private table command directory: {error}"))?;
+            for (name, path) in [
+                ("ix-board", bind_board.then_some(board)),
+                ("agent-msg", bind_relay.then_some(relay_tool)),
+            ] {
+                if let Some(path) = path {
+                    std::os::unix::fs::symlink(path, table_bin.join(name)).map_err(|error| {
+                        format!("bind the table to the approved {name} executable: {error}")
+                    })?;
+                }
+            }
             let original_path = env::var_os("PATH").ok_or("PATH is not set")?;
             Some(
-                env::join_paths(std::iter::once(board_bin).chain(env::split_paths(&original_path)))
+                env::join_paths(std::iter::once(table_bin).chain(env::split_paths(&original_path)))
                     .map_err(|error| format!("construct private table PATH: {error}"))?,
             )
         };
@@ -2796,6 +2874,10 @@ mod tests {
             role_definition: root.join("role.json"),
             fixture_source: root.join("checkout"),
             board: root.join("board"),
+            agent_msg: None,
+            agent_msg_sha256: None,
+            relay_watcher: None,
+            relay_watcher_sha256: None,
             table: Some(root.join("table")),
             table_sha256: Some(String::new()),
             samples: 1,
@@ -2825,6 +2907,34 @@ mod tests {
         assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET, RUNNABLE_TICKET]);
         args.ticket = RUNNABLE_TICKET.into();
         assert!(validate_args(&args).is_err());
+    }
+
+    #[test]
+    fn explicit_relay_pins_require_both_absolute_executables_and_digests() {
+        let root = tempfile::tempdir().unwrap();
+        let mut args = test_args(root.path());
+        assert!(args.relay_pins().unwrap().is_none());
+
+        let cli = root.path().join("agent-msg");
+        let watcher = root.path().join("relay-watcher");
+        let cli_pin = "1".repeat(64);
+        let watcher_pin = "a".repeat(64);
+        args.agent_msg = Some(cli.clone());
+        assert!(validate_args(&args).unwrap_err().contains("together"));
+
+        args.agent_msg_sha256 = Some(cli_pin.clone());
+        args.relay_watcher = Some(watcher.clone());
+        args.relay_watcher_sha256 = Some(watcher_pin.clone());
+        let pins = args.relay_pins().unwrap().unwrap();
+        assert_eq!(pins.cli, (cli.as_path(), cli_pin.as_str()));
+        assert_eq!(pins.watcher, (watcher.as_path(), watcher_pin.as_str()));
+        assert!(validate_args(&args).is_ok());
+
+        args.relay_watcher = Some(PathBuf::from("relay-watcher"));
+        assert!(validate_args(&args).unwrap_err().contains("absolute"));
+        args.relay_watcher = Some(watcher);
+        args.relay_watcher_sha256 = Some("bad digest".into());
+        assert!(validate_args(&args).unwrap_err().contains("SHA-256"));
     }
 
     #[test]
