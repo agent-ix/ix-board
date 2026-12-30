@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use ix_trace_rs::implements;
@@ -14,7 +15,7 @@ use ix_trace_rs::implements;
 use super::{
     Binding, Constraint, Finish,
     archive::Span,
-    durations::{History, missing},
+    durations::{History, Stage, missing},
     invalid,
     resources::{Choices, Demand, Resources},
 };
@@ -36,6 +37,54 @@ pub(super) struct Step {
     pub choices: Choices,
     /// Time in a queue, before anybody works on the item.
     pub queue: bool,
+    /// Measured times to draw from in place of `ms`.
+    pub runs: Arc<[i64]>,
+}
+
+/// The steps of one sampled journey. The schedule places the waits for a worker and a machine, so
+/// they are left out of the samples where it knows the capacity.
+#[implements("FR-102-AC-1", "FR-102-AC-2", "FR-102-AC-3")]
+pub(super) fn steps(path: Vec<(Stage, Choices)>, runs: &Arc<[i64]>) -> Vec<Step> {
+    let needs = |choices: &Choices, kind| choices.iter().flatten().any(|d| d.kind == kind);
+    let last = path
+        .iter()
+        .rposition(|(_, choices)| needs(choices, Constraint::Lane));
+    let mut steps = Vec::new();
+    for (index, (stage, choices)) in path.into_iter().enumerate() {
+        let queue = is_queue(&stage.name);
+        let step = |ms, choices, runs| Step {
+            ms,
+            choices,
+            queue,
+            runs,
+        };
+        if queue && last.is_some_and(|last| index <= last) {
+            steps.push(step(0, choices, Arc::default()));
+            continue;
+        }
+        if !needs(&choices, Constraint::Host) {
+            steps.push(step(stage.ms, choices, Arc::default()));
+            continue;
+        }
+        let ran: i64 = stage.builds.runs.iter().sum();
+        let rest = stage.ms - stage.builds.waited - ran;
+        if stage.builds.runs.is_empty() {
+            steps.push(step(rest, choices, Arc::default()));
+            continue;
+        }
+        // Without the machine the choices differ in nothing.
+        let without = choices.first().map_or_else(Vec::new, |choice| {
+            let other = choice.iter().filter(|d| d.kind != Constraint::Host);
+            other.cloned().collect()
+        });
+        for ms in stage.builds.runs {
+            steps.push(step(ms, choices.clone(), runs.clone()));
+        }
+        if rest > 0 {
+            steps.push(step(rest, vec![without], Arc::default()));
+        }
+    }
+    steps
 }
 
 /// The states of an item that nobody works on yet.
@@ -216,19 +265,18 @@ pub(super) fn jobs(
             })
         });
         // A batch reserves its own remaining stages after its open members.
+        let runs = history.builds.runs(batch);
         let (mut after, paths) = match predecessors_with(plan, &id, &evidence) {
             Ok(required) => {
                 let paths = history.samples(&id, status).map(|draws| {
                     draws
                         .into_iter()
                         .map(|path| {
-                            path.into_iter()
-                                .map(|stage| Step {
-                                    ms: stage.ms,
-                                    choices: pool.stage(&stage.name, batch, lane, repo),
-                                    queue: is_queue(&stage.name),
-                                })
-                                .collect()
+                            let path = path.into_iter().map(|stage| {
+                                let choices = pool.stage(&stage.name, batch, lane, repo);
+                                (stage, choices)
+                            });
+                            steps(path.collect(), &runs)
                         })
                         .collect()
                 });
@@ -614,6 +662,7 @@ fn place<'a>(
     now: i64,
     done: &Run<'_>,
     calendar: &mut Calendar<'a>,
+    seed: &mut u64,
 ) -> Result<End, Finish> {
     let mut end = End {
         at: now,
@@ -629,6 +678,10 @@ fn place<'a>(
     }
     let mut landing = job.landing_after.as_deref();
     for stage in path {
+        let ms = match stage.runs.len() {
+            0 => stage.ms,
+            count => stage.runs[draw(seed, count)],
+        };
         if stage
             .choices
             .iter()
@@ -642,7 +695,7 @@ fn place<'a>(
             .choices
             .iter()
             .filter_map(|choice| {
-                earliest(calendar, &job.id, &end, stage.ms, choice).map(|start| (start, choice))
+                earliest(calendar, &job.id, &end, ms, choice).map(|start| (start, choice))
             })
             .min_by_key(|(start, _)| start.at)
             .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
@@ -650,7 +703,7 @@ fn place<'a>(
         start.placed = Some(end.placed.unwrap_or(at));
         start.begun = end.begun.or((!stage.queue).then_some(at));
         start.at = at
-            .checked_add(stage.ms)
+            .checked_add(ms)
             .ok_or_else(|| missing("finish out of range", 0, 1))?;
         if job.window.is_some_and(|(_, until)| start.at > until) {
             return Err(missing(
@@ -822,7 +875,7 @@ pub(super) fn simulate_reserved(
                     } else {
                         &paths[draw(&mut seed, paths.len())][..]
                     };
-                    place(job, path, now, &done, &mut calendar).map(|mut end| {
+                    place(job, path, now, &done, &mut calendar, &mut seed).map(|mut end| {
                         // An item with parts begins with the first of them.
                         end.begun = job
                             .members

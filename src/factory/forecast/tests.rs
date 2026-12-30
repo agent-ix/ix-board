@@ -131,7 +131,8 @@ fn work(name: &str, choices: Vec<Vec<Demand>>) -> Job {
             vec![Step {
                 ms: 10,
                 choices,
-                queue: false
+                queue: false,
+                runs: std::sync::Arc::default(),
             }];
             3
         ]),
@@ -160,7 +161,7 @@ fn handoff_capacity_scenario_retains_the_booked_calendar() {
     };
     for capacity in [1, 2] {
         let mut pool = Resources::default();
-        let demand = pool.environment("lab", Some(capacity));
+        let demand = pool.environment(super::Basis::Set, "lab", Some(capacity));
         let mut blocked = work("held", vec![demand.clone()]);
         blocked.paths = Err(held.clone());
         let jobs = [work("independent", vec![demand.clone()]), blocked];
@@ -659,6 +660,7 @@ fn distinct_journeys_give_a_repeatable_distribution() {
                 ms,
                 choices: vec![vec![]],
                 queue: false,
+                runs: std::sync::Arc::default(),
             }]
         })
         .to_vec());
@@ -701,6 +703,7 @@ fn varied(name: &str, lengths: &[i64], choices: &[Vec<Demand>]) -> Job {
                     ms: *ms,
                     choices: choices.to_vec(),
                     queue: false,
+                    runs: std::sync::Arc::default(),
                 }]
             })
             .collect()),
@@ -969,6 +972,7 @@ fn a_batch_begins_with_the_first_of_its_members() {
         ms: 4,
         choices: vec![vec![]],
         queue: true,
+        runs: std::sync::Arc::default(),
     };
     first.paths = first.paths.map(|paths| {
         let with = |path: Vec<Step>| [vec![queued.clone()], path].concat();

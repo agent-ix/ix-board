@@ -3,11 +3,11 @@
 
 //! Derive the stage reservations once, before the bootstrap runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use super::{Availability, Constraint};
+use super::{Availability, Basis, Constraint, measured::Seen};
 use crate::{
     factory::{
         error::FactoryError,
@@ -46,9 +46,11 @@ pub(super) struct Resources {
     sizes: BTreeMap<String, (u64, Option<u64>)>,
     targets: BTreeMap<String, Build>,
     tokens: Vec<String>,
+    /// The lanes that the log shows.
+    seen: BTreeSet<String>,
 }
 
-fn targets_of(batch: &Batch) -> impl Iterator<Item = &String> {
+pub(super) fn targets_of(batch: &Batch) -> impl Iterator<Item = &String> {
     batch
         .verification
         .iter()
@@ -144,11 +146,30 @@ impl Resources {
         source: &str,
         amount: u64,
     ) -> Vec<Demand> {
+        let basis = match (capacity, resource) {
+            (None, _) => Basis::Unknown,
+            (_, Resource::HostUnits | Resource::HostMemory) => Basis::Measured,
+            (_, Resource::Lane) if self.seen.contains(name) => Basis::Measured,
+            _ => Basis::Set,
+        };
+        self.demand_on(basis, resource, name, capacity, source, amount)
+    }
+
+    fn demand_on(
+        &mut self,
+        basis: Basis,
+        resource: Resource,
+        name: &str,
+        capacity: Option<u64>,
+        source: &str,
+        amount: u64,
+    ) -> Vec<Demand> {
         let entry = Availability {
             resource,
             name: name.into(),
             coverage: capacity.map_or(Coverage::Unknown, Coverage::Known),
             source: source.into(),
+            basis: Some(basis),
         };
         let index = self
             .report
@@ -178,8 +199,14 @@ impl Resources {
             .collect()
     }
 
-    pub(super) fn environment(&mut self, name: &str, capacity: Option<u64>) -> Vec<Demand> {
-        self.demand(
+    pub(super) fn environment(
+        &mut self,
+        basis: Basis,
+        name: &str,
+        capacity: Option<u64>,
+    ) -> Vec<Demand> {
+        self.demand_on(
+            basis,
             Resource::Environment,
             name,
             capacity,
@@ -214,8 +241,17 @@ impl Resources {
         for (lane, slots) in &scenario.lane_slots {
             if let Some(current) = self.lanes.get_mut(lane) {
                 *current = u64::from(*slots);
+                self.seen.remove(lane);
             }
         }
+    }
+
+    /// Take the lanes that the log shows as measured, and leave out those that are gone.
+    pub(super) fn observe(&mut self, seen: Seen) {
+        for lane in &seen.workers.left_out {
+            self.lanes.remove(lane);
+        }
+        self.seen = seen.lanes;
     }
 
     /// Capacity that nobody has yet. An added worker takes any work that no lane has; an added build

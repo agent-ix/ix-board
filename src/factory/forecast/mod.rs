@@ -9,6 +9,7 @@ mod compare;
 mod durations;
 mod goals;
 mod issue;
+mod measured;
 mod operations;
 mod resources;
 mod schedule;
@@ -22,6 +23,7 @@ pub use compare::{Column, Comparison, Question, compare};
 pub use goals::{DeliveryForecast, GoalForecast, GoalKind, TargetForecast};
 pub(super) use issue::issue;
 use ix_trace_rs::implements;
+pub use measured::{BuildTime, Workers};
 pub use score::{
     ForecastScore, LeadTimeBand, LeadTimeSummary, MIN_SCORED, ScoreStatus, Scoreboard, score,
     scoreboard,
@@ -52,6 +54,21 @@ pub struct Availability {
     pub coverage: Coverage,
     /// Evidence for the limit, or what is missing.
     pub source: String,
+    /// Whether the capacity was measured or set; absent in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
+}
+
+/// Where an input of a forecast comes from.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// The log shows it.
+    Measured,
+    /// The roster, a rule or a scenario says so.
+    Set,
+    /// Nothing says how much there is.
+    Unknown,
 }
 
 /// What delayed a stage on the binding chain.
@@ -141,6 +158,12 @@ pub struct Issued {
     pub runs: u32,
     /// Constraints and coverage. Missing coverage leaves the finish unbounded by that resource.
     pub resources: Vec<Availability>,
+    /// The general lanes of the roster and those that the log shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<Workers>,
+    /// The run times of builds for the targets of the open batches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_times: Vec<BuildTime>,
     /// Serial scheduling priority.
     pub order: Vec<ItemId>,
     /// Open changes and batches.
@@ -430,6 +453,15 @@ impl<'a> Base<'a> {
         }
         let history = durations::History::new(input, report, events);
         let mut resources = resources::Resources::new(remaining, lanes, events);
+        let seen = measured::workers(
+            remaining,
+            lanes,
+            events,
+            &capacity.lane_slots,
+            as_of.millis(),
+        );
+        let workers = seen.workers.clone();
+        resources.observe(seen);
         resources.apply_scenario(capacity);
         if let Some(added) = added {
             resources.add(added)?;
@@ -524,10 +556,12 @@ impl<'a> Base<'a> {
                 .max()
                 .unwrap_or(Timestamp::EPOCH),
             as_of,
-            model_version: if operation_model { 2 } else { 1 },
+            model_version: if operation_model { 4 } else { 3 },
             seed,
             runs,
             resources: resources.report,
+            workers: (workers.roster > 0).then_some(workers),
+            build_times: history.builds.told(remaining),
             order,
             items: simulated.items,
             starts: simulated.begins,

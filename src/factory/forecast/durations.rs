@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use super::Finish;
+use super::{
+    Finish,
+    measured::{Builds, Split},
+};
 use crate::{
     factory::{
         error::FactoryErrorCode,
@@ -23,7 +26,21 @@ use crate::{
 pub(super) struct Stage {
     pub name: String,
     pub ms: i64,
+    /// The time of the stay in which a build ran, and in which builds only waited.
+    pub builds: Split,
     movement: Option<(String, String)>,
+}
+
+#[cfg(test)]
+impl Stage {
+    pub(super) fn of(name: &str, ms: i64, builds: Split) -> Self {
+        Self {
+            name: name.to_owned(),
+            ms,
+            builds,
+            movement: None,
+        }
+    }
 }
 
 pub(super) type Samples = Result<Vec<Vec<Stage>>, Finish>;
@@ -52,6 +69,7 @@ pub(super) struct History<'a> {
     journeys: BTreeMap<&'a str, Vec<Stage>>,
     input: &'a Replay<'a>,
     minimum: usize,
+    pub builds: Builds,
 }
 
 pub(super) fn exact_stay(stay: &Stay, next: &Stay) -> Option<Stage> {
@@ -62,6 +80,7 @@ pub(super) fn exact_stay(stay: &Stay, next: &Stay) -> Option<Stage> {
     (ms >= 0).then(|| Stage {
         name: stay.state.clone(),
         ms,
+        builds: Split::default(),
         movement: None,
     })
 }
@@ -83,6 +102,13 @@ impl<'a> History<'a> {
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or_default()
             .max(MIN_SAMPLES as usize);
+        let builds = Builds::new(input.plan, events, minimum);
+        let part = |id: &str, stay: &Stay, mut stage: Stage| {
+            if let (Some(from), Some(until)) = (stay.entered, stay.left) {
+                stage.builds = builds.split(id, from.millis(), until.millis());
+            }
+            stage
+        };
         let exact: BTreeSet<_> = events
             .iter()
             .filter(|e| e.time_quality == TimeQuality::Exact)
@@ -118,7 +144,7 @@ impl<'a> History<'a> {
             {
                 seen.insert(&first.event);
                 stage.movement = Some((first.operation.clone(), first.to.clone()));
-                path.push(stage);
+                path.push(part(&item.id, stay, stage));
             }
             for (pair, endpoints) in item.stays.windows(2).skip(1).zip(moves.windows(2)) {
                 let [entry, movement] = endpoints else {
@@ -139,7 +165,7 @@ impl<'a> History<'a> {
                     && let Some(mut stage) = exact_stay(stay, next)
                 {
                     stage.movement = Some((movement.operation.clone(), movement.to.clone()));
-                    path.push(stage);
+                    path.push(part(&item.id, stay, stage));
                 } else {
                     path.clear();
                 }
@@ -152,13 +178,14 @@ impl<'a> History<'a> {
             journeys,
             input,
             minimum,
+            builds,
         }
     }
 
     pub(super) fn operation_samples(
         &self,
         op: &crate::factory::model::handoff::Operation,
-    ) -> Result<Vec<i64>, Finish> {
+    ) -> Result<Vec<Stage>, Finish> {
         use crate::factory::model::handoff::OperationSubject;
         let plan = self.input.plan;
         let change = plan.change(&op.change);
@@ -183,8 +210,13 @@ impl<'a> History<'a> {
                                 *operation == op.operation && *to == op.to
                             })
                     })
-                    .map(|stage| stage.ms)
-                    .reduce(i64::saturating_add)
+                    .cloned()
+                    .reduce(|mut all, again| {
+                        all.ms = all.ms.saturating_add(again.ms);
+                        all.builds.waited += again.builds.waited;
+                        all.builds.runs.extend(again.builds.runs);
+                        all
+                    })
             })
             .collect();
         if samples.len() < self.minimum {

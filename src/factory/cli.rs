@@ -1042,6 +1042,8 @@ mod operation_view_tests {
             chain: vec![],
             operations: vec![],
             starts: Default::default(),
+            workers: None,
+            build_times: Vec::new(),
             goals: vec![],
             targets: vec![],
             scenario: None,
@@ -1261,6 +1263,8 @@ mod operation_view_tests {
             items: Default::default(),
             chain: vec![],
             starts: Default::default(),
+            workers: None,
+            build_times: Vec::new(),
             goals: vec![],
             targets: vec![],
             operations: vec![OperationForecast {

@@ -33,7 +33,8 @@ delivers and needs, the milestones and the targets,
 them, [FR-099](./functional/FR-099-what-is-left.md) shows what is left before a release, and
 [FR-100](./functional/FR-100-forecast-what-is-delivered.md) forecasts when it is there.
 [FR-101](./functional/FR-101-compare-plans.md) compares the plan with others that have more capacity
-or another order.
+or another order. [FR-102](./functional/FR-102-measured-inputs.md) takes build times and workers from
+the log.
 
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded
