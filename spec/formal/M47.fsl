@@ -1,0 +1,115 @@
+// M47 T03, T07-T17, T20 and T24-T26: authorization, single dispatch and authoritative settlement.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Grade { Missing, Denied, Agreed }
+enum Route { Single, LandingGroup }
+enum ReceiptKind { GithubMerged, AdapterConfirmed, Reconciliation, GithubRefused }
+enum Resolution { Retain, Merged, NoEffect }
+enum Custody { Fresh, Reserved, Sent, Unknown, Lapsed }
+record Pin {
+  repo: Integer; pull: Integer; head: Integer; target: Integer; intent: Integer; attemptId: Integer;
+}
+record Authority {
+  freeze: Grade; assessment: Grade; findings: Grade; tests: Grade; blockers: Grade; actor: Grade;
+  target: Grade; source: Grade; competing: Boolean; failedQualification: Boolean;
+}
+
+function mayAuthorize using v(a: Authority): Boolean pure {
+  a.freeze = Grade::Agreed and a.assessment = Grade::Agreed and a.findings = Grade::Agreed
+    and a.tests = Grade::Agreed and a.blockers = Grade::Agreed and a.actor = Grade::Agreed
+    and a.target = Grade::Agreed and a.source = Grade::Agreed and not a.competing and not a.failedQualification
+}
+function samePin using v(a: Pin, b: Pin): Boolean pure {
+  a.repo = b.repo and a.pull = b.pull and a.head = b.head and a.target = b.target
+    and a.intent = b.intent and a.attemptId = b.attemptId
+}
+function settle using v(kind: ReceiptKind, expected: Pin, observed: Pin, originalGithub: Grade,
+  actualMergeCommit: Boolean, finalizedNoEffect: Grade): Resolution pure {
+  if not samePin(expected, observed) then Resolution::Retain
+  else if kind != ReceiptKind::GithubRefused and originalGithub = Grade::Agreed and actualMergeCommit then Resolution::Merged
+  else if (kind = ReceiptKind::GithubRefused or kind = ReceiptKind::Reconciliation)
+    and finalizedNoEffect = Grade::Agreed and not actualMergeCommit then Resolution::NoEffect
+  else Resolution::Retain
+}
+function allowSend using v(c: Custody, pinMatches: Boolean, authority: Boolean, fresh: Boolean): Boolean pure {
+  c = Custody::Reserved and pinMatches and authority and fresh
+}
+function asSent using v(c: Custody, pinMatches: Boolean, authority: Boolean, fresh: Boolean): Custody pure {
+  if allowSend(c, pinMatches, authority, fresh) then Custody::Sent else c
+}
+function expireUnused using v(c: Custody, expired: Boolean, undispatched: Grade): Custody pure {
+  if expired and undispatched = Grade::Agreed and (c = Custody::Fresh or c = Custody::Reserved) then Custody::Lapsed else c
+}
+function pinInvalid using v(r: Route, headMoved: Boolean, baseMoved: Boolean): Boolean pure {
+  headMoved or (r = Route::LandingGroup and baseMoved)
+}
+function receiptTable using v(): Boolean pure {
+  let kinds: Sequence<ReceiptKind>[4, 4] = sequence[ReceiptKind::GithubMerged, ReceiptKind::AdapterConfirmed,
+    ReceiptKind::Reconciliation, ReceiptKind::GithubRefused] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  let ids: Sequence<Integer>[2, 2] = sequence[1, 2] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let basis: Pin = Pin { repo: 1, pull: 1, head: 1, target: 1, intent: 1, attemptId: 1 } in
+  forall(kind in kinds: forall(github in grades: forall(mergeCommit in flags: forall(finality in grades:
+    forall(repo in ids: forall(pull in ids: forall(head in ids: forall(target in ids:
+      forall(intent in ids: forall(attemptId in ids:
+        let observed: Pin = Pin { repo: repo, pull: pull, head: head, target: target, intent: intent, attemptId: attemptId } in
+        let answer: Resolution = settle(kind, basis, observed, github, mergeCommit, finality) in
+        let pinMatches: Boolean = repo = 1 and pull = 1 and head = 1 and target = 1 and intent = 1 and attemptId = 1 in
+        ((answer = Resolution::Merged) = (pinMatches and kind != ReceiptKind::GithubRefused
+          and github = Grade::Agreed and mergeCommit))
+        and ((answer = Resolution::NoEffect) = (pinMatches and not mergeCommit and finality = Grade::Agreed
+          and (kind = ReceiptKind::GithubRefused or kind = ReceiptKind::Reconciliation)))
+  ))))))))))
+}
+function custodyTable using v(): Boolean pure {
+  let states: Sequence<Custody>[5, 5] = sequence[Custody::Fresh, Custody::Reserved, Custody::Sent, Custody::Unknown, Custody::Lapsed] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(c in states: forall(pinMatches in flags: forall(authority in flags: forall(fresh in flags:
+    forall(undispatched in grades:
+      let next: Custody = asSent(c, pinMatches, authority, fresh) in
+      ((next != c) = (c = Custody::Reserved and pinMatches and authority and fresh))
+      and asSent(next, pinMatches, authority, fresh) = next
+      and ((c = Custody::Unknown or c = Custody::Sent) implies expireUnused(c, not fresh, undispatched) = c)
+      and ((expireUnused(c, true, undispatched) = Custody::Lapsed and c != Custody::Lapsed) implies
+        (undispatched = Grade::Agreed and (c = Custody::Fresh or c = Custody::Reserved)))
+  )))))
+}
+enum GuardSlot { Freeze, Assessment, Findings, Tests, Blockers, Actor, Target, Source }
+function oneGuardGrade using v(slot: GuardSlot, grade: Grade): Boolean pure {
+  let evidence: Authority = Authority {
+    freeze: if slot = GuardSlot::Freeze then grade else Grade::Agreed,
+    assessment: if slot = GuardSlot::Assessment then grade else Grade::Agreed,
+    findings: if slot = GuardSlot::Findings then grade else Grade::Agreed,
+    tests: if slot = GuardSlot::Tests then grade else Grade::Agreed,
+    blockers: if slot = GuardSlot::Blockers then grade else Grade::Agreed,
+    actor: if slot = GuardSlot::Actor then grade else Grade::Agreed,
+    target: if slot = GuardSlot::Target then grade else Grade::Agreed,
+    source: if slot = GuardSlot::Source then grade else Grade::Agreed,
+    competing: false, failedQualification: false
+  } in
+  mayAuthorize(evidence) = (grade = Grade::Agreed)
+}
+function guardTable using v(): Boolean pure {
+  let slots: Sequence<GuardSlot>[8, 8] = sequence[GuardSlot::Freeze, GuardSlot::Assessment, GuardSlot::Findings,
+    GuardSlot::Tests, GuardSlot::Blockers, GuardSlot::Actor, GuardSlot::Target, GuardSlot::Source] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  forall(slot in slots: forall(grade in grades: oneGuardGrade(slot, grade)))
+}
+
+function checkM47 using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Missing, Grade::Denied, Grade::Agreed] in
+  receiptTable() and custodyTable() and guardTable()
+  and forall(prMoved in flags: forall(baseMoved in flags:
+    (pinInvalid(Route::Single, prMoved, baseMoved) = prMoved)
+    and (pinInvalid(Route::LandingGroup, prMoved, baseMoved) = (prMoved or baseMoved))))
+  and forall(assessment in grades: forall(authority in grades: forall(failed in flags: forall(competing in flags:
+    let data: Authority = Authority { freeze: Grade::Agreed, assessment: assessment, findings: Grade::Agreed,
+      tests: Grade::Agreed, blockers: Grade::Agreed, actor: authority, target: Grade::Agreed, source: Grade::Agreed,
+      competing: competing, failedQualification: failed } in
+    mayAuthorize(data) = (assessment = Grade::Agreed and authority = Grade::Agreed and not failed and not competing)
+  ))))
+}
