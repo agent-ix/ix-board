@@ -2,3 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 pub(super) mod c1;
+pub(super) mod c2;
+pub(super) mod c3;
+pub(super) mod c5;
+pub(super) mod live_capture;

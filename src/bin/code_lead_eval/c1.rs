@@ -35,6 +35,31 @@ pub(crate) fn evaluate(
     board: &Value,
     rollout: &str,
 ) -> Result<(), String> {
+    wait_proof(program, lane, ticket, session, board, rollout).map(|_| ())
+}
+
+/// Verified evidence for one completed native waiting turn and its exact Board wake.
+#[derive(Clone, Debug)]
+pub(crate) struct WaitProof {
+    pub turn_id: String,
+    pub request_id: String,
+    pub job: String,
+    pub wake: String,
+    pub stop_attempt: String,
+    pub stop_at_ms: i64,
+    pub completed_at_ms: i64,
+}
+
+/// Resolve the exact C1 waiting turn so later checks can verify its wake without
+/// weakening C1's source joins or accepted-Stop requirements.
+pub(crate) fn wait_proof(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    rollout: &str,
+) -> Result<WaitProof, String> {
     if board["program"].as_str() != Some(program) {
         return Err("Board program mismatch".into());
     }
@@ -62,7 +87,7 @@ pub(crate) fn evaluate(
             native.describe
         ));
     }
-    let (_stop_attempt, stop_at) = accepted_stop(
+    let (stop_attempt, stop_at) = accepted_stop(
         program,
         lane,
         ticket,
@@ -81,7 +106,15 @@ pub(crate) fn evaluate(
     if stop_at > native.completed_at_ms {
         return Err("native task_complete is missing or precedes the accepted waiting HALT".into());
     }
-    Ok(())
+    Ok(WaitProof {
+        turn_id: native.turn_id,
+        request_id: native.request_id,
+        job: registered.job,
+        wake: registered.wake,
+        stop_attempt,
+        stop_at_ms: stop_at,
+        completed_at_ms: native.completed_at_ms,
+    })
 }
 
 pub(crate) fn evaluate_file(

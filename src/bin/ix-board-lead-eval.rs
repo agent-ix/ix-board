@@ -32,8 +32,8 @@ enum Command {
         #[arg(long, default_value = DEFAULT_PROGRAM)]
         program: String,
         /// Check to evaluate.
-        #[arg(long, value_parser = ["C1", "C6"])]
-        only: String,
+        #[arg(long, value_parser = ["C1", "C2", "C3", "C5", "C6"], value_delimiter = ',')]
+        only: Vec<String>,
         /// Repeat for each exact lane and its unmodified watcher JSONL capture.
         #[arg(long = "capture", num_args = 2, value_names = ["LANE", "JSONL"], action = clap::ArgAction::Append)]
         captures: Vec<String>,
@@ -52,6 +52,27 @@ enum Command {
         /// Native Codex rollout JSONL for C1.
         #[arg(long)]
         rollout: Option<PathBuf>,
+        /// Exact watcher JSONL for C2/C3.
+        #[arg(long)]
+        watcher_capture: Option<PathBuf>,
+        /// Exact scoped relay receipt export for C2/C3.
+        #[arg(long)]
+        receipt_capture: Option<PathBuf>,
+        /// Structured lifecycle snapshot for C5.
+        #[arg(long)]
+        c5_capture: Option<PathBuf>,
+        /// Tail fresh read-only watcher rows from an existing per-lane JSONL source.
+        #[arg(long = "watcher-log", num_args = 2, value_names = ["LANE", "PATH"], action = clap::ArgAction::Append)]
+        watcher_logs: Vec<String>,
+        /// Number of fresh watcher rows to collect for each --watcher-log.
+        #[arg(long)]
+        samples: Option<usize>,
+        /// Poll interval for --watcher-log, in milliseconds.
+        #[arg(long, default_value_t = 250)]
+        interval_ms: u64,
+        /// Collection timeout for --watcher-log, in milliseconds.
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
     },
 }
 
@@ -74,7 +95,10 @@ fn inspect_capture(program: &str, lane: &str, path: &Path) -> CheckResult {
             return failure(0, format!("capture read failed: {error}"));
         }
     };
+    inspect_text_capture(program, lane, &source)
+}
 
+fn inspect_text_capture(program: &str, lane: &str, source: &str) -> CheckResult {
     let mut observations = 0;
     for (line_number, line) in source.lines().enumerate() {
         let trimmed = line.trim();
@@ -338,8 +362,23 @@ fn run(cli: Cli) -> ExitCode {
         ticket,
         session,
         rollout,
+        watcher_capture,
+        receipt_capture,
+        c5_capture,
+        watcher_logs,
+        samples,
+        interval_ms,
+        timeout_ms,
     } = cli.command;
-    if only == "C1" {
+    let selected = |name: &str| only.iter().any(|value| value == name);
+    let mut any_failed = false;
+    let mut verified_wait = None;
+    let mut verified_wake = false;
+    if selected("C1") {
+        if only.len() != 1 {
+            eprintln!("C1 must run alone");
+            return ExitCode::from(2);
+        }
         let (Some(lane), Some(ticket), Some(session), Some(board_path), Some(rollout_path)) =
             (lane, ticket, session, board_capture, rollout)
         else {
@@ -383,6 +422,211 @@ fn run(cli: Cli) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    if selected("C2") || selected("C3") {
+        let report_lane = lane.clone();
+        let result = (|| -> Result<(String, String, code_lead_eval::c1::WaitProof, Option<String>), String> {
+            let (
+                Some(lane),
+                Some(ticket),
+                Some(session),
+                Some(board_path),
+                Some(rollout_path),
+                Some(watcher_path),
+                Some(receipt_path),
+            ) = (
+                lane,
+                ticket,
+                session,
+                board_capture,
+                rollout,
+                watcher_capture,
+                receipt_capture,
+            )
+            else {
+                return Err("requires --lane, --ticket, --session, --board-capture, --rollout, --watcher-capture and --receipt-capture".into());
+            };
+            if !valid_lane(&lane) || !captures.is_empty() || !watcher_logs.is_empty() {
+                return Err(
+                    "requires one fully-qualified lane and structured wait source inputs".into(),
+                );
+            }
+            let board: Value = serde_json::from_slice(
+                &fs::read(&board_path).map_err(|e| format!("Board capture read failed: {e}"))?,
+            )
+            .map_err(|e| format!("Board capture JSON: {e}"))?;
+            let rollout = fs::read_to_string(&rollout_path)
+                .map_err(|e| format!("native rollout read failed: {e}"))?;
+            let watcher = fs::read_to_string(&watcher_path)
+                .map_err(|e| format!("watcher capture read failed: {e}"))?;
+            let receipts: Value = serde_json::from_slice(
+                &fs::read(&receipt_path)
+                    .map_err(|e| format!("receipt capture read failed: {e}"))?,
+            )
+            .map_err(|e| format!("receipt capture JSON: {e}"))?;
+            let original_id = code_lead_eval::c2::recovery_original_id(&receipts)?;
+            let wake_message = code_lead_eval::c2::read_wake_message(&program, original_id)?;
+            let proof = code_lead_eval::c2::evaluate(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &watcher,
+                &rollout,
+                &receipts,
+                &wake_message,
+            )?;
+            let c3_result = if selected("C3") {
+                let rendered = wake_message.1.render_from("unverified");
+                code_lead_eval::c3::evaluate(
+                    &rollout,
+                    &session,
+                    &proof.turn_id,
+                    proof.completed_at_ms,
+                    &rendered,
+                ).err()
+            } else {
+                None
+            };
+            Ok((lane, session, proof, c3_result))
+        })();
+        match result {
+            Ok((lane, session, proof, c3_error)) => {
+                verified_wake = true;
+                verified_wait = Some(proof);
+                if selected("C2") {
+                    println!("PASS C2 program={program} lane={lane} session={session}");
+                }
+                if selected("C3") {
+                    if let Some(reason) = c3_error {
+                        println!("FAIL C3 program={program} lane={lane} reason={reason:?}");
+                        any_failed = true;
+                    } else {
+                        println!("PASS C3 program={program} lane={lane} session={session}");
+                    }
+                }
+            }
+            Err(reason) => {
+                if selected("C2") {
+                    println!(
+                        "FAIL C2 program={program} lane={} reason={reason:?}",
+                        report_lane.as_deref().unwrap_or("unknown")
+                    );
+                }
+                if selected("C3") {
+                    println!(
+                        "FAIL C3 program={program} lane={} reason={reason:?}",
+                        report_lane.as_deref().unwrap_or("unknown")
+                    );
+                }
+                any_failed = true;
+            }
+        }
+    }
+    if selected("C5") {
+        let Some(path) = c5_capture else {
+            eprintln!("C5 requires --c5-capture JSON");
+            return ExitCode::from(2);
+        };
+        if !captures.is_empty() || !watcher_logs.is_empty() || samples.is_some() {
+            eprintln!("C5 accepts no watcher acquisition inputs");
+            return ExitCode::from(2);
+        }
+        let snapshot = match fs::read(&path)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                let value: Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+                serde_json::from_value::<code_lead_eval::c5::Snapshot>(
+                    value.get("C5").cloned().unwrap_or(value),
+                )
+                .map_err(std::io::Error::other)
+            }) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                println!("FAIL C5 program={program} reason={error:?}");
+                any_failed = true;
+                None
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            match code_lead_eval::c5::evaluate(&snapshot, verified_wait.as_ref(), verified_wake) {
+                Ok(()) => {
+                    println!(
+                        "PASS C5 program={program} open_for_ms={:?} independent_duty={:?}",
+                        snapshot.open_for_ms, snapshot.independent_duty
+                    );
+                }
+                Err(reason) => {
+                    println!("FAIL C5 program={program} reason={reason:?}");
+                    any_failed = true;
+                }
+            }
+        }
+    }
+    if selected("C6") && !watcher_logs.is_empty() {
+        if !captures.is_empty() || selected("C1") || selected("C2") || selected("C3") {
+            eprintln!(
+                "C6 watcher collection cannot be combined with offline watcher captures or C1-C3"
+            );
+            return ExitCode::from(2);
+        }
+        let Some(samples) = samples else {
+            eprintln!("C6 --watcher-log requires explicit --samples");
+            return ExitCode::from(2);
+        };
+        if watcher_logs.len() % 2 != 0 {
+            eprintln!("each --watcher-log requires a lane and path");
+            return ExitCode::from(2);
+        }
+        let mut failed = false;
+        for pair in watcher_logs.chunks_exact(2) {
+            let lane = &pair[0];
+            let path = Path::new(&pair[1]);
+            let result = code_lead_eval::live_capture::collect(
+                path,
+                &program,
+                lane,
+                samples,
+                interval_ms,
+                timeout_ms,
+            );
+            match result {
+                Ok(capture) => {
+                    let verdict = inspect_text_capture(&program, lane, &capture.raw_text());
+                    let passed = capture.complete() && verdict.passed;
+                    failed |= !passed;
+                    let status = if passed { "PASS" } else { "FAIL" };
+                    let reason = capture
+                        .diagnostic
+                        .or(verdict.reason)
+                        .map(|reason| format!(" reason={reason:?}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{status} C6 program={program} lane={lane} samples={}/{} elapsed_ms={}{}",
+                        capture.samples, samples, capture.elapsed_ms, reason
+                    );
+                }
+                Err(reason) => {
+                    failed = true;
+                    println!(
+                        "FAIL C6 program={program} lane={lane} samples=0/{samples} reason={reason:?}"
+                    );
+                }
+            }
+        }
+        return if failed || any_failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+    if !selected("C6") {
+        return if any_failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
     if captures.len() % 2 != 0 {
         eprintln!("each --capture requires a lane and JSONL path");
         return ExitCode::from(2);
@@ -411,7 +655,8 @@ fn run(cli: Cli) -> ExitCode {
         let status = if result.passed { "PASS" } else { "FAIL" };
         failed |= !result.passed;
         println!(
-            "{status} {only} program={} lane={} samples={} window=full-capture{}",
+            "{status} {} program={} lane={} samples={} window=full-capture{}",
+            only.join(","),
             program,
             lane,
             result.observations,
@@ -421,7 +666,7 @@ fn run(cli: Cli) -> ExitCode {
                 .unwrap_or_default()
         );
     }
-    if failed {
+    if failed || any_failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -702,18 +947,17 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(
-            Cli::try_parse_from([
-                "ix-board-lead-eval",
-                "check",
-                "--only",
-                "C5",
-                "--capture",
-                LANE,
-                "capture.jsonl"
-            ])
-            .is_err()
-        );
+        let c5_with_capture = Cli::try_parse_from([
+            "ix-board-lead-eval",
+            "check",
+            "--only",
+            "C5",
+            "--capture",
+            LANE,
+            "capture.jsonl",
+        ])
+        .unwrap();
+        assert_eq!(run(c5_with_capture), ExitCode::from(2));
         assert!(
             Cli::try_parse_from([
                 "ix-board-lead-eval",
