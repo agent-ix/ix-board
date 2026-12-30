@@ -9,6 +9,7 @@ mod e1;
 mod evidence;
 mod fleet;
 mod preflight;
+mod real_adoption;
 mod review;
 mod run;
 mod runtime;
@@ -147,7 +148,11 @@ pub(crate) fn dispatch(args: &[String]) -> std::result::Result<(), String> {
         [mode, root] if mode == "retire" => runtime::retire_assets(root),
         [mode, root, action] if mode == "coordinate" => coord::native(root, action),
         [mode, root] if mode == "observe-d2" => d2::observe(root),
-        _ => Err("usage: ix-board-lead-eval fixture {preflight|dry|run} PRIVATE_LAUNCH_JSON, or fixture retire PRIVATE_RUN_ROOT".into()),
+        [mode, config] if mode == "adopt-real" => real_adoption::run(config, false),
+        [mode, config, flag] if mode == "adopt-real" && flag == "--preflight" => {
+            real_adoption::run(config, true)
+        }
+        _ => Err("usage: ix-board-lead-eval fixture {preflight|dry|run} PRIVATE_LAUNCH_JSON, fixture retire PRIVATE_RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
     };
     result.map_err(|error| error.to_string())
 }

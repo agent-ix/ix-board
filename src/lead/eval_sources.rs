@@ -9,7 +9,7 @@ mod guardrail_scenarios;
 
 use std::{path::PathBuf, process::Command, time::Duration};
 
-use relay_work_wire::{Binding, Snapshot};
+use relay_work_wire::{AssignmentEpochs, Binding, Snapshot};
 use serde_json::Value;
 
 use super::{Target, read_work};
@@ -32,6 +32,29 @@ pub fn assignment(program: &str, lane: &str) -> Result<Snapshot, &'static str> {
         return Err("verified work snapshot has a different lane or no native Codex binding");
     }
     Ok(work)
+}
+
+/// Read the protected Relay generation and fence it on the same native assignment.
+pub fn assignment_epoch(
+    program: &str,
+    lane: &str,
+) -> Result<(Snapshot, AssignmentEpochs), &'static str> {
+    let work = assignment(program, lane)?;
+    let generation = super::epochs::read_assignment_revision(&work)
+        .ok_or("current target assignment revision unavailable")?;
+    let current = assignment(program, lane)?;
+    if work.binding != current.binding
+        || work.scope != current.scope
+        || super::epochs::read_assignment_revision(&current).as_ref() != Some(&generation)
+    {
+        return Err("target binding or assignment changed during epoch preflight");
+    }
+    let epoch = AssignmentEpochs {
+        revision: generation.revision,
+        set_at_ms: generation.set_at_ms,
+        tickets: generation.tickets,
+    };
+    Ok((current, epoch))
 }
 
 /// Fixed read-only commands allowed against a configured role's Board.

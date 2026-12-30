@@ -23,6 +23,40 @@ passes. A lane without a currently observed qualifying scenario can report
 retained native hook inventory is available. To inspect C5 alone, add
 `--only C5`.
 
+## Adopt a real lane's assigned case
+
+From the authenticated program coordinator's pane, use `fixture adopt-real`
+with the approved Board qualification manifest and the exact KB policy file.
+The manifest supplies `board.commit`, `board.build`, `board.cli.path`,
+`board.cli.sha256`, `kb.commit`, and `kb.policy_sha256`. The command uses the
+coordinator's existing Relay and Board settings. It reads the exact native
+binding and current Fleet epoch before invoking the pinned Board's
+`lead case-adopt` and `lead check`. Use the approved case state and evidence
+for the ticket.
+
+```json
+{
+  "program": "AIDLC",
+  "lane": "titan:dev:aidlc-process",
+  "ticket": "SWM-1465",
+  "state": "Assigned",
+  "evidence": ["linear:SWM-1465"],
+  "pins": "/absolute/path/to/qualification-pins.json",
+  "policy": "/absolute/path/to/policy.json"
+}
+```
+
+```sh
+ix-board-lead-eval fixture adopt-real adoption.json --preflight
+ix-board-lead-eval fixture adopt-real adoption.json
+```
+
+The preflight verifies both hashes and checks that the executable contains the
+approved policy digest. It prints the exact ticket's protected epoch. Applying
+the adoption prints the Board's native receipt and its subsequent lead check.
+If the lead check fails after adoption, use the printed receipt to establish
+which case was already recorded.
+
 ## Disposable blocked cases
 
 Use `ix-board-lead-eval fixture preflight CONFIG` to verify the private run
