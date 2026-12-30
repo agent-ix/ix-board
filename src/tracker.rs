@@ -342,12 +342,60 @@ const PAGE_LIMIT: usize = 50;
 pub trait GraphQl {
     /// Send one query with its variables.
     fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String>;
+
+    /// Like [`Self::call`], telling a request the tracker refused from one that got no answer. An
+    /// implementation that cannot tell gives no answer.
+    ///
+    /// # Errors
+    ///
+    /// The request gave no data.
+    fn try_call(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<serde_json::Value, CallFailure> {
+        self.call(query, variables).map_err(CallFailure::Unanswered)
+    }
+}
+
+/// Why a request gave no data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallFailure {
+    /// The tracker read the request and refused it: sent again unchanged it is refused again.
+    Refused(String),
+    /// It was held back, limited or lost, and may be sent again.
+    Unanswered(String),
+}
+
+impl CallFailure {
+    /// What went wrong.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Refused(message) | Self::Unanswered(message) => message,
+        }
+    }
 }
 
 impl GraphQl for LinearGraphQlSource {
     #[implements("FR-066-AC-7")]
     fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String> {
         self.request(query, variables).map_err(|e| e.to_string())
+    }
+
+    #[implements("FR-071-AC-15")]
+    fn try_call(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<serde_json::Value, CallFailure> {
+        self.request(query, variables).map_err(|error| {
+            let message = error.to_string();
+            match error {
+                crate::Error::GraphQl { .. } => CallFailure::Refused(message),
+                _ => CallFailure::Unanswered(message),
+            }
+        })
     }
 }
 

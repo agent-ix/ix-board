@@ -241,6 +241,17 @@ impl Live {
         self
     }
 
+    /// The client that closes tickets and proves they are closed. The observation limit does not
+    /// hold it back.
+    #[implements("FR-076-AC-30")]
+    fn closing(&self) -> Result<crate::LinearGraphQlSource, String> {
+        self.linear_source
+            .clone()
+            .map_or_else(crate::LinearGraphQlSource::from_env, Ok)
+            .map(crate::LinearGraphQlSource::for_action)
+            .map_err(|error| error.to_string())
+    }
+
     /// `command` with `{program}` replaced by the program the controller runs for.
     fn with_program(&self, command: &[String]) -> Vec<String> {
         command
@@ -434,10 +445,8 @@ impl Observations for Live {
             .borrow_mut()
             .entry(ticket.to_owned())
             .or_insert_with(|| {
-                let source =
-                    crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-                let (result, completed_at) = crate::tracker::LinearTracker(source.for_action())
-                    .complete_with_date(ticket)?;
+                let (result, completed_at) =
+                    crate::tracker::LinearTracker(self.closing()?).complete_with_date(ticket)?;
                 if let Some(journal) = &self.journal {
                     journal.closed(&self.program, ticket, completed_at.as_deref());
                 }
@@ -447,18 +456,15 @@ impl Observations for Live {
     }
 
     fn read_close(&self, ticket: &str) -> Result<bool, String> {
-        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-        crate::tracker::LinearTracker(source.for_action()).read_completion(ticket)
+        crate::tracker::LinearTracker(self.closing()?).read_completion(ticket)
     }
 
     fn close_ticket_before(&self, ticket: &str, until_ms: i64) -> Result<Completion, String> {
-        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+        let source = self.closing()?;
         let deadline =
             crate::read_bound::Deadline::start(&crate::SystemClock, close_time_left(until_ms)?);
-        let tracker = crate::tracker::LinearTracker(crate::tracker::BoundedLinear(
-            source.for_action(),
-            &deadline,
-        ));
+        let tracker =
+            crate::tracker::LinearTracker(crate::tracker::BoundedLinear(source, &deadline));
         let (result, completed_at) = tracker.complete_with_date(ticket)?;
         if let Some(journal) = &self.journal {
             journal.closed(&self.program, ticket, completed_at.as_deref());

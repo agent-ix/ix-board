@@ -8,10 +8,10 @@ use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use super::super::sources;
-use super::{CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, UNUSED_SECONDS, named_pulls};
+use super::{CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, RESUME_SECONDS, UNUSED_SECONDS, named_pulls};
 use crate::fleet::github::ChangePullRequest;
 use crate::flow::pack::{time_seconds, time_text};
-use crate::tracker::GraphQl;
+use crate::tracker::{CallFailure, GraphQl};
 
 /// The time the tests run at, in Unix seconds.
 const NOW: i64 = 1_800_000_000;
@@ -63,21 +63,25 @@ fn matches(filter: &Value, comment: &Comment) -> bool {
 }
 
 /// The answer of a tracker that holds `comments` to a comment query: one page of the size the query
-/// asks for, with only the fields it names.
+/// asks for, with only the fields it names. Like Linear it lists the newest comment first and goes
+/// on after the last one given, so a comment posted between two pages is on neither.
 pub(crate) fn answer(comments: &[Comment], query: &str, variables: &Value) -> Value {
     let size = query.split_once("first: ").unwrap().1;
     let size: usize = size.split_once(',').unwrap().0.parse().unwrap();
-    let from: usize = variables["after"]
-        .as_str()
-        .map_or(0, |after| after.parse().unwrap());
-    let found = comments
+    let place = |comment: &Comment| format!("{:012} {}", comment.created, comment.id);
+    let mut found = comments
         .iter()
         .filter(|comment| matches(&variables["filter"], comment))
+        .filter(|comment| {
+            variables["after"]
+                .as_str()
+                .is_none_or(|after| place(comment).as_str() < after)
+        })
         .collect::<Vec<_>>();
-    let more = found.len() > from + size;
+    found.sort_by_key(|comment| std::cmp::Reverse(place(comment)));
+    let end = (found.len() > size).then(|| place(found[size - 1]));
     let nodes = found
         .into_iter()
-        .skip(from)
         .take(size)
         .map(|comment| {
             let mut node = json!({
@@ -100,8 +104,8 @@ pub(crate) fn answer(comments: &[Comment], query: &str, variables: &Value) -> Va
             node
         })
         .collect::<Vec<_>>();
-    let end = more.then(|| (from + size).to_string());
-    json!({ "comments": { "nodes": nodes, "pageInfo": { "hasNextPage": more, "endCursor": end } } })
+    json!({ "comments": { "nodes": nodes,
+        "pageInfo": { "hasNextPage": end.is_some(), "endCursor": end } } })
 }
 
 /// A tracker in memory that counts its requests and can stop answering.
@@ -110,6 +114,9 @@ struct Tracker {
     comments: RefCell<Vec<Comment>>,
     requests: Cell<usize>,
     fails_after: Cell<Option<usize>>,
+    /// Refuse the next request that goes on from an earlier page.
+    refuses_a_place: Cell<bool>,
+    asked: RefCell<Vec<Value>>,
 }
 
 impl GraphQl for Tracker {
@@ -122,7 +129,15 @@ impl GraphQl for Tracker {
             return Err("allowance used up".to_owned());
         }
         self.requests.set(self.requests.get() + 1);
+        self.asked.borrow_mut().push(variables.clone());
         Ok(answer(&self.comments.borrow(), query, &variables))
+    }
+
+    fn try_call(&self, query: &str, variables: Value) -> Result<Value, CallFailure> {
+        if !variables["after"].is_null() && self.refuses_a_place.take() {
+            return Err(CallFailure::Refused("unknown cursor".to_owned()));
+        }
+        self.call(query, variables).map_err(CallFailure::Unanswered)
     }
 }
 
@@ -136,6 +151,18 @@ impl Tracker {
             updated: at,
             body: format!("<!-- reviewer id=SR-001 pr=example-repo#{number} -->\nfirst text"),
         });
+    }
+
+    /// `count` records on ticket t1 for pull request 1.
+    fn burst(&self, name: &str, count: usize, at: i64) {
+        for n in 0..count {
+            self.post(&format!("{name}{n:03}"), "t1", 1, at);
+        }
+    }
+
+    /// Whether request `n` began a read, rather than going on with one.
+    fn begins(&self, n: usize) -> bool {
+        self.asked.borrow()[n]["after"].is_null()
     }
 
     fn spent<T>(&self, run: impl FnOnce() -> T) -> (T, usize) {
@@ -217,7 +244,7 @@ impl Store {
         limit: usize,
     ) -> (usize, BTreeSet<String>) {
         let before = tracker.requests.get();
-        let left = || limit - (tracker.requests.get() - before);
+        let left = || limit.saturating_sub(tracker.requests.get() - before);
         let found = self
             .open_with(tracker, &left, now)
             .review_comments(prs)
@@ -392,14 +419,152 @@ fn a_run_with_few_requests_defers_what_it_cannot_read_and_later_runs_finish_it()
     let (spent, deferred) = store.limited(&tracker, &prs, now + 300, 0);
     assert_eq!((spent, deferred.len()), (0, 60));
 
-    // More updates than a run can page through: nothing is answered until the last page.
-    for n in 0..450 {
-        tracker.post(&format!("burst{n:03}"), "t1", 1, now + 400);
+    // More updates than a run can page through: nothing is answered until a run has read all that
+    // changed up to its own start, and the burst is not read again without end.
+    tracker.burst("burst", 850, now + 400);
+    let (spent, deferred) = store.limited(&tracker, &prs, now + 600, 8);
+    assert_eq!((spent, deferred.len()), (8, 60));
+    let mut at = now + 600;
+    let mut runs = 0;
+    while !store.limited(&tracker, &prs, at, 8).1.is_empty() {
+        at += 1_800;
+        runs += 1;
+        assert!(runs < 6, "the burst is read again and again");
     }
-    let (spent, deferred) = store.limited(&tracker, &prs, now + 600, 3);
-    assert_eq!((spent, deferred.len()), (3, 60));
-    let (spent, deferred) = store.limited(&tracker, &prs, now + 900, 3);
-    assert_eq!((spent, deferred.len()), (2, 0));
+    assert!(runs > 0);
+}
+
+#[test]
+#[trace("FR-071-AC-15", "FR-076-AC-30")]
+fn a_run_that_finishes_an_earlier_read_of_updates_also_reads_what_came_after_it() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let mut prs = vec![pull(1, NOW - 9 * DAY)];
+    tracker.post("first", "t1", 1, NOW - 8 * DAY);
+    store.run(&tracker, &prs, NOW);
+
+    // The first page of three, and then no request is left.
+    tracker.burst("burst", 250, NOW + 100);
+    assert_eq!(store.limited(&tracker, &prs, NOW + 300, 1).1.len(), 1);
+
+    // A reviewer posts on the pull request, and another one is opened and reviewed.
+    tracker.post("findings", "t1", 1, NOW + 2_400);
+    prs.push(pull(2, NOW + 2_500));
+    tracker.post("other", "t2", 2, NOW + 2_600);
+
+    // The rest of the old read alone is no answer.
+    let (spent, deferred) = store.limited(&tracker, &prs, NOW + 3_000, 2);
+    assert_eq!((spent, deferred.len()), (2, 2));
+    // The run that also reads what came since answers with both new records.
+    let found = store
+        .open(&tracker, NOW + 3_300)
+        .review_comments(&prs)
+        .unwrap();
+    assert!(found.deferred.is_empty());
+    let has = |ticket: &str, id: &str| {
+        found.comments[ticket]
+            .iter()
+            .any(|comment| comment.id.as_deref() == Some(id))
+    };
+    assert!(has("t1", "findings") && has("t2", "other"));
+
+    // The same in one run that has the requests for both reads.
+    tracker.burst("again", 250, NOW + 10_000);
+    store.limited(&tracker, &prs, NOW + 10_100, 1);
+    tracker.post("late", "t1", 1, NOW + 11_000);
+    let from = tracker.requests.get();
+    assert!(store.limited(&tracker, &prs, NOW + 11_100, 20).1.is_empty());
+    assert!(
+        !tracker.begins(from),
+        "it goes on where the last run stopped"
+    );
+}
+
+#[test]
+#[trace("FR-071-AC-15")]
+fn a_kept_read_starts_again_after_six_hours_or_when_its_place_is_refused() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let prs = [pull(1, NOW - 9 * DAY)];
+    tracker.post("first", "t1", 1, NOW - 8 * DAY);
+    store.run(&tracker, &prs, NOW);
+    tracker.burst("burst", 250, NOW + 100);
+    let cut_short = |at: i64| {
+        assert_eq!(store.limited(&tracker, &prs, at, 1).1.len(), 1);
+        tracker.requests.get()
+    };
+
+    // A tracker that gives no answer does not cost the place.
+    let mut from = cut_short(NOW + 300);
+    tracker.fails_after.set(Some(from));
+    let failed = store.open(&tracker, NOW + 600).review_comments(&prs);
+    assert!(failed.unwrap_err().contains("allowance"));
+    tracker.fails_after.set(None);
+    from = cut_short(NOW + 900);
+    assert!(!tracker.begins(from - 1));
+
+    // One that refuses the place costs one run.
+    tracker.refuses_a_place.set(true);
+    let refused = store.open(&tracker, NOW + 1_200).review_comments(&prs);
+    assert!(refused.unwrap_err().contains("unknown cursor"));
+    from = cut_short(NOW + 1_500);
+    assert!(tracker.begins(from - 1));
+
+    // Just under six hours it goes on, at six hours it starts again.
+    from = cut_short(NOW + 1_500 + RESUME_SECONDS - 1);
+    assert!(!tracker.begins(from - 1));
+    from = cut_short(NOW + 1_500 + RESUME_SECONDS);
+    assert!(tracker.begins(from - 1));
+    store.run(&tracker, &prs, NOW + 1_800 + RESUME_SECONDS);
+}
+
+#[test]
+#[trace("FR-071-AC-15")]
+fn an_old_record_edited_lately_is_kept_for_the_pull_request_it_now_names() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let mut prs = vec![pull(1, NOW - 9 * DAY)];
+    tracker.post("first", "t1", 1, NOW - 8 * DAY);
+    store.run(&tracker, &prs, NOW);
+    // A record from long ago names pull request 2 from now on, which this program does not check.
+    tracker.post("old", "t2", 2, NOW - 30 * DAY);
+    tracker.comments.borrow_mut()[1].updated = NOW + 100;
+    store.run(&tracker, &prs, NOW + 300);
+    // Later updates move the start of the next read past the edit.
+    tracker.post("next", "t1", 1, NOW + 3_000);
+    store.run(&tracker, &prs, NOW + 3_100);
+    // Pull request 2 is younger than the kept evidence, so it is not searched for.
+    prs.push(pull(2, NOW + 50));
+    let found = store
+        .open(&tracker, NOW + 3_400)
+        .review_comments(&prs)
+        .unwrap();
+    assert!(found.deferred.is_empty());
+    assert_eq!(found.comments["t2"].len(), 1);
+}
+
+#[test]
+#[trace("FR-076-AC-30")]
+fn open_pull_requests_are_read_first_and_then_the_newest() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    // Numbers of three digits, so none is a part of another. The older half is still open.
+    let mut prs = Vec::new();
+    for number in 101..=180 {
+        let mut pr = pull(number, NOW - 60 * DAY + number as i64);
+        pr.merged_at = (number > 140).then_some(NOW - DAY);
+        prs.push(pr);
+        let ticket = format!("t{number}");
+        tracker.post(&format!("c{number}"), &ticket, number, NOW - 20 * DAY);
+    }
+    let names = |numbers: std::ops::RangeInclusive<u64>| {
+        numbers
+            .map(|number| format!("example-repo#{number}"))
+            .collect::<BTreeSet<_>>()
+    };
+    // The updates, and one search and one read of tickets for each group of twenty.
+    let first = store.limited(&tracker, &prs, NOW, 5).1;
+    assert_eq!(first, &names(101..=120) | &names(141..=180));
+    let second = store.limited(&tracker, &prs, NOW + 300, 5).1;
+    assert_eq!(second, names(141..=180));
+    let third = store.limited(&tracker, &prs, NOW + 600, 5).1;
+    assert_eq!(third, names(141..=160));
 }
 
 #[test]

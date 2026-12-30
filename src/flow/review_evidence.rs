@@ -37,11 +37,14 @@ use crate::MarkerComment;
 use crate::cache::RefreshLock;
 use crate::fleet::github::ChangePullRequest;
 use crate::review::record;
-use crate::tracker::GraphQl;
+use crate::tracker::{CallFailure, GraphQl};
 
 /// How far before the newest update seen each read starts. It covers clock differences, updates
 /// made while pages were read, and records the tracker lists late.
 const OVERLAP_SECONDS: i64 = 600;
+/// How far this host's clock may run ahead of the tracker's. A finished read moves the next one up
+/// to this long before its own start, so a burst of updates is not read again without end.
+const CLOCK_SECONDS: i64 = 3_600;
 /// How long evidence that no run uses is kept.
 const UNUSED_SECONDS: i64 = 7 * 24 * 3_600;
 /// Age at which a kept record in use is confirmed to exist still.
@@ -328,7 +331,17 @@ impl<'a> Kept<'a> {
                 return Ok(false);
             }
             let variables = json!({ "after": read.after, "filter": read.filter });
-            let page: Page = serde_json::from_value(self.linear.call(kind.query(), variables)?)
+            let answer = match self.linear.try_call(kind.query(), variables) {
+                Ok(answer) => answer,
+                Err(failure) => {
+                    // A place the tracker no longer accepts would fail every later run too.
+                    if matches!(failure, CallFailure::Refused(_)) && read.after.is_some() {
+                        self.drop_read(kind)?;
+                    }
+                    return Err(failure.into_message());
+                }
+            };
+            let page: Page = serde_json::from_value(answer)
                 .map_err(|error| format!("unexpected tracker response: {error}"))?;
             let transaction = self.connection.transaction().map_err(text)?;
             for node in page.comments.nodes {
@@ -365,7 +378,21 @@ impl<'a> Kept<'a> {
         }
     }
 
+    fn drop_read(&self, kind: Kind) -> Result<(), String> {
+        self.connection
+            .execute(
+                "DELETE FROM review_evidence_reads WHERE namespace = ?1 AND kind = ?2",
+                params![self.namespace, kind.name()],
+            )
+            .map(|_| ())
+            .map_err(text)
+    }
+
     /// Reads what changed at the tracker since the last run. Returns whether it was all read.
+    ///
+    /// The rest of a read that an earlier run began tells nothing of what changed since it began,
+    /// so another read follows it.
+    #[implements("FR-071-AC-15", "FR-076-AC-30")]
     fn read_updates(&mut self) -> Result<bool, String> {
         self.connection
             .execute(
@@ -374,6 +401,11 @@ impl<'a> Kept<'a> {
                 params![self.namespace, self.now - OVERLAP_SECONDS, self.now],
             )
             .map_err(text)?;
+        let resumed = self.reading(Kind::Updates)?;
+        Ok(self.advance_updates()? && (!resumed || self.advance_updates()?))
+    }
+
+    fn advance_updates(&mut self) -> Result<bool, String> {
         let newest: i64 = self
             .connection
             .query_row(
@@ -614,11 +646,11 @@ impl<'a> Kept<'a> {
         }
         transaction
             .execute(
-                "DELETE FROM review_evidence_records WHERE created_at < ?1 AND NOT EXISTS (\
+                "DELETE FROM review_evidence_records WHERE confirmed_at < ?1 AND NOT EXISTS (\
                  SELECT 1 FROM review_evidence_tickets AS kept \
                  WHERE kept.namespace = review_evidence_records.namespace \
                  AND kept.ticket = review_evidence_records.ticket)",
-                [time_text(unused)],
+                [unused],
             )
             .and_then(|_| {
                 transaction.execute(
@@ -770,7 +802,12 @@ fn finish(
             transaction
                 .execute(
                     "UPDATE review_evidence SET newest = MAX(newest, ?2) WHERE namespace = ?1",
-                    params![namespace, read.newest.min(read.started_at)],
+                    params![
+                        namespace,
+                        read.newest
+                            .max(read.started_at - CLOCK_SECONDS)
+                            .min(read.started_at)
+                    ],
                 )
                 .map_err(text)?;
         }

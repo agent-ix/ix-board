@@ -3813,6 +3813,11 @@ mod tests {
                         query,
                         &request["variables"],
                     )
+                } else if query.contains("query CompleteStates") {
+                    serde_json::json!({ "issue": {
+                        "id": "issue-1", "completedAt": "2026-01-01T00:00:00Z",
+                        "state": { "type": "completed" }, "team": { "states": { "nodes": [] } },
+                    } })
                 } else if query.contains("projects(") {
                     empty("projects")
                 } else {
@@ -4027,6 +4032,57 @@ mod tests {
         drop(scope);
         ask(&first).unwrap();
         assert!(ask(&second).is_err(), "a client of the run keeps its limit");
+    }
+
+    #[test]
+    #[trace("FR-076-AC-30")]
+    fn a_run_that_used_its_limit_still_closes_a_ticket_and_reads_that_it_is_closed() {
+        use crate::plan::observe::Observations;
+        use crate::request_runs::{BudgetScope, ObservationBudget};
+        use crate::tracker::{Completion, GraphQl};
+        let source = comment_tracker(Arc::default());
+        let live = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            Vec::new(),
+            None,
+            crate::plan::document::Plan::default(),
+            0,
+        )
+        .with_linear_source(source.clone());
+        let _scope = BudgetScope::enter(ObservationBudget::new(0));
+        let observing = source.call("query Projects { projects { nodes { id } } }", Value::Null);
+        assert!(observing.unwrap_err().contains("limit of 0"));
+        let until = (system_seconds() + 60) * 1_000;
+        assert_eq!(live.close_ticket("EX-1"), Ok(Completion::Already));
+        assert_eq!(live.read_close("EX-1"), Ok(true));
+        assert_eq!(
+            live.close_ticket_before("EX-1", until),
+            Ok(Completion::Already)
+        );
+        assert_eq!(source.metrics_start().0, 3);
+    }
+
+    #[test]
+    #[trace("FR-071-AC-15")]
+    fn a_request_the_tracker_refuses_is_told_from_one_it_holds_back() {
+        use crate::tracker::{CallFailure, GraphQl};
+        let answer = |status: u16, code: &str| {
+            let body = serde_json::json!({"errors": [{
+                "message": "no", "extensions": {"code": code}}]});
+            let (endpoint, server) = mock_linear_http(vec![(status, vec![], body)]);
+            let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+            let failure = source.try_call("query A { b }", Value::Null).unwrap_err();
+            server.join().unwrap();
+            failure
+        };
+        assert!(matches!(
+            answer(400, "INVALID_INPUT"),
+            CallFailure::Refused(_)
+        ));
+        assert!(matches!(
+            answer(400, "RATELIMITED"),
+            CallFailure::Unanswered(_)
+        ));
     }
 
     #[test]
