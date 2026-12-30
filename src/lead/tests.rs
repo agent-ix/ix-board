@@ -172,7 +172,7 @@ fn cached_observer_rejects_stale_tracker_evidence_without_refreshing() {
 #[test]
 #[trace("FR-057-AC-16", "FR-058-AC-2")]
 fn declared_build_wait_and_wake_use_native_scope_without_tracker_facts() {
-    let (program, mut work, mut snapshot) = fixture();
+    let (program, mut work, snapshot) = fixture();
     work.scope.as_mut().unwrap().set_at_ms = NOW - 3000;
     let mut native = native::fixture(&work, Vec::new());
     native.builds = Some(sources::tests::status_for(
@@ -210,8 +210,11 @@ fn declared_build_wait_and_wake_use_native_scope_without_tracker_facts() {
         assert!(foreign.wake_tickets.is_empty());
     }
     assert!(inspect(&work, None, EvaluationMode::Fresh).is_err());
-    snapshot.fetched_at = 0;
-    assert!(inspect(&work, Some(&snapshot), EvaluationMode::BuildWake).is_err());
+    let stale = WorkspaceSnapshot {
+        fetched_at: 0,
+        ..snapshot.clone()
+    };
+    assert!(inspect(&work, Some(&stale), EvaluationMode::BuildWake).is_err());
 }
 
 #[test]
