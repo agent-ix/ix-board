@@ -1337,6 +1337,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[trace("FR-057-AC-18")]
     fn queued_v2_wait_requires_the_original_request_and_case_in_the_accepted_stop() {
         let id = "store:r781";
         let lease = "a".repeat(64);
