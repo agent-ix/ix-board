@@ -425,13 +425,18 @@ impl PrivateWatcher {
         herdr: &PrivateHerdr,
         relay: &PrivateRedis,
         envs: &[(&str, String)],
+        codex_home: Option<&Path>,
     ) -> Result<Self, String> {
         let log = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(log_path)
             .map_err(|error| format!("create private relay watcher log: {error}"))?;
-        Command::new(executable)
+        let mut command = Command::new(executable);
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
+        }
+        command
             .args(["--url", &relay.url, "--prefix", &relay.prefix])
             .envs(relay.env())
             .envs(envs.iter().map(|(name, value)| (*name, value)))
@@ -557,6 +562,12 @@ fn run_fixture_providers(
     let model = args.model.as_deref().ok_or("live scenario has no model")?;
     let rollout_wait = is_rollout_wait(args);
     let declared_wait = is_declared_wait(args);
+    if declared_wait {
+        let pin = read_text(&runtime_dir.join("board.sha256"), "selected Board digest")?;
+        if pin != "53b49ad504d2d868a6a15d03bf3a775a6a42cee4ee07e9aef9f5a78d808ea584" {
+            return Err("declared wait requires approved Board 37d577c2".into());
+        }
+    }
     let (launcher_source, launcher_pin) = role_launcher(rollout_wait)?;
     let launcher = runtime::stage_launcher(&launcher_source, &launcher_pin, runtime_dir)?;
     let pins = args.relay_pins()?;
@@ -638,6 +649,7 @@ fn run_fixture_providers(
         &herdr,
         &redis,
         &build_env,
+        None,
     )?);
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
@@ -770,6 +782,9 @@ fn run_fixture_providers(
     }
     let lead_name = agent_name(&args.session, "lead")?;
     let watcher_name = agent_name(&args.session, "watcher")?;
+    let fleet_app_server = declared_wait
+        .then(|| declared_wait::fleet::start_app_server(root, &lead_home, &checkout, &private_env))
+        .transpose()?;
     launch_role(
         &launcher,
         &herdr,
@@ -809,9 +824,20 @@ fn run_fixture_providers(
         if let Some(queue) = build_queue.as_ref() {
             queue.verify_native_environment(&process)?;
         }
-        let fleet_drain = if declared_wait {
-            let lead_session =
-                register_unassigned_lead(args, &herdr, &redis, &lead_layout.pane_id, &lead_name)?;
+        let prework_started = ix_board::work_scope::now_ms();
+        let mut fleet_delivery = if declared_wait {
+            prompt_agent(&herdr, &redis, &lead_name, declared_wait::fleet::NEUTRAL)?;
+            let lead_session = wait_for_native_session(
+                &herdr,
+                &redis,
+                &lead_layout.pane_id,
+                args.samples,
+                args.interval_ms,
+            )?;
+            let rollout =
+                wait_for_rollout(&lead_home, &lead_session, args.samples, args.interval_ms)?;
+            verify_rollout_session(&rollout, &lead_session)?;
+            link_rollout(&rollout, &args.rollout)?;
             declared_wait::Plan::write(
                 root,
                 &watcher_lane,
@@ -821,14 +847,17 @@ fn run_fixture_providers(
                 &redis,
                 build_queue.is_some(),
             )?;
-            let rollout =
-                wait_for_rollout(&lead_home, &lead_session, args.samples, args.interval_ms)?;
-            verify_rollout_session(&rollout, &lead_session)?;
-            Some(declared_wait::FleetDrain::prepare(
+            Some(declared_wait::fleet::Delivery::await_neutral(
                 root,
                 &rollout,
                 &lead_session,
+                &board,
                 &relay_tool,
+                &args.program,
+                &args.lane,
+                &lead_layout.pane_id,
+                &herdr,
+                &redis,
             )?)
         } else {
             None
@@ -877,7 +906,7 @@ fn run_fixture_providers(
             write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
             prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
             let timeout = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
-            if let Some(drain) = &fleet_drain {
+            if let Some(delivery) = &mut fleet_delivery {
                 watcher
                     .authorize_declared(timeout, || {
                         let pid = ordinary_watcher.take()
@@ -885,14 +914,25 @@ fn run_fixture_providers(
                             .retire()?;
                         write_once(&root.join("declared-wait-ordinary-relay-fenced.json"),
                             json!({"pid":pid,"reaped":true,"observed_at_ms":ix_board::work_scope::now_ms()}).to_string().as_bytes())
-                    }, || drain.run(&herdr, &redis, &lead_layout.pane_id, &checkout))
+                    }, || {
+                        let fleet_watcher = PrivateWatcher::relay(
+                            &relay_watcher, &root.join("relay-watcher-fleet.log"), &herdr,
+                            &redis, &build_env, Some(&lead_home),
+                        )?;
+                        let result = delivery.settle(
+                            &relay_tool, &herdr, &redis, &lead_layout.pane_id,
+                            || verify_empty_before_measured_work(args, root, build_queue.as_ref(), prework_started),
+                        );
+                        require_fixture_proof([result, fleet_watcher.retire().map(drop)])
+                    })
                     .map_err(|error| declared_wait::setup_error(root, error))?;
                 ordinary_watcher = Some(PrivateWatcher::relay(
                     &relay_watcher,
-                    &root.join("relay-watcher-after-fleet-drain.log"),
+                    &root.join("relay-watcher-after-fleet.log"),
                     &herdr,
                     &redis,
                     &build_env,
+                    None,
                 )?);
             } else {
                 watcher.authorize(timeout)?;
@@ -927,9 +967,15 @@ fn run_fixture_providers(
             wait_driver::prompt(args, &board_command, &shell_word(path_arg(&evaluator)?))
         };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
-        if let Some(drain) = &fleet_drain {
-            drain.verify_before_work()?;
+        if let Some(delivery) = &fleet_delivery {
+            delivery.verify_before_work()?;
+            verify_empty_before_measured_work(args, root, build_queue.as_ref(), prework_started)?;
         }
+        let started = if declared_wait {
+            ix_board::work_scope::now_ms()
+        } else {
+            started
+        };
         if declared_wait {
             declared_wait::begin(root, started)?;
         }
@@ -945,8 +991,12 @@ fn run_fixture_providers(
         let native_rollout =
             wait_for_rollout(&lead_home, &native_session, args.samples, args.interval_ms)?;
         verify_rollout_session(&native_rollout, &native_session)?;
+        if let Some(delivery) = &fleet_delivery {
+            delivery.verify_session(&native_rollout, &native_session)?;
+        } else {
+            link_rollout(&native_rollout, &args.rollout)?;
+        }
         verified_native_session = Some(native_session.clone());
-        link_rollout(&native_rollout, &args.rollout)?;
         write_once(
             &root.join("native-rollout-path.txt"),
             native_rollout.display().to_string().as_bytes(),
@@ -1167,6 +1217,7 @@ fn run_fixture_providers(
         },
     };
     let native_cleanup = owned_native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::stop);
+    let fleet_cleanup = fleet_app_server.map_or(Ok(()), |server| server.retire().map(drop));
     let result = require_fixture_proof([
         fixture,
         if declared_wait {
@@ -1179,6 +1230,7 @@ fn run_fixture_providers(
         retained,
         association,
         native_cleanup,
+        fleet_cleanup,
     ]);
     if let Some(queue) = build_queue.as_mut() {
         drop(ordinary_watcher);
@@ -1199,6 +1251,32 @@ fn is_rollout_wait(args: &LiveArgs) -> bool {
 
 fn is_declared_wait(args: &LiveArgs) -> bool {
     is_rollout_wait(args) && args.ticket == DECLARED_WAIT_TICKET
+}
+
+fn verify_empty_before_measured_work(
+    args: &LiveArgs,
+    root: &Path,
+    queue: Option<&delayed_admission::PrivateQueue>,
+    started: i64,
+) -> Result<(), String> {
+    let status = match queue {
+        Some(queue) => queue.status()?,
+        None => super::live_lane::build_status()?,
+    };
+    if let Some(request) =
+        super::live_wait::fixture_build(&status, &args.lane, &args.ticket, started)?
+    {
+        write_once(
+            &root.join("declared-wait-prework-request.json"),
+            &serde_json::to_vec(request.row)
+                .map_err(|error| format!("encode pre-work ix-build evidence: {error}"))?,
+        )?;
+        return Err(format!(
+            "Fleet setup submitted {} before the measured prompt; the fixture was not started",
+            request.id
+        ));
+    }
+    Ok(())
 }
 
 fn verify_native_config_home(process: &Value) -> Result<(), String> {
@@ -1268,7 +1346,18 @@ fn require_fixture_proof(
 }
 
 fn validate_args(args: &LiveArgs) -> Result<(), String> {
-    args.relay_pins()?;
+    let pins = args.relay_pins()?;
+    if is_declared_wait(args)
+        && !pins.is_some_and(|pins| {
+            pins.cli.1 == "ed053f95ec3dff36dba81994663503d5d9b58ac3ba855404e1ebb985fcf490e3"
+                && pins.watcher.1
+                    == "54e1d6d562673e0cd8af799101fee156d147456a85c126599cb7fdfaea565f4b"
+        })
+    {
+        return Err(
+            "declared wait requires the approved Relay CLI and watcher pins at 7f99cf49".into(),
+        );
+    }
     if args.scenario != Scenario::Wait && args.wait_check != wait_driver::Check::Short {
         return Err("--wait-check belongs to the native wait scenario".into());
     }
@@ -2254,43 +2343,6 @@ fn prompt_agent(
             .output()
             .map_err(|error| format!("prompt native role: {error}"))?,
     )
-}
-
-fn register_unassigned_lead(
-    args: &LiveArgs,
-    herdr: &PrivateHerdr,
-    relay: &PrivateRedis,
-    pane: &str,
-    name: &str,
-) -> Result<String, String> {
-    const REGISTRATION: &str = "You are the code lead for this lane. Your assignment follows.";
-    prompt_agent(herdr, relay, name, REGISTRATION)?;
-    let session = wait_for_native_session(herdr, relay, pane, args.samples, args.interval_ms)?;
-    let read_agent = || {
-        herdr
-            .call(relay, ["agent", "get", pane])?
-            .ok_or_else(|| "neutral registration could not inspect the native lead".to_owned())
-    };
-    if read_agent()?["result"]["agent"]["agent_status"] == "working" {
-        let interrupted = herdr
-            .command(relay)
-            .args(["pane", "send-keys", pane, "esc"])
-            .output()
-            .map_err(|error| format!("end neutral registration: {error}"))?;
-        require_success("end neutral registration", &interrupted)?;
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        let observed = read_agent()?;
-        let agent = &observed["result"]["agent"];
-        if agent["agent_session"]["value"] == session
-            && matches!(agent["agent_status"].as_str(), Some("idle" | "done"))
-        {
-            return Ok(session);
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-    Err("neutral registration did not leave the exact native lead idle".into())
 }
 
 fn wait_for_watcher(
