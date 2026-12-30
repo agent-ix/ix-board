@@ -30,7 +30,8 @@ whether the named inputs of one exact operation are met.
 [FR-097](./functional/FR-097-deliverables-needs-milestones-targets.md) records what each ticket
 delivers and needs, the milestones and the targets,
 [FR-098](./functional/FR-098-release-work-by-needs-and-milestones.md) holds and releases work by
-them, and [FR-099](./functional/FR-099-what-is-left.md) shows what is left before a release.
+them, [FR-099](./functional/FR-099-what-is-left.md) shows what is left before a release, and
+[FR-100](./functional/FR-100-forecast-what-is-delivered.md) forecasts when it is there.
 
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded

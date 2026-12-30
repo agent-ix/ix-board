@@ -468,6 +468,41 @@ pub fn derive(input: &Replay<'_>, log: &[Event], cut: Cut, sections: &[Section])
     derive_with_history(input, log, cut, sections, Ok(&[]))
 }
 
+/// The goals of the newest issued forecast, when it was made for the plan as it is at this cut, or
+/// why there are none.
+#[implements("FR-100-AC-6")]
+fn delivery_forecast(
+    newest: Option<&super::model::ForecastId>,
+    issued: &[super::forecast::Issued],
+    history: Option<&str>,
+    revision: Option<u64>,
+) -> Result<super::forecast::DeliveryForecast, String> {
+    let newest = newest.ok_or("no forecast was issued")?;
+    if let Some(reason) = history {
+        return Err(format!("the forecast history cannot be read: {reason}"));
+    }
+    let record = issued
+        .iter()
+        .find(|record| record.id == *newest)
+        .ok_or("the newest forecast is not in the forecast history")?;
+    if Some(record.plan_revision) != revision {
+        return Err(format!(
+            "the newest forecast is for plan revision {}",
+            record.plan_revision
+        ));
+    }
+    if record.goals.is_empty() {
+        return Err("the newest forecast has nothing left to deliver".to_owned());
+    }
+    Ok(super::forecast::DeliveryForecast {
+        id: record.id.clone(),
+        as_of: record.as_of,
+        runs: record.runs,
+        goals: record.goals.clone(),
+        targets: record.targets.clone(),
+    })
+}
+
 /// Join only the immutable records named by this cut's issuance events.
 #[must_use]
 #[implements("FR-090-AC-2", "FR-090-AC-4", "FR-090-AC-12")]
@@ -701,15 +736,19 @@ pub(crate) fn derive_with_history_at(
         merge_queue: selected(Section::MergeQueue)
             .then(|| section(merge_queue::merge_queue(&cx), &coverage, dispatch)),
         delivery: sections.contains(&Section::Delivery).then(|| {
-            section(
-                crate::plan::delivery::report(
-                    plan,
-                    input.rules.of(fold::FoldKind::Change),
-                    Some(clock),
-                ),
-                &coverage,
-                &[Intent],
-            )
+            let mut report = crate::plan::delivery::report(
+                plan,
+                input.rules.of(fold::FoldKind::Change),
+                Some(clock),
+            );
+            if !plan.delivery.is_empty() {
+                let newest = issuances.last().map(|(id, _, _)| *id);
+                match delivery_forecast(newest, &issued, history.err(), revision) {
+                    Ok(forecast) => report.forecast = Some(forecast),
+                    Err(reason) => report.no_forecast = Some(reason),
+                }
+            }
+            section(report, &coverage, &[Intent])
         }),
         builds: selected(Section::Builds)
             .then(|| section(builds.clone(), &coverage, &[Intent, Build])),

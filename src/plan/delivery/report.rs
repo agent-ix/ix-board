@@ -284,6 +284,12 @@ pub struct Report {
     pub gaps: Vec<GapRow>,
     /// How many of the needs shown have no reason recorded.
     pub without_reason: usize,
+    /// The newest issued forecast of this plan revision, in a view that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<crate::factory::forecast::DeliveryForecast>,
+    /// Why a view of a plan with deliverables has no such forecast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_forecast: Option<String>,
 }
 
 struct Reader<'a> {
@@ -724,6 +730,8 @@ fn whole(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>, all: bool) -> 
             .collect(),
         gaps: reader.gaps(&milestones),
         without_reason: count_without_reason(&tickets),
+        forecast: None,
+        no_forecast: None,
         milestones,
         deliverables,
         tickets,

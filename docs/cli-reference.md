@@ -882,7 +882,10 @@ project of the program.
 `plan delivery show` prints releases, milestones, targets, deliverables and tickets, or what is
 left of the one you name. Only started work that cannot go on is `blocked`; work that waits
 its turn is `queued`. `ix-board factory view --section delivery --json` gives the same report
-at an earlier time with `--at`. See
+at an earlier time with `--at`, with the finish ranges and target chances of the newest
+forecast that `factory forecast --issue` saved for this plan revision. Upgrade every host
+that reads the forecast history before the first such forecast; an older ix-board refuses it.
+See [FR-100](../spec/functional/FR-100-forecast-what-is-delivered.md),
 [FR-097](../spec/functional/FR-097-deliverables-needs-milestones-targets.md),
 [FR-098](../spec/functional/FR-098-release-work-by-needs-and-milestones.md) and
 [FR-099](../spec/functional/FR-099-what-is-left.md).

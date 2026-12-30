@@ -224,6 +224,8 @@ mod tests {
             )]),
             chain: vec![],
             operations: vec![],
+            goals: vec![],
+            targets: vec![],
             scenario: None,
         }
     }
