@@ -7,7 +7,7 @@ use ix_board::lead::eval_sources;
 use serde_json::{Value, json};
 
 use super::{
-    c5, lifecycle, live_b4,
+    c5, live_b4,
     live_capture::WatcherSource,
     live_history::{check_before_stop, parse_time, ticket_worktree},
     live_lane::{self, LaneObservation, Verdict},
@@ -50,25 +50,27 @@ pub(crate) fn run(
     .into_iter()
     .any(selected);
     let baseline = selected("A3").then(|| live_lifecycle::restart_baseline(program, lane));
-    let c5_before = (selected("C5") && needs_history).then(live_lane::build_status);
-    let current = needs_history.then(|| live_lane::observe(program, lane, selected("C5")));
+    let c5_before = selected("C5").then(live_lane::build_status);
+    let current = (needs_history || selected("B4") || selected("C5"))
+        .then(|| live_lane::observe(program, lane, selected("C5")));
     let c5_live = c5_before.map(|before| {
         let after = live_lane::build_status();
         match (current.as_ref(), before, after) {
-            (Some(Ok(sample)), Ok(before), Ok(after)) => {
-                c5::evaluate_live(sample, before, after, live_lane::events(program, lane))
-            }
+            (Some(Ok(sample)), Ok(before), Ok(after)) => c5::evaluate_live(
+                sample,
+                before,
+                after,
+                live_lane::events(program, &sample.work.binding),
+            ),
             (Some(Err(reason)), _, _) => Verdict::Fail(reason.clone()),
             (_, Err(reason), _) | (_, _, Err(reason)) => Verdict::Fail(reason),
             _ => Verdict::Fail("configured lane read was unavailable".into()),
         }
     });
-    let b4 = selected("B4").then(|| {
-        let known = current
-            .as_ref()
-            .and_then(|sample| sample.as_ref().ok())
-            .map(|sample| &sample.work);
-        live_b4::evaluate(program, lane, known)
+    let b4 = selected("B4").then(|| match current.as_ref() {
+        Some(Ok(sample)) => live_b4::evaluate(program, sample),
+        Some(Err(reason)) => Verdict::Fail(reason.clone()),
+        None => Verdict::Fail("current lane observation is unavailable".into()),
     });
     let c6 = selected("C6").then(|| match path {
         Ok(path) => {
@@ -103,12 +105,12 @@ pub(crate) fn run(
             Ok(history) => live_wait::evaluate(history, path, selected("C2") || selected("C3")),
             Err(reason) => std::array::from_fn(|_| Verdict::Fail(reason.clone())),
         });
-    let bounded_lifecycle = ["A1", "A2", "E1", "E2"]
+    let streamed_lifecycle = ["A1", "A2", "E1", "E2"]
         .into_iter()
         .any(selected)
         .then(|| {
             let history = history.as_ref()?.as_ref().ok()?;
-            lifecycle_bound_verdict(&history.parent, history.session(), history.prefix_omitted)
+            Some(live_lifecycle::streamed(history))
         })
         .flatten();
     println!("Program {program}   Lane {lane}");
@@ -119,7 +121,9 @@ pub(crate) fn run(
             "C6" => c6
                 .clone()
                 .unwrap_or_else(|| Verdict::Fail("watcher sample missing".into())),
-            "C5" => c5_live.clone().unwrap_or_else(|| c5::live(program, lane)),
+            "C5" => c5_live
+                .clone()
+                .unwrap_or_else(|| Verdict::Fail("C5 native interval was unavailable".into())),
             "A3" => match baseline.as_ref() {
                 Some(Ok(baseline)) => live_lifecycle::restart(program, lane, baseline, path),
                 Some(Err(reason)) => Verdict::Fail(reason.clone()),
@@ -137,13 +141,23 @@ pub(crate) fn run(
                 .unwrap_or_else(|| Verdict::Fail("current lead check is unavailable".into())),
             _ => match history.as_ref() {
                 Some(Ok(history)) => match check {
-                    "A1" | "A2" => bounded_lifecycle
-                        .clone()
-                        .unwrap_or_else(|| live_lifecycle::launch(check, history)),
+                    "A1" | "A2" => match streamed_lifecycle.as_ref() {
+                        Some(Ok(native)) => live_lifecycle::launch(check, history, native),
+                        Some(Err(reason)) => Verdict::Fail(reason.clone()),
+                        None => {
+                            Verdict::Skip("verified native lifecycle source was unavailable".into())
+                        }
+                    },
                     "C4" => live_wait::long_and_failed(history, path),
-                    "E1" | "E2" => bounded_lifecycle
-                        .clone()
-                        .unwrap_or_else(|| live_lifecycle::continuity(check, history, path)),
+                    "E1" | "E2" => match streamed_lifecycle.as_ref() {
+                        Some(Ok(native)) => {
+                            live_lifecycle::continuity(check, history, path, native)
+                        }
+                        Some(Err(reason)) => Verdict::Fail(reason.clone()),
+                        None => {
+                            Verdict::Skip("verified native lifecycle source was unavailable".into())
+                        }
+                    },
                     _ => evaluate_stop(check, history),
                 },
                 Some(Err(reason)) => Verdict::Fail(reason.clone()),
@@ -164,36 +178,20 @@ pub(crate) fn run(
     }
 }
 
-fn lifecycle_bound_verdict(rollout: &str, session: &str, prefix_omitted: bool) -> Option<Verdict> {
-    if !prefix_omitted {
-        return None;
-    }
-    Some(
-        match lifecycle::validate_retained_suffix(rollout, session) {
-            Ok(()) => Verdict::Skip(format!(
-                "native rollout exceeds the {} MiB collection bound; this check requires the full ordinal history",
-                live_lane::PARENT_WINDOW / (1024 * 1024)
-            )),
-            Err(reason) => Verdict::Fail(format!("retained native rollout: {reason}")),
-        },
-    )
-}
-
 pub(crate) struct History<'a> {
     pub(crate) current: &'a LaneObservation,
     pub(crate) program: &'a str,
     pub(crate) lane: &'a str,
     pub(crate) events: Value,
     pub(crate) parent: String,
-    prefix_omitted: bool,
     pub(crate) files: eval_sources::RoleFiles,
 }
 
 impl<'a> History<'a> {
     fn read(program: &'a str, lane: &'a str, current: &'a LaneObservation) -> Result<Self, String> {
         let files = eval_sources::role_files(&current.work.binding)?;
-        let window = live_lane::capture_rollout_window(&files.parent, live_lane::PARENT_WINDOW)?;
-        let events = live_lane::events(program, lane)?;
+        let parent = live_lane::rollout_window(&files.parent, live_lane::PARENT_WINDOW)?;
+        let events = live_lane::events(program, &current.work.binding)?;
         let after = eval_sources::assignment(program, lane)?;
         if after.binding != current.work.binding || after.scope != current.work.scope {
             return Err("lane or assignment changed while collecting native histories".into());
@@ -203,8 +201,7 @@ impl<'a> History<'a> {
             program,
             lane,
             events,
-            parent: window.text,
-            prefix_omitted: window.prefix_omitted,
+            parent,
             files,
         })
     }
@@ -469,13 +466,18 @@ mod tests {
     fn collection_bound_never_hides_an_observed_ordinal_gap() {
         let header = r#"{"type":"session_meta","ordinal":0,"timestamp":"2026-12-29T00:00:00Z","payload":{"id":"exact"}}"#;
         let row = |ordinal| json!({"type":"response_item","ordinal":ordinal,"timestamp":"2026-12-29T00:00:01Z"});
-        let coherent = format!("{header}\n{}\n{}\n", row(8), row(9));
-        assert!(matches!(lifecycle_bound_verdict(&coherent, "exact", true),
-            Some(Verdict::Skip(reason)) if reason.contains("32 MiB collection bound")));
-        let gapped = format!("{header}\n{}\n{}\n", row(8), row(10));
-        assert!(matches!(lifecycle_bound_verdict(&gapped, "exact", true),
-            Some(Verdict::Fail(reason)) if reason.contains("gap or reordered record")));
-        assert_eq!(lifecycle_bound_verdict(&coherent, "exact", false), None);
+        let path = tempfile::NamedTempFile::new().unwrap();
+        let coherent = format!("{header}\n{}\n{}\n", row(1), row(2));
+        std::fs::write(path.path(), coherent).unwrap();
+        assert!(
+            crate::code_lead_eval::lifecycle::Native::read_file(path.path(), "exact", 0).is_ok()
+        );
+        let gapped = format!("{header}\n{}\n{}\n", row(1), row(3));
+        std::fs::write(path.path(), gapped).unwrap();
+        assert!(
+            matches!(crate::code_lead_eval::lifecycle::Native::read_file(path.path(), "exact", 0),
+            Err(reason) if reason.contains("gap or reordered record"))
+        );
     }
 
     #[test]

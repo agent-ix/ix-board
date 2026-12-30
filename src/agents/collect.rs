@@ -317,6 +317,7 @@ pub(super) fn evaluation_rollouts(
     home: &Path,
     scope: &RoleHomeScope,
     session: &str,
+    children_requested: bool,
 ) -> Result<(PathBuf, Vec<PathBuf>), &'static str> {
     let mut availability = Availability::available();
     let mut budget = Budget {
@@ -334,8 +335,16 @@ pub(super) fn evaluation_rollouts(
         &mut budget,
         &mut Vec::new(),
     );
+    let filename_suffix = format!("-{session}.jsonl");
     for path in paths {
         budget.check()?;
+        if !children_requested
+            && !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(&filename_suffix))
+        {
+            continue;
+        }
         if !matching_rollout_prefix(&path, session) {
             continue;
         }
@@ -364,6 +373,39 @@ pub(super) fn evaluation_rollouts(
         parent.ok_or("verified Codex session has no matching native rollout")?,
         children.into_values().collect(),
     ))
+}
+
+/// Reuse the established Codex tail collector for one already verified parent.
+#[cfg(target_os = "linux")]
+pub(super) fn evaluation_interval(path: &Path, session: &str) -> Result<Probe, &'static str> {
+    let started_at = epoch_now();
+    let mut budget = Budget {
+        remaining: MAX_TRANSCRIPT,
+        record_limit: 16 * 1024 * 1024,
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let adapter = adapter_for("codex").ok_or("Codex parser unavailable")?;
+    let parent_lifecycle = read_transcript_tail(path, adapter, &mut budget)?;
+    if !matches!(&parent_lifecycle.identity, Some((id, None)) if id.0 == session) {
+        return Err("native interval belongs to a different parent session");
+    }
+    let finished_at = epoch_now();
+    Ok(Probe {
+        now: finished_at,
+        started_at,
+        finished_at,
+        sessions: [(
+            session.to_owned(),
+            SessionFiles {
+                parent_lifecycle,
+                transcript_availability: Availability::available(),
+                ..SessionFiles::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Probe::default()
+    })
 }
 
 #[cfg(target_os = "linux")]

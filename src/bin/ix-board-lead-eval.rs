@@ -398,17 +398,47 @@ fn evaluate_live_c6(
     interval_ms: u64,
     timeout_ms: u64,
 ) -> code_lead_eval::live_lane::Verdict {
-    use code_lead_eval::{c6_inventory, live_capture, live_lane::Verdict};
+    use code_lead_eval::live_lane::Verdict;
     if !(1..=59).contains(&samples) {
         return Verdict::Fail(
             "independent inventory bracket needs 1 through 59 requested samples".into(),
         );
     }
+    retry_c6_inventory_change(|| {
+        collect_live_c6(program, lane, path, samples, interval_ms, timeout_ms)
+    })
+}
+
+fn retry_c6_inventory_change(
+    mut attempt: impl FnMut() -> (code_lead_eval::live_lane::Verdict, bool),
+) -> code_lead_eval::live_lane::Verdict {
+    let (verdict, inventory_changed) = attempt();
+    if inventory_changed {
+        attempt().0
+    } else {
+        verdict
+    }
+}
+
+fn collect_live_c6(
+    program: &str,
+    lane: &str,
+    path: &Path,
+    samples: usize,
+    interval_ms: u64,
+    timeout_ms: u64,
+) -> (code_lead_eval::live_lane::Verdict, bool) {
+    use code_lead_eval::{c6_inventory, live_capture, live_lane::Verdict};
     let before = c6_inventory::read_queue();
     let capture =
         match live_capture::collect(path, program, lane, samples + 1, interval_ms, timeout_ms) {
             Ok(capture) => capture,
-            Err(reason) => return Verdict::Fail(format!("samples=0/{samples} reason={reason:?}")),
+            Err(reason) => {
+                return (
+                    Verdict::Fail(format!("samples=0/{samples} reason={reason:?}")),
+                    false,
+                );
+            }
         };
     let after = c6_inventory::read_queue();
     let captured = capture.samples.saturating_sub(1);
@@ -417,14 +447,17 @@ fn evaluate_live_c6(
         capture.elapsed_ms
     );
     if !capture.complete() {
-        return Verdict::Fail(format!(
-            "{detail} reason={:?}",
-            capture
-                .diagnostic
-                .as_deref()
-                .or(capture.scope_issues.first().map(String::as_str))
-                .unwrap_or("watcher sample collection was incomplete")
-        ));
+        return (
+            Verdict::Fail(format!(
+                "{detail} reason={:?}",
+                capture
+                    .diagnostic
+                    .as_deref()
+                    .or(capture.scope_issues.first().map(String::as_str))
+                    .unwrap_or("watcher sample collection was incomplete")
+            )),
+            false,
+        );
     }
     let text = capture
         .lines
@@ -435,13 +468,16 @@ fn evaluate_live_c6(
         .join("\n");
     let verdict = inspect_text_capture(program, lane, &text);
     if !verdict.passed || verdict.observations < samples {
-        return Verdict::Fail(format!(
-            "{detail} reason={:?}",
-            verdict
-                .reason
-                .as_deref()
-                .unwrap_or("watcher returned fewer valid rows than requested")
-        ));
+        return (
+            Verdict::Fail(format!(
+                "{detail} reason={:?}",
+                verdict
+                    .reason
+                    .as_deref()
+                    .unwrap_or("watcher returned fewer valid rows than requested")
+            )),
+            false,
+        );
     }
     let window = c6_inventory::SampleWindow {
         since_ms: capture.started_unix_ms,
@@ -455,8 +491,14 @@ fn evaluate_live_c6(
         before.as_ref().ok().map(|read| read.before()),
         after.as_ref().ok().map(|read| read.after()),
     ) {
-        Ok(()) => Verdict::Pass(detail),
-        Err(reason) => Verdict::Fail(format!("{detail} reason={reason:?}")),
+        Ok(()) => (Verdict::Pass(detail), false),
+        Err(error) => {
+            let changed = matches!(error, c6_inventory::InventoryFailure::Changed(_));
+            (
+                Verdict::Fail(format!("{detail} reason={:?}", error.reason())),
+                changed,
+            )
+        }
     }
 }
 
@@ -962,6 +1004,7 @@ fn run(cli: Cli) -> ExitCode {
                         None,
                         None,
                     )
+                    .map_err(code_lead_eval::c6_inventory::InventoryFailure::reason)
                 })
         } else {
             Ok(())
@@ -1365,4 +1408,23 @@ mod tests {
         .unwrap();
         assert_eq!(run(cli), ExitCode::FAILURE);
     }
+}
+#[test]
+#[ix_trace_rs::trace("FR-062-AC-2")]
+fn live_c6_retries_only_one_changed_inventory_bracket() {
+    use code_lead_eval::live_lane::Verdict;
+    let mut attempts = 0;
+    let verdict = retry_c6_inventory_change(|| {
+        attempts += 1;
+        (Verdict::Fail("changed bracket".into()), true)
+    });
+    assert!(matches!(verdict, Verdict::Fail(_)));
+    assert_eq!(attempts, 2);
+    attempts = 0;
+    let verdict = retry_c6_inventory_change(|| {
+        attempts += 1;
+        (Verdict::Fail("stable running job was missed".into()), false)
+    });
+    assert!(matches!(verdict, Verdict::Fail(_)));
+    assert_eq!(attempts, 1);
 }

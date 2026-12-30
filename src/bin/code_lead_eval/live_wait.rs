@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use ix_board::{lead::eval_sources, work_scope::now_ms};
+use ix_board::{
+    lead::eval_sources::{self, BoardRead},
+    work_scope::now_ms,
+};
 use relay_core::config::{CoreFlags, load_core};
 use serde_json::Value;
 
@@ -19,6 +22,43 @@ pub(crate) fn evaluate(
     watcher_path: Result<&Path, &str>,
     verify_wake: bool,
 ) -> [Verdict; 3] {
+    let Some(scope) = history.current.work.scope.as_ref() else {
+        return std::array::from_fn(|_| {
+            Verdict::Skip("no verified lane assignment is available".into())
+        });
+    };
+    let observed = c1::latest_completed_wait(
+        &history.parent,
+        history.session(),
+        scope.set_at_ms,
+        |ticket| {
+            scope.refs.iter().any(|reference| {
+                reference.kind == relay_work_wire::ScopeRefKind::Ticket && reference.id == ticket
+            })
+        },
+    );
+    let completed = match observed {
+        Ok((Some(completed), _)) => completed,
+        Ok((None, open)) => return [
+            Verdict::Skip(
+                if open {
+                    "a native build wait is still in progress; no prior completed wait is retained"
+                } else {
+                    "no completed native build wait is retained"
+                }
+                .into(),
+            ),
+            Verdict::Skip("no exact completed waiting turn was observed".into()),
+            Verdict::Skip("no exact completed waiting turn was observed".into()),
+        ],
+        Err(reason) => {
+            return [
+                Verdict::Fail(reason),
+                Verdict::Skip("C1 wait evidence did not verify".into()),
+                Verdict::Skip("C1 wait evidence did not verify".into()),
+            ];
+        }
+    };
     let candidate = history.events["observations"]
         .as_array()
         .into_iter()
@@ -27,14 +67,19 @@ pub(crate) fn evaluate(
             row["lane"] == history.lane
                 && row["data"]["outcome"] == "WAIT_REGISTERED"
                 && row["data"]["codex_wake"]["recipient"]["session"] == history.session()
+                && row["data"]["scope_set_at_ms"] == scope.set_at_ms
+                && row["data"]["next"] == completed.ticket
+                && row["data"]["codex_wake"]["job"] == completed.job
+                && row["data"]["codex_wake"]["wake"] == completed.wake
         });
     let Some(candidate) = candidate else {
         return [
-            Verdict::Skip(
-                "no registered build wait is retained for the current native session".into(),
-            ),
-            Verdict::Skip("no exact waiting turn was observed".into()),
-            Verdict::Skip("no exact waiting turn was observed".into()),
+            Verdict::Fail(format!(
+                "{}: completed native waiting turn has no matching retained Board registration",
+                completed.ticket
+            )),
+            Verdict::Skip("C1 wait evidence did not verify".into()),
+            Verdict::Skip("C1 wait evidence did not verify".into()),
         ];
     };
     let result = (|| {
@@ -52,20 +97,11 @@ pub(crate) fn evaluate(
             ticket,
             history.session(),
             &history.events,
-            &history.parent,
+            completed.prefix,
             &children,
             Some(&status),
         )?;
-        let lane_scope = eval_sources::read_json(
-            "ix-board",
-            &["scope", "show", "--lane", history.lane, "--json"],
-        )?;
-        let program_scope =
-            eval_sources::read_json("ix-board", &["program", "show", history.program, "--json"])?;
-        let expanded = eval_sources::read_json(
-            "ix-board",
-            &["scope", "expand", "--program", history.program, "--json"],
-        )?;
+        let (lane_scope, program_scope, expanded) = read_scope(history)?;
         scope::validate(
             history.lane,
             ticket,
@@ -181,6 +217,16 @@ pub(crate) fn wake_receipts_until(
             max,
         ],
     )
+}
+
+fn read_scope(history: &History<'_>) -> Result<(Value, Value, Value), String> {
+    let binding = &history.current.work.binding;
+    let read = |request| eval_sources::deployed_board(history.program, binding, request);
+    Ok((
+        read(BoardRead::LaneScope)?,
+        read(BoardRead::Program)?,
+        read(BoardRead::ProgramScope)?,
+    ))
 }
 
 fn queued_originals<'a>(
@@ -355,16 +401,7 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
             )));
         }
         let status = live_lane::build_status()?;
-        let lane_scope = eval_sources::read_json(
-            "ix-board",
-            &["scope", "show", "--lane", history.lane, "--json"],
-        )?;
-        let program_scope =
-            eval_sources::read_json("ix-board", &["program", "show", history.program, "--json"])?;
-        let expanded = eval_sources::read_json(
-            "ix-board",
-            &["scope", "expand", "--program", history.program, "--json"],
-        )?;
+        let (lane_scope, program_scope, expanded) = read_scope(history)?;
         let mut verified = Vec::new();
         for row in [long, failed].into_iter().flatten() {
             let wake = &row["codex_wake"];

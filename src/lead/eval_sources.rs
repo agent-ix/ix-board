@@ -8,8 +8,8 @@ use std::{path::PathBuf, process::Command, time::Duration};
 use relay_work_wire::{Binding, Snapshot};
 use serde_json::Value;
 
-use super::{CHECK_TIMEOUT, Target, inspect_with_native, read_work};
-use crate::agents::{HarnessKind, Probe, ProbeRequest, SessionQuery, SystemHost};
+use super::{Target, read_work};
+use crate::agents::Probe;
 
 /// Read the current lane assignment from the verified relay/Herdr source.
 pub fn assignment(program: &str, lane: &str) -> Result<Snapshot, &'static str> {
@@ -30,61 +30,43 @@ pub fn assignment(program: &str, lane: &str) -> Result<Snapshot, &'static str> {
     Ok(work)
 }
 
-/// Run the existing Board check and retain its exact verified binding.
-pub fn check(program: &str, lane: &str) -> Result<(Value, Binding), &'static str> {
-    let target = Target {
-        program: program.into(),
-        lane: lane.into(),
-    };
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut age = None;
-        let mut event = None;
-        let result = inspect_with_native(&target, false, None, None, &mut age, None, &mut event)
-            .and_then(|mut report| {
-                super::recovery::annotate(&mut report);
-                super::recovery::present_recipient_wake(&mut report);
-                let value = serde_json::to_value(&report)
-                    .map_err(|_| "cannot encode current lead check")?;
-                Ok((value, report.binding))
-            });
-        let _ = sender.send(result);
-    });
-    receiver
-        .recv_timeout(CHECK_TIMEOUT)
-        .map_err(|_| "Board lead check exceeded its deadline")?
+/// Fixed read-only commands allowed against a configured role's Board.
+#[derive(Clone, Copy)]
+pub enum BoardRead<'a> {
+    /// Current lane decision.
+    Check,
+    /// Recent decisions and wait records for the lane.
+    Events,
+    /// The given assigned issues and their attachments.
+    Issues(&'a [&'a str]),
+    /// The authoritative lane assignment.
+    LaneScope,
+    /// The program definition.
+    Program,
+    /// Expanded program tickets from its tracker cache.
+    ProgramScope,
 }
 
 /// Read a lane judgment through the Board executable pinned by its verified role home.
 #[cfg(target_os = "linux")]
-pub fn deployed_board_check(program: &str, binding: &Binding) -> Result<Value, String> {
-    crate::agents::lead_eval::check_deployed_board(program, binding)
+pub fn deployed_board(
+    program: &str,
+    binding: &Binding,
+    read: BoardRead<'_>,
+) -> Result<Value, String> {
+    crate::agents::lead_eval::read_deployed_board(program, binding, read)
 }
 
 /// Read a lane judgment through the Board executable pinned by its verified role home.
 #[cfg(not(target_os = "linux"))]
-pub fn deployed_board_check(_: &str, _: &Binding) -> Result<Value, String> {
+pub fn deployed_board(_: &str, _: &Binding, _: BoardRead<'_>) -> Result<Value, String> {
     Err("deployed Board identity verification requires the matching local Linux host".into())
 }
 
 /// Read the native lifecycle from the exact live local Codex process.
 #[cfg(target_os = "linux")]
 pub fn native(binding: &Binding) -> Result<Probe, String> {
-    if !relay_core::machine_name()
-        .is_ok_and(|machine| machine.as_str().eq_ignore_ascii_case(&binding.machine))
-    {
-        return Err("run the native evaluation on the matching Herdr host".into());
-    }
-    let request = ProbeRequest {
-        sessions: vec![SessionQuery {
-            kind: HarnessKind::Codex,
-            session_id: binding.session.clone(),
-        }],
-        ..ProbeRequest::default()
-    };
-    SystemHost::local()
-        .with_timeout(Duration::from_secs(9))
-        .probe_codex_recipient(binding, &request)
+    crate::agents::lead_eval::native_interval(binding)
 }
 
 /// Read the native lifecycle from the exact live local Codex process.

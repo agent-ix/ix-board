@@ -42,22 +42,32 @@ pub(crate) fn recorded_checks<'a>(
             return None;
         }
         let at = parse_time(&row)?;
-        let item = &row["payload"]["item"];
-        if item["type"] != "CommandExecution"
-            || item["exit_code"] != 0
-            || !exact_check_command(item, program, lane)
-        {
-            return None;
-        }
-        let report: Value = serde_json::from_str(item["aggregated_output"].as_str()?).ok()?;
-        let observed = report["observed_at_ms"].as_i64()?;
-        (report["program"] == program
-            && report["lane"] == lane
-            && report["role"] == "code-lead"
-            && report["scope_set_at_ms"] == *scope_revision
-            && (0..=MAX_DECISION_AGE_MS).contains(&at.saturating_sub(observed)))
-        .then_some((at, report))
+        recorded_check(at, &row["payload"]["item"], program, lane, scope_revision)
+            .map(|report| (at, report))
     })
+}
+
+pub(crate) fn recorded_check(
+    at: i64,
+    item: &Value,
+    program: &str,
+    lane: &str,
+    scope_revision: &Value,
+) -> Option<Value> {
+    if item["type"] != "CommandExecution"
+        || item["exit_code"] != 0
+        || !exact_check_command(item, program, lane)
+    {
+        return None;
+    }
+    let report: Value = serde_json::from_str(item["aggregated_output"].as_str()?).ok()?;
+    let observed = report["observed_at_ms"].as_i64()?;
+    (report["program"] == program
+        && report["lane"] == lane
+        && report["role"] == "code-lead"
+        && report["scope_set_at_ms"] == *scope_revision
+        && (0..=MAX_DECISION_AGE_MS).contains(&at.saturating_sub(observed)))
+    .then_some(report)
 }
 
 fn exact_check_command(item: &Value, program: &str, lane: &str) -> bool {
@@ -114,30 +124,31 @@ pub(crate) fn ticket_worktree(rollout: &str, ticket: &str) -> Option<PathBuf> {
     let candidates: BTreeSet<_> = rollout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|row| {
-            let item = &row["payload"]["item"];
-            let raw_cwd = item["cwd"].as_str()?;
-            let path = Path::new(raw_cwd.strip_prefix("file://").unwrap_or(raw_cwd));
-            let name = path.file_name()?.to_str()?.to_ascii_uppercase();
-            (item["type"] == "CommandExecution"
-                && path.is_absolute()
-                && !ticket.is_empty()
-                && name
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-                    .any(|part| {
-                        part == ticket
-                            || part
-                                .strip_prefix(ticket)
-                                .is_some_and(|rest| rest.starts_with('-'))
-                    }))
-            .then(|| path.to_owned())
-        })
+        .filter_map(|row| item_worktree(&row["payload"]["item"], ticket))
         .collect();
     if candidates.len() == 1 {
         candidates.into_iter().next()
     } else {
         None
     }
+}
+
+pub(crate) fn item_worktree(item: &Value, ticket: &str) -> Option<PathBuf> {
+    let raw_cwd = item["cwd"].as_str()?;
+    let path = Path::new(raw_cwd.strip_prefix("file://").unwrap_or(raw_cwd));
+    let name = path.file_name()?.to_str()?.to_ascii_uppercase();
+    (item["type"] == "CommandExecution"
+        && path.is_absolute()
+        && !ticket.is_empty()
+        && name
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|part| {
+                part == ticket
+                    || part
+                        .strip_prefix(ticket)
+                        .is_some_and(|rest| rest.starts_with('-'))
+            }))
+    .then(|| path.to_owned())
 }
 
 #[cfg(test)]

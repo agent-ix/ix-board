@@ -5,40 +5,34 @@ use std::collections::BTreeSet;
 
 use ix_board::{
     Issue, IssueBatch,
-    lead::eval_sources,
+    lead::eval_sources::{self, BoardRead},
     work_scope::{is_ticket_identifier, now_ms},
 };
-use relay_work_wire::Snapshot;
 use serde_json::Value;
 
-use super::{live_lane::Verdict, stop};
+use super::{
+    live_lane::{LaneObservation, Verdict},
+    stop,
+};
 
-pub(crate) fn evaluate(program: &str, lane: &str, known: Option<&Snapshot>) -> Verdict {
+pub(crate) fn evaluate(program: &str, sample: &LaneObservation) -> Verdict {
     let result = (|| {
-        let before = match known {
-            Some(work) => work.clone(),
-            None => eval_sources::assignment(program, lane)?,
-        };
-        let report = eval_sources::deployed_board_check(program, &before.binding)?;
-        let after = eval_sources::assignment(program, lane)?;
-        if after.binding != before.binding
-            || after.scope != before.scope
-            || after.paused != before.paused
-        {
+        let report = sample.board.as_ref().map_err(String::as_str)?;
+        let judgment = judged_lane(report, now_ms())?;
+        let tickets: Vec<_> = judgment.assigned.iter().copied().collect();
+        let issues: IssueBatch = serde_json::from_value(eval_sources::deployed_board(
+            program,
+            &sample.work.binding,
+            BoardRead::Issues(&tickets),
+        )?)
+        .map_err(|_| "independent Board ticket readback is malformed")?;
+        let inventory = verify_inventory(&judgment.assigned, &issues)?;
+        let after = eval_sources::assignment(program, &sample.work.binding.address)?;
+        if after.binding != sample.work.binding || after.scope != sample.work.scope {
             return Err(
-                "native process, assignment or pause changed across the deployed Board check"
-                    .into(),
+                "lane assignment or native process changed during attachment verification".into(),
             );
         }
-        let scope_set_at = before.scope.as_ref().map(|scope| scope.set_at_ms);
-        verify_source_identity(&report, program, lane, scope_set_at)?;
-        let judgment = judged_lane(&report, now_ms())?;
-        let mut args = vec!["issues", "--json"];
-        args.extend(judgment.assigned.iter().copied());
-        let issues: IssueBatch =
-            serde_json::from_value(eval_sources::read_json("ix-board", &args)?)
-                .map_err(|_| "independent Board ticket readback is malformed")?;
-        let inventory = verify_inventory(&judgment.assigned, &issues)?;
         let current_duty = judgment
             .duty
             .map(|(ticket, candidate)| {
@@ -66,31 +60,6 @@ pub(crate) fn evaluate(program: &str, lane: &str, known: Option<&Snapshot>) -> V
         )))
     })();
     result.unwrap_or_else(Verdict::Fail)
-}
-
-fn verify_source_identity(
-    report: &Value,
-    program: &str,
-    lane: &str,
-    scope_set_at: Option<i64>,
-) -> Result<(), String> {
-    let unknown = report["status"] == "UNKNOWN";
-    if !unknown && scope_set_at.is_none() {
-        return Err("verified lane assignment is unavailable".into());
-    }
-    for (field, expected) in [("program", program), ("lane", lane), ("role", "code-lead")] {
-        if (report.get(field).is_some() || !unknown) && report[field] != expected {
-            return Err(format!(
-                "deployed Board report has a different or invalid {field}"
-            ));
-        }
-    }
-    if (report.get("scope_set_at_ms").is_some() || !unknown)
-        && report["scope_set_at_ms"].as_i64() != scope_set_at
-    {
-        return Err("deployed Board report has a different lane assignment timestamp".into());
-    }
-    Ok(())
 }
 
 struct Judgment<'a> {
@@ -315,6 +284,7 @@ fn verify_pr_subject(ticket: &str, candidate: &Value, issues: &IssueBatch) -> Re
 
 #[cfg(test)]
 mod tests {
+    use super::super::live_lane::verify_source_identity;
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
