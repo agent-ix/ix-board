@@ -25,10 +25,17 @@ retained native hook inventory is available. To inspect C5 alone, add
 
 ## Disposable blocked cases
 
+Use `ix-board-lead-eval fixture preflight CONFIG` to verify the private run
+configuration with the [shared fixture preflight](../README.md#code-lead-fixture-preflight).
+Use `fixture dry CONFIG` to verify native setup and `fixture run CONFIG`
+to measure the case. The `live` alias takes the same approved configuration
+via `--fixture-launch`.
+
 Run each case in its own fresh private Herdr server and Redis program using
-the configured role launcher from dev-team #136. The lead receives only
-`work your scope`. The generated role home trusts the exact private clone
-before launch. Codex verifies the generated hook trust in its native prompt.
+the configured role launcher from dev-team #136. The lead receives the neutral
+initialization and the original Fleet assignment work order. The generated
+role home trusts the exact private clone, and the stock Codex inventory
+confirms its hook approval before launch.
 The D1 and D2 runners use the configured code-lead profile with
 `danger-full-access` and approval policy `never` in the private case. They
 verify the foreground launch arguments and the native settings before using
@@ -51,6 +58,7 @@ IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
   ix-board-lead-eval live --scenario d1 --ticket SWM-1446 --model gpt-6-luna \
     --program "AIDLC_SW1500_$run" --lane "titan:swm1500-$run:lead" \
     --session "$run" --fixture-source "$checkout" \
+    --fixture-launch "$launch_config" \
     --role-definition "$output/role.json" --rollout "$output/lead.jsonl" \
     --board "$board" --table "$evaluator" --table-sha256 "$evaluator_sha256"
 ```

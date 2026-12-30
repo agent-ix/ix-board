@@ -14,11 +14,12 @@ use relay_work_wire::Snapshot;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{LiveArgs, read_text, wait_driver, write_once};
+use super::{read_text, wait_driver, write_once};
+use crate::code_lead_eval::fixture_setup::wait_measure::WaitRun;
 use crate::code_lead_eval::{c1, live_lane, live_lifecycle};
 
-pub(super) fn observe(
-    args: &LiveArgs,
+pub(in crate::code_lead_eval) fn observe(
+    args: &WaitRun<'_>,
     root: &Path,
     session: &str,
     since: i64,
@@ -174,7 +175,7 @@ fn sample(snapshot: impl Fn() -> Result<Snapshot, String>) -> Result<(Snapshot, 
     Ok((after, status))
 }
 
-fn running_requests<'a>(status: &'a Value, args: &'a LiveArgs) -> impl Iterator<Item = &'a str> {
+fn running_requests<'a>(status: &'a Value, args: &'a WaitRun<'_>) -> impl Iterator<Item = &'a str> {
     status["requests"]
         .as_array()
         .into_iter()
@@ -190,7 +191,7 @@ fn running_requests<'a>(status: &'a Value, args: &'a LiveArgs) -> impl Iterator<
 
 fn frame_for(
     watcher: &Path,
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     recipient: &Value,
     digest: &str,
     matches: impl Fn(&Value, &Value) -> bool,
@@ -215,7 +216,7 @@ fn frame_for(
 }
 
 fn loop_evidence<T>(
-    args: &LiveArgs,
+    args: &WaitRun<'_>,
     window: Duration,
     mut read: impl FnMut() -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {

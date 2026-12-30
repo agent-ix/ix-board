@@ -200,6 +200,24 @@ low.
 | `coordinator-guard` | Worker obligations of a configured coordinator |
 | `ix-board-alpha-feedback` | Recording verified bugs and gaps |
 
+## Code-lead fixture preflight
+
+The disposable A–E checks share one native fixture setup. Run `ix-board-lead-eval fixture preflight CONFIG` to check the setup without starting a lead, `fixture dry CONFIG` to exercise the same launch and Fleet setup without the measured step, and `fixture run CONFIG` to measure. A failed preflight names the exact condition and prevents launch. Saved-evidence checks and read-only checks of already-running lanes need no disposable launch.
+
+| Precondition | Evidence required | Previous stop it covers |
+| --- | --- | --- |
+| `executable_pins` | SHA-256 of the approved Board, Relay CLI and watcher, and stock launcher. | The qv2pre4 cohort used Relay before protected Fleet turn evidence. |
+| `private_codex_home` | The fixture's owner-private Codex home and config are visible to the stock provider. | Early B dry runs could not verify the private `CODEX_HOME`. |
+| `codex_folder_trust` | Codex trusts the exact fixture checkout. | The early delayed probe stopped in the launcher before the stock shell was ready. |
+| `codex_hook_review` | The stock provider reports the exact generated hook identities, commands, and trust hashes. | qv2pre expected five handlers from the seven-handler child-dispatch profile. |
+| `private_herdr_socket` | The private run's Herdr endpoint is reachable, and the fixture commands use that endpoint. | A B dry run exceeded the Unix socket path limit. qv2pre5 read from the wrong Herdr context and selected zero live agents. |
+| `writable_repository` | The exact private repository is unarchived, is registered for writable work, and the authenticated GitHub actor has push permission. | The first measured B2 registered a read-only repository purpose. |
+| `tracker_gate` | The actual shared quota source admits the applicable tracker reads. | Exhausted shared Linear allowance returned `LocalWindowHeld` during source checks. |
+| `build_queue` | The intended ix-build state is reachable and supports the fixture's four-unit request. | The queued-wait fixture needs its own verifiable queue. Normal admission delay remains part of the measurement. |
+| `fleet_epoch_route` | The private program binds the exact coordinator and lane and supports the protected Fleet assignment and receipt commands. The real epoch and receipt are checked after launch before measuring. | Earlier authentic assignments left no epoch for case adoption or no native work turn. |
+
+After preflight, the native setup must verify the neutral turn, exact Fleet assignment epoch, case adoption, native consumption receipt, and Board lead check. Dry mode stops at the setup boundary. Ordinary and delayed wait profiles preserve the exact independent build-request and wake checks. The delayed case needs a native `Assigned → Building` transition for the observed request before qualification.
+
 ## Documentation
 
 - [How it works](docs/how-it-works.md)
