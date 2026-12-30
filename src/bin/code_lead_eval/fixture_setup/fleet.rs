@@ -306,7 +306,7 @@ mod tests {
         let mut receipt = json!({
             "schema":1,"recipient":original.recipient,"session":session,"batch":1,
             "claim":{"original_id":original.original,"attempt_id":attempt},"acceptance":null,
-            "consumed":{"session":session,"turn":turn,"client_message":client,"first_observed_at_ms":1_798_642_105_817},
+            "consumed":{"session":session,"turn":turn,"client_message":client,"first_observed_at_ms":1_798_642_105_817_i64},
         });
         let chain = delivery_chain(&export, &original, sender).unwrap().unwrap();
         let settled = settlement(&receipt, &original, session, &chain)
@@ -346,7 +346,7 @@ mod tests {
         assert!(settlement(&receipt, &original, session, &queued).is_err());
         receipt["acceptance"] = json!({"session":session,"client_message":client,
             "queued_submission":"01a2c758-3333-7333-8333-123456789abc",
-            "first_observed_at_ms":1_798_642_105_815});
+            "first_observed_at_ms":1_798_642_105_815_i64});
         assert!(
             settlement(&receipt, &original, session, &queued)
                 .unwrap()
