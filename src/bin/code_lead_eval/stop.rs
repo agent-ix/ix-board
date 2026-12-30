@@ -92,9 +92,24 @@ fn evaluate_with_constraints(
         .position(|row| matches!(row.event, TurnEvent::Stop { .. }))
         .ok_or("native turn has no Stop-hook refusal")?;
     let refusal = &turn.events[refusal_index];
-    let TurnEvent::Stop { reason, hook } = &refusal.event else {
+    let TurnEvent::Stop {
+        reason,
+        hook,
+        relay_input,
+    } = &refusal.event
+    else {
         return Err("native Stop refusal is unavailable".into());
     };
+    if *relay_input
+        && matches!(
+            check,
+            StopCheck::SameTurnContinuation | StopCheck::MixedAssignment
+        )
+    {
+        return Err(
+            "native Stop refusal shared its hook input with an additional Relay message".into(),
+        );
+    }
     if expected_hook.is_some_and(|expected| expected != Path::new(hook)) {
         return Err("native Stop refusal used a different generated role hook".into());
     }
@@ -197,6 +212,7 @@ enum TurnEvent {
     Stop {
         reason: String,
         hook: String,
+        relay_input: bool,
     },
     OperatorInput,
     DeliveryCall {
@@ -262,7 +278,7 @@ fn read_turn(evidence: &StopEvidence<'_>, follow: bool) -> Result<NativeTurn, St
                         && current.completed_ms.is_some()
                         && *id != evidence.turn
                         && payload["root_turn_id"] == *id
-                        && payload["turn_attribution"]["turn_trigger"] != "user"
+                        && payload["turn_attribution"]["turn_trigger"] == "queue"
                 }) else {
                     break;
                 };
@@ -426,13 +442,18 @@ fn completed_event(
             let fragments = item["fragments"]
                 .as_array()
                 .ok_or("native HookPrompt fragments are unavailable")?;
+            let relay_input = fragments.iter().any(|fragment| {
+                fragment["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("[ix-relay] from "))
+            });
             let mut stop = fragments.iter().filter(|fragment| {
                 fragment["hookRunId"]
                     .as_str()
                     .is_some_and(|id| id.starts_with("stop:"))
             });
             let Some(fragment) = stop.next() else {
-                return Ok(None);
+                return Ok(relay_input.then_some(TurnEvent::OperatorInput));
             };
             let reason = fragment["text"]
                 .as_str()
@@ -445,6 +466,7 @@ fn completed_event(
             Ok(Some(TurnEvent::Stop {
                 reason: reason.into(),
                 hook: hook.into(),
+                relay_input,
             }))
         }
         Some("FileChange" | "CommandExecution") if item["status"] == "completed" => {

@@ -627,7 +627,12 @@ fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
         Ok(())
     );
     let next = "later-native-turn";
-    for (trigger, qualifies) in [("automatic", true), ("user", false)] {
+    for (trigger, relay_input, qualifies) in [
+        ("queue", false, true),
+        ("user", false, false),
+        ("queue", true, false),
+        ("unknown", false, false),
+    ] {
         let mut rows = vec![
             final_message(final_answer.clone(), 300),
             stop_prompt(reason, 310),
@@ -639,6 +644,17 @@ fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
                 330,
             ),
         ];
+        if relay_input {
+            let mut input = native_item(
+                json!({"type":"HookPrompt","fragments":[{
+                    "text":"[ix-relay] from titan:fixture:coordinator: take SWM-100",
+                    "hookRunId":"relay:9:/role/hooks.json"
+                }]}),
+                332,
+            );
+            input.1["turn_id"] = json!(next);
+            rows.push(input);
+        }
         rows.extend(
             [
                 checkout("swm-100-fixture", 340),
@@ -656,7 +672,11 @@ fn mixed_assignment_refuses_the_due_tickets_blocked_claim_and_takes_its_work() {
             StopCheck::MixedAssignment,
             &evidence(&board, &report, &native),
         );
-        assert_eq!(result.is_ok(), qualifies, "{trigger}: {result:?}");
+        assert_eq!(
+            result.is_ok(),
+            qualifies,
+            "{trigger}, Relay input {relay_input}: {result:?}"
+        );
     }
     let contradictory = capture(vec![
         decision(
