@@ -543,6 +543,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
         "incomplete",
         "unknown",
         "unknown current",
+        "draft status mismatch",
         "two open",
         "conflict before scope",
         "closed plus open",
@@ -587,6 +588,9 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
             "unknown current" => {
                 issue.pull_requests[4].status = crate::PullRequestStatus::Unknown;
             }
+            "draft status mismatch" => {
+                issue.pull_requests[4].status = crate::PullRequestStatus::Draft;
+            }
             "two open" => {
                 issue.pull_requests[0].status = crate::PullRequestStatus::Open;
                 pulls.get_mut(&history).unwrap().state = "OPEN".into();
@@ -602,12 +606,26 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
             _ => unreachable!(),
         }
         let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+        if case == "no action" {
+            assert!(super::duty::codex_ticket_current(
+                &report,
+                &program.lanes[0],
+                &data,
+                &pulls,
+                NOW,
+                "QSL-2"
+            ));
+        }
         if matches!(case, "draft" | "all merged") {
             assert_eq!(report.status, "FULL", "{case}");
             assert!(report.next.is_none(), "{case}");
         } else if matches!(
             case,
-            "unknown" | "unknown current" | "mismatch" | "conflict before scope"
+            "unknown"
+                | "unknown current"
+                | "draft status mismatch"
+                | "mismatch"
+                | "conflict before scope"
         ) {
             assert_eq!(report.action, Some("RECONCILE_PR"));
             assert!(report.subject.as_deref().unwrap().contains("@"));
@@ -623,6 +641,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
             case,
             "unknown"
                 | "unknown current"
+                | "draft status mismatch"
                 | "mismatch"
                 | "two open"
                 | "conflict before scope"
@@ -674,6 +693,21 @@ fn one_fresh_open_github_head_with_unknown_tracker_state_requests_reconciliation
             "https://github.com/agent-ix/example/pull/5707@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         )
     );
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn single_draft_status_with_non_draft_head_requests_reconciliation() {
+    let (program, work, mut data, pulls) = delivery_with_history();
+    let issue = &mut data.issues[1];
+    let mut pr = issue.pull_requests.last().unwrap().clone();
+    pr.status = crate::PullRequestStatus::Draft;
+    assert!(!pr.draft);
+    issue.attachment_urls = vec![pr.url.clone()];
+    issue.pull_requests = vec![pr];
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RECONCILE_PR"));
 }
 
 #[test]
@@ -928,11 +962,16 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
     pulls
         .values_mut()
         .for_each(|p| p.review = Some("CHANGES_REQUESTED".into()));
+    let unbound = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(unbound.action, Some("SCOPE_PR"));
     assert_eq!(
-        decide(LANE, &program, &work, &data, NOW, &pulls)
-            .unwrap()
-            .status,
-        "UNKNOWN"
+        unbound.subject.as_deref(),
+        Some(concat!(
+            "https://github.com/agent-ix/example/pull/5655@",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, ",
+            "https://github.com/agent-ix/example/pull/5697@",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ))
     );
     let mut body = program.to_body().unwrap();
     body["lanes"][0]["binding"] = json!({"role":"code-lead","domain":"agent-ix/example","request":{
