@@ -18,6 +18,7 @@ pub(crate) struct RoleHomeScope {
 }
 
 impl RoleHomeScope {
+    #[cfg(target_os = "linux")]
     pub(crate) fn verified_environment(role_home: PathBuf, socket: PathBuf, lane: String) -> Self {
         Self {
             role_home,

@@ -25,8 +25,8 @@ use ix_board::{Issue, IssueBatch, IssueId, ProjectId, TeamKey, WorkflowStateType
 use ix_trace_rs::trace;
 use redis::Commands;
 use relay_core::fleet::FleetLane;
-use relay_core::receipts::ReceiptEvent;
-use relay_core::{AgentName, HerdrPlaceIds, Message, Place, Registration, Relay};
+use relay_core::receipts::{ReceiptEvent, ReceiptOutcome, ReceiptRequest};
+use relay_core::{AgentName, DirectoryRead, HerdrPlaceIds, Message, Place, Registration, Relay};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -772,6 +772,7 @@ fn register(relay: &mut Relay, session: &str, tab: &str) -> (AgentName, String) 
 #[test]
 fn the_relay_holds_the_sent_message_and_the_ordered_list() {
     let fixture = relay_support::TestRelay::with_programs([]);
+    eprintln!("private assignment relay: {}", fixture.url);
     let mut relay = fixture.connect();
     let (name, addr) = register(&mut relay, "s-one", "one");
     let ledger = Ledger::new();
@@ -929,6 +930,7 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
         return;
     }
     let fixture = relay_support::TestRelay::with_programs([]);
+    eprintln!("private peek/send relay: {}", fixture.url);
     let mut relay = fixture.connect();
     let (name, address) = register(&mut relay, "peek-recipient", "one");
     assign(
@@ -946,13 +948,68 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
     .unwrap();
     assert!(legacy.assignment.is_none());
     relay.send(&legacy).unwrap();
+    let registration = relay
+        .agents()
+        .unwrap()
+        .registrations
+        .into_iter()
+        .find(|registration| registration.name == name)
+        .unwrap();
+    let observation = relay
+        .begin_directory_observation(&registration.machine)
+        .unwrap();
+    assert!(
+        relay
+            .publish_directory(&registration.machine, observation, &[registration.clone()])
+            .unwrap()
+    );
+    let DirectoryRead::Unique(recipient) = relay
+        .directory_recipient(&address.parse().unwrap())
+        .unwrap()
+    else {
+        panic!("fixture must publish one native recipient");
+    };
+    let notice = Message {
+        text: "planner shortage fixture".to_owned(),
+        sent_at_ms: 112,
+        ..legacy
+    };
+    relay.send_directory(&notice, &recipient).unwrap();
+    let now_ms = relay.lane_lists().unwrap().now_ms;
+    let receipts = relay
+        .receipt_export(&ReceiptRequest {
+            since_ms: now_ms - 60_000,
+            until_ms: now_ms,
+            now_ms,
+            page_size: 100,
+            after: None,
+        })
+        .unwrap();
+    assert_eq!(
+        receipts.events.len(),
+        3,
+        "every enqueue must record its receipt"
+    );
+    assert!(receipts.events.iter().all(|receipt| {
+        receipt.event.outcome == ReceiptOutcome::Queued && receipt.event.target == name.as_str()
+    }));
+    assert_eq!(
+        receipts
+            .events
+            .iter()
+            .filter(|receipt| receipt.event.sender == "fixture")
+            .count(),
+        2,
+        "ordinary and directory sends must each record one Queued receipt"
+    );
     let peek = relay
         .peek_inbox(&name, NonZeroUsize::new(10).unwrap())
         .unwrap();
     assert!(peek.rejected.is_empty());
-    assert_eq!(peek.messages.len(), 2);
+    assert_eq!(peek.messages.len(), 3);
     assert!(peek.messages[0].assignment.is_some());
     assert!(peek.messages[1].assignment.is_none());
+    assert!(peek.messages[2].assignment.is_none());
     let expected = peek
         .messages
         .iter()
@@ -965,6 +1022,11 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
         .get_connection()
         .unwrap();
     let inbox = format!("{}inbox:{name}", fixture.prefix);
+    let keys: Vec<String> = raw.keys("*").unwrap();
+    assert!(
+        keys.iter().all(|key| key.starts_with(&fixture.prefix)),
+        "receipt routing must not create an empty or out-of-namespace key: {keys:?}"
+    );
     let stored: String = raw.lindex(&inbox, 0).unwrap();
     let valid: serde_json::Value = serde_json::from_str(&stored).unwrap();
     for corruption in [
@@ -993,7 +1055,7 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
         );
     }
     let _: () = raw.lset(&inbox, 0, stored).unwrap();
-    assert_eq!(relay.inbox_len(&name).unwrap(), 2);
+    assert_eq!(relay.inbox_len(&name).unwrap(), 3);
 }
 
 /// A tracker in memory: labels and comments per ticket, and every call in order.
