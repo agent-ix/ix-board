@@ -485,6 +485,23 @@ impl<G: GraphQl> LinearTracker<G> {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn exact_completion(&self, ticket: &str) -> Result<ExactCompletion, String> {
+        let issue = self.completion_issue(ticket)?;
+        if issue.identifier.as_deref() != Some(ticket) || !valid_linear_issue_id(&issue.id) {
+            return Err("tracker readback returned a different issue identity".into());
+        }
+        let completed_at_ms = match issue.state.kind.as_str() {
+            "completed" => Some(completion_time(issue.completed_at.as_deref())?),
+            "triage" | "backlog" | "unstarted" | "started" if issue.completed_at.is_none() => None,
+            _ => return Err("tracker readback returned conflicting completion evidence".into()),
+        };
+        Ok(ExactCompletion {
+            issue_id: issue.id,
+            completed_at_ms,
+        })
+    }
+
     fn call<T: serde::de::DeserializeOwned>(
         &self,
         query: &str,
@@ -797,12 +814,12 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
 
 const COMPLETE_STATES: &str = r#"
 query CompleteStates($id: String!) {
-  issue(id: $id) { id completedAt state { type } team { states(first: 50) { nodes { id name type position } } } }
+  issue(id: $id) { id identifier completedAt state { type } team { states(first: 50) { nodes { id name type position } } } }
 }"#;
 
 const COMPLETE_UPDATE: &str = r#"
 mutation CompleteIssue($id: String!, $stateId: String!) {
-  issueUpdate(id: $id, input: { stateId: $stateId }) { success issue { completedAt } }
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success issue { id identifier completedAt } }
 }"#;
 
 #[derive(Deserialize)]
@@ -827,8 +844,46 @@ struct StatesIssue {
     #[serde(rename = "completedAt")]
     completed_at: Option<String>,
     id: String,
+    #[cfg(target_os = "linux")]
+    identifier: Option<String>,
     state: StateKind,
     team: StatesTeam,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct ExactCompletion {
+    pub(crate) issue_id: String,
+    pub(crate) completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExactCloseAcknowledgment {
+    pub(crate) issue_id: String,
+    pub(crate) ticket: String,
+    pub(crate) completed_at_ms: i64,
+}
+
+pub(crate) fn valid_linear_issue_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn completion_time(value: Option<&str>) -> Result<i64, String> {
+    let time = crate::factory::model::Timestamp::parse(
+        value.ok_or("the tracker did not report a completion time")?,
+    )
+    .map_err(|_| "the tracker reported an invalid completion time")?;
+    (time.millis() > 0)
+        .then_some(time.millis())
+        .ok_or_else(|| "the tracker reported an invalid completion time".into())
 }
 #[derive(Deserialize)]
 struct StatesData {
@@ -850,6 +905,10 @@ struct CompletedUpdate {
 struct CompletionDate {
     #[serde(rename = "completedAt")]
     at: Option<String>,
+    #[cfg(target_os = "linux")]
+    id: Option<String>,
+    #[cfg(target_os = "linux")]
+    identifier: Option<String>,
 }
 
 impl<G: GraphQl> LinearTracker<G> {
@@ -870,9 +929,64 @@ impl<G: GraphQl> LinearTracker<G> {
         key: &str,
     ) -> Result<(Completion, Option<String>), String> {
         let issue = self.completion_issue(key)?;
+        self.complete_observed(key, issue)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn complete_exact_with_date(
+        &self,
+        issue_id: &str,
+        ticket: &str,
+    ) -> Result<ExactCloseAcknowledgment, String> {
+        let issue = self.completion_issue(issue_id)?;
+        if !valid_linear_issue_id(issue_id)
+            || issue.id != issue_id
+            || issue.identifier.as_deref() != Some(ticket)
+        {
+            return Err("the tracker close action returned a different issue identity".into());
+        }
+        if issue.state.kind == "completed" {
+            return Err("the tracker issue was already completed before this close action".into());
+        }
+        if !matches!(
+            issue.state.kind.as_str(),
+            "triage" | "backlog" | "unstarted" | "started"
+        ) || issue.completed_at.is_some()
+        {
+            return Err("the tracker close action saw conflicting current issue state".into());
+        }
+        let reply = self
+            .update_completion(issue_id, issue)?
+            .ok_or("the tracker close action did not acknowledge the exact issue")?;
+        if reply.id.as_deref() != Some(issue_id) || reply.identifier.as_deref() != Some(ticket) {
+            return Err(
+                "the tracker close acknowledgment returned a different issue identity".into(),
+            );
+        }
+        Ok(ExactCloseAcknowledgment {
+            issue_id: issue_id.into(),
+            ticket: ticket.into(),
+            completed_at_ms: completion_time(reply.at.as_deref())?,
+        })
+    }
+
+    fn complete_observed(
+        &self,
+        key: &str,
+        issue: StatesIssue,
+    ) -> Result<(Completion, Option<String>), String> {
         if issue.state.kind == "completed" {
             return Ok((Completion::Already, issue.completed_at));
         }
+        self.update_completion(key, issue)
+            .map(|reply| (Completion::Now, reply.and_then(|issue| issue.at)))
+    }
+
+    fn update_completion(
+        &self,
+        key: &str,
+        issue: StatesIssue,
+    ) -> Result<Option<CompletionDate>, String> {
         let mut completed = issue
             .team
             .states
@@ -891,10 +1005,7 @@ impl<G: GraphQl> LinearTracker<G> {
             json!({"id": issue.id, "stateId": state.id}),
         )?;
         if updated.issue_update.success {
-            Ok((
-                Completion::Now,
-                updated.issue_update.issue.and_then(|issue| issue.at),
-            ))
+            Ok(updated.issue_update.issue)
         } else {
             Err(format!("tracker did not complete {key}"))
         }

@@ -46,6 +46,10 @@ pub(crate) struct CaseRecord {
     pub(crate) dependencies: Vec<String>,
     pub(crate) facts: Facts,
     pub(crate) triggers: Facts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verified_merge: Option<adopt::VerifiedMerge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verified_close: Option<adopt::VerifiedClose>,
     pub(crate) transition: CaseTransition,
 }
 
@@ -107,7 +111,42 @@ impl CaseStore {
         Self::open(&path, false).map(Some)
     }
 
+    /// Open an existing protected case source without creating a replacement ledger.
+    pub(crate) fn existing_writer_for_fleet(config: &FleetConfig) -> Result<Self, String> {
+        Self::open_with_write_access(&case_path(config)?, false, true)
+    }
+
+    /// Hold the assignment-bound case cut until the scoped refusal is recorded.
+    #[implements("FR-057-AC-26")]
+    pub(crate) fn with_stop_refusal_projection<T>(
+        &mut self,
+        policy: &Policy,
+        program: &str,
+        work: &Snapshot,
+        assignment: &AssignmentRevision,
+        record: impl FnOnce(Projection) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let fence = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "protected case revision fence unavailable")?;
+        let projection = Self::project_binding_on(
+            &fence,
+            policy,
+            program,
+            &work.binding.address,
+            work,
+            assignment,
+            &work.binding,
+        )?;
+        record(projection)
+    }
+
     fn open(path: &Path, create: bool) -> Result<Self, String> {
+        Self::open_with_write_access(path, create, create)
+    }
+
+    fn open_with_write_access(path: &Path, create: bool, write: bool) -> Result<Self, String> {
         let parent = path.parent().ok_or("declared case path has no parent")?;
         if create && !parent.exists() {
             #[cfg(unix)]
@@ -146,7 +185,7 @@ impl CaseStore {
         if !metadata.is_file() || !owner_only_file(&metadata) {
             return Err("declared case database is not an owner-protected regular file".into());
         }
-        let flags = if create {
+        let flags = if write {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW
@@ -259,6 +298,8 @@ impl CaseStore {
                 dependencies: transition.dependencies.clone(),
                 facts: BTreeMap::new(),
                 triggers: BTreeMap::new(),
+                verified_merge: None,
+                verified_close: None,
                 transition: CaseTransition {
                     operation: "assign".to_owned(),
                     from: transition.from.clone(),
@@ -369,6 +410,26 @@ impl CaseStore {
         assignment: &AssignmentRevision,
         binding: &Binding,
     ) -> Result<Projection, &'static str> {
+        Self::project_binding_on(
+            &self.connection,
+            policy,
+            program,
+            lane,
+            work,
+            assignment,
+            binding,
+        )
+    }
+
+    fn project_binding_on(
+        connection: &Connection,
+        policy: &Policy,
+        program: &str,
+        lane: &str,
+        work: &Snapshot,
+        assignment: &AssignmentRevision,
+        binding: &Binding,
+    ) -> Result<Projection, &'static str> {
         let scope = work.scope.as_ref().ok_or("missing current assignment")?;
         if !work.binding.address.eq_ignore_ascii_case(lane)
             || assignment.set_at_ms != scope.set_at_ms
@@ -382,8 +443,7 @@ impl CaseStore {
                 return Err("declared cases require explicit ticket scope");
             }
             let ticket = reference.id.to_ascii_uppercase();
-            let payload: Option<String> = self
-                .connection
+            let payload: Option<String> = connection
                 .query_row(
                     "SELECT payload FROM declared_case_current WHERE program=?1 AND ticket=?2",
                     params![program, ticket],
@@ -425,8 +485,7 @@ impl CaseStore {
             {
                 return Err("declared case does not join the exact current assignment");
             }
-            let event_payload: Option<String> = self
-                .connection
+            let event_payload: Option<String> = connection
                 .query_row(
                     "SELECT payload FROM declared_case_event WHERE case_id=?1 AND revision=?2",
                     params![

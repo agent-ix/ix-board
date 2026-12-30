@@ -15,6 +15,8 @@ const SECOND_TICKET: &str = "TST-10";
 const FIRST_CHILD: &str = "00000000-0000-7000-8000-000000000001";
 const SECOND_CHILD: &str = "00000000-0000-7000-8000-000000000002";
 pub(super) const AWAITING_ASSIGNMENT_RULE: &str = "LaneAwaitingFleetAssignment";
+pub(super) const STOP_DECLARATION_RULE: &str = "LaneStopDeclarationRequired";
+const STOP_DECLARATION_AUTHORITY_RULE: &str = "LaneStopDeclarationAuthorityRequired";
 
 #[derive(Clone, Copy)]
 enum Fixture {
@@ -44,6 +46,7 @@ const RECIPES: &[(&str, Fixture)] = &[
 pub(super) fn rule_ids(
     format: PolicyFormat,
     awaiting_assignment: bool,
+    stop_declarations: bool,
 ) -> impl Iterator<Item = &'static str> {
     RECIPES
         .iter()
@@ -51,6 +54,12 @@ pub(super) fn rule_ids(
         .chain((format == PolicyFormat::V2).then_some(request_wait::ADMIT_RULE))
         .chain(
             (format == PolicyFormat::V2 && awaiting_assignment).then_some(AWAITING_ASSIGNMENT_RULE),
+        )
+        .chain(
+            (format == PolicyFormat::V2 && stop_declarations)
+                .then_some([STOP_DECLARATION_AUTHORITY_RULE, STOP_DECLARATION_RULE])
+                .into_iter()
+                .flatten(),
         )
 }
 
@@ -61,6 +70,12 @@ pub(super) fn scenarios(
 ) -> Result<Vec<ScenarioRecipe>, String> {
     if rule.id == AWAITING_ASSIGNMENT_RULE {
         return empty_lane_scenarios(rule, siblings);
+    }
+    if matches!(
+        rule.id.as_str(),
+        STOP_DECLARATION_RULE | STOP_DECLARATION_AUTHORITY_RULE
+    ) {
+        return stop_declaration_scenarios(rule);
     }
     if format == PolicyFormat::V2
         && let Some(recipes) = request_wait::scenarios(rule)?
@@ -98,6 +113,58 @@ pub(super) fn scenarios(
             })
         })
         .collect()
+}
+
+fn stop_declaration_scenarios(rule: &Rule) -> Result<Vec<ScenarioRecipe>, String> {
+    let facts = facts_for_branch(rule, 0)?;
+    let row = |name, input, selection| ScenarioRecipe {
+        id: format!("{}-{name}", rule.id),
+        input,
+        selection,
+        branch: 0,
+    };
+    if rule.id == STOP_DECLARATION_AUTHORITY_RULE {
+        return Ok([
+            "lane_scope_revision",
+            "assignment_epoch",
+            "protected_case_revision",
+        ]
+        .into_iter()
+        .map(|source| {
+            let mut facts = facts.clone();
+            facts.insert("lane_authority_missing".into(), json!(true));
+            row(
+                source,
+                json!({"kind":"lane","facts":facts,
+                    "scope":[FIRST_TICKET, SECOND_TICKET], "missing_lane_source":source}),
+                Selection::MissingFact(source.into()),
+            )
+        })
+        .collect());
+    }
+    let mut checks = [
+        "missing-role-state",
+        "malformed-role-state",
+        "unknown-role-result",
+        "missing-ticket-halt",
+    ]
+    .into_iter()
+    .map(|name| {
+        row(
+            name,
+            json!({"kind":"lane", "facts":facts, "scope":[FIRST_TICKET, SECOND_TICKET],
+            "due_stop_tickets":[SECOND_TICKET, FIRST_TICKET]}),
+            Selection::Ticket(FIRST_TICKET.into()),
+        )
+    })
+    .collect::<Vec<_>>();
+    checks.push(row(
+        "first-ticket-with-due-work",
+        json!({"kind":"lane", "facts":facts,
+        "scope":[FIRST_TICKET, SECOND_TICKET], "due_stop_tickets":[SECOND_TICKET]}),
+        Selection::Ticket(SECOND_TICKET.into()),
+    ));
+    Ok(checks)
 }
 
 fn empty_lane_scenarios(rule: &Rule, siblings: &[&Rule]) -> Result<Vec<ScenarioRecipe>, String> {
