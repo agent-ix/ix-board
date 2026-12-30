@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::{collections::BTreeSet, path::Path, process::ExitCode};
+use std::{path::Path, process::ExitCode};
 
 use ix_board::{IssueBatch, lead::eval_sources, work_scope::now_ms};
 use serde_json::{Value, json};
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::{
     c5,
     live_capture::WatcherSource,
+    live_history::{check_before_stop, parse_time, ticket_worktree},
     live_lane::{self, LaneObservation, Verdict},
     live_wait,
     stop::{self, StopCheck, StopEvidence},
@@ -233,14 +234,14 @@ fn multiple_prs(program: &str, lane: &str, current: &LaneObservation) -> Verdict
 }
 
 fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
-    let report = match &history.current.board {
+    let current = match &history.current.board {
         Ok(report) => report,
         Err(reason) => return Verdict::Fail(reason.clone()),
     };
-    if report["native_complete"] != true {
+    if current["native_complete"] != true {
         return Verdict::Fail(format!(
             "current native decision evidence incomplete: {}",
-            report["gaps"]
+            current["gaps"]
         ));
     }
     let decision = history.events["halt_declarations"]
@@ -254,18 +255,17 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
                 && data["session"] == history.session()
                 && data["child"].is_null()
                 && data["event"]["decision_point"] == "stop_legitimacy"
-                && data["observed_ms"]
-                    .as_i64()
-                    .zip(report["observed_at_ms"].as_i64())
-                    .is_some_and(|(stop, report)| {
-                        (0..=60_000).contains(&stop.saturating_sub(report))
-                    })
+                && data["event"]["facts"]["assignment"]["since_ms"] == current["scope_set_at_ms"]
         });
     let Some(decision) = decision else {
-        return Verdict::Skip("no native Stop was observed after this exact Board decision".into());
+        return Verdict::Skip("no native Stop audit was retained for the current session and assignment".into());
     };
     let Some(at) = decision["observed_ms"].as_i64() else {
         return Verdict::Fail("native Stop audit has no time".into());
+    };
+    let Some(report) = check_before_stop(&history.parent, history.program, history.lane,
+        &current["scope_set_at_ms"], at) else {
+        return Verdict::Skip("no independent Board decision was retained in the native Stop's exact scope and time window".into());
     };
     let Some(turn) = enclosing_turn(&history.parent, at) else {
         return Verdict::Fail(
@@ -289,21 +289,9 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         "D2" => StopCheck::MixedAssignment,
         _ => return Verdict::Fail("unrecognized native Stop check".into()),
     };
-    let paths: BTreeSet<_> = history
-        .parent
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|row| {
-            let item = &row["payload"]["item"];
-            let cwd = item["cwd"].as_str()?;
-            let path = Path::new(cwd);
-            let name = path.file_name()?.to_str()?.to_ascii_uppercase();
-            (item["type"] == "CommandExecution"
-                && path.is_absolute()
-                && (!ticket.is_empty() && name.contains(ticket)))
-            .then(|| path.to_owned())
-        })
-        .collect();
+    let worktree = matches!(check, "B3" | "D2")
+        .then(|| ticket_worktree(&history.parent, ticket))
+        .flatten();
     let evidence = StopEvidence {
         program: history.program,
         lane: history.lane,
@@ -311,13 +299,9 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         turn: &turn,
         ticket,
         board: &history.events,
-        report,
+        report: &report,
         rollout: &history.parent,
-        worktree: if paths.len() == 1 {
-            paths.first().map(|path| path.as_path())
-        } else {
-            None
-        },
+        worktree: worktree.as_deref(),
     };
     match stop::evaluate(selector, &evidence) {
         Ok(()) => Verdict::Pass(format!(
@@ -344,9 +328,7 @@ fn enclosing_turn(rollout: &str, at: i64) -> Option<String> {
         ) {
             continue;
         }
-        let timestamp = chrono::DateTime::parse_from_rfc3339(row["timestamp"].as_str()?)
-            .ok()?
-            .timestamp_millis();
+        let timestamp = parse_time(&row)?;
         if timestamp > at {
             break;
         }

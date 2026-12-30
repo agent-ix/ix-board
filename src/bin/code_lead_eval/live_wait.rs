@@ -173,6 +173,10 @@ pub(crate) fn evaluate(
 }
 
 pub(crate) fn wake_receipts(program: &str, since_ms: i64) -> Result<Value, String> {
+    wake_receipts_until(program, since_ms, now_ms(), "100")
+}
+
+pub(crate) fn wake_receipts_until(program: &str, since_ms: i64, through_ms: i64, max: &str) -> Result<Value, String> {
     let settings =
         load_core(CoreFlags::default()).map_err(|_| "relay source configuration is unavailable")?;
     let prefix = format!("{}codex-build-wake:{program}:", settings.prefix.value);
@@ -187,9 +191,9 @@ pub(crate) fn wake_receipts(program: &str, since_ms: i64) -> Result<Value, Strin
             "--since-ms",
             &since_ms.to_string(),
             "--until-ms",
-            &now_ms().to_string(),
+            &through_ms.to_string(),
             "--max",
-            "100",
+            max,
         ],
     )
 }
