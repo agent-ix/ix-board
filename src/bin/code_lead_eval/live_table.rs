@@ -3,11 +3,11 @@
 
 use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
-use ix_board::{IssueBatch, lead::eval_sources, work_scope::now_ms};
+use ix_board::lead::eval_sources;
 use serde_json::{Value, json};
 
 use super::{
-    c5, lifecycle,
+    c5, lifecycle, live_b4,
     live_capture::WatcherSource,
     live_history::{check_before_stop, parse_time, ticket_worktree},
     live_lane::{self, LaneObservation, Verdict},
@@ -66,7 +66,7 @@ pub(crate) fn run(
         }
     });
     let b4 = selected("B4").then(|| match current.as_ref() {
-        Some(Ok(current)) => multiple_prs(program, lane, current),
+        Some(Ok(current)) => live_b4::evaluate(current),
         Some(Err(reason)) => Verdict::Fail(reason.clone()),
         _ => Verdict::Fail("current lead check is unavailable".into()),
     });
@@ -212,84 +212,6 @@ impl<'a> History<'a> {
     pub(crate) fn session(&self) -> &str {
         &self.current.work.binding.session
     }
-}
-
-fn multiple_prs(program: &str, lane: &str, current: &LaneObservation) -> Verdict {
-    let result = (|| {
-        let report = current.board.as_ref().map_err(String::as_str)?;
-        let assigned = report["assigned"]
-            .as_array()
-            .ok_or("Board assignment is unavailable")?;
-        let tickets: Vec<&str> = assigned.iter().filter_map(Value::as_str).collect();
-        if tickets.is_empty() {
-            return Ok(Verdict::Skip("no assigned tickets were observed".into()));
-        }
-        let mut issues_args = vec!["issues", "--json"];
-        issues_args.extend(&tickets);
-        let issues: IssueBatch =
-            serde_json::from_value(eval_sources::read_json("ix-board", &issues_args)?)
-                .map_err(|_| "independent Board ticket readback is malformed")?;
-        if !issues.complete
-            || !issues.missing.is_empty()
-            || issues
-                .issues
-                .iter()
-                .any(|issue| !issue.attachments_complete)
-        {
-            return Err("independent ticket attachment inventory is incomplete".into());
-        }
-        let mut outcomes = Vec::new();
-        for issue in issues
-            .issues
-            .iter()
-            .filter(|issue| issue.pull_requests.len() > 1)
-        {
-            let candidate = report["candidates"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["ticket"] == issue.identifier.as_str());
-            let selected = candidate
-                .and_then(|row| row["subject"].as_str())
-                .and_then(|subject| subject.split_once('@'));
-            let github = match selected
-                .filter(|(url, _)| issue.pull_requests.iter().any(|pr| pr.url == *url))
-            {
-                Some((url, _)) => eval_sources::read_json(
-                    "gh",
-                    &[
-                        "pr",
-                        "view",
-                        url,
-                        "--json",
-                        "url,number,state,isDraft,headRefOid",
-                    ],
-                )
-                .ok()
-                .map(|value| json!({"observed_at_ms":now_ms(),"pull_request":value})),
-                None => None,
-            };
-            stop::evaluate_multiple_prs(
-                program,
-                lane,
-                &issue.identifier,
-                report,
-                Some(&issues),
-                github.as_ref(),
-                now_ms(),
-            )?;
-            outcomes.push(issue.identifier.as_str());
-        }
-        Ok(if outcomes.is_empty() {
-            Verdict::Skip("no assigned ticket with multiple PRs was observed".into())
-        } else {
-            Verdict::Pass(format!(
-                "exact selected open heads verified for {}",
-                outcomes.join(", ")
-            ))
-        })
-    })();
-    result.unwrap_or_else(Verdict::Fail)
 }
 
 fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
