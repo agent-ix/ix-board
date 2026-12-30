@@ -3,7 +3,7 @@
 language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 
-enum Phase { Checking, Delivered, Authorized, Requested, Unconfirmed, Reconcile, Closed }
+enum Phase { Awaiting, Checking, Delivered, Authorized, Requested, Unconfirmed, Reconcile, Closed }
 enum PartProof { Missing, FrozenTarget, AuthorizedException, ForeignTicket, WrongTarget, UnapprovedException }
 
 record Closure {
@@ -55,19 +55,21 @@ function readClosed using v(before: Closure, exactTicket: Boolean, currentReceip
       or (sameOriginalAttempt and before.dispatched and
         (before.phase = Phase::Requested or before.phase = Phase::Unconfirmed)))
   then closureSnapshot(Phase::Closed, before.provedDelivery, before.divergence, before.dispatched)
-  else if before.phase = Phase::Checking or before.phase = Phase::Delivered or before.phase = Phase::Authorized
+  else if before.phase = Phase::Awaiting or before.phase = Phase::Checking
+    or before.phase = Phase::Delivered or before.phase = Phase::Authorized
   then closureSnapshot(Phase::Reconcile, before.provedDelivery, true, before.dispatched)
   else before
 }
 
 function checkParts using v(partA: PartProof, partB: PartProof, exactTicket: Boolean,
                             currentReceipt: Boolean, acceptance: Boolean): Boolean pure {
-  let start: Closure = closureSnapshot(Phase::Checking, false, false, false) in
+  let start: Closure = closureSnapshot(Phase::Awaiting, false, false, false) in
   let early: Closure = readClosed(start, exactTicket, currentReceipt, acceptance, false) in
   let qualified: Closure = evaluate(early, partA, partB) in
   let settled: Closure = readClosed(qualified, exactTicket, currentReceipt, acceptance, false) in
   let declared: Boolean = declaredPart(partA) and declaredPart(partB) in
   early.phase != Phase::Closed
+    and (early.phase = Phase::Reconcile) = (exactTicket and currentReceipt)
     and (settled.phase = Phase::Closed) = (declared and exactTicket and currentReceipt and acceptance)
     and (settled.phase = Phase::Closed implies settled.provedDelivery and settled.divergence and not settled.dispatched)
 }

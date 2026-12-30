@@ -9,8 +9,6 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/M48-EvaluateDelivery
   - type: consumes
-    target: ix://agent-ix/ix-board/E048
-  - type: consumes
     target: ix://agent-ix/ix-board/E204
   - type: consumes
     target: ix://agent-ix/dev-team/E005
@@ -19,17 +17,13 @@ relationships:
   - type: consumes
     target: ix://agent-ix/dev-team/E008
   - type: consumes
-    target: ix://agent-ix/dev-team/E007
-  - type: consumes
     target: ix://agent-ix/dev-team/E009
   - type: consumes
     target: ix://agent-ix/ix-board/E426
   - type: consumes
-    target: ix://agent-ix/ix-runtime/E162
-  - type: consumes
-    target: ix://agent-ix/ix-runtime/E149
-  - type: consumes
     target: ix://agent-ix/ix-board/M48-ClosureDeadline
+  - type: raises
+    target: ix://agent-ix/ix-board/M48-ClosureFinalized
   - type: raises
     target: ix://agent-ix/ix-board/E202
   - type: raises
@@ -38,6 +32,10 @@ relationships:
     target: ix://agent-ix/ix-board/E203
   - type: raises
     target: ix://agent-ix/dev-team/E004
+  - type: raises
+    target: ix://agent-ix/ix-board/M48-UnconfirmedRecorded
+  - type: raises
+    target: ix://agent-ix/ix-board/M48-UnconfirmedResolved
 operating_contract:
   owner: ix://agent-ix/ix-board/M48
   subject: ix://agent-ix/ix-board/M48-TicketClosureAttempt
@@ -83,11 +81,11 @@ operating_contract:
       emitted_events: []
     - id: M48-T05
       operation: m48_t05
-      event: ix://agent-ix/ix-board/E048
-      actor: case_owner
+      event: ix://agent-ix/ix-board/M48-EvaluateDelivery
+      actor: board
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T06
       operation: m48_t06
       event: ix://agent-ix/ix-board/M48-EvaluateDelivery
@@ -171,18 +169,18 @@ operating_contract:
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T16
       operation: m48_t16
       event: ix://agent-ix/dev-team/E008
       actor: adapter
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedRecorded]
     - id: M48-T17
       operation: m48_t17
-      event: ix://agent-ix/dev-team/E007
-      actor: adapter
+      event: ix://agent-ix/ix-board/M48-EvaluateDelivery
+      actor: board
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
@@ -192,21 +190,21 @@ operating_contract:
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedResolved, ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T18-Reconcile
       operation: m48_t18_reconcile
       event: ix://agent-ix/dev-team/E009
       actor: reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedResolved, ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T19
       operation: m48_t19
       event: ix://agent-ix/dev-team/E009
       actor: reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedResolved]
     - id: M48-T20
       operation: m48_t20
       event: ix://agent-ix/dev-team/E009
@@ -227,7 +225,7 @@ operating_contract:
       actor: reconciler
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T23-1
       operation: m48_t23_1
       event: ix://agent-ix/ix-board/E205
@@ -263,20 +261,34 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
+    - id: M48-T23-LaterMerge
+      operation: m48_t23_latermerge
+      event: ix://agent-ix/ix-board/E201
+      actor: github
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: M48-T23-ProveDelivery
+      operation: m48_t23_provedelivery
+      event: ix://agent-ix/ix-board/M48-EvaluateDelivery
+      actor: board
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E202]
     - id: M48-T24
       operation: m48_t24
       event: ix://agent-ix/ix-board/E426
       actor: linear
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T25
       operation: m48_t25
       event: ix://agent-ix/ix-board/M48-EvaluateDelivery
       actor: board
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: M48-T26
       operation: m48_t26
       event: ix://agent-ix/ix-board/M48-EvaluateDelivery
@@ -286,22 +298,22 @@ operating_contract:
       emitted_events: []
     - id: M48-T27-Interrupt
       operation: m48_t27_interrupt
-      event: ix://agent-ix/ix-runtime/E162
-      actor: runtime
+      event: ix://agent-ix/ix-board/M48-EvaluateDelivery
+      actor: board
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedRecorded]
     - id: M48-T27-Fence
       operation: m48_t27_fence
-      event: ix://agent-ix/ix-runtime/E149
-      actor: runtime
+      event: ix://agent-ix/ix-board/M48-EvaluateDelivery
+      actor: board
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M48-UnconfirmedRecorded]
     - id: M48-T28
       operation: m48_t28
-      event: ix://agent-ix/dev-team/E007
-      actor: adapter
+      event: ix://agent-ix/ix-board/M48-ClosureDeadline
+      actor: clock
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
@@ -461,12 +473,22 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: ExpiredUnused
       evidence:
-        - fact: ix://agent-ix/dev-team/E007
+        - fact: ix://agent-ix/ix-board/M48-ClosureDeadline
           authority: ix://agent-ix/ix-board/M31
       on_unknown: wait-for-evidence
     - clause: DeadlineObserved
       evidence:
         - fact: ix://agent-ix/ix-board/M48-ClosureDeadline
+          authority: ix://agent-ix/ix-board/M48
+      on_unknown: wait-for-evidence
+    - clause: EarlyMerge
+      evidence:
+        - fact: ix://agent-ix/ix-board/E201
+          authority: ix://agent-ix/ix-board/M47
+      on_unknown: wait-for-evidence
+    - clause: EarlyDelivery
+      evidence:
+        - fact: ix://agent-ix/ix-board/M48-EvaluateDelivery
           authority: ix://agent-ix/ix-board/M48
       on_unknown: wait-for-evidence
   clocks:
@@ -475,25 +497,25 @@ operating_contract:
       starts_on: ix://agent-ix/ix-board/E425
       expires_as: ix://agent-ix/ix-board/M48-ClosureDeadline
       duration_rule: ix://agent-ix/ix-board/M48
-      cancel_on: [ix://agent-ix/ix-board/E202, ix://agent-ix/ix-board/E426]
+      cancel_on: [ix://agent-ix/ix-board/E202, ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: closure_due
       authority: ix://agent-ix/ix-board/M48
       starts_on: ix://agent-ix/ix-board/E202
       expires_as: ix://agent-ix/ix-board/M48-ClosureDeadline
       duration_rule: ix://agent-ix/ix-board/M48
-      cancel_on: [ix://agent-ix/ix-board/E204, ix://agent-ix/ix-board/E205, ix://agent-ix/ix-board/E426]
+      cancel_on: [ix://agent-ix/ix-board/E204, ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: intent_lifetime
       authority: ix://agent-ix/ix-board/M31
       starts_on: ix://agent-ix/dev-team/E004
-      expires_as: ix://agent-ix/dev-team/E007
+      expires_as: ix://agent-ix/ix-board/M48-ClosureDeadline
       duration_rule: ix://agent-ix/ix-board/M31
-      cancel_on: [ix://agent-ix/dev-team/E005, ix://agent-ix/dev-team/E006, ix://agent-ix/dev-team/E009]
+      cancel_on: [ix://agent-ix/dev-team/E005, ix://agent-ix/ix-board/M48-ClosureFinalized]
     - id: uncertain_due
       authority: ix://agent-ix/ix-board/M31
-      starts_on: ix://agent-ix/dev-team/E008
+      starts_on: ix://agent-ix/ix-board/M48-UnconfirmedRecorded
       expires_as: ix://agent-ix/ix-board/M48-ClosureDeadline
       duration_rule: ix://agent-ix/ix-board/M48
-      cancel_on: [ix://agent-ix/ix-board/E205, ix://agent-ix/dev-team/E009, ix://agent-ix/ix-board/E426]
+      cancel_on: [ix://agent-ix/ix-board/M48-UnconfirmedResolved]
 ---
 # [M48] Delivery and tracker closure
 
@@ -561,6 +583,8 @@ stateDiagram-v2
 | mustrebind_established | Boolean | 1..1 | |
 | expiredunused_established | Boolean | 1..1 | |
 | deadlineobserved_established | Boolean | 1..1 | |
+| earlymerge_established | Boolean | 1..1 | |
+| earlydelivery_established | Boolean | 1..1 | |
 
 ## Invariants
 
@@ -584,7 +608,7 @@ self.candidatesuperseded_established = true
 
 ### CancelUnused
 
-The original case owner cancelled this case, and no declared part was merged or otherwise delivered.
+The case-cancellation evaluation reads original E048: the authorized owner cancelled this case and no declared part was merged or otherwise delivered.
 
 ```filament
 self.cancelunused_established = true
@@ -680,7 +704,7 @@ self.uncertainoriginal_established = true
 
 ### RefusedOriginal
 
-A terminal provider refusal is attributable to the original exact request and rules out a late application; otherwise use the uncertainty route.
+The refusal evaluation reads original provider E007. An attributable terminal provider refusal rules out late application for this exact attempt. Uncertain finality goes through original M31 reconciliation.
 
 ```filament
 self.refusedoriginal_established = true
@@ -728,7 +752,7 @@ self.earlyclose_established = true
 
 ### EarlyReadback
 
-The retained original premature close is independently read back on the exact currently closed ticket. A current ticket-specific delivery decision now covers every part or authorized exception, acceptance and findings are current, and any M31 effect for the ticket is reconciled.
+This is the separate accept-early-close evaluation. The retained original premature close is independently read back on the exact currently closed ticket. The already committed current E202 decision covers every part or authorized exception, acceptance and findings are current, and any M31 effect is reconciled.
 
 ```filament
 self.earlyreadback_established = true
@@ -744,7 +768,7 @@ self.reopenexact_established = true
 
 ### GenerationInterrupted
 
-Original generation interruption may follow dispatch of the exact protected close; there is no positive proof that its result has resolved.
+The interruption evaluation reads original Runtime E162 for this exact generation. It may follow dispatch and lacks positive proof that its result resolved.
 
 ```filament
 self.generationinterrupted_established = true
@@ -752,7 +776,7 @@ self.generationinterrupted_established = true
 
 ### GenerationFenced
 
-Runtime fenced the original exact generation and any already requested close has unresolved dispatch or result. Preserve the original attempt and request reconciliation.
+The distinct fence evaluation reads original Runtime E149 for this exact generation. Existing dispatch or result remains unresolved. Preserve the original attempt and reconcile.
 
 ```filament
 self.generationfenced_established = true
@@ -768,7 +792,7 @@ self.mustrebind_established = true
 
 ### ExpiredUnused
 
-M31 reports the original reserved close expired and proves it was never dispatched while fenced. Return to delivery for fresh qualified authorisation.
+The original M31 intent-lifetime clock elapsed and the protected reservation is fenced. Independent M31 proof establishes that the original attempt was finally never dispatched. An elapsed clock alone holds the intent and its original lookup.
 
 ```filament
 self.expiredunused_established = true
@@ -776,10 +800,26 @@ self.expiredunused_established = true
 
 ### DeadlineObserved
 
-Board verifies the original attempt, phase and deadline rule revision at the recorded boundary, along with any named owner. A replaced clock is ignored.
+The original diagnostic partial-delivery, closure-due or unconfirmed-age clock elapsed at the exact phase and clock revision. Intent lifetime expiry is handled by its distinct original instance and M31 finality qualification.
 
 ```filament
 self.deadlineobserved_established = true
+```
+
+### EarlyMerge
+
+A retained original premature close is current for this closure attempt. The newly observed exact GitHub candidate, merged head, target, merge commit and frozen ticket binding identify one declared part; retain the early observation and divergence.
+
+```filament
+self.earlymerge_established = true
+```
+
+### EarlyDelivery
+
+This is the reconcile-delivery evaluation for the retained premature closure. CompleteProof holds for the same exact expected set. The delivery decision is newly established under its versioned proof, and no current equivalent E202 was already committed.
+
+```filament
+self.earlydelivery_established = true
 ```
 
 ## Operations
@@ -798,7 +838,7 @@ Pre: CandidateSuperseded
 
 ### m48_t05
 
-M48-T05 applies E048 from AwaitingDelivery. Record cancellation before delivery. M06 owns the case outcome.
+M48-T05 applies M48-EvaluateDelivery from AwaitingDelivery. Read the original E048 under its owning authority and exact scope. Record cancellation before delivery. M06 owns the case outcome.
 
 Pre: CancelUnused
 
@@ -882,7 +922,7 @@ Pre: UncertainOriginal
 
 ### m48_t17
 
-M48-T17 applies E007 from CloseRequested. Record the provider refusal and owned CompleteClosure duty.
+M48-T17 applies M48-EvaluateDelivery from CloseRequested. Read the original E007 under its owning authority and exact scope. Record the provider refusal and owned CompleteClosure duty.
 
 Pre: RefusedOriginal
 
@@ -952,6 +992,18 @@ M48-T23-5 applies E205 from CloseAuthorized. Record the original early close and
 
 Pre: EarlyClose
 
+### m48_t23_latermerge
+
+M48-T23-LaterMerge applies E201 from ReconciliationRequired. Read the newly merged part and keep the original closed receipt and divergence.
+
+Pre: EarlyMerge
+
+### m48_t23_provedelivery
+
+M48-T23-ProveDelivery applies M48-EvaluateDelivery from ReconciliationRequired. Commit the current exact delivery decision and publish original E202 once while retaining the early closure and divergence.
+
+Pre: EarlyDelivery
+
 ### m48_t24
 
 M48-T24 applies E426 from ReconciliationRequired. End the premature attempt and preserve prior proof for a newly scoped one.
@@ -972,19 +1024,19 @@ Pre: MustRebind
 
 ### m48_t27_interrupt
 
-M48-T27-Interrupt applies E162 from CloseRequested. Submit original-attempt reconciliation to M31.
+M48-T27-Interrupt applies M48-EvaluateDelivery from CloseRequested. Read the original E162 under its owning authority and exact scope. Submit original-attempt reconciliation to M31.
 
 Pre: GenerationInterrupted
 
 ### m48_t27_fence
 
-M48-T27-Fence applies E149 from CloseRequested. Submit original-attempt reconciliation without assuming finality.
+M48-T27-Fence applies M48-EvaluateDelivery from CloseRequested. Read the original E149 under its owning authority and exact scope. Submit original-attempt reconciliation without assuming finality.
 
 Pre: GenerationFenced
 
 ### m48_t28
 
-M48-T28 applies E007 from CloseAuthorized. Clear only the finally unused intent and require fresh authorization.
+M48-T28 applies M48-ClosureDeadline from CloseAuthorized. Clear only the finally unused intent and require fresh authorization.
 
 Pre: ExpiredUnused
 
@@ -1031,44 +1083,46 @@ Pre: DeadlineObserved
 
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
-| AwaitingDelivery | CheckingDelivery | m48_t03 | MergeMatch |  |
-| AwaitingDelivery | AwaitingDelivery | m48_t04 | CandidateSuperseded |  |
-| AwaitingDelivery | Reopened | m48_t05 | CancelUnused |  |
+| AwaitingDelivery | CheckingDelivery | m48_t03 | MergeMatch | |
+| AwaitingDelivery | AwaitingDelivery | m48_t04 | CandidateSuperseded | |
+| AwaitingDelivery | Reopened | m48_t05 | CancelUnused | |
 | CheckingDelivery | Delivered | m48_t06 | CompleteProof | |
 | CheckingDelivery | PartlyDelivered | m48_t07 | MixedProof | |
-| CheckingDelivery | CheckingDelivery | m48_t08 | SourceGap |  |
-| PartlyDelivered | CheckingDelivery | m48_t09_merge | MergeMatch |  |
-| PartlyDelivered | CheckingDelivery | m48_t09_evidence | NewEvidence |  |
+| CheckingDelivery | CheckingDelivery | m48_t08 | SourceGap | |
+| PartlyDelivered | CheckingDelivery | m48_t09_merge | MergeMatch | |
+| PartlyDelivered | CheckingDelivery | m48_t09_evidence | NewEvidence | |
 | PartlyDelivered | Delivered | m48_t10 | CompleteProof | |
-| PartlyDelivered | PartlyDelivered | m48_t11 | PrematureRequest |  |
+| PartlyDelivered | PartlyDelivered | m48_t11 | PrematureRequest | |
 | Delivered | CloseAuthorized | m48_t12 | CanAuthorize | |
-| Delivered | Delivered | m48_t13 | RemainingDuty |  |
-| CloseAuthorized | CloseRequested | m48_t14 | CloseRequestExact |  |
-| CloseRequested | CloseRequested | m48_t14_dispatch | DispatchExact |  |
-| CloseRequested | Closed | m48_t15 | ClosedOriginal |  |
-| CloseRequested | CloseUnconfirmed | m48_t16 | UncertainOriginal |  |
-| CloseRequested | ReconciliationRequired | m48_t17 | RefusedOriginal |  |
-| CloseUnconfirmed | Closed | m48_t18_linear | ClosedOriginal |  |
-| CloseUnconfirmed | Closed | m48_t18_reconcile | ReconciledClosed |  |
-| CloseUnconfirmed | ReconciliationRequired | m48_t19 | ReconciledOpen |  |
-| CloseUnconfirmed | CloseUnconfirmed | m48_t20 | ReconciledUnknown |  |
+| Delivered | Delivered | m48_t13 | RemainingDuty | |
+| CloseAuthorized | CloseRequested | m48_t14 | CloseRequestExact | |
+| CloseRequested | CloseRequested | m48_t14_dispatch | DispatchExact | |
+| CloseRequested | Closed | m48_t15 | ClosedOriginal | |
+| CloseRequested | CloseUnconfirmed | m48_t16 | UncertainOriginal | |
+| CloseRequested | ReconciliationRequired | m48_t17 | RefusedOriginal | |
+| CloseUnconfirmed | Closed | m48_t18_linear | ClosedOriginal | |
+| CloseUnconfirmed | Closed | m48_t18_reconcile | ReconciledClosed | |
+| CloseUnconfirmed | ReconciliationRequired | m48_t19 | ReconciledOpen | |
+| CloseUnconfirmed | CloseUnconfirmed | m48_t20 | ReconciledUnknown | |
 | ReconciliationRequired | CloseAuthorized | m48_t21 | CanReauthorize | |
-| ReconciliationRequired | Closed | m48_t22 | ReconciledClosed |  |
-| AwaitingDelivery | ReconciliationRequired | m48_t23_1 | EarlyClose |  |
-| CheckingDelivery | ReconciliationRequired | m48_t23_2 | EarlyClose |  |
-| PartlyDelivered | ReconciliationRequired | m48_t23_3 | EarlyClose |  |
-| Delivered | ReconciliationRequired | m48_t23_4 | EarlyClose |  |
-| CloseAuthorized | ReconciliationRequired | m48_t23_5 | EarlyClose |  |
-| ReconciliationRequired | Reopened | m48_t24 | ReopenExact |  |
-| ReconciliationRequired | Closed | m48_t25 | EarlyReadback |  |
-| CloseAuthorized | Delivered | m48_t26 | MustRebind |  |
-| CloseRequested | CloseUnconfirmed | m48_t27_interrupt | GenerationInterrupted |  |
-| CloseRequested | CloseUnconfirmed | m48_t27_fence | GenerationFenced |  |
-| CloseAuthorized | Delivered | m48_t28 | ExpiredUnused |  |
-| PartlyDelivered | PartlyDelivered | m48_t31_clock_1 | DeadlineObserved |  |
-| Delivered | Delivered | m48_t31_clock_2 | DeadlineObserved |  |
-| CloseAuthorized | CloseAuthorized | m48_t31_clock_3 | DeadlineObserved |  |
-| CloseUnconfirmed | CloseUnconfirmed | m48_t31_clock_4 | DeadlineObserved |  |
+| ReconciliationRequired | Closed | m48_t22 | ReconciledClosed | |
+| AwaitingDelivery | ReconciliationRequired | m48_t23_1 | EarlyClose | |
+| CheckingDelivery | ReconciliationRequired | m48_t23_2 | EarlyClose | |
+| PartlyDelivered | ReconciliationRequired | m48_t23_3 | EarlyClose | |
+| Delivered | ReconciliationRequired | m48_t23_4 | EarlyClose | |
+| CloseAuthorized | ReconciliationRequired | m48_t23_5 | EarlyClose | |
+| ReconciliationRequired | ReconciliationRequired | m48_t23_latermerge | EarlyMerge | |
+| ReconciliationRequired | ReconciliationRequired | m48_t23_provedelivery | EarlyDelivery | |
+| ReconciliationRequired | Reopened | m48_t24 | ReopenExact | |
+| ReconciliationRequired | Closed | m48_t25 | EarlyReadback | |
+| CloseAuthorized | Delivered | m48_t26 | MustRebind | |
+| CloseRequested | CloseUnconfirmed | m48_t27_interrupt | GenerationInterrupted | |
+| CloseRequested | CloseUnconfirmed | m48_t27_fence | GenerationFenced | |
+| CloseAuthorized | Delivered | m48_t28 | ExpiredUnused | |
+| PartlyDelivered | PartlyDelivered | m48_t31_clock_1 | DeadlineObserved | |
+| Delivered | Delivered | m48_t31_clock_2 | DeadlineObserved | |
+| CloseAuthorized | CloseAuthorized | m48_t31_clock_3 | DeadlineObserved | |
+| CloseUnconfirmed | CloseUnconfirmed | m48_t31_clock_4 | DeadlineObserved | |
 
 ## Operating Rules
 
@@ -1092,8 +1146,8 @@ Pre: DeadlineObserved
 - T01 creates AwaitingDelivery from the first exact M47 E198 readback plus the current M06 tracker-backed case and frozen expected part set. T02 admits an out-of-band E201 with that same verified binding when no closure attempt exists. Its initial creation and T03 processing occur once for the original evidence.
 - M48 stores D-011's frozen candidate mapping as part of the E041 source readback. For each part it reads repository, candidate, exact reviewed head, intended target, provider merge commit, target branch ancestry at a named revision and the named ticket membership. Keep applicable exceptions separately with their exact approval and linked replacement or removed scope. Free-form commit text never supplies ticket membership.
 - On one versioned expected set, the complete, mixed and unknown evaluation branches are disjoint. A known missing part can be identified independently of an unknown outside part, while partial classification requires the relevant declared set coverage. Inapplicable events, stale revisions and already-processed source identities in T29–T32 record no new effect. M31 serializes intent reservation and routes original-attempt recovery.
-- E203 and E004 describe the original one-use authorization. E204 records a request, E005 records the provider dispatch, and E205 records Linear's original observation. `M48-LinearClose` is the one permitted invocation of the authorized Linear adapter for the exact ticket and original reserved attempt. E006 and E009 can supply correlated readbacks only when they resolve the original exact tracker receipt. Runtime interruption and clock expiry alone each leave finality unknown.
-- M48 stores the owner-qualified Board closure decision separately from Linear's E205. M06 and M49 can join the original receipt and current protected Closed decision during independent readback. T25 deliberately retains the early divergence and the same receipt. A later E426 after Closed belongs to a new case revision, leaving this attempt's historical state intact.
+- E203 and E004 describe the original one-use authorization. E204 records the request through the existing declared close-capability profile, E005 records the provider dispatch, and E205 records Linear's original observation. `M48-LinearClose` is the one permitted invocation of the authorized Linear adapter for the exact ticket and original reserved attempt. E006 and E009 can supply correlated readbacks only when they resolve the original exact tracker receipt. Runtime interruption and clock expiry alone each leave finality unknown.
+- M48 stores the owner-qualified Board closure decision separately from Linear's E205. M06 and M49 can join the original receipt and current protected Closed decision during independent readback. T23-LaterMerge records new exact delivery evidence while still ReconciliationRequired. T23-ProveDelivery publishes E202 once after that proof becomes complete, and a separately qualified T25 deliberately retains the early divergence and the same receipt. A later E426 after Closed belongs to a new case revision, leaving this attempt's historical state intact.
 
 ### Clock policy
 
@@ -1101,10 +1155,10 @@ Pre: DeadlineObserved
 |---|---|---|
 | Partial delivery age | Board M48 at the committed E425 for this attempt | Versioned `partial_delivery_due` from the owning closure policy; value declared by that policy. Elapsed observation names the missing part and owner. |
 | Closure due | Board M48 at qualified E202 while the request is outstanding | Versioned `closure_request_due` from the owning closure policy. Elapsed observation names CompleteClosure. |
-| Close intent lifetime | M31 at the committed authorization, bound to its original ordinal | M31's versioned expiry value, read at reservation. Expiry permits retry only after final nonapplication is proved. |
-| Unconfirmed close age | M31 and Board M48 at exact original uncertainty | Versioned `closure_reconciliation_due` from the reconciliation policy. Elapsed observation names the unresolved intent. |
+| Close intent lifetime | M31 at the committed authorization, bound to its original ordinal | M31's versioned expiry value, read at reservation. The original scoped clock emits M48-ClosureDeadline. M31 final nonapplication proof is required before another attempt. |
+| Unconfirmed close age | M31 and Board M48 at the committed M48-UnconfirmedRecorded from E008 or Runtime evidence | Versioned `closure_reconciliation_due` from the reconciliation policy. Elapsed observation names the unresolved intent. |
 
-Each duration is an elapsed timer in its owning clock domain read at its original recorded start, with owner, subject revision, clock revision and expiry event sealed together. A missing numeric policy remains an explicit unresolved clock parameter. No missing value acts as zero. Replaced, canceled and duplicate deadlines are ignored.
+Each duration is an elapsed timer in its owning clock domain read at its original recorded start, with owner, subject revision, clock revision and expiry event sealed together. A missing numeric policy remains an explicit unresolved clock parameter. No missing value acts as zero. Replaced, canceled and duplicate deadlines are ignored. Only M48-UnconfirmedResolved for the original instance retires the uncertainty-age clock. An unresolved E009 and other diagnostic reads never reset it. M48-ClosureFinalized retires matched attempt-level due clocks.
 
 ### T3 §9 implementation disposition
 
@@ -1118,8 +1172,8 @@ Each duration is an elapsed timer in its owning clock domain read at its origina
 
 ### Verification and formal bound
 
-Normalized Quire extraction gives 10 reachable states, eight nonterminal states with exits, and 38 transition bindings. T03, T06 and T12–T15 give the ordinary Closed path. T07 selects partial delivery, T16 the uncertain close, and T17 or T23 reconciliation. T05 and T24 reach Reopened for their distinct causes.
+Normalized Quire extraction gives 10 reachable states, eight nonterminal states with exits, and 40 transition bindings. T03, T06 and T12–T15 give the ordinary Closed path. T07 selects partial delivery, T16 the uncertain close, and T17 or T23 reconciliation. T23-LaterMerge and T23-ProveDelivery precede T25 for a confirmed early close. T05 and T24 reach Reopened for their distinct causes.
 
 The [closure model](m48-closure.fsl) checks `CannotCloseBeforeDeclaredDelivery` over 288 early-close combinations of two declared parts, an exact ticket, a current readback and acceptance, plus eight cases of authority and original-attempt recovery. It assumes source qualifications are already proved, serializes one closure attempt, and uses two representative required parts. Removing the delivery predicate or accepting a foreign ticket binding makes the model return false. [Run manifest](m48-closure.run.json)
 
-T3 E206 is a separate cleanup fact under M35/M49. E228, E424 and E001 may be read as owning source records by local evaluation. E426 and E425 retain their catalogue allocations. The source table's provider fact re-emissions are represented by original receipt readback, and D-011/D-012 resolve the owner decisions.
+T3 E206 is a separate cleanup fact under M35/M49. E048, E007, E162 and E149 are original source readbacks in the local evaluator while their direct subscription proposals are unresolved. E228, E424 and E001 are also read as owning source records. E426 and E425 retain their catalogue allocations. The source table's provider fact re-emissions are represented by original receipt readback, and D-011/D-012 resolve the owner decisions.
