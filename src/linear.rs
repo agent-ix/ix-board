@@ -3526,7 +3526,7 @@ mod tests {
                 "nodes": [{
                     "number": 42,
                     "url": "https://github.com/example-org/example-repo/pull/42",
-                    "title": "fixture pull request",
+                    "title": "EX-1 fixture pull request",
                     "body": "",
                     "headRefName": "fixture",
                     "headRefOid": "head-42",
@@ -3631,6 +3631,22 @@ mod tests {
             .fetch_add(stale_by, std::sync::atomic::Ordering::Relaxed);
         let after_request_start = after_source.metrics_start();
         let (after_github, after_github_server) = github_reads();
+        let due_plan = crate::plan::document::Plan {
+            changes: vec![crate::plan::document::Change {
+                ticket: "EX-1".to_owned(),
+                repository: "example-org/example-repo".to_owned(),
+                radius: None,
+                status: crate::plan::document::Status {
+                    lifecycle: "EXAMPLE-JOB".to_owned(),
+                    state: "Checking".to_owned(),
+                    since_ms: 1_767_225_600_000,
+                    lane: None,
+                    wait: None,
+                    ended: false,
+                },
+            }],
+            ..Default::default()
+        };
         let controller = crate::plan::observe::Live::new(
             "FPC".to_owned(),
             vec!["example-org/example-repo".to_owned()],
@@ -3640,14 +3656,45 @@ mod tests {
                 ))
                 .unwrap(),
             ),
-            crate::plan::document::Plan::default(),
+            due_plan.clone(),
             i64::MAX,
         )
         .for_controller()
         .with_linear_source(after_source.clone())
         .with_tracker_cache_path(after_path.clone())
         .with_github_reads(after_github);
-        assert!(controller.observed().is_ok());
+        let mut pack =
+            crate::flow::pack::Pack::load(std::path::Path::new("tests/fixtures/plan-packs/change"))
+                .unwrap();
+        pack.operations.get_mut("finish").unwrap().when =
+            [("closed".to_owned(), true)].into_iter().collect();
+        let lifecycle = crate::plan::lifecycle::Lifecycle::load(&pack).unwrap();
+        let rules = crate::plan::rules::Rules::from_kinds(
+            [(
+                crate::plan::document::Kind::Change,
+                crate::plan::rules::KindRules { pack, lifecycle },
+            )]
+            .into_iter()
+            .collect(),
+            Box::new(crate::plan::rules::Fsl(std::path::PathBuf::from("fsl"))),
+        )
+        .with_observations(Box::new(controller));
+        let mut editor = crate::plan::edit::Editor::new(due_plan, &rules, "controller", "test", 0)
+            .for_program("FPC");
+        // The controller's move is due only when Linear says the ticket is closed. With the
+        // stale snapshot, it cannot associate this pull request to the ticket or supply `closed`.
+        editor.controller().unwrap();
+        assert!(editor.events().is_empty());
+        assert_eq!(editor.plan.change("EX-1").unwrap().status.state, "Checking");
+        let finish = editor
+            .skipped
+            .iter()
+            .find(|skip| skip.operation == "finish")
+            .expect("tracker-dependent finish was skipped");
+        assert!(
+            finish.reason.contains("closed") || finish.reason.contains("pull request"),
+            "{finish:?}"
+        );
         let cached_controller_requests = after_source
             .metrics
             .requests

@@ -419,9 +419,7 @@ pub fn observe_changes(
         repositories,
         merged_within,
         &github,
-        false,
-        None,
-        None,
+        sources::TrackerObservation::default(),
     )
 }
 
@@ -433,9 +431,7 @@ pub(crate) fn observe_changes_with_events(
     repositories: &[String],
     merged_within: i64,
     github: &crate::fleet::github::PullRequestReads,
-    cached_tracker_only: bool,
-    linear_source: Option<&crate::LinearGraphQlSource>,
-    tracker_cache_path: Option<&std::path::Path>,
+    tracker: sources::TrackerObservation<'_>,
 ) -> Result<ObservedChanges, FlowError> {
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let mut unavailable = Vec::new();
@@ -444,9 +440,9 @@ pub(crate) fn observe_changes_with_events(
         repositories,
         observed_at,
         merged_within,
-        cached_tracker_only,
-        linear_source,
-        tracker_cache_path,
+        tracker.cached_only,
+        tracker.linear_source,
+        tracker.cache_path,
         &mut unavailable,
     )?;
     let github_failures = unavailable

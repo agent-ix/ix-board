@@ -594,7 +594,11 @@ fn execute(job: &Job, manifest_path: &Path) -> Result<std::process::ExitStatus, 
 fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Command {
     let mut command = Command::new(executable);
     let caller = if crate::quota::command_label(args) == "plan.controller" {
-        "plan.controller".to_owned()
+        let job = cadence_caller_label(job_id)
+            .strip_prefix("cadence.run.")
+            .unwrap_or("unknown")
+            .to_owned();
+        format!("plan.controller.{job}")
     } else {
         cadence_caller_label(job_id)
     };
@@ -952,7 +956,7 @@ mod tests {
                 .get_envs()
                 .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
                 .and_then(|(_, value)| value),
-            Some(std::ffi::OsStr::new("plan.controller"))
+            Some(std::ffi::OsStr::new("plan.controller.fpc-controller"))
         );
     }
 

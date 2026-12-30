@@ -182,7 +182,7 @@ fn command_subcommands(root: &str) -> Option<&'static [&'static str]> {
     match root {
         "lead" => Some(&["list", "check", "recover", "events", "stop"]),
         "review" => Some(&["record", "check", "merge-ready", "post"]),
-        "flow" => Some(&["check", "replay", "round"]),
+        "flow" => Some(&["check", "replay", "round", "metrics", "ticket-report"]),
         "schedule" => Some(&["due"]),
         "plan" => Some(&[
             "show",
@@ -1626,6 +1626,14 @@ mod tests {
             "plan.controller"
         );
         assert_eq!(command_label(&["search".into(), "flow".into()]), "search");
+        assert_eq!(
+            command_label(&["flow".into(), "metrics".into()]),
+            "flow.metrics"
+        );
+        assert_eq!(
+            command_label(&["flow".into(), "ticket-report".into()]),
+            "flow.ticket-report"
+        );
         assert_eq!(command_label(&["agents".into(), "FPC".into()]), "agents");
         assert_eq!(
             command_label(&[

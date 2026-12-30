@@ -250,9 +250,11 @@ impl Live {
                 &self.repositories,
                 self.merged_within,
                 &self.github,
-                self.cached_tracker_only,
-                self.linear_source.as_ref(),
-                self.tracker_cache_path.as_deref(),
+                crate::flow::sources::TrackerObservation {
+                    cached_only: self.cached_tracker_only,
+                    linear_source: self.linear_source.as_ref(),
+                    cache_path: self.tracker_cache_path.as_deref(),
+                },
             )
             .map_err(|error| error.message)
         })

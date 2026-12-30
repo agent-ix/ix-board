@@ -24,6 +24,16 @@ use crate::{
 };
 
 pub(super) const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Optional tracker transport and cache policy for one observation. Production callers use the
+/// process-configured Linear source and default cache path; controller observations set the
+/// cache-only policy.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TrackerObservation<'a> {
+    pub(crate) cached_only: bool,
+    pub(crate) linear_source: Option<&'a crate::LinearGraphQlSource>,
+    pub(crate) cache_path: Option<&'a std::path::Path>,
+}
 /// Pull requests named in one comment filter.
 const PULL_REQUESTS_PER_QUERY: usize = 20;
 /// Tickets read by one query.
