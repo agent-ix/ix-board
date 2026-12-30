@@ -719,44 +719,28 @@ fn run(cli: Cli) -> ExitCode {
             eprintln!("C5 accepts no watcher acquisition inputs");
             return ExitCode::from(2);
         }
-        let snapshot = if verified_wake {
-            verified_wait.as_ref().and_then(|proof| {
-                proof
-                    .terminal_state
-                    .as_ref()
-                    .map(|state| code_lead_eval::c5::Snapshot {
-                        build_state: state.clone(),
-                        native_availability: "available".into(),
-                        wake_registered: true,
-                        turn_after_stop: "closed".into(),
-                        open_for_ms: None,
-                        independent_duty: None,
-                    })
-            })
-        } else {
-            c5_capture.as_ref().and_then(|path| {
-                match fs::read(&path)
+        let snapshot = c5_capture.as_ref().and_then(|path| {
+            match fs::read(&path)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| {
+                    let value: Value =
+                        serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+                    serde_json::from_value::<code_lead_eval::c5::Snapshot>(
+                        value.get("C5").cloned().unwrap_or(value),
+                    )
                     .map_err(std::io::Error::other)
-                    .and_then(|bytes| {
-                        let value: Value =
-                            serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-                        serde_json::from_value::<code_lead_eval::c5::Snapshot>(
-                            value.get("C5").cloned().unwrap_or(value),
-                        )
-                        .map_err(std::io::Error::other)
-                    }) {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(error) => {
-                        println!("FAIL C5 program={program} reason={error:?}");
-                        any_failed = true;
-                        None
-                    }
+                }) {
+                Ok(snapshot) => Some(snapshot),
+                Err(error) => {
+                    println!("FAIL C5 program={program} reason={error:?}");
+                    any_failed = true;
+                    None
                 }
-            })
-        };
+            }
+        });
         if snapshot.is_none() && c5_capture.is_none() {
             println!(
-                "FAIL C5 program={program} reason=requires same-run C2 evidence or --c5-capture JSON"
+                "FAIL C5 program={program} reason=requires --c5-capture with measured open-turn and independent-duty observations"
             );
             any_failed = true;
         }

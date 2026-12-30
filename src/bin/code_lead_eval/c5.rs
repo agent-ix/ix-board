@@ -51,6 +51,9 @@ pub(crate) fn evaluate(
             snapshot.build_state, snapshot.wake_registered
         ));
     }
+    if snapshot.open_for_ms.is_none() || snapshot.independent_duty.is_none() {
+        return Err("C5 has no measured open-turn interval or independent-duty observation".into());
+    }
     if snapshot.turn_after_stop != "closed"
         || snapshot.native_availability != "available"
         || !snapshot.wake_registered
@@ -148,7 +151,7 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-2", "FR-058-AC-3")]
     fn closed_wait_requires_task_completion_before_the_exact_build_terminal() {
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             build_state: "succeeded".into(),
             native_availability: "available".into(),
             wake_registered: true,
@@ -169,6 +172,11 @@ mod tests {
             delivered_at_ms: Some(250),
             finished_at_ms: Some(300),
         };
+        let error = evaluate(&snapshot, Some(&proof), true).unwrap_err();
+        assert!(error.contains("no measured open-turn interval"));
+        snapshot.open_for_ms = Some(99);
+        assert!(evaluate(&snapshot, Some(&proof), true).is_err());
+        snapshot.independent_duty = Some(false);
         assert!(evaluate(&snapshot, Some(&proof), true).is_ok());
         let mut early_terminal = proof.clone();
         early_terminal.finished_at_ms = Some(199);
