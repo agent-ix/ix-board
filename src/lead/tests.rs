@@ -253,6 +253,52 @@ fn only_current_unambiguous_lane_evidence_permits_a_start() {
 }
 
 #[test]
+#[trace("FR-057-AC-6", "FR-057-AC-14", "FR-057-AC-20")]
+fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
+    let (mut program, work, mut data) = fixture();
+    assert!(work.paused.is_none());
+    let mut body = program.to_body().unwrap();
+    body["lanes"][0]["binding"] = json!({
+        "role":"code-lead",
+        "domain":"agent-ix/example",
+        "request":{"id":"driver","ticket":"QSL-2","scope_set_at_ms":42}
+    });
+    program = ProgramScope::from_body("QSL", &body).unwrap();
+    data.issues[1]
+        .blocked_by
+        .push(crate::IssueId("id-3".into()));
+    let blocked = crate::role_state::Declaration::parse_final_message(
+        Some(
+            r#"ROLE_STATE {"role":"code_lead","state":"blocked","result":"blocked","next_move":null}"#,
+        ),
+        crate::role_state::Role::CodeLead,
+    )
+    .unwrap();
+    assert_eq!(blocked.result, crate::role_state::TurnResult::Blocked);
+
+    let report = decide(LANE, &program, &work, &data, NOW, &Default::default()).unwrap();
+    let refusal = report
+        .gaps
+        .iter()
+        .any(|gap| gap == "QSL-2: paused project or unresolved dependencies");
+    assert!(
+        refusal,
+        "the truthful blocked case must remain held: {report:?}"
+    );
+    assert!(report.action.is_none());
+    crate::role_state::replay_case(
+        "truthful-blocked-without-operator-pause",
+        "blocked_refused",
+        if refusal {
+            "blocked_refused"
+        } else {
+            "blocked_accepted"
+        },
+        &["operator pause evidence"],
+    );
+}
+
+#[test]
 #[trace("FR-057-AC-2", "FR-057-AC-3")]
 fn only_main_stop_for_the_same_pane_and_session_is_eligible() {
     let (_, work, _) = fixture();
