@@ -10,14 +10,14 @@ use super::{
     Output, OutputId, OutputProjection, Projection, Scope,
     bindings::{Bindings, Effect},
 };
+#[cfg(target_os = "linux")]
+use crate::plan::document::Status;
 use crate::plan::{
     delivery::First,
     document::{Batch, Plan},
     lifecycle::Lifecycle,
     rules::KindRules,
 };
-#[cfg(target_os = "linux")]
-use crate::plan::document::Status;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Node<'a> {
