@@ -14,6 +14,118 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
+/// A single running local watcher authenticated by exact command, PID and stdout inode.
+pub(crate) struct WatcherSource {
+    pub(crate) path: PathBuf,
+    #[cfg(target_os = "linux")]
+    proc_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    proc_identity: (u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+impl WatcherSource {
+    pub(crate) fn discover(program: &str, lane: &str) -> Result<Self, String> {
+        let mut found = None;
+        for entry in fs::read_dir("/proc")
+            .map_err(|_| "cannot inspect local watcher processes")?
+            .flatten()
+        {
+            if !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.parse::<u32>().is_ok())
+            {
+                continue;
+            }
+            let proc_dir = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let Ok(raw) = fs::read(proc_dir.join("cmdline")) else {
+                continue;
+            };
+            let Ok(exe) = fs::read_link(proc_dir.join("exe")) else {
+                continue;
+            };
+            if !watcher_command(&exe, &raw, program, lane) {
+                continue;
+            }
+            let path = fs::read_link(proc_dir.join("fd/1"))
+                .map_err(|_| "matching watcher has no readable stdout")?;
+            let observer = Self {
+                path,
+                proc_dir,
+                proc_identity: identity(&metadata)?,
+            };
+            observer.verify()?;
+            if found.replace(observer).is_some() {
+                return Err("multiple running watchers match this exact program and lane".into());
+            }
+        }
+        found.ok_or_else(|| "no running watcher matches this exact local program and lane".into())
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        let proc_dir = fs::metadata(&self.proc_dir).map_err(|_| "watcher process exited")?;
+        let log = fs::symlink_metadata(&self.path).map_err(|_| "watcher log is unavailable")?;
+        let stdout = fs::metadata(self.proc_dir.join("fd/1"))
+            .map_err(|_| "watcher stdout is unavailable")?;
+        if !self.path.is_absolute()
+            || !log.is_file()
+            || identity(&log)? != identity(&stdout)?
+            || identity(&proc_dir)? != self.proc_identity
+        {
+            return Err("watcher's current stdout is not the same existing regular log".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl WatcherSource {
+    pub(crate) fn discover(_: &str, _: &str) -> Result<Self, String> {
+        Err("watcher discovery requires the matching local Linux host".into())
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        Err("watcher discovery requires the matching local Linux host".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn watcher_command(exe: &Path, raw: &[u8], program: &str, lane: &str) -> bool {
+    if !exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "ix-board"
+                || name.strip_prefix("ix-board-").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        })
+    {
+        return false;
+    }
+    let Ok(raw) = std::str::from_utf8(raw) else {
+        return false;
+    };
+    let args: Vec<_> = raw.trim_end_matches('\0').split('\0').skip(1).collect();
+    args.starts_with(&["lead", "recover"])
+        && ["--watch", "--enforce", "--codex-wake", "--json"]
+            .iter()
+            .all(|flag| args.contains(flag))
+        && [("--program", program), ("--lane", lane)]
+            .iter()
+            .all(|(flag, value)| {
+                let mut matches = args.windows(2).filter(|pair| pair[0] == *flag);
+                matches.next().is_some_and(|pair| pair[1] == *value) && matches.next().is_none()
+            })
+}
+
 /// One unmodified UTF-8 line from the existing watcher JSONL source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CapturedLine {
@@ -333,6 +445,25 @@ mod tests {
 
     const PROGRAM: &str = "TEST";
     const LANE: &str = "test:work:lead";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-058-AC-3", "FR-058-AC-4")]
+    fn source_discovery_requires_exact_scope_and_a_watcher_executable() {
+        let args = b"/private/bin/ix-board-head\0lead\0recover\0--watch\0--enforce\0--codex-wake\0--json\0--program\0TEST\0--lane\0test:work:lead\0";
+        let exe = Path::new("/private/bin/ix-board-head");
+        assert!(watcher_command(exe, args, PROGRAM, LANE));
+        assert!(!watcher_command(exe, args, PROGRAM, "test:work:other"));
+        assert!(!watcher_command(
+            Path::new("/bin/bash"),
+            args,
+            PROGRAM,
+            LANE
+        ));
+        let mut duplicates = args.to_vec();
+        duplicates.extend_from_slice(b"--lane\0test:work:other\0");
+        assert!(!watcher_command(exe, &duplicates, PROGRAM, LANE));
+    }
 
     fn row(program: &str, lane: &str) -> String {
         format!(

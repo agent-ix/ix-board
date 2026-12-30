@@ -3,7 +3,7 @@
 
 //! Stop, event and reconciliation consumers of the same scoped decision.
 
-use super::{Report, Target, codex_wake, inspect_with_native};
+use super::{Report, Target, codex_wake, inspect_with_native_mode};
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, WhenRelayUnreachable};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -423,6 +423,7 @@ fn recover_one(
     row: &LaneRow,
     program: &str,
     mode: RecoveryMode,
+    snapshot: Option<&crate::WorkspaceSnapshot>,
 ) -> RecoveryRow {
     let lane = &row.lane;
     if row.pause.is_some() {
@@ -459,12 +460,28 @@ fn recover_one(
             return RecoveryRow::state(lane, state, Some(reason));
         }
     };
+    let Some(snapshot) = snapshot else {
+        return RecoveryRow::state(
+            lane,
+            "UNKNOWN",
+            Some("fresh tracker snapshot unavailable in local cache"),
+        );
+    };
     let target = Target {
         program: program.into(),
         lane: lane.clone(),
     };
-    let result = inspect_with_native(&target, false, Some(row), None, &mut None, None, &mut None)
-        .and_then(|r| reconcile(&candidate, r, mode, request));
+    let result = inspect_with_native_mode(
+        &target,
+        false,
+        Some(row),
+        Some(snapshot),
+        &mut None,
+        None,
+        &mut None,
+        super::EvaluationMode::CachedObserver,
+    )
+    .and_then(|r| reconcile(&candidate, r, mode, request));
     result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
 }
 
@@ -507,29 +524,38 @@ fn cached_codex_build_snapshot(
 }
 
 /// Scheduled and event callers use one selected lane set and one bounded tracker refresh.
-/// A failed refresh must never donate a last-good snapshot to an enforced recovery.
+/// A watch sample never refreshes Linear. It accepts a cached copy only when its source
+/// read proves that the scoped assignment was already current at observation time.
 #[implements("FR-058-AC-2", "FR-062-AC-3")]
-pub(super) fn refresh_tracker(selected: &[&LaneRow]) -> Option<crate::WorkspaceSnapshot> {
+pub(super) fn cached_tracker(selected: &[&LaneRow]) -> Option<crate::WorkspaceSnapshot> {
     let newest = selected
         .iter()
         .filter(|r| r.session_id.is_some() && r.pause.is_none())
         .filter_map(|r| r.scope.as_ref().map(|s| s.set_at_ms))
         .max();
     newest.and_then(|stamp| {
-        let age = crate::coordinator::now_ms()
-            .saturating_sub(stamp)
-            .clamp(0, 60_000) as u64;
+        let now = crate::coordinator::now_ms();
         crate::LinearGraphQlSource::from_env()
             .and_then(crate::ReadService::open_default)
-            .and_then(|mut service| {
-                service.workspace_snapshot_bounded(&crate::ReadPolicy {
-                    max_age: Duration::from_secs((age / 1000).saturating_sub(1)),
-                    deadline: Duration::from_secs(15),
-                })
-            })
             .ok()
-            .filter(|s| s.fetched_at >= stamp / 1000)
+            .and_then(|service| cached_snapshot_for_scope(&service, stamp, now))
     })
+}
+
+fn cached_snapshot_for_scope<S: crate::WorkspaceSource, C: crate::Clock>(
+    service: &crate::ReadService<S, C>,
+    stamp_ms: i64,
+    now_ms: i64,
+) -> Option<crate::WorkspaceSnapshot> {
+    let snapshot = service.cached_workspace_snapshot().ok()??;
+    let age = now_ms.saturating_sub(stamp_ms).clamp(0, 60_000) as u64;
+    let max_age = i64::try_from((age / 1000).saturating_sub(1)).unwrap_or(i64::MAX);
+    let now = now_ms.div_euclid(1000);
+    let snapshot_age = now.checked_sub(snapshot.fetched_at)?;
+    (snapshot.fetched_at >= stamp_ms.div_euclid(1000)
+        && snapshot_age >= 0
+        && snapshot_age <= max_age)
+        .then_some(snapshot)
 }
 
 #[implements("FR-058-AC-2", "FR-058-AC-3", "FR-062-AC-3")]
@@ -551,23 +577,15 @@ pub(crate) fn recover_rows(
             Some("no matching registered lane"),
         )];
     }
-    let snapshot = refresh_tracker(&selected);
-    let refreshed = snapshot.is_some();
+    let snapshot = cached_tracker(&selected);
+    let snapshot_ref = snapshot.as_ref();
     let mut rows = vec![RecoveryRow::state("", "UNKNOWN", None); selected.len()];
     let size = selected.len().div_ceil(4);
     std::thread::scope(|threads| {
         for (out, chunk) in rows.chunks_mut(size).zip(selected.chunks(size)) {
             threads.spawn(move || {
                 for (result, row) in out.iter_mut().zip(chunk) {
-                    *result = if !refreshed && candidate(row).is_ok() {
-                        RecoveryRow::state(
-                            &row.lane,
-                            "UNKNOWN",
-                            Some("bounded tracker refresh failed"),
-                        )
-                    } else {
-                        recover_one(fleet, row, program, mode)
-                    };
+                    *result = recover_one(fleet, row, program, mode, snapshot_ref);
                 }
             });
         }
@@ -662,7 +680,7 @@ fn replay(
     } else if affected.is_some() {
         crate::fleet::event_status_report(&config)
     } else {
-        crate::fleet::live_status_report(&config)
+        crate::fleet::observer_status_report(&config)
     };
     let selected = if affected.is_some() || args.lane.is_some() {
         Some(
@@ -674,7 +692,7 @@ fn replay(
     } else {
         None
     };
-    let automation = crate::automation::tick(
+    let automation = crate::automation::tick_observer(
         &program,
         &config,
         &fleet,
@@ -931,9 +949,51 @@ mod tests {
     use ix_trace_rs::trace;
     use std::{
         collections::BTreeSet,
-        sync::Mutex,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    struct RecoverySource(std::sync::Arc<AtomicUsize>);
+
+    impl crate::WorkspaceSource for RecoverySource {
+        fn fetch_workspace(&self) -> Result<crate::WorkspaceSnapshot, crate::Error> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::WorkspaceSnapshot::default())
+        }
+    }
+
+    struct RecoveryClock(i64);
+
+    impl crate::Clock for RecoveryClock {
+        fn now_epoch_seconds(&self) -> i64 {
+            self.0
+        }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-3")]
+    fn observer_reads_fresh_cache_only_and_stale_cache_stays_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let now = 10_000;
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut service = crate::ReadService::with_clock(
+            RecoverySource(reads.clone()),
+            &directory.path().join("linear.sqlite3"),
+            RecoveryClock(now),
+        )
+        .unwrap();
+        service.workspace_snapshot().unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        assert!(cached_snapshot_for_scope(&service, (now - 2) * 1000, now * 1000).is_some());
+        assert!(
+            cached_snapshot_for_scope(&service, (now - 10) * 1000, (now + 60) * 1000).is_none()
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-3")]
@@ -946,7 +1006,7 @@ mod tests {
             .unwrap()
             .as_secs() as i64;
         let mut snapshot = fixture().2;
-        snapshot.fetched_at = now - crate::CACHE_TTL_SECONDS as i64 - 60;
+        snapshot.fetched_at = now - crate::CACHE_TTL_SECONDS - 60;
         cache.replace(snapshot.fetched_at, &snapshot).unwrap();
 
         let selected = cached_codex_build_snapshot(&cache, true, directory.path(), now)

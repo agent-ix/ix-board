@@ -50,6 +50,30 @@ pub(crate) fn evaluate_handoff(
     progress: &Progress<'_>,
 ) -> Result<(), String> {
     let native = Native::read(evidence.rollout, &evidence.binding.session)?;
+    verify_handoff(evidence, progress, &native)
+}
+
+/// Find a proven historical handoff without re-reading the native rollout per candidate.
+pub(crate) fn evaluate_recorded_handoffs(
+    evidence: &Continuity<'_>,
+    candidates: &[Progress<'_>],
+) -> Result<usize, String> {
+    let native = Native::read(evidence.rollout, &evidence.binding.session)?;
+    let mut last_error = "no historical next-duty decision is available".to_owned();
+    for (index, progress) in candidates.iter().enumerate() {
+        match verify_handoff(evidence, progress, &native) {
+            Ok(()) => return Ok(index),
+            Err(reason) => last_error = reason,
+        }
+    }
+    Err(last_error)
+}
+
+fn verify_handoff(
+    evidence: &Continuity<'_>,
+    progress: &Progress<'_>,
+    native: &Native,
+) -> Result<(), String> {
     if !progress.scope.refs.windows(2).any(|pair| {
         pair[0].kind == ScopeRefKind::Ticket
             && pair[1].kind == ScopeRefKind::Ticket
@@ -140,7 +164,7 @@ pub(crate) fn evaluate_handoff(
     {
         return Err("native turn lifecycle is incomplete between completion and next work".into());
     }
-    verified_inputs(evidence, &native, end, work_at)?;
+    verified_inputs(evidence, native, end, work_at)?;
     Ok(())
 }
 
