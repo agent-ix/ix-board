@@ -56,7 +56,7 @@ The reviewed head is the `head` of the latest-created `reviewer` or bound `revie
 | 1 | - | not ready |
 | 2 | refused, nothing posted | refused (GitHub target) |
 | 3 | invalid input, nothing posted | invalid input, rule pack or `--repo-dir` |
-| 4 | tracker failure, or posted and the read-back failed (comment id given) | tracker failure, or the assurance profiles were not read |
+| 4 | tracker failure, or posted and the read-back failed (comment id given), or not known to be posted (`write_unknown`) | tracker failure, or the assurance profiles were not read |
 | 6 | posted, SR id collision | - |
 | 7 | posted, SR file id not written | - |
 
