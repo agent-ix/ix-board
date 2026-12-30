@@ -3,7 +3,12 @@
 
 //! Independent ix-build evidence for C6's otherwise successful empty samples.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    io::{Read, Seek, SeekFrom},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use ix_trace_rs::implements;
 use serde_json::Value;
@@ -21,6 +26,141 @@ pub(crate) struct QueueSample<'a> {
     /// For the before sample use read completion, for after use read start.
     pub(crate) observed_ms: u64,
     pub(crate) report: &'a Value,
+}
+
+/// One queue-status result and the bounds of the command that obtained it.
+pub(crate) struct QueueRead {
+    started_ms: u64,
+    finished_ms: u64,
+    report: Value,
+}
+
+impl QueueRead {
+    /// Use the latest possible observation time to bound a subsequent capture.
+    pub(crate) fn before(&self) -> QueueSample<'_> {
+        QueueSample {
+            observed_ms: self.finished_ms,
+            report: &self.report,
+        }
+    }
+
+    /// Use the earliest possible observation time to bound a preceding capture.
+    pub(crate) fn after(&self) -> QueueSample<'_> {
+        QueueSample {
+            observed_ms: self.started_ms,
+            report: &self.report,
+        }
+    }
+}
+
+const QUEUE_READ_LIMIT: Duration = Duration::from_secs(4);
+const QUEUE_OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// Read the selected ix-build central queue without submitting or changing a job.
+#[implements("FR-062-AC-2")]
+pub(crate) fn read_queue() -> Result<QueueRead, String> {
+    let mut command = Command::new("ix-build");
+    command.arg("queue-status");
+    read_queue_command(command, QUEUE_READ_LIMIT)
+}
+
+fn read_queue_command(mut command: Command, limit: Duration) -> Result<QueueRead, String> {
+    // File-backed stdout lets the source make progress without filling a pipe.
+    // tempfile owns the capture and removes it when this function returns.
+    let mut output =
+        tempfile::tempfile().map_err(|_| "cannot open central queue output capture")?;
+    let writer = output
+        .try_clone()
+        .map_err(|_| "cannot duplicate central queue output capture")?;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let started_ms = queue_clock_ms()?;
+    let started = Instant::now();
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start ix-build queue-status: {error}"))?;
+    let status = loop {
+        let remaining = limit.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            stop_queue_command(&mut child);
+            return Err("ix-build queue-status exceeded the central queue read deadline".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(_) => {
+                stop_queue_command(&mut child);
+                return Err("cannot observe ix-build queue-status exit".into());
+            }
+        }
+        if !output
+            .metadata()
+            .is_ok_and(|metadata| metadata.len() <= QUEUE_OUTPUT_LIMIT)
+        {
+            stop_queue_command(&mut child);
+            return Err("central queue output is unavailable or exceeds the size limit".into());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    };
+    if !status.success() {
+        return Err(format!(
+            "ix-build queue-status exited unsuccessfully ({status})"
+        ));
+    }
+    let finished_ms = queue_clock_ms()?;
+    if finished_ms < started_ms {
+        return Err("wall clock moved backwards during the central queue observation".into());
+    }
+    output
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| "cannot rewind central queue output")?;
+    let mut bytes = Vec::new();
+    output
+        .take(QUEUE_OUTPUT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read central queue output")?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > QUEUE_OUTPUT_LIMIT {
+        return Err("central queue output exceeds the size limit".into());
+    }
+    let report: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "ix-build queue-status did not return valid JSON")?;
+    if !report["jobs"].is_array() {
+        return Err("ix-build queue-status has no central job inventory".into());
+    }
+    if started.elapsed() >= limit {
+        return Err("ix-build queue-status exceeded the central queue read deadline".into());
+    }
+    Ok(QueueRead {
+        started_ms,
+        finished_ms,
+        report,
+    })
+}
+
+fn queue_clock_ms() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .ok_or_else(|| "central queue observation clock is unavailable".into())
+}
+
+fn stop_queue_command(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id())
+        && let Some(group) = rustix::process::Pid::from_raw(pid)
+    {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -198,4 +338,34 @@ fn lane_running<'a>(report: &'a Value, lane: &str) -> Result<BTreeMap<u64, Runni
         }
     }
     Ok(running)
+}
+
+#[cfg(all(test, unix))]
+mod queue_read_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-062-AC-2")]
+    fn central_queue_read_bounds_the_child_and_keeps_diagnostics_content_free() {
+        let mut valid = Command::new("printf");
+        valid.args(["%s", r#"{"jobs":[]}"#]);
+        let read = read_queue_command(valid, Duration::from_secs(2)).unwrap();
+        assert!(read.after().observed_ms <= read.before().observed_ms);
+        assert_eq!(read.before().report["jobs"], serde_json::json!([]));
+
+        let mut slow = Command::new("sleep");
+        slow.arg("2");
+        assert!(
+            matches!(read_queue_command(slow, Duration::from_millis(30)),
+            Err(error) if error.contains("read deadline"))
+        );
+
+        let mut malformed = Command::new("printf");
+        malformed.args(["%s", "fixture credential diagnostic"]);
+        assert!(
+            matches!(read_queue_command(malformed, Duration::from_secs(2)),
+            Err(error) if error.contains("valid JSON") && !error.contains("credential"))
+        );
+    }
 }
