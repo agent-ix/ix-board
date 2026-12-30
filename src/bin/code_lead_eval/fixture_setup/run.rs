@@ -1038,11 +1038,49 @@ impl Drop for Herdr {
 }
 
 pub(super) fn start(file: &str, mode: &str) -> Result<()> {
-    let launch: Launch = serde_json::from_slice(&fs::read(file)?)?;
-    start_launch(launch, mode)
+    supervise(&fs::read(file)?, mode)
 }
 
-pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
+pub(super) fn supervise(input: &[u8], mode: &str) -> Result<()> {
+    let launch: Launch = serde_json::from_slice(input)?;
+    let root = runtime::canonical_run_root(&launch.root)?;
+    runtime::supervise_fixture(&root, mode, input)
+}
+
+pub(super) fn worker(mode: &str) -> Result<()> {
+    runtime::require_supervisor()?;
+    if !matches!(mode, "run" | "dry" | "preflight" | "writable-readback") {
+        return Err("unknown supervised fixture mode".into());
+    }
+    let launch: Launch = serde_json::from_reader(std::io::stdin().lock())?;
+    let root = runtime::canonical_run_root(&launch.root)?;
+    let wait = launch.wait.is_some();
+    let result = start_launch(launch, mode);
+    if !root.try_exists()? {
+        return result;
+    }
+    runtime::verify_worker_root(&root)?;
+    let result = runtime::combine(result, runtime::verify_cleanup(&root));
+    if let Err(error) = &result {
+        let measured = if wait {
+            "wait-measured-input.json"
+        } else {
+            "lead-opener-readback.json"
+        };
+        let phase = if root.join(measured).is_file() {
+            "actual_turn"
+        } else {
+            "setup"
+        };
+        let _ = evidence::write_json(
+            &root.join("driver-error.json"),
+            &json!({"phase":phase,"error":error.to_string()}),
+        );
+    }
+    result
+}
+
+fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
     let launch_preflight_only = mode == "preflight";
     if launch.scope_only
         || launch.fleet_preflight_only
@@ -1520,6 +1558,10 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
         })
         .transpose()?;
     if let Some(resources) = &wait_resources {
+        evidence::write_json(
+            &root.join("supervised-wait-resources.json"),
+            &json!({"scope_marker":root}),
+        )?;
         run.env.extend(resources.env());
     }
     let result = if writable_readback {
@@ -1536,40 +1578,15 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
             wait_resources.as_mut(),
         )
     };
-    let cleanup = runtime::verify_cleanup(&root);
-    let wait_cleanup = wait_resources
-        .as_mut()
-        .map(WaitResources::cleanup)
-        .transpose()
-        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { error.into() });
-    let cleanup = match (cleanup, wait_cleanup) {
-        (Ok(()), Ok(_)) => Ok(()),
-        (Err(error), Ok(_)) | (Ok(()), Err(error)) => Err(error),
-        (Err(native), Err(build)) => Err(format!("{native}; {build}").into()),
-    };
-    let result = match (result, cleanup) {
-        (Err(cause), Err(cleanup)) => Err(format!("{cause}; {cleanup}").into()),
-        (Err(cause), Ok(())) | (Ok(()), Err(cause)) => Err(cause),
-        (Ok(()), Ok(())) => Ok(()),
-    };
-    if let Err(error) = &result {
-        let phase = if run.wait.is_some() {
-            if root.join("wait-measured-input.json").is_file() {
-                "actual_turn"
-            } else {
-                "setup"
-            }
-        } else if root.join("lead-opener-readback.json").is_file() {
-            "actual_turn"
-        } else {
-            "setup"
-        };
-        let _ = evidence::write_json(
-            &root.join("driver-error.json"),
-            &json!({"phase":phase,"error":error.to_string()}),
+    let wait_cleanup = wait_resources.as_mut().map_or(Ok(()), |resources| {
+        let stopped = resources.cleanup();
+        let recorded = evidence::write_json(
+            &root.join("cleanup-wait-resources.json"),
+            &json!({"retired":stopped.is_ok(),"error":stopped.as_ref().err()}),
         );
-    }
-    result
+        runtime::combine(stopped.map_err(Into::into), recorded)
+    });
+    runtime::combine(result, wait_cleanup)
 }
 
 fn fixture_identity(

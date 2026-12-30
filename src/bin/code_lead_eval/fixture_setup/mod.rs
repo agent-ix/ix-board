@@ -147,6 +147,7 @@ pub(crate) fn dispatch(args: &[String], preflight: bool) -> std::result::Result<
         [mode, file] if matches!(mode.as_str(), "run" | "dry" | "preflight" | "writable-readback") => {
             run::start(file, mode)
         }
+        [command, mode] if command == "worker" => run::worker(mode),
         [mode, root] if mode == "retire" => runtime::retire_assets(root),
         [mode, root, action] if mode == "coordinate" => coord::native(root, action),
         [mode, root] if mode == "observe-d2" => d2::observe(root),
@@ -160,6 +161,7 @@ pub(super) fn run_legacy_live(args: super::live::LiveArgs) -> std::result::Resul
 }
 
 pub(super) fn run_legacy_config(config: Value, mode: &str) -> std::result::Result<(), String> {
-    let launch = serde_json::from_value(config).map_err(|error| error.to_string())?;
-    run::start_launch(launch, mode).map_err(|error| error.to_string())
+    serde_json::to_vec(&config)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| run::supervise(&bytes, mode).map_err(|error| error.to_string()))
 }

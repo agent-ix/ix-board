@@ -2,23 +2,193 @@
 // Copyright (C) 2026 Agent-IX
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::UnixStream,
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Result, evidence};
 
 pub(crate) const RUN_MARKER: &str = "SWM1500_BD_RUN_ROOT";
+const SUPERVISOR_MARKER: &str = "SWM1500_FIXTURE_SUPERVISOR_PID";
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RunnerIdentity {
+    pid: u32,
+    start_ticks: u64,
+    boot_id: String,
+}
+
+impl RunnerIdentity {
+    fn active(pid: u32) -> Result<Self> {
+        let start_ticks = start_ticks(pid)?.ok_or("exact fixture runner PID vanished")?;
+        Ok(Self {
+            pid,
+            start_ticks,
+            boot_id: boot_id()?,
+        })
+    }
+
+    fn read(root: &Path) -> Result<Self> {
+        let identity: Self =
+            serde_json::from_value(read_run_receipt(&root.join("run-identity.json"))?)?;
+        if identity.pid == 0
+            || identity.start_ticks == 0
+            || !evidence::looks_like_uuid(&identity.boot_id)
+        {
+            return Err("fixture retirement lacks a valid runner PID, generation or boot".into());
+        }
+        Ok(identity)
+    }
+}
+
+fn read_run_receipt(path: &Path) -> Result<serde_json::Value> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err("fixture retirement receipt must be a regular file".into());
+    }
+    evidence::read_json(path)
+}
+
+fn boot_id() -> Result<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let id = id.trim();
+    if !evidence::looks_like_uuid(id) {
+        return Err("fixture host boot identity is unreadable".into());
+    }
+    Ok(id.to_owned())
+}
+
+pub(super) fn canonical_run_root(path: &Path) -> Result<PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or("run root lacks parent")?
+        .canonicalize()?;
+    let name = path.file_name().ok_or("run root lacks name")?;
+    if parent != mounted_runs()? {
+        return Err("use a canonical owner-private SWM-1500 run root on /mnt/build".into());
+    }
+    Ok(parent.join(name))
+}
+
+pub(super) fn require_supervisor() -> Result<()> {
+    let claimed = std::env::var(SUPERVISOR_MARKER)
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok());
+    let current = rustix::process::getppid().map(|pid| pid.as_raw_pid());
+    if claimed.is_none() || claimed != current {
+        return Err("fixture worker requires its exact outer supervisor".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn supervise_fixture(root: &Path, mode: &str, launch: &[u8]) -> Result<()> {
+    use rustix::process::{Pid, child_subreaper, set_child_subreaper};
+
+    let previous = child_subreaper()?;
+    set_child_subreaper(Some(Pid::INIT))?;
+    let mut command = Command::new("/proc/self/exe");
+    command
+        .args(["fixture", "worker", mode])
+        .env(SUPERVISOR_MARKER, std::process::id().to_string());
+    let result = supervise_child(root, &mut command, launch, wait_for_descendants);
+    let restored = set_child_subreaper(previous).map_err(Into::into);
+    combine(result, restored)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn supervise_fixture(_: &Path, _: &str, _: &[u8]) -> Result<()> {
+    Err("exact private fixture supervision requires Linux process proof".into())
+}
+
+fn supervise_child(
+    root: &Path,
+    command: &mut Command,
+    launch: &[u8],
+    reap_descendants: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    match fs::symlink_metadata(root) {
+        Ok(_) => return Err("fixture supervisor requires an unused private run root".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    let expected = RunnerIdentity::active(child.id());
+    // It cannot initialize a run until the supervisor has its exact generation.
+    let submitted = match child.stdin.take() {
+        Some(mut input) if expected.is_ok() => input.write_all(launch).map_err(Into::into),
+        Some(_) => Ok(()),
+        None => Err("fixture worker stdin was not piped".into()),
+    };
+    let status = child.wait()?;
+    let reaped = reap_descendants();
+    let expected = expected?;
+    let result = combine(submitted, fixture_exit(status));
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => combine(
+            combine(result, reaped),
+            if status.success() {
+                Err("fixture worker exited without its private run root".into())
+            } else {
+                Ok(())
+            },
+        ),
+        Err(error) => combine(combine(result, reaped), Err(error.into())),
+        Ok(_) => combine(
+            result,
+            reaped.and_then(|()| retire_owned_run(root, &expected, status)),
+        ),
+    }
+}
+
+fn fixture_exit(status: ExitStatus) -> Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("fixture worker exited with {status}").into())
+    }
+}
+
+pub(super) fn combine(result: Result<()>, cleanup: Result<()>) -> Result<()> {
+    match (result, cleanup) {
+        (Err(cause), Err(cleanup)) => Err(format!("{cause}; {cleanup}").into()),
+        (Err(cause), Ok(())) | (Ok(()), Err(cause)) => Err(cause),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_descendants() -> Result<()> {
+    use rustix::{
+        io::Errno,
+        process::{WaitOptions, wait},
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match wait(WaitOptions::NOHANG) {
+            Err(Errno::CHILD) => return Ok(()),
+            Ok(_) | Err(Errno::INTR) if Instant::now() >= deadline => {
+                return Err("owned fixture descendants have not exited; retaining assets".into());
+            }
+            Ok(Some(_)) | Err(Errno::INTR) => {}
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
 
 pub(crate) fn stage(source: &Path, root: &Path) -> Result<PathBuf> {
     let target = root.join("native-driver");
@@ -246,7 +416,14 @@ fn has_marker(pid: u32, root: &Path) -> bool {
 }
 
 pub(crate) fn verify_cleanup(root: &Path) -> Result<()> {
-    let (pending, live) = cleanup_state(root)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (pending, live) = loop {
+        let state = cleanup_state(root)?;
+        if !state.0.is_empty() || state.1.is_empty() || Instant::now() >= deadline {
+            break state;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
     evidence::write_json(
         &root.join("cleanup-summary.json"),
         &json!({
@@ -328,30 +505,37 @@ fn start_ticks(pid: u32) -> Result<Option<u64>> {
 }
 
 pub(crate) fn record_run_identity(root: &Path) -> Result<()> {
-    let pid = std::process::id();
-    let ticks = start_ticks(pid)?.ok_or("runner PID vanished")?;
     evidence::write_json(
         &root.join("run-identity.json"),
-        &json!({
-            "pid":pid,"start_ticks":ticks,"boot_id":fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim()
-        }),
+        &json!(RunnerIdentity::active(std::process::id())?),
     )
 }
 
+pub(super) fn verify_worker_root(root: &Path) -> Result<()> {
+    private_run_dir(root, &mounted_runs()?)?;
+    if RunnerIdentity::read(root)? != RunnerIdentity::active(std::process::id())? {
+        return Err("fixture output root does not belong to the current worker generation".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn retire_assets(path: &str) -> Result<()> {
-    let requested = Path::new(path);
+    let root = private_run_dir(Path::new(path), &mounted_runs()?)?;
+    retire_verified(&root)
+}
+
+fn private_run_dir(requested: &Path, parent: &Path) -> Result<PathBuf> {
     let metadata = fs::symlink_metadata(requested)?;
     let current = fs::metadata("/proc/self")?;
     let root = requested.canonicalize()?;
-    let allowed = mounted_runs()?;
-    if root.parent() != Some(allowed.as_path())
+    if root.parent() != Some(parent)
         || !metadata.is_dir()
         || metadata.uid() != current.uid()
         || metadata.mode() & 0o077 != 0
     {
         return Err("retirement requires an owner-private standalone run root".into());
     }
-    retire_verified(&root)
+    Ok(root)
 }
 
 pub(crate) fn mounted_runs() -> Result<PathBuf> {
@@ -373,21 +557,34 @@ pub(crate) fn mounted_runs() -> Result<PathBuf> {
 }
 
 fn retire_verified(root: &Path) -> Result<()> {
-    let identity = evidence::read_json(&root.join("run-identity.json"))?;
-    let pid = identity["pid"]
-        .as_u64()
-        .and_then(|id| u32::try_from(id).ok())
-        .filter(|id| *id > 0)
-        .ok_or("retirement lacks the recorded runner PID")?;
-    let ticks = identity["start_ticks"]
-        .as_u64()
-        .ok_or("retirement lacks the recorded runner generation")?;
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    let recorded_boot = evidence::exact_text(&identity, "boot_id")?;
-    if recorded_boot == boot.trim() && start_ticks(pid)? == Some(ticks) {
+    retire_recorded(root, RunnerIdentity::read(root)?, None)
+}
+
+fn retire_owned_run(root: &Path, expected: &RunnerIdentity, status: ExitStatus) -> Result<()> {
+    let parent = root
+        .parent()
+        .ok_or("fixture retirement lacks an owned parent directory")?;
+    if private_run_dir(root, parent)? != root {
+        return Err("private fixture run root changed during supervision; retaining assets".into());
+    }
+    let actual = RunnerIdentity::read(root)?;
+    if &actual != expected {
+        return Err(
+            "recorded fixture runner differs from the exact waited worker; retaining assets".into(),
+        );
+    }
+    retire_recorded(root, actual, Some(status))
+}
+
+fn retire_recorded(
+    root: &Path,
+    identity: RunnerIdentity,
+    status: Option<ExitStatus>,
+) -> Result<()> {
+    if identity.boot_id == boot_id()? && start_ticks(identity.pid)? == Some(identity.start_ticks) {
         return Err("the exact recorded runner generation is still live; retaining assets".into());
     }
-    let summary = evidence::read_json(&root.join("cleanup-summary.json"))?;
+    let summary = read_run_receipt(&root.join("cleanup-summary.json"))?;
     let (pending, live) = cleanup_state(root)?;
     if summary["retired"] != true || !pending.is_empty() || !live.is_empty() {
         return Err("provider retirement is unverified; retaining all assets".into());
@@ -419,27 +616,70 @@ fn retire_verified(root: &Path) -> Result<()> {
             }
         }
     }
+    let retirement = root.join("assets-retirement.json");
+    match fs::symlink_metadata(&retirement) {
+        Ok(_) => {
+            return if assets.is_empty() && matches_retirement(&retirement, &identity) {
+                Ok(())
+            } else {
+                Err("prior retirement receipt disagrees with this runner or its assets".into())
+            };
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     for (asset, directory) in &assets {
-        if *directory {
-            fs::remove_dir_all(asset)?;
+        let removed = if *directory {
+            fs::remove_dir_all(asset)
         } else {
-            fs::remove_file(asset)?;
+            fs::remove_file(asset)
+        };
+        if let Err(error) = removed
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error.into());
         }
     }
-    evidence::write_json(
-        &root.join("assets-retirement.json"),
+    let retained = evidence::write_json(
+        &retirement,
         &json!({
-            "runner":identity,"provider_retirement_verified":true,
+            "runner":&identity,"provider_retirement_verified":true,
+            "waited_worker_status":status.map(|status| json!({"exit_code":status.code(),"status":status.to_string()})),
             "removed":assets.iter().filter_map(|(asset,_)|asset.file_name()?.to_str()).collect::<Vec<_>>(),
             "durable_state_retained":true
         }),
-    )
+    );
+    match retained {
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io| io.kind() == io::ErrorKind::AlreadyExists)
+                && matches_retirement(&retirement, &identity) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn matches_retirement(receipt: &Path, identity: &RunnerIdentity) -> bool {
+    read_run_receipt(receipt).is_ok_and(|prior| {
+        prior["runner"] == json!(identity)
+            && prior["provider_retirement_verified"] == true
+            && prior["durable_state_retained"] == true
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{
+        io::Read,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    const PROBE: &str = "SWM1500_RETIREMENT_TEST_ROOT";
+    const PROBE_OUTCOME: &str = "SWM1500_RETIREMENT_TEST_OUTCOME";
 
     fn test_root(case: &str) -> PathBuf {
         let parent = std::env::temp_dir();
@@ -450,6 +690,94 @@ mod tests {
         let root = parent.join(format!("bd-test-{}-{sequence}-{case}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn supervisor_probe() {
+        let Some(root) = std::env::var_os(PROBE).map(PathBuf::from) else {
+            return;
+        };
+        let outcome = std::env::var(PROBE_OUTCOME).unwrap();
+        let mut launch = String::new();
+        io::stdin().read_to_string(&mut launch).unwrap();
+        assert_eq!(launch, "exact fixture launch");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        if outcome == "mismatch" {
+            let mut identity = RunnerIdentity::active(std::process::id()).unwrap();
+            identity.start_ticks += 1;
+            evidence::write_json(&root.join("run-identity.json"), &json!(identity)).unwrap();
+        } else {
+            record_run_identity(&root).unwrap();
+        }
+        fs::create_dir(root.join("t")).unwrap();
+        evidence::write_once(&root.join("retained.log"), b"fixture evidence").unwrap();
+        let watcher =
+            Process::spawn(&root, "watcher", Command::new("/usr/bin/sleep").arg("30")).unwrap();
+        drop(watcher);
+        if outcome == "unclean" {
+            evidence::write_once(&root.join("supervised-wait-resources.json"), b"{}").unwrap();
+            assert!(verify_cleanup(&root).is_err());
+        } else {
+            verify_cleanup(&root).unwrap();
+        }
+        if outcome == "fail" || outcome == "unclean" {
+            std::process::exit(1);
+        }
+    }
+
+    fn simulate_supervised(root: &Path, outcome: &str) -> Result<()> {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut probe = Command::new("/proc/self/exe");
+        probe
+            .args(["--exact", &format!("{module}::supervisor_probe")])
+            .env(PROBE, root)
+            .env(PROBE_OUTCOME, outcome)
+            .stdout(Stdio::null());
+        supervise_child(root, &mut probe, b"exact fixture launch", || Ok(()))
+    }
+
+    #[test]
+    fn supervisor_retires_passed_and_failed_runs_after_owned_watcher_and_worker_exit() {
+        let outer = test_root("supervised-retirement");
+        for (outcome, exit) in [("pass", 0), ("fail", 1)] {
+            let root = outer.join(outcome);
+            let result = simulate_supervised(&root, outcome);
+            assert_eq!(result.is_ok(), exit == 0);
+            assert_eq!(
+                fs::read(root.join("retained.log")).unwrap(),
+                b"fixture evidence"
+            );
+            assert!(!root.join("t").exists());
+            let receipt = evidence::read_json(&root.join("assets-retirement.json")).unwrap();
+            assert_eq!(receipt["waited_worker_status"]["exit_code"], exit);
+            assert_eq!(
+                receipt["runner"],
+                evidence::read_json(&root.join("run-identity.json")).unwrap()
+            );
+            assert_eq!(
+                evidence::read_json(&root.join("cleanup-watcher.json")).unwrap()["retired"],
+                true
+            );
+            retire_verified(&root).unwrap();
+        }
+        fs::remove_dir_all(outer).unwrap();
+    }
+
+    #[test]
+    fn supervisor_retains_assets_for_mismatched_generation_or_unverified_wait_cleanup() {
+        let outer = test_root("supervised-retirement-refusal");
+        for (outcome, reason) in [
+            ("mismatch", "differs from the exact waited worker"),
+            ("unclean", "provider retirement is unverified"),
+        ] {
+            let root = outer.join(outcome);
+            let error = simulate_supervised(&root, outcome).unwrap_err();
+            assert!(error.to_string().contains(reason));
+            assert!(root.join("t").is_dir());
+            assert!(root.join("retained.log").is_file());
+            assert!(!root.join("assets-retirement.json").exists());
+        }
+        fs::remove_dir_all(outer).unwrap();
     }
 
     #[test]
