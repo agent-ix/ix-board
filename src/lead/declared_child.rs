@@ -15,7 +15,6 @@ use std::{
 };
 
 use ix_trace_rs::implements;
-use redis::Commands;
 use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -738,14 +737,13 @@ fn verify_parent_call(
     }
 }
 
-#[cfg(target_os = "linux")]
 struct ParentCall {
     message: String,
     response: Option<String>,
+    #[cfg(any(target_os = "linux", test))]
     active: bool,
 }
 
-#[cfg(target_os = "linux")]
 fn matching_parent_call(
     records: &[Value],
     expected_turn: &str,
@@ -803,13 +801,13 @@ fn matching_parent_call(
         [(message, response)] => Ok(Some(ParentCall {
             message: message.clone(),
             response: response.clone(),
+            #[cfg(any(target_os = "linux", test))]
             active: active_turn.as_deref() == Some(expected_turn),
         })),
         _ => Err("exact native spawn call is ambiguous"),
     }
 }
 
-#[cfg(target_os = "linux")]
 fn read_parent_records(path: &Path) -> Result<Vec<Value>, &'static str> {
     use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
@@ -879,7 +877,6 @@ fn read_parent_records(path: &Path) -> Result<Vec<Value>, &'static str> {
     Ok(records)
 }
 
-#[cfg(target_os = "linux")]
 fn same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     (
@@ -1093,6 +1090,7 @@ fn script_result(result: i32) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+    use redis::Commands;
 
     fn assigned() -> Vec<String> {
         vec!["SWM-1389".into(), "SWM-1474".into(), "SWM-1308".into()]
@@ -1265,7 +1263,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     #[trace("FR-057-AC-24")]
     fn native_callback_receipt_is_provisional_until_exact_protected_output() {

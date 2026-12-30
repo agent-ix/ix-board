@@ -17,6 +17,9 @@ mod harness;
 mod herdr;
 #[cfg(target_os = "linux")]
 pub(crate) mod lead_eval;
+#[cfg(not(target_os = "linux"))]
+#[path = "lead_eval_unsupported.rs"]
+pub(crate) mod lead_eval;
 pub(crate) use herdr::parse_panes;
 mod lifecycle;
 mod probe;
