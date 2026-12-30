@@ -6,6 +6,40 @@ use crate::cache::{SnapshotCache, select_cache_path};
 use ix_trace_rs::trace;
 use serde_json::from_value;
 
+#[test]
+#[trace("FR-057-AC-18")]
+fn configured_codex_role_stop_uses_only_the_remaining_hook_budget() {
+    let target = Target {
+        program: "AIDLC".into(),
+        lane: "titan:dev:aidlc-process".into(),
+    };
+    let configured = |assignment_harness, role| ScopedStop {
+        target: &target,
+        authority: None,
+        assignment_file: None,
+        assignment_harness,
+        role,
+    };
+
+    assert_eq!(
+        configured(
+            Some(AssignmentHarness::Codex),
+            Some(crate::role_state::Role::CodeLead)
+        )
+        .timeout(),
+        Duration::from_secs(7)
+    );
+    assert_eq!(
+        configured(
+            Some(AssignmentHarness::Claude),
+            Some(crate::role_state::Role::CodeLead)
+        )
+        .timeout(),
+        STOP_TIMEOUT
+    );
+    assert_eq!(configured(None, None).timeout(), STOP_TIMEOUT);
+}
+
 pub(super) const LANE: &str = "draco:QSL:code";
 pub(super) const NOW: i64 = 5_000_000;
 

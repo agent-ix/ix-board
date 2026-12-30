@@ -30,6 +30,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(4);
+const CODEX_ROLE_STOP_TIMEOUT: Duration = Duration::from_secs(7);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
 const REPORT_AGE_MS: i64 = 30 * 60 * 1000;
 
@@ -787,7 +788,7 @@ pub(super) fn inspect_with_native(
     let local = if native::needs_observation(&work) {
         match row {
             Some(row) => native::from_row(row, &work),
-            None => native::observe(&work, stop),
+            None => native::observe(&work, stop, halt_mode.as_ref().map(|mode| mode.deadline)),
         }
     } else {
         None
@@ -1260,7 +1261,18 @@ impl ScopedStop<'_> {
         if let Some(role) = self.role {
             command.args(["--role-state", role.as_str()]);
         }
-        review_authority::supervise_worker(&mut command, STOP_TIMEOUT)
+        review_authority::supervise_worker(&mut command, self.timeout())
+    }
+
+    fn timeout(&self) -> Duration {
+        if self.role == Some(crate::role_state::Role::CodeLead)
+            && self.assignment_file.is_none()
+            && self.assignment_harness != Some(AssignmentHarness::Claude)
+        {
+            CODEX_ROLE_STOP_TIMEOUT
+        } else {
+            STOP_TIMEOUT
+        }
     }
 }
 

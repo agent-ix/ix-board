@@ -1435,6 +1435,10 @@ mod tests {
                 r#"{"ticket":"SWM-9","state":"waiting","job":"job-1","wake":"unknown"}"#,
                 false,
             ),
+            (
+                r#"{"ticket":"SWM-9","state":"waiting","job":"a26bba43d338111c89cfe9bfe9fe1304:r48681","wake":"a26bba43d338111c89cfe9bfe9fe1304:r48681"}"#,
+                false,
+            ),
         ] {
             let declaration = serde_json::from_str(claim).expect("halt protocol");
             let mut source_evidence = None;
