@@ -102,7 +102,9 @@ request in queued, admitted or running phase for the current Building case,
 ticket, assignment generation and native parent. The waiting HALT identifies
 that raw request in `job` and its exact scoped registration in `wake`. Check the
 provider's current status row and preserve its source observation with the first
-accepted Stop. A queued observation must show that the request has never been
+accepted Stop. Commit the decision and its protected index together while the
+verified registration, program revision and assignment generation remain current.
+A queued observation must show that the request has never been
 admitted and the registration must have no attempt pair. After actual admission
 or execution start, check that both derived handles have been bound and read back
 by the watcher before accepting Stop. Refuse unknown, terminal, mismatched or
