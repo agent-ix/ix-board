@@ -258,6 +258,14 @@ pub(crate) fn verify_assignment(
     scope: &Scope,
     assignment: &InitialAssignment<'_>,
 ) -> Result<(), String> {
+    verify_assignment_binding(evidence.binding, scope, assignment)
+}
+
+pub(crate) fn verify_assignment_binding(
+    binding: &Binding,
+    scope: &Scope,
+    assignment: &InitialAssignment<'_>,
+) -> Result<(), String> {
     let message = assignment.message;
     let valid_original = assignment
         .original_id
@@ -278,7 +286,7 @@ pub(crate) fn verify_assignment(
         .as_ref()
         .filter(|stamp| stamp.valid())
         .ok_or("original Fleet order has no valid managed assignment stamp")?;
-    let lane = &evidence.binding.address;
+    let lane = &binding.address;
     let tickets: Vec<_> = scope
         .refs
         .iter()
@@ -323,7 +331,7 @@ pub(crate) fn verify_assignment(
     ))
     .map_err(|error| format!("read exact Fleet order payload: {error}"))?;
     if stamp.lane.to_string() != *lane
-        || stamp.session.as_str() != evidence.binding.session
+        || stamp.session.as_str() != binding.session
         || message.to.to_string() != *lane
         || stamp.authority.as_ref().map(ToString::to_string).as_deref()
             != Some(scope.set_by.as_str())

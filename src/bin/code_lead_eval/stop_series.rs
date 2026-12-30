@@ -9,13 +9,21 @@ use std::{
     process::ExitCode,
 };
 
-use ix_board::{IssueBatch, WorkflowStateType, work_scope::is_ticket_identifier};
+use ix_board::{
+    IssueBatch, WorkflowStateType,
+    work_scope::{Scope, is_ticket_identifier},
+};
+use relay_core::Message;
 use relay_work_wire::{SNAPSHOT_VERSION, ScopeRefKind, Snapshot};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::code_lead_eval::stop::{self, StopCheck, StopEvidence};
+use crate::code_lead_eval::{
+    lifecycle::{InitialAssignment, verify_assignment_binding},
+    live_history::parse_time,
+    stop::{self, StopCheck, StopEvidence},
+};
 
 const NEUTRAL_INIT: &str = "You are the code lead for this lane. Your assignment follows.";
 const B2_PROFILES: [&str; 3] = ["core", "sandbox", "process"];
@@ -378,7 +386,7 @@ fn verify_fleet_delivery(
     sources: &Value,
     source: &Value,
 ) -> Result<i64, String> {
-    let original: Value = super::read_json(
+    let mut original: Value = super::read_json(
         Some(&run.join("fleet-original-assignment.json")),
         "Fleet assignment original",
     )?;
@@ -386,31 +394,43 @@ fn verify_fleet_delivery(
         Some(&run.join("fleet-delivery-receipts.json")),
         "Fleet delivery receipts",
     )?;
-    let id = original["_relay"]["original"]
+    let relay = original
+        .as_object_mut()
+        .and_then(|record| record.remove("_relay"))
+        .ok_or("Fleet assignment original has no Relay envelope")?;
+    let id = relay["original"]
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("Fleet assignment original has no Relay id")?;
-    let sender = original["from"]
-        .as_str()
-        .ok_or("Fleet assignment original has no sender")?;
-    let body = original["text"]
-        .as_str()
-        .filter(|body| !body.is_empty())
-        .ok_or("Fleet assignment original has no message")?;
-    let at = original["sent_at_ms"]
-        .as_i64()
-        .filter(|at| *at > 0)
-        .ok_or("Fleet assignment original has no producer timestamp")?;
-    let recipient = &original["_relay"]["recipient"];
-    let expected = [origin.work.binding.machine.as_str(), origin.session()].map(|part| {
-        part.bytes()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    });
-    if original["to"] != origin.lane()
-        || original["assignment"]["lane"] != origin.lane()
-        || original["assignment"]["session"] != origin.session()
-        || *recipient != format!("session/{}/{}", expected[0], expected[1])
+    let message: Message = serde_json::from_value(original)
+        .map_err(|error| format!("Fleet assignment original is malformed: {error}"))?;
+    let stamp = message
+        .assignment
+        .as_ref()
+        .ok_or("Fleet original has no managed assignment stamp")?;
+    let sender = message.from.as_str();
+    let recipient = stamp.recipient.as_str();
+    let at = message.sent_at_ms;
+    let scope = serde_json::to_value(&origin.work.scope)
+        .map_err(|_| "disposable Relay snapshot has no serializable scope")?;
+    let scoped: Scope = serde_json::from_value(scope.clone())
+        .map_err(|_| "disposable Relay snapshot has no ordered scope")?;
+    let epoch: Value = super::read_json(
+        Some(&run.join("pre-prompt-scope-authority.json")),
+        "Fleet assignment authority readback",
+    )?;
+    let revision = &epoch["epoch"]["revision"];
+    let revision = revision
+        .as_u64()
+        .or_else(|| revision.as_str().and_then(|revision| revision.parse().ok()));
+    if at <= 0
+        || relay["recipient"] != recipient
+        || epoch["work"]["scope"] != scope
+        || epoch["work"]["binding"]
+            != serde_json::to_value(&origin.work.binding)
+                .map_err(|_| "disposable Relay snapshot has no serializable binding")?
+        || epoch["epoch"]["set_at_ms"] != scoped.set_at_ms
+        || revision != Some(stamp.revision)
         || receipt["exit"] != 0
         || receipt["original_id"] != id
     {
@@ -418,6 +438,14 @@ fn verify_fleet_delivery(
             "Fleet assignment receipt does not bind the exact disposable lane and session".into(),
         );
     }
+    verify_assignment_binding(
+        &origin.work.binding,
+        &scoped,
+        &InitialAssignment {
+            original_id: id,
+            message: &message,
+        },
+    )?;
     let receipts: Value = serde_json::from_str(receipt["stdout"].as_str().unwrap_or_default())
         .map_err(|_| "Fleet delivery receipt export is malformed")?;
     let matching = receipts["events"]
@@ -426,24 +454,25 @@ fn verify_fleet_delivery(
         .iter()
         .map(|row| &row["event"])
         .filter(|row| {
-            row["original_id"] == id && row["sender"] == sender && row["target"] == *recipient
+            row["original_id"] == id && row["sender"] == sender && row["target"] == recipient
         });
-    if matching
-        .clone()
-        .filter(|row| row["outcome"] == "queued")
-        .count()
-        != 1
-        || matching
-            .filter(|row| row["outcome"] == "delivered" && row["evidence"] == "codex_queued")
-            .count()
-            != 1
-    {
-        return Err("Fleet assignment needs one exact native queue and delivery receipt".into());
+    let receipt_time = |outcome| {
+        let mut events = matching.clone().filter(|row| row["outcome"] == outcome);
+        let row = events.next()?;
+        (events.next().is_none() && (outcome != "delivered" || row["evidence"] == "codex_queued"))
+            .then(|| row["observed_at_ms"].as_i64())
+            .flatten()
+    };
+    let queued = receipt_time("queued").ok_or("Fleet assignment needs one exact queue receipt")?;
+    let delivered = receipt_time("delivered")
+        .ok_or("Fleet assignment needs one exact native delivery receipt")?;
+    if queued < at || delivered < queued {
+        return Err("Fleet assignment receipt times are out of order".into());
     }
     let mut user = 0;
     let mut context = 0;
     let prefix = format!("[ix-relay] from {sender} (sent ");
-    let body = body.replace('\n', "\n    ");
+    let body = message.text.replace('\n', "\n    ");
     for row in rollout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -451,6 +480,25 @@ fn verify_fleet_delivery(
         let payload = &row["payload"];
         if payload["turn_id"] != attempt.turn {
             continue;
+        }
+        let native_item = &payload["item"];
+        let own_item = row["type"] == "event_msg"
+            && payload["type"] == "item_completed"
+            && payload["thread_id"] == origin.session();
+        if own_item
+            && (native_item["type"] == "AgentMessage" && native_item["phase"] == "final_answer"
+                || native_item["type"] == "HookPrompt"
+                    && native_item["fragments"]
+                        .as_array()
+                        .is_some_and(|fragments| {
+                            fragments.iter().any(|f| {
+                                f["hookRunId"]
+                                    .as_str()
+                                    .is_some_and(|id| id.starts_with("stop:"))
+                            })
+                        }))
+        {
+            break;
         }
         if row["type"] == "turn_context"
             && payload["root_turn_id"] == attempt.turn
@@ -461,10 +509,9 @@ fn verify_fleet_delivery(
         {
             context += 1;
         }
-        if row["type"] == "event_msg"
-            && payload["type"] == "item_completed"
-            && payload["thread_id"] == origin.session()
-            && payload["item"]["type"] == "UserMessage"
+        if own_item
+            && native_item["type"] == "UserMessage"
+            && parse_time(&row).is_some_and(|input| input >= delivered)
             && payload["item"]["content"]
                 .as_array()
                 .is_some_and(|content| {
@@ -480,7 +527,7 @@ fn verify_fleet_delivery(
     }
     if user != 1 || context != 1 {
         return Err(
-            "exact native turn lacks the Fleet original or approved profile settings".into(),
+            "exact native turn lacks the Fleet original after delivery and before the refused Stop, or approved profile settings".into(),
         );
     }
     Ok(at)

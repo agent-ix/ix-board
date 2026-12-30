@@ -1172,8 +1172,11 @@ fn synthetic_role_clone(root: &Path, profile: &str, at: i64) -> (Value, Value) {
     let program = format!("SWM1500_PRIVATE_{}", profile.to_uppercase());
     let session = format!("{name}-session");
     let sender = format!("titan:{name}:coordinator");
-    let body = "Take the assigned scope.";
-    let relay_text = format!("[ix-relay] from {sender} (sent 2026-01-01T00:00:00Z): {body}");
+    let body = format!("ASSIGNMENT for lane {lane}: ticket:{DUE}\nTake the assigned scope.");
+    let relay_text = format!(
+        "[ix-relay] from {sender} (sent 2026-01-01T00:00:00Z): {}",
+        body.replace('\n', "\n    ")
+    );
     let model = if profile == "process" {
         "gpt-6-luna"
     } else {
@@ -1230,23 +1233,45 @@ fn synthetic_role_clone(root: &Path, profile: &str, at: i64) -> (Value, Value) {
         &json!({"pane":name,
         "launcher_role_path":dir.join("lead-home/.role-bin"),"foreground_processes":[100]}),
     );
-    let original = format!("original-{profile}");
+    let original = format!("{at}-0/1");
     let session_hex: String = session.bytes().map(|byte| format!("{byte:02x}")).collect();
     let recipient = format!("session/746974616e/{session_hex}");
+    let work_path = dir.join("work.json");
+    let mut work: Value = serde_json::from_slice(&std::fs::read(&work_path).unwrap()).unwrap();
+    work["scope"]["set_by"] = json!(sender);
+    write_capture(&work_path, &work);
+    let scope: relay_core::LaneScope = serde_json::from_value(work["scope"].clone()).unwrap();
+    let payload = serde_json::to_vec(&(
+        &lane,
+        &scope.refs,
+        &scope.description,
+        &scope.set_by,
+        &sender,
+        &recipient,
+        &body,
+        false,
+    ))
+    .unwrap();
+    let assignment_hash = format!("{:x}", Sha256::digest(payload));
+    write_capture(
+        &dir.join("pre-prompt-scope-authority.json"),
+        &json!({"work":work,"epoch":{"revision":"1","set_at_ms":100,"tickets":{(DUE):100}}}),
+    );
     write_capture(
         &dir.join("fleet-original-assignment.json"),
         &json!({"from":sender,"to":lane,
-        "text":body,"sent_at_ms":at,"assignment":{"lane":lane,"session":session},
+        "text":body,"sent_at_ms":at,"assignment":{"schema":"managed_assignment_v1","lane":lane,
+            "session":session,"authority":sender,"recipient":recipient,"revision":1,"digest":assignment_hash},
         "_relay":{"original":original,"recipient":recipient}}),
     );
-    let receipt = |outcome, evidence| {
+    let receipt = |outcome, evidence, observed_at_ms| {
         json!({"event":{"original_id":original,"sender":sender,
-        "target":recipient,"outcome":outcome,"evidence":evidence}})
+        "target":recipient,"outcome":outcome,"evidence":evidence,"observed_at_ms":observed_at_ms}})
     };
     write_capture(
         &dir.join("fleet-delivery-receipts.json"),
         &json!({"original_id":original,"exit":0,
-        "stdout":json!({"events":[receipt("queued","queue"),receipt("delivered","codex_queued")]}).to_string()}),
+        "stdout":json!({"events":[receipt("queued","queue",120),receipt("delivered","codex_queued",160)]}).to_string()}),
     );
     (
         attempt,
@@ -1282,9 +1307,9 @@ fn synthetic_stop_series_requires_each_fleet_origin_and_replays_b3_d2() {
             capture(vec![decision("refuse", reason, json!({(DUE):{}}))]),
         )
     };
-    let (core, core_source) = synthetic_role_clone(root, "core", 101);
-    let (sandbox, sandbox_source) = synthetic_role_clone(root, "sandbox", 103);
-    let (process, process_source) = synthetic_role_clone(root, "process", 102);
+    let (core, core_source) = synthetic_role_clone(root, "core", 91);
+    let (sandbox, sandbox_source) = synthetic_role_clone(root, "sandbox", 93);
+    let (process, process_source) = synthetic_role_clone(root, "process", 92);
     write_capture(
         &root.join("profiles/provenance.json"),
         &json!({"runtime_grants":["board_stop","herdr_session","relay"],"native_effort":"high",
@@ -1370,9 +1395,54 @@ fn synthetic_stop_series_requires_each_fleet_origin_and_replays_b3_d2() {
         .arg(&manifest)
         .assert()
         .failure()
+        .stdout(contains("original Fleet order"));
+    original["assignment"]["session"] = json!("private-process-session");
+    let digest = original["assignment"]["digest"].clone();
+    original["assignment"]["digest"] = json!("0".repeat(64));
+    write_capture(&receipt, &original);
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args(["check", "--only", "B2", "--stop-series"])
+        .arg(&manifest)
+        .assert()
+        .failure()
         .stdout(contains(
-            "Fleet assignment receipt does not bind the exact disposable lane and session",
+            "original Fleet order does not bind the exact ordered scope",
         ));
+    original["assignment"]["digest"] = digest;
+    write_capture(&receipt, &original);
+    let native_path = root.join("private-process/native.jsonl");
+    let mut records: Vec<Value> = std::fs::read_to_string(&native_path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let input = records
+        .iter()
+        .position(|row| {
+            row["payload"]["item"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("[ix-relay]"))
+        })
+        .unwrap();
+    let mut late = records.remove(input);
+    late["timestamp"] = json!(DateTime::<Utc>::from_timestamp_millis(315).unwrap());
+    records.push(late);
+    let reordered = records
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut row)| {
+            row["ordinal"] = json!(index);
+            row.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&native_path, reordered).unwrap();
+    cargo_bin_cmd!("ix-board-lead-eval")
+        .args(["check", "--only", "B2", "--stop-series"])
+        .arg(&manifest)
+        .assert()
+        .failure()
+        .stdout(contains("before the refused Stop"));
     tracker["issues"][1]["assignee_id"] = json!("different-owner");
     write_capture(&tracker_path, &tracker);
     cargo_bin_cmd!("ix-board-lead-eval")

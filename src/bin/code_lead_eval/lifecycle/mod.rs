@@ -16,7 +16,7 @@ mod tracker_update;
 
 pub(crate) use continuity::{
     Continuity, InitialAssignment, Progress, Wake, evaluate_handoff, evaluate_recorded_handoffs,
-    evaluate_run, evaluate_run_native, verify_assignment,
+    evaluate_run, evaluate_run_native, verify_assignment, verify_assignment_binding,
 };
 pub(crate) use native::Native;
 
