@@ -28,6 +28,10 @@ use super::{
 use crate::agents::lead_eval::NativeChildHookCaller;
 use crate::program_registry;
 
+#[cfg(test)]
+#[path = "../../tests/support/relay.rs"]
+mod test_relay;
+
 const FORMAT: &str = "aidlc-child-dispatch/1";
 const MAX_HOOK_BYTES: usize = 128 * 1024;
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
@@ -433,7 +437,9 @@ fn binding_confirmed(
     if call.session_id != binding.parent.binding.session {
         return Err("stored native child binding has a different parent session");
     }
-    let parsed = matching_parent_call(records, &call.turn_id, &call.tool_use_id)?;
+    let Some(parsed) = matching_parent_call(records, &call.turn_id, &call.tool_use_id)? else {
+        return Ok(false);
+    };
     let (dispatch, digest) = parse_envelope(&parsed.message, assigned)?;
     if dispatch.kind != binding.kind
         || dispatch.tickets != binding.tickets
@@ -704,7 +710,8 @@ fn verify_parent_call(
         let files = crate::lead::eval_sources::parent_files(&work.binding)
             .map_err(|_| "verified native parent rollout unavailable")?;
         let records = read_parent_records(&files.parent)?;
-        let parsed = matching_parent_call(&records, &call.turn_id, &call.tool_use_id)?;
+        let parsed = matching_parent_call(&records, &call.turn_id, &call.tool_use_id)?
+            .ok_or("exact native spawn call is missing")?;
         if !parsed.active
             || parsed.message != message
             || (require_unanswered && parsed.response.is_some())
@@ -743,7 +750,7 @@ fn matching_parent_call(
     records: &[Value],
     expected_turn: &str,
     expected_call: &str,
-) -> Result<ParentCall, &'static str> {
+) -> Result<Option<ParentCall>, &'static str> {
     let mut active_turn = None::<String>;
     let mut matches = Vec::<(String, Option<String>)>::new();
     for record in records {
@@ -791,14 +798,15 @@ fn matching_parent_call(
             _ => {}
         }
     }
-    let [(message, response)] = matches.as_slice() else {
-        return Err("exact native spawn call is missing or ambiguous");
-    };
-    Ok(ParentCall {
-        message: message.clone(),
-        response: response.clone(),
-        active: active_turn.as_deref() == Some(expected_turn),
-    })
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(message, response)] => Ok(Some(ParentCall {
+            message: message.clone(),
+            response: response.clone(),
+            active: active_turn.as_deref() == Some(expected_turn),
+        })),
+        _ => Err("exact native spawn call is ambiguous"),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -935,6 +943,42 @@ fn children_key(prefix: &str, parent: &Parent) -> Result<String, &'static str> {
     ))
 }
 
+/// Relay changes the revision and ticket epochs in the same scope write. Hold a
+/// WATCH on that hash from the exact lane read until the child ledger EXEC.
+#[implements("FR-057-AC-24")]
+fn watch_assignment(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    parent: &Parent,
+) -> Result<(), &'static str> {
+    let key = super::epochs::scope_versions_key(prefix);
+    redis::cmd("WATCH")
+        .arg(&key)
+        .exec(conn)
+        .map_err(|_| "native child assignment fence unavailable")?;
+    let (version, record) = super::epochs::read_scope_version(conn, &key, &parent.binding.address)
+        .map_err(|_| "native child assignment fence unavailable")?;
+    if !parent
+        .assignment
+        .matches_scope_version(version.as_deref(), record.as_deref())
+    {
+        redis::cmd("UNWATCH")
+            .exec(conn)
+            .map_err(|_| "native child assignment fence unavailable")?;
+        return Err("native child assignment revision or ticket epochs changed");
+    }
+    Ok(())
+}
+
+fn exec_watched<T: redis::FromRedisValue>(
+    conn: &mut redis::Connection,
+    pipe: &redis::Pipeline,
+) -> Result<T, &'static str> {
+    pipe.query::<Option<T>>(conn)
+        .map_err(|_| "declared child ledger unavailable")?
+        .ok_or("Relay scope data changed during the child ledger write")
+}
+
 fn reserve(
     conn: &mut redis::Connection,
     prefix: &str,
@@ -945,21 +989,18 @@ fn reserve(
     if encoded.len() > MAX_HOOK_BYTES {
         return Err("native reservation exceeds its bound");
     }
-    let inserted: Option<String> = redis::cmd("SET")
+    watch_assignment(conn, prefix, &prepared.parent)?;
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .cmd("SET")
         .arg(&key)
         .arg(&encoded)
         .arg("NX")
         .arg("EX")
         .arg(RECORD_TTL_SECONDS)
-        .query(conn)
-        .map_err(|_| "declared child ledger unavailable")?;
-    if inserted.is_some() {
-        return Ok(());
-    }
-    let existing: Option<String> = conn
-        .get(&key)
-        .map_err(|_| "declared child ledger unavailable")?;
-    if existing.as_deref() == Some(encoded.as_str()) {
+        .get(&key);
+    let (inserted, existing): (Option<String>, Option<String>) = exec_watched(conn, &pipe)?;
+    if inserted.is_some() || existing.as_deref() == Some(encoded.as_str()) {
         Ok(())
     } else {
         Err("native spawn tuple is already reserved by a different declaration")
@@ -992,7 +1033,10 @@ fn commit(
         serde_json::to_string(prepared).map_err(|_| "native reservation is invalid")?;
     let binding_json =
         serde_json::to_string(binding).map_err(|_| "declared child binding is invalid")?;
-    let result: i32 = redis::cmd("EVAL")
+    watch_assignment(conn, prefix, &prepared.parent)?;
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .cmd("EVAL")
         .arg(COMMIT)
         .arg(2)
         .arg(call)
@@ -1001,9 +1045,8 @@ fn commit(
         .arg(&binding.child_id)
         .arg(&binding_json)
         .arg(MAX_BINDINGS)
-        .arg(RECORD_TTL_SECONDS)
-        .query(conn)
-        .map_err(|_| "declared child ledger unavailable")?;
+        .arg(RECORD_TTL_SECONDS);
+    let (result,): (i32,) = exec_watched(conn, &pipe)?;
     script_result(result)
 }
 
@@ -1177,22 +1220,27 @@ mod tests {
                 }
             }),
         ];
-        let call = matching_parent_call(&records, "turn-1", "call-1").unwrap();
+        let call = matching_parent_call(&records, "turn-1", "call-1")
+            .unwrap()
+            .unwrap();
         assert!(call.active);
         assert!(call.response.is_none());
         assert_eq!(call.message, message);
-        assert!(matching_parent_call(&records, "turn-2", "call-1").is_err());
-        assert!(matching_parent_call(&records, "turn-1", "call-2").is_err());
+        assert!(
+            matching_parent_call(&records, "turn-2", "call-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            matching_parent_call(&records, "turn-1", "call-2")
+                .unwrap()
+                .is_none()
+        );
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[trace("FR-057-AC-24")]
-    fn native_callback_receipt_is_provisional_until_exact_protected_output() {
-        let assigned = assigned();
-        let message = envelope("delivery", &["SWM-1389"]);
-        let (dispatch, digest) = parse_envelope(&message, &assigned).unwrap();
-        let mut binding = DeclaredBinding {
+    fn test_child_binding(message: &str, assigned: &[String]) -> DeclaredBinding {
+        let (dispatch, digest) = parse_envelope(message, assigned).unwrap();
+        DeclaredBinding {
             schema: 1,
             parent: Parent {
                 program: "AIDLC".into(),
@@ -1214,7 +1262,16 @@ mod tests {
             }),
             envelope_sha256: digest,
             committed_at_ms: 1,
-        };
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn native_callback_receipt_is_provisional_until_exact_protected_output() {
+        let assigned = assigned();
+        let message = envelope("delivery", &["SWM-1389"]);
+        let mut binding = test_child_binding(&message, &assigned);
         let mut records = vec![
             json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}),
             json!({"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent",
@@ -1230,13 +1287,91 @@ mod tests {
         assert!(
             !matching_parent_call(&records, "turn-1", "call-1")
                 .unwrap()
+                .unwrap()
                 .active
+        );
+        assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(true));
+        let mut earlier_child = binding.clone();
+        earlier_child.call.as_mut().unwrap().turn_id = "earlier-turn".into();
+        earlier_child.call.as_mut().unwrap().tool_use_id = "earlier-call".into();
+        earlier_child.child_id = "01a2b3c4-d5e6-47f8-9012-3456789abcdf".into();
+        assert_eq!(
+            binding_confirmed(&earlier_child, &records, &assigned),
+            Ok(false)
         );
         assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(true));
         binding.child_id = "01a2b3c4-d5e6-47f8-9012-3456789abcdf".into();
         assert!(binding_confirmed(&binding, &records, &assigned).is_err());
         records.push(output);
         assert!(matching_parent_call(&records, "turn-1", "call-1").is_err());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn native_callback_ledger_rejects_missing_stale_and_concurrent_revisions() {
+        let relay = test_relay::TestRelay::with_programs([]);
+        let client = redis::Client::open(relay.url.as_str()).unwrap();
+        let mut conn = client.get_connection().unwrap();
+        let mut writer = client.get_connection().unwrap();
+        let prefix = &relay.prefix;
+        let binding = test_child_binding(&envelope("delivery", &["SWM-1389"]), &assigned());
+        let prepared = Prepared {
+            schema: 1,
+            parent: binding.parent.clone(),
+            call: binding.call.clone().unwrap(),
+            dispatch: Dispatch {
+                kind: binding.kind,
+                tickets: binding.tickets.clone(),
+            },
+            envelope_sha256: binding.envelope_sha256.clone(),
+        };
+        let call = reservation_key(prefix, &prepared).unwrap();
+        let children = children_key(prefix, &prepared.parent).unwrap();
+        let scope = super::super::epochs::scope_versions_key(prefix);
+        let lane = &prepared.parent.binding.address;
+        let epoch = format!("epoch:{lane}");
+        let set_revision = |writer: &mut redis::Connection, version: &str| {
+            let mut record = serde_json::to_value(&prepared.parent.assignment).unwrap();
+            record["revision"] = json!(version);
+            redis::pipe()
+                .atomic()
+                .hset(&scope, lane, version)
+                .ignore()
+                .hset(&scope, &epoch, record.to_string())
+                .ignore()
+                .exec(writer)
+                .unwrap();
+        };
+
+        assert!(reserve(&mut conn, prefix, &prepared).is_err());
+        assert!(!conn.exists::<_, bool>(&call).unwrap());
+        set_revision(&mut writer, "2");
+        assert!(reserve(&mut conn, prefix, &prepared).is_err());
+        assert!(!conn.exists::<_, bool>(&call).unwrap());
+        set_revision(&mut writer, "1");
+        reserve(&mut conn, prefix, &prepared).unwrap();
+        let reserved = conn.get::<_, String>(&call).unwrap();
+
+        set_revision(&mut writer, "2");
+        assert!(commit(&mut conn, prefix, &prepared, &binding).is_err());
+        assert_eq!(conn.get::<_, String>(&call).unwrap(), reserved);
+        assert!(!conn.exists::<_, bool>(&children).unwrap());
+
+        // A scope write after the matching read must abort the atomic write too.
+        set_revision(&mut writer, "1");
+        watch_assignment(&mut conn, prefix, &prepared.parent).unwrap();
+        set_revision(&mut writer, "2");
+        let mut racing_write = redis::pipe();
+        racing_write.atomic().set(&call, "changed").ignore();
+        assert!(exec_watched::<()>(&mut conn, &racing_write).is_err());
+        assert_eq!(conn.get::<_, String>(&call).unwrap(), reserved);
+
+        set_revision(&mut writer, "1");
+        commit(&mut conn, prefix, &prepared, &binding).unwrap();
+        assert!(
+            conn.hexists::<_, _, bool>(&children, &binding.child_id)
+                .unwrap()
+        );
     }
 
     #[test]
