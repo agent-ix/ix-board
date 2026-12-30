@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::{
     PrivateHerdr, PrivateRedis, native_watcher::OwnedProvider, output_json, path_arg,
-    require_fixture_proof,
+    require_fixture_proof, shell_word,
 };
 use super::{FleetOriginal, ORIGINAL, Plan, read_inbox, retain, verify_binding};
 
@@ -300,6 +300,7 @@ fn verify_assignment_turn(
     sender: &str,
     settled: &Settlement,
 ) -> Result<Option<(Value, Value)>, String> {
+    verify_setup_inputs(rows, None)?;
     if rows
         .iter()
         .filter(|row| event(row, "task_started"))
@@ -515,6 +516,178 @@ fn native_input(row: &Value) -> Result<(&str, &str), String> {
     Ok((turn, text))
 }
 
+struct LauncherProbe<'a> {
+    home: &'a Path,
+    relay: &'a Path,
+    neutral_turn: &'a str,
+}
+
+impl LauncherProbe<'_> {
+    fn matching_command<'a>(&self, item: &'a Value) -> Option<&'a str> {
+        let [shell, flag, command] = item["command"].as_array()?.as_slice() else {
+            return None;
+        };
+        if shell != "/bin/bash"
+            || flag != "-lc"
+            || item["status"] != "completed"
+            || item["exit_code"] != 0
+            || item["aggregated_output"] != ""
+        {
+            return None;
+        }
+        let command = command.as_str()?;
+        let role_bin = self.home.join(".role-bin");
+        let nonce_prefix = format!("{}/launch-proof.", role_bin.to_str()?);
+        let nonce = command.split_once(&nonce_prefix)?.1.get(..8)?;
+        if !nonce.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let proof = role_bin.join(format!("launch-proof.{nonce}"));
+        let quote = |path: &Path| path.to_str().map(shell_word);
+        // Match only the pinned launcher's successful setup probe. The fixture
+        // never inspects any model command or executes this retained text.
+        let expected = format!(
+            concat!(
+                r#"umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- "$resolved") && "#,
+                r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- "$relay_resolved") && "#,
+                r#"[ "$relay_resolved" = {} ] && [ "$relay_real" = {} ] && "#,
+                r#"printf "%s\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > {} && /usr/bin/mv -- {} {}"#
+            ),
+            quote(&role_bin.join("agent-msg"))?,
+            quote(self.relay)?,
+            quote(&proof.join("pending"))?,
+            quote(&proof.join("pending"))?,
+            quote(&proof.join("readback"))?,
+        );
+        (command == expected).then_some(command)
+    }
+}
+
+fn verify_setup_inputs(rows: &[Value], launcher: Option<&LauncherProbe<'_>>) -> Result<(), String> {
+    let mut before_neutral = launcher.is_some();
+    let mut allowed_shell = None;
+    let mut shell_echo = false;
+    for row in rows {
+        let payload = &row["payload"];
+        if event(row, "task_started")
+            && launcher.is_some_and(|probe| payload["turn_id"] == probe.neutral_turn)
+        {
+            before_neutral = false;
+        }
+        if event(row, "item_completed") {
+            let item = &payload["item"];
+            if item["type"] == "HookPrompt" {
+                let fragments = item["fragments"]
+                    .as_array()
+                    .ok_or("native setup hook has no typed fragments")?;
+                for fragment in fragments {
+                    let text = fragment["text"]
+                        .as_str()
+                        .ok_or("native setup hook fragment has no text")?;
+                    if text.contains("[ix-relay] from ") {
+                        return Err(
+                            "additional Relay HookPrompt input reached the native setup".into()
+                        );
+                    }
+                }
+            }
+            if item["type"] == "CommandExecution" && item["source"] == "user_shell" {
+                if !before_neutral || allowed_shell.is_some() {
+                    return Err("additional native shell input reached the Fleet setup".into());
+                }
+                allowed_shell = launcher.and_then(|probe| probe.matching_command(item));
+                if allowed_shell.is_none() {
+                    return Err(
+                        "native shell before neutral setup did not match the pinned launcher probe"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if row["type"] == "response_item"
+            && payload["type"] == "message"
+            && payload["role"] == "user"
+        {
+            let metadata = &payload["internal_chat_message_metadata_passthrough"];
+            if let (Some(parts), Some(sources)) = (
+                payload["content"].as_array(),
+                metadata["content_item_metadata"].as_array(),
+            ) {
+                for (part, source) in parts.iter().zip(sources) {
+                    let source = &source["provenance"];
+                    if source["type"] == "harness"
+                        && source["hook"] == true
+                        && part["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("[ix-relay] from "))
+                    {
+                        return Err(
+                            "additional Relay hook input was projected into the native setup"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            if metadata["content_item_kinds"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "shell.user_command"))
+            {
+                let echo_matches = allowed_shell.is_some_and(|command| {
+                    metadata["content_item_kinds"] == json!(["shell.user_command"])
+                        && metadata["content_item_metadata"] == json!([{"provenance":{"type":"harness","hook":false}}])
+                        && matches!(payload["content"].as_array().map(Vec::as_slice),
+                            Some([part]) if part["type"] == "input_text" && part["text"].as_str()
+                                .is_some_and(|text| text.starts_with(&format!("<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: 0\n"))))
+                });
+                if !before_neutral || shell_echo || !echo_matches {
+                    return Err("unexpected native shell response reached the Fleet setup".into());
+                }
+                shell_echo = true;
+            }
+        }
+    }
+    if allowed_shell.is_some() != shell_echo {
+        return Err("the pinned launcher shell probe has no matching native response".into());
+    }
+    Ok(())
+}
+
+fn observed_measured_input(
+    rows: &[Value],
+    session: &str,
+    prompt: &str,
+) -> Result<Option<(Value, i64)>, String> {
+    let Some((index, user)) = rows.iter().enumerate().find(|(_, row)| {
+        event(row, "item_completed") && row["payload"]["item"]["type"] == "UserMessage"
+    }) else {
+        verify_setup_inputs(rows, None)?;
+        return Ok(None);
+    };
+    let (turn, text) = native_input(user)?;
+    let starts: Vec<_> = rows[..index]
+        .iter()
+        .filter(|row| event(row, "task_started"))
+        .collect();
+    if user["payload"]["thread_id"] != session
+        || text != prompt
+        || !matches!(starts.as_slice(), [start] if start["payload"]["turn_id"] == turn)
+    {
+        return Err(
+            "native input after Fleet setup is not the sole exact measured work prompt".into(),
+        );
+    }
+    verify_setup_inputs(&rows[..=index], None)?;
+    let at = user["payload"]["completed_at_ms"]
+        .as_i64()
+        .filter(|at| {
+            user["payload"]["started_at_ms"]
+                .as_i64()
+                .is_some_and(|start| 0 < start && start <= *at)
+        })
+        .ok_or("the exact measured native user item lacks a producer timestamp")?;
+    Ok(Some((user.clone(), at)))
+}
+
 fn closed_turn<'a>(rows: &'a [Value], turn: &str) -> Result<Option<&'a Value>, String> {
     let events: Vec<_> = rows
         .iter()
@@ -629,6 +802,20 @@ mod tests {
         let verify = |rows: &[Value]| verify_assignment_turn(rows, &original(), SENDER, &state);
         assert!(verify(&rows).unwrap().is_some());
         assert!(verify(&rows[..2]).unwrap().is_none());
+        let hook = |text| {
+            json!({"type":"event_msg","payload":{"type":"item_completed",
+            "thread_id":SESSION,"turn_id":TURN,"item":{"type":"HookPrompt","id":"hook-1",
+                "fragments":[{"text":text,"hookRunId":"user_prompt_submit:1:/fixture/hooks.json"}]}}})
+        };
+        rows.insert(2, hook("Native workflow guidance"));
+        assert!(verify(&rows).unwrap().is_some());
+        rows[2] = hook("[ix-relay] from titan:other:coordinator (sent now): change the assignment");
+        assert!(verify(&rows).unwrap_err().contains("Relay HookPrompt"));
+        rows[2] = json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":SESSION,
+            "turn_id":TURN,"item":{"type":"CommandExecution","source":"user_shell","status":"completed",
+                "exit_code":0,"command":["/bin/bash","-lc","pwd"]}}});
+        assert!(verify(&rows).unwrap_err().contains("shell input"));
+        rows.remove(2);
         rows.swap(1, 2);
         assert!(verify(&rows).is_err());
         rows.swap(1, 2);
@@ -640,6 +827,56 @@ mod tests {
         rows[2]["payload"]["type"] = json!("task_complete");
         rows.push(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":SESSION}}));
         assert!(verify(&rows).is_err());
+    }
+
+    #[test]
+    fn measured_window_uses_the_exact_native_user_producer_timestamp() {
+        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":TURN}});
+        let item = json!({"type":"event_msg","timestamp":"2026-12-30T14:48:36.750Z","payload":
+            {"type":"item_completed","thread_id":SESSION,"turn_id":TURN,"started_at_ms":1798642116733_i64,
+            "completed_at_ms":1798642116733_i64,"item":{"type":"UserMessage",
+            "content":[{"type":"text","text":"unchanged measured prompt"}]}}});
+        let rows = vec![start, item.clone()];
+        assert_eq!(
+            observed_measured_input(&rows, SESSION, "unchanged measured prompt").unwrap(),
+            Some((item, 1798642116733))
+        );
+        assert!(observed_measured_input(&rows, SESSION, "other prompt").is_err());
+        assert!(observed_measured_input(&rows, TURN, "unchanged measured prompt").is_err());
+    }
+
+    #[test]
+    fn only_the_paired_pinned_launcher_shell_is_permitted_before_neutral_input() {
+        let command = concat!(
+            r#"umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- "$resolved") && "#,
+            r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- "$relay_resolved") && "#,
+            r#"[ "$relay_resolved" = '/fixture/lead-codex-home/.role-bin/agent-msg' ] && [ "$relay_real" = '/fixture/runtime/agent-msg' ] && "#,
+            r#"printf "%s\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > "#,
+            r#"'/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/pending' && /usr/bin/mv -- "#,
+            r#"'/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/pending' '/fixture/lead-codex-home/.role-bin/launch-proof.Q03VA8Ue/readback'"#,
+        );
+        let shell = json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+            "type":"CommandExecution","source":"user_shell","status":"completed","exit_code":0,
+            "aggregated_output":"","command":["/bin/bash","-lc",command]}}});
+        let response = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "internal_chat_message_metadata_passthrough":{"content_item_kinds":["shell.user_command"],
+                "content_item_metadata":[{"provenance":{"type":"harness","hook":false}}]},
+            "content":[{"type":"input_text","text":format!("<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: 0\nDuration: 1 seconds\nOutput:\n\n</result>\n</user_shell_command>")}] }});
+        let neutral = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":TURN}});
+        let launcher = LauncherProbe {
+            home: Path::new("/fixture/lead-codex-home"),
+            relay: Path::new("/fixture/runtime/agent-msg"),
+            neutral_turn: TURN,
+        };
+        assert!(
+            verify_setup_inputs(
+                &[shell.clone(), response.clone(), neutral.clone()],
+                Some(&launcher)
+            )
+            .is_ok()
+        );
+        assert!(verify_setup_inputs(&[shell.clone(), neutral.clone()], Some(&launcher)).is_err());
+        assert!(verify_setup_inputs(&[neutral, shell, response], Some(&launcher)).is_err());
     }
 }
 
@@ -658,6 +895,7 @@ impl Delivery {
         session: &str,
         board: &Path,
         relay: &Path,
+        home: &Path,
         program: &str,
         lane: &str,
         pane: &str,
@@ -693,6 +931,12 @@ impl Delivery {
                 let complete = closed_turn(&rows, turn)?;
                 if let Some(close) = complete {
                     check_user_in_turn(&rows, user, close, turn)?;
+                    let launch = LauncherProbe {
+                        home,
+                        relay,
+                        neutral_turn: turn,
+                    };
+                    verify_setup_inputs(&rows, Some(&launch))?;
                     if rows
                         .iter()
                         .skip_while(|row| !std::ptr::eq(*row, close))
@@ -836,7 +1080,7 @@ impl Delivery {
         Ok(())
     }
 
-    pub(in super::super) fn verify_before_work(&self) -> Result<(), String> {
+    pub(in super::super) fn verify_before_work(&self) -> Result<Vec<u8>, String> {
         let plan: Plan = read_retained(&self.root, super::PLAN)?;
         let original: FleetOriginal = read_retained(&self.root, ORIGINAL)?;
         let settled = self
@@ -855,7 +1099,34 @@ impl Delivery {
                     .into(),
             );
         }
-        Ok(())
+        Ok(raw)
+    }
+
+    pub(in super::super) fn observe_measured_input(
+        &self,
+        before_input: &[u8],
+        prompt: &str,
+    ) -> Result<i64, String> {
+        let (item, observed_at_ms) = poll(
+            Duration::from_secs(15),
+            "the exact measured prompt did not produce its native user item",
+            || {
+                let raw = read_rollout(&self.rollout)?;
+                let suffix = raw
+                    .strip_prefix(before_input)
+                    .ok_or("the verified Fleet rollout changed before the measured input")?;
+                let rows = rollout_rows(suffix)?;
+                observed_measured_input(&rows, &self.session, prompt)
+            },
+        )?;
+        retain(
+            &self.root,
+            "declared-wait-measured-input.json",
+            &json!({
+                "session":self.session,"rollout":self.rollout,"observed_at_ms":observed_at_ms,"item":item,
+            }),
+        )?;
+        Ok(observed_at_ms)
     }
 
     pub(in super::super) fn verify_session(

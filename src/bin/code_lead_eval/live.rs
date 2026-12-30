@@ -853,6 +853,7 @@ fn run_fixture_providers(
                 &lead_session,
                 &board,
                 &relay_tool,
+                &lead_home,
                 &args.program,
                 &args.lane,
                 &lead_layout.pane_id,
@@ -958,7 +959,7 @@ fn run_fixture_providers(
         if let Some(queue) = build_queue.as_mut() {
             queue.occupy()?;
         }
-        let started = ix_board::work_scope::now_ms();
+        let fallback_start = ix_board::work_scope::now_ms();
         let worker_prompt = if blocked_case {
             BLOCKED_CASE_PROMPT.to_owned()
         } else {
@@ -967,19 +968,23 @@ fn run_fixture_providers(
             wait_driver::prompt(args, &board_command, &shell_word(path_arg(&evaluator)?))
         };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
-        if let Some(delivery) = &fleet_delivery {
-            delivery.verify_before_work()?;
+        let before_input = if let Some(delivery) = &fleet_delivery {
+            let boundary = delivery.verify_before_work()?;
             verify_empty_before_measured_work(args, root, build_queue.as_ref(), prework_started)?;
-        }
-        let started = if declared_wait {
-            ix_board::work_scope::now_ms()
+            Some(boundary)
         } else {
-            started
+            None
         };
-        if declared_wait {
-            declared_wait::begin(root, started)?;
-        }
         prompt_agent(&herdr, &redis, &lead_name, &worker_prompt)?;
+        let started = if let Some((delivery, boundary)) = fleet_delivery.as_ref().zip(before_input)
+        {
+            let started = delivery.observe_measured_input(&boundary, &worker_prompt)?;
+            audit_pre_input_builds(args, root, build_queue.as_ref(), prework_started, started)?;
+            declared_wait::begin(root, started)?;
+            started
+        } else {
+            fallback_start
+        };
 
         let native_session = wait_for_native_session(
             &herdr,
@@ -1259,10 +1264,7 @@ fn verify_empty_before_measured_work(
     queue: Option<&delayed_admission::PrivateQueue>,
     started: i64,
 ) -> Result<(), String> {
-    let status = match queue {
-        Some(queue) => queue.status()?,
-        None => super::live_lane::build_status()?,
-    };
+    let status = fixture_status(queue)?;
     if let Some(request) =
         super::live_wait::fixture_build(&status, &args.lane, &args.ticket, started)?
     {
@@ -1277,6 +1279,82 @@ fn verify_empty_before_measured_work(
         ));
     }
     Ok(())
+}
+
+fn fixture_status(queue: Option<&delayed_admission::PrivateQueue>) -> Result<Value, String> {
+    match queue {
+        Some(queue) => queue.status(),
+        None => super::live_lane::build_status(),
+    }
+}
+
+fn audit_pre_input_builds(
+    args: &LiveArgs,
+    root: &Path,
+    queue: Option<&delayed_admission::PrivateQueue>,
+    setup_started: i64,
+    measured_input: i64,
+) -> Result<(), String> {
+    let status = fixture_status(queue)?;
+    let rows = pre_input_builds(
+        &status,
+        &args.lane,
+        &args.ticket,
+        setup_started,
+        measured_input,
+    )?;
+    let receipt = json!({"lane":args.lane,"ticket":args.ticket,"store_id":status["store_id"],
+        "setup_started_at_ms":setup_started,"native_input_at_ms":measured_input,
+        "observed_at_ms":status["observed_at_ms"],"pre_input_requests":rows});
+    write_once(
+        &root.join("declared-wait-pre-input-build-audit.json"),
+        &serde_json::to_vec(&receipt)
+            .map_err(|error| format!("encode post-input ix-build audit: {error}"))?,
+    )?;
+    if !rows.is_empty() {
+        return Err(format!(
+            "Fleet setup submitted an exact fixture request before the measured native input: {}",
+            rows.iter()
+                .map(|row| row["request_id"].as_str().unwrap_or("missing provider ID"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn pre_input_builds<'a>(
+    status: &'a Value,
+    lane: &str,
+    ticket: &str,
+    setup_started: i64,
+    measured_input: i64,
+) -> Result<Vec<&'a Value>, String> {
+    if setup_started <= 0
+        || measured_input < setup_started
+        || status["observed_at_ms"]
+            .as_i64()
+            .is_none_or(|at| at < measured_input)
+    {
+        return Err("independent ix-build inventory does not cover the native setup through the measured input".into());
+    }
+    let rows = status["requests"]
+        .as_array()
+        .ok_or("ix-build has no post-input request inventory")?;
+    let matching = rows
+        .iter()
+        .filter(|row| row["owner"] == lane && row["ticket"] == ticket);
+    let mut pre_input = Vec::new();
+    for row in matching {
+        let queued = row["queued_at_ms"]
+            .as_i64()
+            .filter(|at| *at > 0)
+            .ok_or("the exact lane and ticket ix-build row lacks an enqueue timestamp")?;
+        if (setup_started..measured_input).contains(&queued) {
+            pre_input.push(row);
+        }
+    }
+    Ok(pre_input)
 }
 
 fn verify_native_config_home(process: &Value) -> Result<(), String> {
@@ -3099,6 +3177,22 @@ fn relay_env_args(env: [(&str, String); 3]) -> Vec<String> {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    fn post_input_inventory_rejects_own_request_in_gap_after_pre_prompt_snapshot() {
+        let lane = "titan:swm1500-qualify:lead";
+        let before = json!({"observed_at_ms":30,"requests":[]});
+        assert!(pre_input_builds(&before, lane, DECLARED_WAIT_TICKET, 20, 35).is_err());
+        let after = json!({"observed_at_ms":40,"requests":[
+            {"request_id":"store:r1","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":32},
+            {"request_id":"store:r2","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":35},
+            {"request_id":"store:r3","owner":"other","ticket":DECLARED_WAIT_TICKET,"queued_at_ms":33},
+            {"request_id":"store:r4","owner":lane,"ticket":"SWM-1500","queued_at_ms":34},
+            {"request_id":"store:r5","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":19}
+        ]});
+        let rows = pre_input_builds(&after, lane, DECLARED_WAIT_TICKET, 20, 35).unwrap();
+        assert!(matches!(rows.as_slice(), [row] if row["request_id"] == "store:r1"));
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-1")]
