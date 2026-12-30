@@ -74,6 +74,7 @@ fn run(linear: &Linear, args: &[&str]) -> (u8, Value, String) {
     };
     let env = Env {
         tracker: &tracker,
+        keep: &|_, _| panic!("no evidence"),
         diff: &|_| panic!("no diff"),
         records: &|_, _| panic!("no records"),
         programs: &|| panic!("no programs"),

@@ -12,7 +12,7 @@ use super::{
         Owner, Policy, PolicyError, RequestBuildIdentity, Resolution,
     },
 };
-use crate::fleet::ledger::declared_cases::{CaseRecord, Projection};
+use crate::fleet::ledger::declared_cases::{CaseRecord, Projection, adopt};
 use crate::role_state::TurnResult;
 
 pub(crate) struct LaneEvidence<'a> {
@@ -207,6 +207,7 @@ pub(crate) fn evaluate(
         case_moves,
         missing_case_evidence: missing,
         missing_halt,
+        due_stop_tickets: Vec::new(),
         missing_lane_source: authority_gap,
     })?;
     count(&mut counts, &lane);
@@ -279,12 +280,32 @@ pub(super) fn resumed_build_pending_move(
     Ok(!move_evidence(policy, records, &cases).0.is_empty())
 }
 
-fn evaluate_case(
+pub(crate) fn evaluate_case(
     policy: &Policy,
     record: &CaseRecord,
     children: Option<&declared_child::Projection>,
 ) -> Result<Decision, PolicyError> {
     let mut facts = record.facts.clone();
+    let mut triggers = record.triggers.clone();
+    if record.state == "Merged"
+        && let Some(required) = policy.verified_merge_trigger_facts()
+    {
+        let answered = adopt::verified_merge_for_case(record).is_some()
+            && triggers.get("close") != Some(&Some(false))
+            && required
+                .iter()
+                .all(|fact| facts.get(fact) != Some(&Some(false)));
+        triggers.insert("close".into(), answered.then_some(true));
+        for fact in required {
+            facts.insert(fact.clone(), answered.then_some(true));
+        }
+    }
+    if record.state == "Closed"
+        && policy.verified_merge_trigger_facts().is_some()
+        && !adopt::verified_close_for_case(record)
+    {
+        facts.insert("close_evidence_verified".into(), None);
+    }
     if policy
         .fact_sources("dispatch_verified")
         .is_some_and(|sources| {
@@ -312,7 +333,7 @@ fn evaluate_case(
     let mut decision = policy.evaluate(&Input::Case {
         state: record.state.clone(),
         facts,
-        triggers: record.triggers.clone(),
+        triggers,
     })?;
     decision.ticket = Some(record.ticket.clone());
     Ok(decision)
@@ -376,6 +397,43 @@ fn disposition_valid(decision: &Decision) -> bool {
             decision.effect.result,
             EffectResult::Handoff | EffectResult::Settled | EffectResult::Wait
         )
+}
+
+#[ix_trace_rs::implements("FR-057-AC-26", "FR-057-AC-27")]
+pub(crate) fn due_stop_tickets(
+    policy: &Policy,
+    projection: &Projection,
+    declared: bool,
+    halt_covers: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, PolicyError> {
+    let records = &projection.cases;
+    let cases = records
+        .iter()
+        .map(|record| evaluate_case(policy, record, None))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (actionable, _) = move_evidence(policy, records, &cases);
+    let protected_closure = declared && policy.verified_merge_trigger_facts().is_some();
+    Ok(records
+        .iter()
+        .zip(cases)
+        .filter(|(record, decision)| {
+            let unresolved_closure = protected_closure
+                && matches!(
+                    decision.rule_id.as_deref(),
+                    Some("CL-STOP-07" | "CL-STOP-08")
+                )
+                && !disposition_valid(decision);
+            let recorded_assignment = record.revision == 1
+                && record.state == "Assigned"
+                && record.transition.to == "Assigned"
+                && matches!(record.transition.operation.as_str(), "adopt" | "assign")
+                && !disposition_valid(decision);
+            unresolved_closure
+                || !halt_covers(&record.ticket)
+                    && (actionable.contains_key(&record.ticket) || recorded_assignment)
+        })
+        .map(|(record, _)| record.ticket.clone())
+        .collect())
 }
 
 fn verify_wait(

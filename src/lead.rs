@@ -22,6 +22,8 @@ pub(crate) mod declared_child;
 pub(crate) mod declared_execution;
 pub(crate) mod declared_lane;
 pub(crate) mod declared_policy;
+#[cfg(target_os = "linux")]
+mod due_stop;
 mod duty;
 pub(crate) mod epochs;
 #[doc(hidden)]
@@ -29,6 +31,8 @@ pub mod eval_sources;
 mod evidence;
 pub use evidence::{Freshness, prefetch_program};
 pub mod list;
+#[cfg(target_os = "linux")]
+mod merge_recovery;
 pub(crate) mod native;
 pub(crate) mod recovery;
 pub(crate) mod resume;
@@ -88,6 +92,9 @@ pub enum Command {
     DeclareChildBinding(DeclareChildBindingArgs),
     /// Coordinator-authenticated adoption of one exact currently assigned case.
     CaseAdopt(declared_case_cli::AdoptArgs),
+    /// Close the exact current merged case and record verified tracker completion.
+    #[cfg(target_os = "linux")]
+    CaseClose(declared_case_cli::CloseArgs),
     /// Prepare a one-shot native Codex association for the specified pane and thread.
     ResumePrepare(resume::PrepareArgs),
     /// Record native proof from inside the resumed Codex process.
@@ -1084,6 +1091,43 @@ pub(super) fn inspect_with_native_mode(
         return Err("verified native lifecycle unavailable");
     }
     let mut now = crate::work_scope::now_ms();
+    #[cfg(target_os = "linux")]
+    if declared
+        && check_receipt
+        && let (Some(native), Ok(policy)) = (native, declared_policy::embedded())
+        && let Some(closure) = merge_recovery::stale_after_verified_close(
+            &program, policy, &work, native, &snapshot, now,
+        )
+    {
+        let refreshed = service
+            .force_refresh_workspace_bounded(&crate::ReadPolicy {
+                max_age: Duration::from_secs(
+                    u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300),
+                ),
+                deadline: TRACKER_REFRESH,
+            })
+            .map_err(|_| "tracker refresh could not verify the current protected case closure")?;
+        if !closure.snapshot_confirms_closure(&refreshed) {
+            return Err(
+                "the refreshed tracker snapshot does not confirm the exact protected case closure",
+            );
+        }
+        let current = read_work(target, event.as_ref())?;
+        now = crate::work_scope::now_ms();
+        if current.binding != work.binding
+            || current.scope != work.scope
+            || epochs::read_assignment_revision(&current).as_ref() != Some(&closure.assignment)
+            || !native.matches(&current, now)
+            || fetch(&mut relay, &target.program)
+                .ok()
+                .is_none_or(|latest| latest.revision() != program.revision())
+        {
+            return Err("protected case authority changed during the closure tracker refresh");
+        }
+        work = current;
+        *snapshot_age_secs = Some((now / 1000).saturating_sub(refreshed.fetched_at));
+        snapshot = std::borrow::Cow::Owned(refreshed);
+    }
     if legacy_receipt_check && !declared {
         if let Ok(mut report) = decide_with_workers_mode(
             &target.lane,
@@ -1124,6 +1168,7 @@ pub(super) fn inspect_with_native_mode(
                     event.as_mut(),
                     now,
                     declared,
+                    false,
                 );
                 return Ok(report);
             }
@@ -1300,6 +1345,7 @@ pub(super) fn inspect_with_native_mode(
             event.as_mut(),
             now,
             declared,
+            false,
         );
         return Ok(report);
     }
@@ -1347,6 +1393,7 @@ pub(super) fn inspect_with_native_mode(
         event.as_mut(),
         now,
         declared,
+        check_receipt,
     );
     Ok(report)
 }
@@ -1463,6 +1510,7 @@ fn declared_build_inspection(
         event.as_mut(),
         now,
         true,
+        false,
     );
     Ok(report)
 }
@@ -1505,6 +1553,7 @@ fn attach_declared_evaluation(
     mut event: Option<&mut Event>,
     now_ms: i64,
     declared: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] recover_merge: bool,
 ) {
     if !declared || event.as_ref().is_some_and(|event| !event.main_stop()) {
         return;
@@ -1569,7 +1618,28 @@ fn attach_declared_evaluation(
                             assignment,
                             now_ms,
                         ) {
-                            Ok(projected) => projection = Some(projected),
+                            Ok(projected) => {
+                                #[cfg(target_os = "linux")]
+                                let mut projected = projected;
+                                #[cfg(target_os = "linux")]
+                                if recover_merge && policy.verified_merge_trigger_facts().is_some()
+                                {
+                                    match merge_recovery::recover(
+                                        &fleet,
+                                        definition,
+                                        policy,
+                                        &crate::fleet::ledger::declared_cases::adopt::VerifiedTarget {
+                                            work, native: sample, assignment, now_ms,
+                                        },
+                                        &projected,
+                                    ) {
+                                        Ok(Some(recovered)) => projected = recovered,
+                                        Ok(None) => {}
+                                        Err(source) => authority_gap = Some(source),
+                                    }
+                                }
+                                projection = Some(projected);
+                            }
                             Err(_) => {
                                 authority_gap = Some("declared_case_projection");
                                 if report.declared_build_route
@@ -1740,6 +1810,18 @@ fn attach_declared_evaluation(
     }
     report.declared_fallback_metrics = Some(metrics);
     report.declared_role_result = evaluation.stop_result();
+    #[cfg(target_os = "linux")]
+    let close = recover_merge
+        .then(|| {
+            declared_close_command(
+                policy,
+                program_name,
+                lane,
+                &evaluation,
+                projection.as_ref()?,
+            )
+        })
+        .flatten();
     if report.declared_build_route
         && authority_gap.is_none()
         && children.is_some_and(|children| children.unbound_child_ids.is_empty())
@@ -1747,12 +1829,56 @@ fn attach_declared_evaluation(
         report.declared_build_pending_move = evaluation.independent_case_move;
         report.declared_build_cases = projection;
     }
-    report.declared_evaluation = Some(json!({
+    let readback = json!({
         "cases": evaluation.cases,
         "lane": evaluation.lane,
         "build_wait": evaluation.build_wait,
         "counts": evaluation.counts,
-    }));
+    });
+    #[cfg(target_os = "linux")]
+    let readback = if let Some(close) = close {
+        let mut readback = readback;
+        readback["close"] = close;
+        readback
+    } else {
+        readback
+    };
+    report.declared_evaluation = Some(readback);
+}
+
+#[implements("FR-057-AC-27")]
+#[cfg(target_os = "linux")]
+pub(crate) fn declared_close_command(
+    policy: &declared_policy::Policy,
+    program: &str,
+    lane: &str,
+    evaluation: &declared_lane::Evaluation,
+    cases: &crate::fleet::ledger::declared_cases::Projection,
+) -> Option<Value> {
+    policy.verified_merge_trigger_facts()?;
+    let decision = &evaluation.lane;
+    if decision.effect.result != declared_policy::EffectResult::Move
+        || decision.effect.operation.as_deref() != Some("close")
+    {
+        return None;
+    }
+    let ticket = decision.ticket.as_deref()?;
+    if !evaluation.cases.iter().any(|case| {
+        case.ticket.as_deref() == Some(ticket)
+            && case.rule_id.as_deref() == Some("CL-STOP-07")
+            && case.resolution == declared_policy::Resolution::Matched
+            && case.effect.result == declared_policy::EffectResult::Move
+            && case.effect.operation.as_deref() == Some("close")
+            && case.effect.owner == Some(declared_policy::Owner::CodeLead)
+    }) {
+        return None;
+    }
+    let case = cases.cases.iter().find(|case| case.ticket == ticket)?;
+    Some(json!({
+        "ticket":ticket, "case_id":case.case_id, "case_revision":case.revision,
+        "argv":["ix-board","lead","case-close","--program",program,"--lane",lane,
+            "--ticket",ticket,"--case-id",case.case_id],
+    }))
 }
 
 #[implements("FR-057-AC-8", "FR-058-AC-2")]
@@ -2068,7 +2194,11 @@ impl ScopedStop<'_> {
         {
             return answer;
         }
-        let declared_code_lead = self.declared_role_mode(event.as_ref());
+        let role_mode = self.declared_role_mode(event.as_ref());
+        let declared_code_lead = role_mode
+            .as_ref()
+            .map(|(enabled, _)| *enabled)
+            .map_err(|reason| *reason);
         let check = self.role.and_then(|role| match declared_code_lead {
             Ok(true) => role_stop::Check::read_declared(
                 role,
@@ -2082,6 +2212,24 @@ impl ScopedStop<'_> {
         });
         if self.role.is_some() && check.is_none() {
             return json!({});
+        }
+        #[cfg(target_os = "linux")]
+        if self.managed_code_lead()
+            && let Some(event) = event.as_ref().filter(|event| event.main_stop())
+            && let Some(check) = &check
+            && let Some(answer) = due_stop::response(
+                self.target,
+                event,
+                &self.halt_context(Some(event)),
+                check.scoped_refusal().as_deref(),
+                role_mode
+                    .as_ref()
+                    .ok()
+                    .and_then(|(declared, work)| work.as_ref().map(|work| (*declared, work))),
+                deadline,
+            )
+        {
+            return check.with_status(answer);
         }
         if let Some(check) = check.as_ref()
             && let Some(refusal) = check.refusal()
@@ -2117,16 +2265,21 @@ impl ScopedStop<'_> {
         }
     }
 
-    fn declared_role_mode(&self, event: Option<&Event>) -> Result<bool, &'static str> {
+    fn declared_role_mode(
+        &self,
+        event: Option<&Event>,
+    ) -> Result<(bool, Option<Snapshot>), &'static str> {
         if self.assignment_file.is_some() || self.role != Some(crate::role_state::Role::CodeLead) {
-            return Ok(false);
+            return Ok((false, None));
         }
         let Some(event) = event.filter(|event| event.main_stop()) else {
-            return Ok(false);
+            return Ok((false, None));
         };
         let work = read_work(self.target, Some(event))?;
-        crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
-            .map_err(|_| "verified native role configuration is unavailable or inconsistent")
+        let enabled =
+            crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
+                .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
+        Ok((enabled, Some(work)))
     }
 
     #[implements("FR-057-AC-18", "FR-057-AC-20")]
@@ -2305,6 +2458,8 @@ pub fn run(command: Command) -> ExitCode {
             return declared_execution::declare_child_binding(args);
         }
         Command::CaseAdopt(args) => return declared_case_cli::run(args),
+        #[cfg(target_os = "linux")]
+        Command::CaseClose(args) => return declared_case_cli::run_close(args),
         Command::ResumePrepare(args) => return resume::prepare(args),
         Command::ResumeAttest(args) => return resume::attest(args),
         Command::ResumeVerify(args) => return resume::verify(args),

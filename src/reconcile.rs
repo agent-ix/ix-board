@@ -9,7 +9,8 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 use thiserror::Error as ThisError;
 
 pub const DEFAULT_STALE_DAYS: u32 = 14;
@@ -101,7 +102,11 @@ pub struct ReconcileReport {
 #[serde(deny_unknown_fields)]
 pub struct ReconcileEvidence {
     pub pull_requests: BTreeMap<String, Vec<ReconcilePullRequest>>,
+    /// Branches that name a ticket whose ownership was searched, never a whole repository list.
     pub branches: BTreeMap<String, Vec<String>>,
+    /// Tickets whose branch ownership is unproven, with the reason.
+    #[serde(default)]
+    pub unsearched: BTreeMap<String, String>,
 }
 
 /// Resolve a project using the shared UUID, slug and exact-name identity rules.
@@ -118,78 +123,281 @@ pub fn resolve_project<'a>(
         .ok_or_else(|| ReconcileError::Invalid(format!("project not found: {selector}")))
 }
 
-/// Collect current PR and branch records through the authenticated GitHub CLI.
+/// Collect pull requests of every state through the authenticated GitHub CLI, then search the
+/// branches for those `issues` whose finding depends on them.
+#[implements("FR-021-AC-1", "FR-021-AC-6")]
 pub fn collect_github_evidence(
     repositories: impl IntoIterator<Item = String>,
+    issues: &[Issue],
 ) -> Result<ReconcileEvidence, ReconcileError> {
-    collect_github_evidence_for(repositories, PullRequestSelection::All)
-}
-
-/// Collect only currently open PRs and branches for ownership checks, with the shared decoder.
-#[implements("FR-054-AC-2", "FR-054-AC-4")]
-pub fn collect_open_github_evidence(
-    repositories: impl IntoIterator<Item = String>,
-) -> Result<ReconcileEvidence, ReconcileError> {
-    let repositories = repositories
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    collect_repository_batches(&repositories, &|repository| {
-        collect_github_evidence_for([repository.to_owned()], PullRequestSelection::Open)
-    })
-}
-
-/// Collects open pull requests and branches before the supplied source deadline.
-#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
-pub(crate) fn collect_open_github_evidence_within(
-    repositories: impl IntoIterator<Item = String>,
-    timeout: Duration,
-) -> Result<ReconcileEvidence, ReconcileError> {
-    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-        ReconcileError::Invalid("GitHub deadline outside supported clock range".into())
-    })?;
-    let repositories = repositories
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    collect_repository_batches(&repositories, &|repository| {
-        collect_github_evidence_for_until(
-            [repository.to_owned()],
-            PullRequestSelection::Open,
-            Some(deadline),
-        )
-    })
-}
-
-#[implements("FR-054-AC-2", "FR-054-AC-8")]
-fn collect_repository_batches(
-    repositories: &[String],
-    read: &(impl Fn(&str) -> Result<ReconcileEvidence, ReconcileError> + Sync),
-) -> Result<ReconcileEvidence, ReconcileError> {
-    let mut merged = ReconcileEvidence::default();
-    for batch in repositories.chunks(4) {
-        let results = std::thread::scope(|scope| {
-            let workers = batch
-                .iter()
-                .map(|repository| scope.spawn(move || read(repository)))
-                .collect::<Vec<_>>();
-            workers
-                .into_iter()
-                .map(|worker| {
-                    worker.join().map_err(|_| {
-                        ReconcileError::Invalid("repository evidence worker failed".into())
-                    })?
-                })
-                .collect::<Result<Vec<_>, ReconcileError>>()
+    let repositories = repositories.into_iter().collect::<BTreeSet<_>>();
+    let mut evidence = ReconcileEvidence::default();
+    for repository in &repositories {
+        let mut command = Command::new("gh");
+        command.args(github_pull_request_args(
+            repository,
+            PullRequestSelection::All,
+        ));
+        let output = github_output(&mut command, repository, "pull request listing")?;
+        let pull_requests = decode_paged_pull_requests(&output).map_err(|error| {
+            github_error(repository, "pull request decoding", error.to_string())
         })?;
-        for evidence in results {
-            merged.pull_requests.extend(evidence.pull_requests);
-            merged.branches.extend(evidence.branches);
+        evidence
+            .pull_requests
+            .insert(repository.clone(), pull_requests);
+    }
+    search_unproven_branches(&repositories, issues, &mut evidence, &|arguments| {
+        let mut command = Command::new("gh");
+        command.args(arguments);
+        github_output(&mut command, "branch search", "branch search").map_err(|error| match error {
+            // The search names the repository and operation itself.
+            ReconcileError::Github { message, .. } => message,
+            other => other.to_string(),
+        })
+    });
+    Ok(evidence)
+}
+
+/// Searches branches only for started tickets that no pull request accounts for.
+#[implements("FR-021-AC-6")]
+fn search_unproven_branches(
+    repositories: &BTreeSet<String>,
+    issues: &[Issue],
+    evidence: &mut ReconcileEvidence,
+    github: &GithubCommand<'_>,
+) {
+    let tickets = issues
+        .iter()
+        .filter(|issue| {
+            is_coding_or_in_progress(issue)
+                && issue.attachments_complete
+                && all_prs_for_issue(issue, evidence).is_empty()
+        })
+        .map(|issue| issue.identifier.clone())
+        .collect::<Vec<_>>();
+    let found = search_ticket_branches(repositories, &tickets, github);
+    for (repository, reason) in found.failed {
+        for ticket in &tickets {
+            evidence
+                .unsearched
+                .insert(ticket.clone(), format!("{repository}: {reason}"));
         }
     }
-    Ok(merged)
+    for (repository, branches) in found.read {
+        for ticket in branches.undetermined {
+            let reason = format!("{repository}: too many branches contain the identifier");
+            evidence.unsearched.insert(ticket, reason);
+        }
+        evidence.branches.insert(repository, branches.names);
+    }
+}
+
+/// Concurrent repository readers of one bounded GitHub source.
+const REPOSITORY_READERS: usize = 4;
+/// Ticket identifiers searched by one branch query.
+const BRANCH_SEARCH_TICKETS: usize = 50;
+/// Branch names one ticket search returns; GitHub caps a page at this.
+const BRANCH_SEARCH_MATCHES: usize = 100;
+
+/// Runs one `gh` invocation for a bounded source read and returns its standard output.
+pub(crate) type GithubCommand<'a> = dyn Fn(&[String]) -> Result<Vec<u8>, String> + Sync + 'a;
+
+/// What one bounded source read produced, kept per repository: a repository that failed is
+/// named with its reason and does not discard the others.
+#[derive(Debug)]
+pub(crate) struct RepositoryReads<T> {
+    pub read: BTreeMap<String, T>,
+    pub failed: BTreeMap<String, String>,
+}
+
+/// The branches of one repository that name a searched ticket.
+#[derive(Debug, Default)]
+pub(crate) struct TicketBranches {
+    pub names: Vec<String>,
+    /// Tickets whose search was cut off before any exact match, so absence is not proven.
+    pub undetermined: Vec<String>,
+}
+
+/// Runs `gh` with `arguments`, killed at `deadline`.
+#[implements("FR-054-AC-8")]
+pub(crate) fn github_command_until(
+    arguments: &[String],
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("gh");
+    command.args(arguments);
+    output_until(&mut command, deadline)
+}
+
+fn output_until(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Err("source deadline exceeded".into());
+    }
+    crate::agents::run_with_output_limit(command, None, timeout, MAX_GITHUB_COMMAND_OUTPUT_BYTES)
+        .map(String::into_bytes)
+        .map_err(|error| error.to_string())
+}
+
+/// Reads repositories with a fixed number of readers. A reader takes the next repository as
+/// soon as it is free, so one slow repository holds only its own reader.
+#[implements("FR-054-AC-2", "FR-054-AC-8", "FR-054-AC-10")]
+fn read_repositories<T: Send>(
+    repositories: &BTreeSet<String>,
+    read: &(impl Fn(&str) -> Result<T, ReconcileError> + Sync),
+) -> RepositoryReads<T> {
+    let next = Mutex::new(repositories.iter());
+    let done = Mutex::new(RepositoryReads {
+        read: BTreeMap::new(),
+        failed: BTreeMap::new(),
+    });
+    std::thread::scope(|scope| {
+        for _ in 0..REPOSITORY_READERS.min(repositories.len()) {
+            scope.spawn(|| {
+                loop {
+                    let Some(repository) =
+                        next.lock().unwrap_or_else(PoisonError::into_inner).next()
+                    else {
+                        break;
+                    };
+                    let result = read(repository);
+                    let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+                    match result {
+                        Ok(value) => {
+                            done.read.insert(repository.clone(), value);
+                        }
+                        Err(error) => {
+                            done.failed.insert(repository.clone(), error.to_string());
+                        }
+                    }
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The open pull requests of each repository.
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-10")]
+pub(crate) fn read_open_pull_requests(
+    repositories: &BTreeSet<String>,
+    github: &GithubCommand<'_>,
+) -> RepositoryReads<Vec<ReconcilePullRequest>> {
+    read_repositories(repositories, &|repository| {
+        let output = github(&github_pull_request_args(
+            repository,
+            PullRequestSelection::Open,
+        ))
+        .map_err(|message| github_error(repository, "pull request listing", message))?;
+        decode_paged_pull_requests(&output)
+            .map_err(|error| github_error(repository, "pull request decoding", error.to_string()))
+    })
+}
+
+/// The branches of each repository that name one of `tickets`. GitHub filters the refs, so the
+/// cost follows the number of tickets and not the number of branches a repository has.
+#[implements("FR-054-AC-4", "FR-054-AC-10", "FR-054-AC-27")]
+pub(crate) fn search_ticket_branches(
+    repositories: &BTreeSet<String>,
+    tickets: &[String],
+    github: &GithubCommand<'_>,
+) -> RepositoryReads<TicketBranches> {
+    if tickets.is_empty() {
+        return RepositoryReads {
+            read: BTreeMap::new(),
+            failed: BTreeMap::new(),
+        };
+    }
+    read_repositories(repositories, &|repository| {
+        let failed = |message: String| github_error(repository, "branch search", message);
+        let (owner, name) = repository
+            .split_once('/')
+            .ok_or_else(|| failed("repository is not owner/name".into()))?;
+        let mut branches = TicketBranches::default();
+        for chunk in tickets.chunks(BRANCH_SEARCH_TICKETS) {
+            let arguments = [
+                "api".to_owned(),
+                "graphql".to_owned(),
+                "-f".to_owned(),
+                format!("query={}", branch_search_query(chunk).map_err(failed)?),
+                "-f".to_owned(),
+                format!("owner={owner}"),
+                "-f".to_owned(),
+                format!("name={name}"),
+            ];
+            let output = github(&arguments).map_err(failed)?;
+            let response: BranchSearchResponse =
+                serde_json::from_slice(&output).map_err(|error| failed(error.to_string()))?;
+            for (index, ticket) in chunk.iter().enumerate() {
+                let found = response
+                    .data
+                    .repository
+                    .get(&format!("t{index}"))
+                    .ok_or_else(|| failed(format!("response omits {ticket}")))?;
+                let names = found
+                    .nodes
+                    .iter()
+                    .map(|node| node.name.as_str())
+                    .filter(|branch| crate::fleet::pr_identity::contains_ticket(branch, ticket))
+                    .collect::<Vec<_>>();
+                if names.is_empty() && found.page_info.has_next_page {
+                    branches.undetermined.push(ticket.clone());
+                }
+                branches.names.extend(names.into_iter().map(str::to_owned));
+            }
+        }
+        Ok(branches)
+    })
+}
+
+/// One query with an alias per ticket. Identifiers are written into the query text, so anything
+/// but letters, digits and `-` is refused.
+#[implements("FR-054-AC-27")]
+fn branch_search_query(tickets: &[String]) -> Result<String, String> {
+    let mut query =
+        String::from("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){");
+    for (index, ticket) in tickets.iter().enumerate() {
+        if ticket.is_empty()
+            || !ticket
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(format!("{ticket:?} is not a ticket identifier"));
+        }
+        query.push_str(&format!(
+            "t{index}:refs(refPrefix:\"refs/heads/\",query:\"{ticket}\",first:{BRANCH_SEARCH_MATCHES}){{nodes{{name}} pageInfo{{hasNextPage}}}} "
+        ));
+    }
+    query.push_str("}}");
+    Ok(query)
+}
+
+#[derive(Deserialize)]
+struct BranchSearchResponse {
+    data: BranchSearchData,
+}
+
+#[derive(Deserialize)]
+struct BranchSearchData {
+    repository: BTreeMap<String, BranchSearchRefs>,
+}
+
+#[derive(Deserialize)]
+struct BranchSearchRefs {
+    nodes: Vec<BranchSearchRef>,
+    #[serde(rename = "pageInfo")]
+    page_info: BranchSearchPage,
+}
+
+#[derive(Deserialize)]
+struct BranchSearchRef {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct BranchSearchPage {
+    #[serde(rename = "hasNextPage")]
+    has_next_page: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -198,85 +406,11 @@ enum PullRequestSelection {
     Open,
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-4")]
-fn collect_github_evidence_for(
-    repositories: impl IntoIterator<Item = String>,
-    selection: PullRequestSelection,
-) -> Result<ReconcileEvidence, ReconcileError> {
-    collect_github_evidence_for_until(repositories, selection, None)
-}
-
-fn collect_github_evidence_for_until(
-    repositories: impl IntoIterator<Item = String>,
-    selection: PullRequestSelection,
-    deadline: Option<Instant>,
-) -> Result<ReconcileEvidence, ReconcileError> {
-    let repositories = repositories.into_iter().collect::<BTreeSet<_>>();
-    let mut evidence = ReconcileEvidence::default();
-    for repository in repositories {
-        let arguments = github_pull_request_args(&repository, selection);
-        let mut prs_command = Command::new("gh");
-        prs_command.args(arguments);
-        let prs_output = github_output(
-            &mut prs_command,
-            deadline,
-            &repository,
-            "pull request listing",
-        )?;
-        let pull_requests = decode_paged_pull_requests(&prs_output).map_err(|error| {
-            github_error(&repository, "pull request decoding", error.to_string())
-        })?;
-
-        let mut branches_command = Command::new("gh");
-        branches_command.args([
-            "api",
-            "--paginate",
-            &format!("repos/{repository}/branches?per_page=100"),
-            "--jq",
-            ".[].name",
-        ]);
-        let branches_output = github_output(
-            &mut branches_command,
-            deadline,
-            &repository,
-            "branch listing",
-        )?;
-        let branch_names = String::from_utf8_lossy(&branches_output)
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        evidence
-            .pull_requests
-            .insert(repository.clone(), pull_requests);
-        evidence.branches.insert(repository, branch_names);
-    }
-    Ok(evidence)
-}
-
 fn github_output(
     command: &mut Command,
-    deadline: Option<Instant>,
     repository: &str,
     operation: &'static str,
 ) -> Result<Vec<u8>, ReconcileError> {
-    if let Some(deadline) = deadline {
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err(github_error(
-                repository,
-                operation,
-                "source deadline exceeded".into(),
-            ));
-        }
-        let output = crate::agents::run_with_output_limit(
-            command,
-            None,
-            timeout,
-            MAX_GITHUB_COMMAND_OUTPUT_BYTES,
-        )
-        .map_err(|error| github_error(repository, operation, error.to_string()))?;
-        return Ok(output.into_bytes());
-    }
     let output = command
         .stdin(Stdio::null())
         .output()
@@ -456,6 +590,7 @@ pub fn evaluate_reconcile(
             && issue.attachments_complete
             && !repositories.is_empty()
             && !has_matching_branch(issue, &repositories, evidence)
+            && !evidence.unsearched.contains_key(&issue.identifier)
         {
             let age_days = issue
                 .updated_at
@@ -502,10 +637,15 @@ pub fn evaluate_reconcile(
             .unwrap_or_else(|| project.name.clone()),
         project_id: project.id.clone(),
         stale_days,
-        searched_repositories: repositories,
+        searched_repositories: repositories.clone(),
         warnings: {
             let mut warnings = Vec::new();
-            if evidence.branches.is_empty() {
+            for (ticket, reason) in &evidence.unsearched {
+                warnings.push(format!(
+                    "{ticket}: branch search incomplete, so no missing-branch finding: {reason}"
+                ));
+            }
+            if repositories.is_empty() {
                 warnings.push("no repositories available for branch search; pass --scope when the project has no linked PRs".to_owned());
             }
             if project_issues
@@ -651,7 +791,7 @@ mod tests {
         }
     }
 
-    fn recorded_evidence() -> (Vec<Issue>, ReconcileEvidence) {
+    pub(super) fn recorded_evidence() -> (Vec<Issue>, ReconcileEvidence) {
         let issues = serde_json::from_str(include_str!(
             "../tests/fixtures/reconcile/linear-project-issues.json"
         ))
@@ -672,6 +812,7 @@ mod tests {
                     pull_requests,
                 )]),
                 branches: BTreeMap::from([("agent-ix/reconcile-demo".to_owned(), branches)]),
+                unsearched: BTreeMap::new(),
             },
         )
     }
@@ -941,6 +1082,7 @@ mod bounded_collection_tests {
     use ix_trace_rs::trace;
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     #[cfg(unix)]
     #[test]
@@ -948,44 +1090,149 @@ mod bounded_collection_tests {
     fn bounded_github_command_stops_at_the_source_deadline() {
         let mut command = Command::new("sleep");
         command.arg("30");
-        let error = github_output(
-            &mut command,
-            Some(Instant::now() + Duration::from_millis(40)),
-            "agent-ix/ix-board",
-            "pull request listing",
-        )
-        .expect_err("a stalled GitHub source is bounded");
-        assert!(error.to_string().contains("did not finish within"));
+        let error = output_until(&mut command, Instant::now() + Duration::from_millis(40))
+            .expect_err("a stalled GitHub source is bounded");
+        assert!(error.contains("did not finish within"));
     }
 
     #[test]
     #[trace("FR-054-AC-8", "FR-054-AC-10")]
-    fn repository_reads_are_batched_at_four_and_preserve_complete_deterministic_results() {
+    fn repository_reads_use_four_readers_and_a_failed_repository_keeps_the_others() {
         let repositories = (0..8)
             .map(|index| format!("agent-ix/repo-{index}"))
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
         let active = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
         let barrier = Barrier::new(4);
-        let read = |repository: &str| {
+        let result = read_repositories(&repositories, &|repository| {
             let count = active.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(count, Ordering::SeqCst);
             barrier.wait();
-            let result = ReconcileEvidence {
-                pull_requests: BTreeMap::from([(repository.to_owned(), Vec::new())]),
-                branches: BTreeMap::from([(repository.to_owned(), vec!["main".into()])]),
-            };
             active.fetch_sub(1, Ordering::SeqCst);
-            Ok(result)
-        };
-        let result =
-            collect_repository_batches(&repositories, &read).expect("bounded repository reads");
+            if repository.ends_with('2') {
+                return Err(github_error(
+                    repository,
+                    "pull request listing",
+                    "down".into(),
+                ));
+            }
+            Ok(repository.to_owned())
+        });
         assert_eq!(peak.load(Ordering::SeqCst), 4);
-        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(result.read.len(), 7);
         assert_eq!(
-            result.branches.keys().cloned().collect::<Vec<_>>(),
-            repositories
+            result.failed.keys().collect::<Vec<_>>(),
+            ["agent-ix/repo-2"]
         );
-        assert_eq!(result.pull_requests.len(), 8);
+    }
+
+    #[test]
+    #[trace("FR-021-AC-6")]
+    fn a_failed_branch_search_withholds_only_the_missing_branch_finding() {
+        let (issues, recorded) = super::tests::recorded_evidence();
+        let project = crate::Project {
+            id: issues[0].project_id.clone().expect("fixture project"),
+            identifier: Some("SWM".into()),
+            name: "Program Review".into(),
+            updated_at: None,
+            description: String::new(),
+            content: None,
+            status: "Started".into(),
+            status_name: None,
+            status_category: Default::default(),
+            priority: 0,
+            sort_order: 0.0,
+            target_date: None,
+            team_keys: Vec::new(),
+            milestones: Vec::new(),
+            initiatives: Vec::new(),
+        };
+        let started = |identifier: &str| {
+            let mut issue = issues[0].clone();
+            issue.identifier = identifier.into();
+            issue.state_type = WorkflowStateType::Started;
+            issue.state_name = "In Progress".into();
+            issue.pull_requests.clear();
+            issue.attachment_urls.clear();
+            issue.attachments_complete = true;
+            issue.updated_at = Some("2026-01-01T00:00:00Z".into());
+            issue
+        };
+        let mut with_pull_request = recorded.pull_requests["agent-ix/reconcile-demo"][0].clone();
+        with_pull_request.head_ref_name = "me/swm-903".into();
+        let started_issues = [started("SWM-901"), started("SWM-902"), started("SWM-903")];
+        let repositories = BTreeSet::from(["agent-ix/demo".to_owned()]);
+        let mut evidence = ReconcileEvidence {
+            pull_requests: BTreeMap::from([("agent-ix/demo".to_owned(), vec![with_pull_request])]),
+            ..ReconcileEvidence::default()
+        };
+        search_unproven_branches(
+            &repositories,
+            &started_issues,
+            &mut evidence,
+            &|arguments| {
+                let query = arguments.join(" ");
+                assert!(!query.contains("SWM-903"), "it has a pull request: {query}");
+                Ok(br#"{"data":{"repository":{
+                "t0":{"nodes":[],"pageInfo":{"hasNextPage":true}},
+                "t1":{"nodes":[],"pageInfo":{"hasNextPage":false}}
+            }}}"#
+                    .to_vec())
+            },
+        );
+        let report = evaluate_reconcile(
+            &project,
+            &started_issues,
+            &evidence,
+            repositories.into_iter().collect(),
+            7,
+            1_800_000_000.0,
+        )
+        .expect("report");
+        assert_eq!(
+            report
+                .findings
+                .in_progress_without_pr_or_branch
+                .iter()
+                .map(|finding| finding.identifier.as_str())
+                .collect::<Vec<_>>(),
+            ["SWM-902"]
+        );
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("SWM-901"));
+        assert!(report.warnings[0].contains("agent-ix/demo"));
+    }
+
+    /// The fixture is GitHub's answer to this query for `SWM-1514` on `agent-ix/ix-board`: the
+    /// filter matches inside a branch name and ignores case.
+    #[test]
+    #[trace("FR-054-AC-27")]
+    fn a_recorded_ref_search_finds_a_mid_name_branch_in_another_case() {
+        let repositories = BTreeSet::from(["agent-ix/ix-board".to_owned()]);
+        let result = search_ticket_branches(&repositories, &["SWM-1514".to_owned()], &|_| {
+            Ok(include_bytes!("../tests/fixtures/reconcile/github-branch-search.json").to_vec())
+        });
+        let branches = &result.read["agent-ix/ix-board"];
+        assert_eq!(branches.names, ["peter/swm-1514-bounded-source-check"]);
+        assert!(branches.undetermined.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-054-AC-10", "FR-054-AC-27")]
+    fn a_cut_off_branch_search_leaves_only_that_ticket_undetermined() {
+        let repositories = BTreeSet::from(["agent-ix/demo".to_owned()]);
+        let tickets = ["SWM-1".to_owned(), "SWM-2".to_owned()];
+        let github = |_: &[String]| {
+            Ok(br#"{"data":{"repository":{
+                "t0":{"nodes":[{"name":"swm-10-other"}],"pageInfo":{"hasNextPage":true}},
+                "t1":{"nodes":[{"name":"me/swm-2-fix"},{"name":"swm-20"}],"pageInfo":{"hasNextPage":true}}
+            }}}"#
+            .to_vec())
+        };
+        let result = search_ticket_branches(&repositories, &tickets, &github);
+        let branches = &result.read["agent-ix/demo"];
+        assert_eq!(branches.names, ["me/swm-2-fix"]);
+        assert_eq!(branches.undetermined, ["SWM-1"]);
+        assert!(branch_search_query(&["SWM-1\"){".to_owned()]).is_err());
     }
 }

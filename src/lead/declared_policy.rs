@@ -8,9 +8,9 @@ mod engine;
 
 #[allow(unused_imports)]
 pub(crate) use engine::{
-    BuildIdentity, BuildPhase, Decision, Delivery, Disposition, Effect, EffectResult,
-    ExecutionBinding, ExecutionRole, FactSource, Facts, Input, Instruction, Lifecycle,
-    OperationEvidence, OperationMode, Owner, Policy, PolicyError, PolicyFormat,
+    BuildIdentity, BuildPhase, CaseTriggerSource, Decision, Delivery, Disposition, Effect,
+    EffectResult, ExecutionBinding, ExecutionRole, FactSource, Facts, Input, Instruction,
+    Lifecycle, OperationEvidence, OperationMode, Owner, Policy, PolicyError, PolicyFormat,
     RequestBuildIdentity, Resolution, Substate, TrackerRead, Transition,
 };
 

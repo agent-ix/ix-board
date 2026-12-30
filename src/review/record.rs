@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::{
     MarkerComment,
@@ -255,6 +256,28 @@ pub(crate) enum MarkerKind<'a> {
         round: u64,
         mergeable: bool,
     },
+}
+
+/// The tracker comment filter that every comment [`read`] takes for a record of one of `kinds`
+/// passes. The marker may have space around it and may be malformed, and still holds both parts.
+fn holds_marker(kinds: &[&str]) -> Value {
+    let named = kinds
+        .iter()
+        .map(|kind| json!({"body": {"contains": kind}}))
+        .collect::<Vec<_>>();
+    json!({"body": {"contains": "<!--"}, "or": named})
+}
+
+/// The filter of the `reviewer` and `reviewer-dispositions` records.
+#[implements("FR-066-AC-14")]
+pub(crate) fn review_filter() -> Value {
+    holds_marker(&["reviewer"])
+}
+
+/// The filter of every record [`read`] reads, `lead-record` too.
+#[implements("FR-066-AC-12")]
+pub(crate) fn any_record_filter() -> Value {
+    holds_marker(&["reviewer", "lead-record"])
 }
 
 /// `SR-NNN` with at least three digits.

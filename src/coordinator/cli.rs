@@ -215,6 +215,7 @@ fn failure_observation(reason: &str) -> Observation {
         inventory: Inventory {
             observed_ms,
             member_tickets: std::collections::BTreeSet::new(),
+            membership_read: false,
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
             actionable_tickets: Default::default(),

@@ -8,7 +8,11 @@ use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use super::super::sources;
-use super::{CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, RESUME_SECONDS, UNUSED_SECONDS, named_pulls};
+use super::{
+    CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, RESUME_SECONDS, UNUSED_SECONDS, keep_posted,
+    named_pulls,
+};
+use crate::MarkerComment;
 use crate::fleet::github::ChangePullRequest;
 use crate::flow::pack::{time_seconds, time_text};
 use crate::tracker::{Answer, CallFailure, GraphQl};
@@ -29,7 +33,18 @@ pub(crate) struct Comment {
 
 /// Whether a comment matches the parts of a tracker comment filter that ix-board sends. A part it
 /// does not know fails the test, so a filter is never ignored.
-fn matches(filter: &Value, comment: &Comment) -> bool {
+///
+/// The fields of a filter must all match. Linear reads an object inside an `or` list differently:
+/// one of its fields is enough. An object of several fields inside an `and` list was never tried
+/// there, so it fails the test.
+pub(crate) fn matches(filter: &Value, comment: &Comment) -> bool {
+    let fields = filter.as_object().unwrap();
+    fields
+        .iter()
+        .all(|(name, wanted)| part(name, wanted, comment))
+}
+
+fn part(name: &str, wanted: &Value, comment: &Comment) -> bool {
     let within = |list: &Value, value: &str| {
         list["in"]
             .as_array()
@@ -39,27 +54,27 @@ fn matches(filter: &Value, comment: &Comment) -> bool {
     };
     let since =
         |bound: &Value, at: i64| at >= time_seconds(bound["gte"].as_str().unwrap()).unwrap();
-    filter.as_object().unwrap().iter().all(|(name, wanted)| {
-        let any = |list: &Value| list.as_array().unwrap().iter().any(|f| matches(f, comment));
-        match name.as_str() {
-            "and" => wanted
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|f| matches(f, comment)),
-            "or" => any(wanted),
-            "id" => within(wanted, &comment.id),
-            "issue" => within(&wanted["id"], &comment.ticket),
-            "createdAt" => since(wanted, comment.created),
-            "updatedAt" => since(wanted, comment.updated),
-            "body" => match (wanted["startsWith"].as_str(), wanted["contains"].as_str()) {
-                (Some(prefix), None) => comment.body.starts_with(prefix),
-                (None, Some(part)) => comment.body.contains(part),
-                _ => panic!("unknown body filter {wanted}"),
-            },
-            other => panic!("unknown filter {other}"),
-        }
-    })
+    let mut listed = wanted.as_array().into_iter().flatten();
+    match name {
+        "and" => listed.all(|filter| {
+            assert_eq!(filter.as_object().unwrap().len(), 1, "untried {filter}");
+            matches(filter, comment)
+        }),
+        "or" => listed.any(|filter| {
+            let mut fields = filter.as_object().unwrap().iter();
+            fields.any(|(name, wanted)| part(name, wanted, comment))
+        }),
+        "id" => within(wanted, &comment.id),
+        "issue" => within(&wanted["id"], &comment.ticket),
+        "createdAt" => since(wanted, comment.created),
+        "updatedAt" => since(wanted, comment.updated),
+        "body" => match (wanted["startsWith"].as_str(), wanted["contains"].as_str()) {
+            (Some(prefix), None) => comment.body.starts_with(prefix),
+            (None, Some(part)) => comment.body.contains(part),
+            _ => panic!("unknown body filter {wanted}"),
+        },
+        other => panic!("unknown filter {other}"),
+    }
 }
 
 /// The answer of a tracker that holds `comments` to a comment query: one page of the size the query
@@ -718,4 +733,89 @@ fn pull_requests_are_named_as_record_markers_and_text_write_them() {
         named_pulls(body).into_iter().collect::<Vec<_>>(),
         ["a.b_c-d#12", "last#6", "other#3"]
     );
+}
+
+/// A record posted at `at` on `ticket` for pull request `number`, at the tracker and as
+/// `review post` hands it to the kept evidence.
+fn posted(tracker: &Tracker, id: &str, ticket: &str, number: u64, at: i64) -> MarkerComment {
+    tracker.post(id, ticket, number, at);
+    let comments = tracker.comments.borrow();
+    let comment = comments.last().unwrap();
+    MarkerComment {
+        id: Some(comment.id.clone()),
+        created_at: Some(time_text(comment.created)),
+        body: comment.body.clone(),
+    }
+}
+
+/// The ids of the records the evidence at `store` holds.
+fn held(store: &Store) -> Vec<String> {
+    let connection = rusqlite::Connection::open(store.0.path().join("cache.sqlite3")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT id FROM review_evidence_records ORDER BY id")
+        .unwrap();
+    let ids = statement.query_map([], |row| row.get(0)).unwrap();
+    ids.collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+#[trace("FR-066-AC-18", "FR-071-AC-15")]
+fn a_posted_record_is_kept_at_once_and_costs_the_next_run_no_read_of_its_ticket() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let path = store.0.path().join("cache.sqlite3");
+    let prs = [pull(1, NOW - 30 * DAY)];
+    let first = posted(&tracker, "first", "t1", 1, NOW - 20 * DAY);
+    // No run has begun the evidence, so nothing says what else it lacks: it stays absent.
+    keep_posted(&path, "workspace", "t1", &[first]).unwrap();
+    assert!(!path.exists());
+    store.run(&tracker, &prs, NOW);
+    assert_eq!(held(&store), ["first"]);
+
+    let second = posted(&tracker, "second", "t1", 1, NOW + 60);
+    keep_posted(&path, "workspace", "t1", std::slice::from_ref(&second)).unwrap();
+    keep_posted(&path, "another-workspace", "t1", &[second]).unwrap();
+    assert_eq!(held(&store), ["first", "second"]);
+    // The run finds what a full read finds, for its one read of updates.
+    assert_eq!(store.run(&tracker, &prs, NOW + 120), 1);
+}
+
+#[test]
+#[trace("FR-066-AC-18")]
+fn a_posted_record_never_stands_for_the_unread_records_of_its_ticket() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let path = store.0.path().join("cache.sqlite3");
+    let known = [pull(1, NOW - 30 * DAY)];
+    tracker.post("first", "t1", 1, NOW - 20 * DAY);
+    // An old record of pull request 2, on a ticket no run has read.
+    tracker.post("old", "t2", 2, NOW - 20 * DAY);
+    store.run(&tracker, &known, NOW);
+    let new = posted(&tracker, "new", "t2", 2, NOW + 60);
+    keep_posted(&path, "workspace", "t2", &[new]).unwrap();
+
+    // A run that has requests for the updates only gives no answer for it.
+    let both = [known[0].clone(), pull(2, NOW - 30 * DAY)];
+    let (_, deferred) = store.limited(&tracker, &both, NOW + 120, 1);
+    assert_eq!(deferred, BTreeSet::from(["example-repo#2".to_owned()]));
+    // The next one reads the ticket, so it holds the old record as well.
+    store.run(&tracker, &both, NOW + 180);
+    assert_eq!(held(&store), ["first", "new", "old"]);
+}
+
+#[test]
+#[trace("FR-066-AC-18")]
+fn a_record_the_evidence_already_read_is_not_replaced_by_the_posted_text() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let path = store.0.path().join("cache.sqlite3");
+    let prs = [pull(1, NOW - 30 * DAY)];
+    store.run(&tracker, &prs, NOW);
+    let sent = posted(&tracker, "c1", "t1", 1, NOW + 60);
+    {
+        let mut comments = tracker.comments.borrow_mut();
+        comments[0].body.push_str(" edited");
+        comments[0].updated = NOW + 90;
+    }
+    store.run(&tracker, &prs, NOW + 120);
+    keep_posted(&path, "workspace", "t1", &[sent]).unwrap();
+    // Long after the edit, no read of updates would bring it back.
+    store.run(&tracker, &prs, NOW + 3 * DAY);
 }

@@ -3,6 +3,14 @@
 
 //! Coordinator adoption of a case already in an exact native assignment.
 
+mod merge;
+pub(crate) use merge::{VerifiedMerge, verified_merge_for_case};
+
+mod close;
+#[cfg(target_os = "linux")]
+pub(crate) use close::{CloseSources, PlanClose, planned_close};
+pub(crate) use close::{VerifiedClose, verified_close_for_case};
+
 use super::*;
 use crate::program_registry::ProgramDefinition;
 use ix_trace_rs::implements;
@@ -55,26 +63,31 @@ impl CaseStore {
             if current.len() > MAX_CASE_BYTES {
                 return Err("declared case exceeds its read bound");
             }
-            let prior: CaseRecord =
+            let latest: CaseRecord =
                 serde_json::from_str(&current).map_err(|_| "declared case row is malformed")?;
+            if latest.case_id != record.case_id {
+                return Err("an existing case authority conflicts with this adoption");
+            }
+            let history: String = tx
+                .query_row(
+                    "SELECT payload FROM declared_case_event WHERE case_id=?1 AND revision=1",
+                    params![latest.case_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "declared adoption history read failed")?;
+            if history.len() > MAX_CASE_BYTES {
+                return Err("declared adoption history exceeds its read bound");
+            }
+            let prior: CaseRecord = serde_json::from_str(&history)
+                .map_err(|_| "declared adoption history is malformed")?;
             let mut retry = record;
             retry.transition.at_ms = prior.transition.at_ms;
             if retry != prior
                 || prior.transition.at_ms <= 0
                 || prior.transition.at_ms > target.now_ms
+                || (latest.revision == 1 && history != current)
             {
                 return Err("an existing case authority conflicts with this adoption");
-            }
-            let history: Option<String> = tx
-                .query_row(
-                    "SELECT payload FROM declared_case_event WHERE case_id=?1 AND revision=1",
-                    params![prior.case_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|_| "declared adoption history read failed")?;
-            if history.as_deref() != Some(current.as_str()) {
-                return Err("declared adoption history does not match the current case");
             }
             return Ok(prior);
         }
@@ -100,6 +113,82 @@ impl CaseStore {
             .map_err(|_| "declared case adoption commit failed")?;
         Ok(record)
     }
+
+    fn append_case_revision(
+        &mut self,
+        prior: &CaseRecord,
+        next: impl FnOnce() -> Result<CaseRecord, String>,
+    ) -> Result<CaseRecord, String> {
+        let prior_revision = i64::try_from(prior.revision)
+            .map_err(|_| "declared case revision exceeds its bound")?;
+        let next_revision = prior_revision
+            .checked_add(1)
+            .ok_or("declared case revision exceeds its bound")?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "declared case revision fence unavailable")?;
+        read_current_revision(&tx, prior, prior_revision)?;
+        let mut next = next()?;
+        next.revision = next_revision as u64;
+        let payload =
+            serde_json::to_string(&next).map_err(|_| "declared case serialization failed")?;
+        if payload.len() > MAX_CASE_BYTES {
+            return Err("declared case exceeds its storage bound".into());
+        }
+        tx.execute(
+            "UPDATE declared_case_current SET revision=?1,payload=?2
+             WHERE program=?3 AND ticket=?4 AND case_id=?5 AND revision=?6",
+            params![
+                next_revision,
+                payload,
+                prior.program,
+                prior.ticket,
+                prior.case_id,
+                prior_revision,
+            ],
+        )
+        .map_err(|_| "declared case revision write failed")?;
+        tx.execute(
+            "INSERT INTO declared_case_event(case_id,revision,payload) VALUES(?1,?2,?3)",
+            params![prior.case_id, next_revision, payload],
+        )
+        .map_err(|_| "declared case history write failed")?;
+        tx.commit()
+            .map_err(|_| "declared case revision commit failed")?;
+        Ok(next)
+    }
+}
+
+fn read_current_revision(
+    tx: &rusqlite::Transaction<'_>,
+    prior: &CaseRecord,
+    prior_revision: i64,
+) -> Result<(), String> {
+    let current: String = tx
+        .query_row(
+            "SELECT payload FROM declared_case_current
+             WHERE program=?1 AND ticket=?2 AND case_id=?3 AND revision=?4",
+            params![prior.program, prior.ticket, prior.case_id, prior_revision],
+            |row| row.get(0),
+        )
+        .map_err(|_| "the exact declared case revision changed")?;
+    if current.len() > MAX_CASE_BYTES
+        || serde_json::from_str::<CaseRecord>(&current).as_ref().ok() != Some(prior)
+    {
+        return Err("the exact declared case evidence changed".into());
+    }
+    let history: String = tx
+        .query_row(
+            "SELECT payload FROM declared_case_event WHERE case_id=?1 AND revision=?2",
+            params![prior.case_id, prior_revision],
+            |row| row.get(0),
+        )
+        .map_err(|_| "declared case history read failed")?;
+    if history != current {
+        return Err("declared case history does not match its current revision".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn authorize(
@@ -247,6 +336,8 @@ fn adoption_record(
         dependencies: Vec::new(),
         facts: Facts::new(),
         triggers: Facts::new(),
+        verified_merge: None,
+        verified_close: None,
         transition: CaseTransition {
             operation: "adopt".into(),
             from: String::new(),
@@ -267,18 +358,18 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
-    const NOW: i64 = 10_042;
-    const COORDINATOR: &str = "titan:dev:coord";
-    const LANE: &str = "titan:dev:lead";
+    pub(super) const NOW: i64 = 10_042;
+    pub(super) const COORDINATOR: &str = "titan:dev:coord";
+    pub(super) const LANE: &str = "titan:dev:lead";
 
-    fn protected_directory() -> tempfile::TempDir {
+    pub(super) fn protected_directory() -> tempfile::TempDir {
         tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
             .unwrap()
     }
 
-    fn fixture() -> (ProgramDefinition, Snapshot, AssignmentRevision) {
+    pub(super) fn fixture() -> (ProgramDefinition, Snapshot, AssignmentRevision) {
         let program = serde_json::from_value(json!({
             "version":1,"program":"AIDLC","coordinator":COORDINATOR,
             "lanes":[{"address":LANE,"slots":1}],
@@ -304,7 +395,7 @@ mod tests {
         )
     }
 
-    fn read_target<'a>(
+    pub(super) fn read_target<'a>(
         work: &'a Snapshot,
         sample: &'a native::Evidence,
         assignment: &'a AssignmentRevision,

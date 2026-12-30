@@ -52,8 +52,58 @@ pub(super) fn validate(
     validate_facts(policy, lifecycle)?;
     validate_operations(policy, lifecycle, execution)?;
     validate_rules(policy, lifecycle, execution)?;
+    validate_case_trigger_sources(policy)?;
     validate_lane(policy)?;
     validate_build(policy)?;
+    Ok(())
+}
+
+fn validate_case_trigger_sources(policy: &Policy) -> Checked {
+    use CaseTriggerIdentity::{
+        AssignmentEpoch, CaseId, Lane, MergeCommit, NativeBinding, Program, PullRequestNumber,
+        SourceRepository, Ticket,
+    };
+    if policy.case_trigger_sources.is_empty() {
+        return Ok(());
+    }
+    let source = policy
+        .case_trigger_sources
+        .get("close")
+        .ok_or(InvalidPolicy("unknown protected case trigger source"))?;
+    let matching = [
+        CaseId,
+        Ticket,
+        Program,
+        Lane,
+        NativeBinding,
+        AssignmentEpoch,
+        SourceRepository,
+        PullRequestNumber,
+        MergeCommit,
+    ];
+    if policy.format != PolicyFormat::V2
+        || policy.case_trigger_sources.len() != 1
+        || source.case_rule != "CL-STOP-07"
+        || source.producer != CaseTriggerProducer::ProtectedVerifiedMerge
+        || source.matching != matching
+        || source.facts != ["merge_verified", "guard:CloseAfterMerge"]
+        || policy.fact_sources("merge_verified")
+            != Some(&[FactSource::ProtectedCase, FactSource::ProviderPull])
+        || !policy.case_rules.iter().any(|rule| {
+            rule.id == source.case_rule
+                && rule.state.as_deref() == Some("Merged")
+                && rule.branches.iter().any(|branch| {
+                    branch.effect.operation.as_deref() == Some("close")
+                        && branch.effect.result == EffectResult::Move
+                        && branch.effect.owner == Some(Owner::CodeLead)
+                        && branch.requires == source.facts
+                })
+        })
+    {
+        return Err(InvalidPolicy(
+            "invalid protected verified merge trigger source",
+        ));
+    }
     Ok(())
 }
 
@@ -513,10 +563,76 @@ fn validate_lane(policy: &Policy) -> Checked {
             "lane Stop allow lacks positive authority, child, disposition or HALT evidence",
         ));
     }
-    validate_awaiting_assignment(policy)
+    let declaration_guard = validate_stop_declaration_guards(policy)?;
+    validate_awaiting_assignment(policy, usize::from(declaration_guard))
 }
 
-fn validate_awaiting_assignment(policy: &Policy) -> Checked {
+fn validate_stop_declaration_guards(policy: &Policy) -> Checked<bool> {
+    use FactSource::{LaneScope, NativeJournal, ProtectedCase};
+    let guards = [
+        (
+            0,
+            "LaneStopDeclarationAuthorityRequired",
+            "lane_stop_due_authority_unavailable",
+            Instruction::VerifyLaneAssignment,
+            Selector::MissingLaneSource,
+        ),
+        (
+            3,
+            "LaneStopDeclarationRequired",
+            "lane_stop_due_ticket_verified",
+            Instruction::CorrectStopDeclaration,
+            Selector::ScopeTicketOrder,
+        ),
+    ];
+    if !policy
+        .rules()
+        .any(|rule| guards.iter().any(|(_, id, _, _, _)| rule.id == *id))
+    {
+        return Ok(false);
+    }
+    if policy.format != PolicyFormat::V2
+        || policy.fact_sources("lane_scoped_stop_intake_verified")
+            != Some(&[LaneScope, NativeJournal])
+        || policy.fact_sources("lane_stop_declaration_unusable") != Some(&[NativeJournal])
+    {
+        return Err(InvalidPolicy("invalid scoped Stop declaration authority"));
+    }
+    for (position, id, predicate, instruction, selector) in guards {
+        let Some(rule) = policy.lane_rules.get(position).filter(|rule| rule.id == id) else {
+            return Err(InvalidPolicy("invalid scoped Stop declaration rule order"));
+        };
+        let [branch] = rule.branches.as_slice() else {
+            return Err(InvalidPolicy("invalid scoped Stop declaration branches"));
+        };
+        let effect = &branch.effect;
+        if branch.requires
+            != [
+                "lane_scoped_stop_intake_verified",
+                "lane_stop_declaration_unusable",
+                predicate,
+            ]
+            || policy.fact_sources(predicate) != Some(&[LaneScope, ProtectedCase])
+            || effect.result != EffectResult::Hold
+            || effect.instruction != Some(instruction)
+            || effect.select != Some(selector)
+            || effect.tracker_read != Some(TrackerRead::None)
+            || !no_operation(effect)
+            || !plain_effect(effect)
+            || !effect.matching.is_empty()
+            || effect.substate.is_some()
+            || effect.delivery.is_some()
+            || effect.lifecycle.is_some()
+            || effect.disposition.is_some()
+            || effect.resume_event.is_some()
+        {
+            return Err(InvalidPolicy("invalid scoped Stop declaration refusal"));
+        }
+    }
+    Ok(true)
+}
+
+fn validate_awaiting_assignment(policy: &Policy, first: usize) -> Checked {
     use FactSource::{LaneScope, NativeJournal, ProtectedCase};
     let mut empty = policy
         .rules()
@@ -533,7 +649,7 @@ fn validate_awaiting_assignment(policy: &Policy) -> Checked {
     let effect = &branch.effect;
     if empty.next().is_some()
         || policy.format != PolicyFormat::V2
-        || !policy.lane_rules.first().is_some_and(|rule| {
+        || !policy.lane_rules.get(first).is_some_and(|rule| {
             rule.id == "LaneAuthorityRequired"
                 && rule.branches.first().is_some_and(|branch| {
                     branch.requires == ["lane_authority_missing"]
@@ -543,7 +659,7 @@ fn validate_awaiting_assignment(policy: &Policy) -> Checked {
         })
         || !policy
             .lane_rules
-            .get(1)
+            .get(first + 1)
             .is_some_and(|lane| lane.id == rule.id)
         || rule.id != "LaneAwaitingFleetAssignment"
         || rule.branches.len() != 1
@@ -769,8 +885,8 @@ fn validate_request_sources(policy: &Policy) -> Checked {
 fn valid_selector(effect: &Effect) -> bool {
     use EffectResult::{Hold, Move};
     use Instruction::{
-        DeclareChildBinding, DeclareHalt, SelectedCaseMove, VerifyCaseEvidence,
-        VerifyLaneAssignment,
+        CorrectStopDeclaration, DeclareChildBinding, DeclareHalt, SelectedCaseMove,
+        VerifyCaseEvidence, VerifyLaneAssignment,
     };
     match effect.select {
         None => true,
@@ -788,7 +904,9 @@ fn valid_selector(effect: &Effect) -> bool {
                     && effect.independence == Some(Independence::DeclaredDependencies)
                     && effect.on_ambiguity == Some(VerifyCaseEvidence)
             }
-            Some(VerifyCaseEvidence | DeclareHalt) => effect.result == Hold,
+            Some(VerifyCaseEvidence | DeclareHalt | CorrectStopDeclaration) => {
+                effect.result == Hold
+            }
             _ => false,
         },
     }

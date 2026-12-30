@@ -19,6 +19,7 @@ mod sr_file;
 pub(crate) mod stats;
 
 use std::{
+    cell::OnceCell,
     io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -30,6 +31,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+use crate::MarkerComment;
 use crate::fleet::github::{MarkdownFile, PullRequestReads};
 use crate::flow::PackDir;
 use crate::program_registry::{Programs, recorded_risks};
@@ -70,6 +72,8 @@ pub enum Code {
     Tracker,
     /// The posted comment did not read back as sent.
     ReadBack,
+    /// The tracker did not say whether it wrote the comment, and does not list it.
+    WriteUnknown,
     /// The repository's assurance profiles could not be read.
     AssuranceProfile,
     /// The program plans that record the change's risk level could not be read.
@@ -87,7 +91,11 @@ impl Code {
             | Self::NoReview
             | Self::Round => 2,
             Self::Invalid => 3,
-            Self::Tracker | Self::ReadBack | Self::AssuranceProfile | Self::Plan => 4,
+            Self::Tracker
+            | Self::ReadBack
+            | Self::WriteUnknown
+            | Self::AssuranceProfile
+            | Self::Plan => 4,
         }
     }
 }
@@ -127,14 +135,16 @@ macro_rules! exit_table {
 Exit status:
   0  post: posted, read back, SR id unique     merge-ready: ready
   1  post: -                                   merge-ready: not ready
-  2  post: refused, nothing posted             merge-ready: refused (GitHub target)
+  2  post: refused, this record not posted     merge-ready: refused (GitHub target)
   3  post: invalid input, nothing posted       merge-ready: invalid input, pack or
                                                --repo-dir
   4  post: tracker failure, or posted and the  merge-ready: tracker failure, or the
-     read-back failed (comment id given)       assurance profiles or the program
-                                               plans were not read
+     read-back failed (comment id given), or   assurance profiles or the program
+     not known to be posted (write_unknown)    plans were not read
   6  post: posted, SR id collision             merge-ready: -
-  7  post: posted, SR file id not written      merge-ready: -"
+  7  post: posted, SR file id not written      merge-ready: -
+With several records the status speaks for one of them, and others may have been
+posted: each object of 'records' says what became of its record."
     };
 }
 
@@ -147,10 +157,22 @@ tracker only: a GitHub URL or owner/repo#n given as the ticket is refused.
 Review (no --round): reads the SR file, allocates the SR id (highest SR-NNN on
 the ticket plus one, or --first-id if higher; three digits at least), builds the
 `<!-- reviewer ... -->` marker, the `**SR-NNN · #N · PASS|FAIL**` heading, the
-findings table and the `+++ [reviewer data]` yaml block, posts it, adds the
-has-review label, reads the comment back and checks it, re-reads the ticket to
-check that no earlier reviewer record owns the same SR id, then writes the
-allocated id into the SR file's frontmatter.
+findings table and the `+++ [reviewer data]` yaml block, posts it, reads the
+comment back and checks it, reads in the same request the review records added
+since to check that no earlier reviewer record owns the same SR id, adds the
+has-review label, then writes the allocated id into the SR file's frontmatter.
+
+Several records in one call: repeat --method and --file, one pair per record in
+the same order, for one ticket, PR, head and round. --lang is given once for all
+or once per record. Use this form for every method of a review run: the ticket's
+review history is read once for the whole call. A record that breaks a rule stops
+the call before anything is posted. One the ticket already holds is refused as a
+duplicate and the others are posted, so a call that was cut short is completed
+by running it again. After a tracker failure no later record is sent.
+
+Requests to the tracker, whatever the number of other comments on the ticket: one
+for the review history (one more per 100 review records), one per record, one to
+verify them all, and at most three when the ticket lacks the has-review label.
 
 SR id ownership: for one repository on one ticket, an SR id belongs to the
 earliest reviewer record that carries it (creation time, then comment id). A
@@ -178,15 +200,17 @@ SR file sections read (a quire SpecReview):
   ## New findings (disposition pass N)    table of the round's new findings
   ## Notes                                optional, posted as one 'Notes:' line
 
-Refused (exit 2, nothing posted): a GitHub target; a record for the same PR,
-method and head (duplicate) or for the same PR and method at another head; a
+Refused (exit 2, the refused record is not posted): a GitHub target; a record for
+the same PR, method and head (duplicate; the call's other records are still
+posted) or for the same PR and method at another head; a
 disposition round with no review, already present, or not above the artifact's
 latest round.
 
 Invalid (exit 3, nothing posted): data that breaks the record rules (clean vs
 findings, table ids or severities that differ from the data block, an empty
 required field, a severity other than high or medium, a trace finding without
-test_id/claimed_ac/correct_ac, an excerpt over 600 characters, a disposition set
+test_id/claimed_ac/correct_ac, an excerpt over 600 characters, a method or file
+given twice, --method, --file and --lang counts that differ, a disposition set
 other than the open findings, fixed without after_excerpt, another outcome
 without reason, --mergeable yes while a finding stays still-open or a new one is
 added); prose with a bare --- line,
@@ -198,6 +222,15 @@ Output: one JSON object
    \"read_back\":\"passed\",\"sr_file_id_updated\",\"sr_file_error\"?,
    \"collision\"?:{\"winner_comment_id\",\"loser_comment_id\"}}
 On a refusal or failure: {\"error\":<code>,\"message\",\"sr_id\"?,\"comment_id\"?}.
+With several records: {\"records\":[...]}, one such object per record in the order
+given, each with its \"method\" and \"file\". The exit status is 4 when any record
+has 4, else the highest of the records' statuses. A call that is refused or
+invalid as a whole prints the single error object.
+
+write_unknown (exit 4): the tracker did not say whether it wrote the comment, and
+does not list it. It is never sent again by itself. Run the same command again: a
+comment that did arrive is refused as a duplicate. A create that a request limit
+held back is not one of these: it is a 'tracker' failure and was not posted.
 
 ",
     exit_table!()
@@ -359,21 +392,22 @@ pub struct PostArgs {
     /// Pull request as <repo>#<n> (or <owner>/<repo>#<n>).
     #[arg(long)]
     pub pr: String,
-    /// Review method, such as code-review, gap-analysis or spec-review/integrity.
-    #[arg(long)]
-    pub method: String,
+    /// Review method, such as code-review, gap-analysis or spec-review/integrity; repeat with
+    /// --file for each record.
+    #[arg(long = "method", required = true)]
+    pub methods: Vec<String>,
     /// Full commit hash reviewed (or checked, for a disposition round).
     #[arg(long)]
     pub head: String,
-    /// The SpecReview file the method wrote.
-    #[arg(long)]
-    pub file: PathBuf,
+    /// The SpecReview file the method wrote; one for each --method, in the same order.
+    #[arg(long = "file", required = true)]
+    pub files: Vec<PathBuf>,
     /// Repository as <owner>/<name>.
     #[arg(long)]
     pub repo: String,
-    /// Primary language reviewed; required for a review.
-    #[arg(long, value_enum)]
-    pub lang: Option<Lang>,
+    /// Primary language reviewed; required for a review. Once for all records, or once for each.
+    #[arg(long = "lang", value_enum)]
+    pub langs: Vec<Lang>,
     /// Reviewer model id.
     #[arg(long)]
     pub model: String,
@@ -585,9 +619,13 @@ fn fail(out: &mut dyn Write, err: &mut dyn Write, error: &ReviewError) -> u8 {
 /// Reads the `.md` files under `spec/` of a repository (`owner/name`) at a commit.
 type ReadRecords<'a> = &'a dyn Fn(&str, &str) -> Result<Vec<MarkdownFile>, String>;
 
+/// Gives the review evidence kept on this host the comments just posted on an issue.
+type KeepPosted<'a> = &'a dyn Fn(&str, &[MarkerComment]) -> Result<(), String>;
+
 /// The tracker and repository a command runs against.
 pub(crate) struct Env<'a> {
     pub tracker: &'a dyn Fn() -> Result<Box<dyn Tracker + 'a>, ReviewError>,
+    pub keep: KeepPosted<'a>,
     pub diff: &'a dyn Fn(&Path) -> Box<dyn Diff>,
     pub records: ReadRecords<'a>,
     pub programs: &'a dyn Fn() -> Result<Programs, String>,
@@ -595,45 +633,175 @@ pub(crate) struct Env<'a> {
     pub clock: &'a dyn Fn() -> DateTime<Utc>,
 }
 
-fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
-    post::check_ticket_key(&args.ticket)?;
+/// One record of a `review post` call and what became of it.
+#[derive(Serialize)]
+struct Recorded<'a> {
+    method: &'a str,
+    file: &'a Path,
+    #[serde(flatten)]
+    result: Outcome,
+}
+
+/// What became of one record: posted, or why it was not.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Outcome {
+    Posted(Box<Posted>),
+    Failed(ReviewError),
+}
+
+impl Outcome {
+    fn exit(&self) -> u8 {
+        match self {
+            Self::Posted(posted) => posted.outcome.exit(),
+            Self::Failed(error) => error.code.exit(),
+        }
+    }
+
+    fn describe(&self, err: &mut dyn Write) {
+        let _ = match self {
+            Self::Posted(posted) if posted.outcome == PostOutcome::Posted => Ok(()),
+            Self::Posted(posted) => writeln!(
+                err,
+                "posted {} as {}, outcome {:?}",
+                posted.comment_id, posted.sr_id, posted.outcome
+            ),
+            Self::Failed(error) => writeln!(err, "{}", error.message),
+        };
+    }
+}
+
+/// Every record of a `review post` call.
+#[derive(Serialize)]
+struct RecordedAll<'a> {
+    records: Vec<Recorded<'a>>,
+}
+
+impl RecordedAll<'_> {
+    /// A record the tracker failed on needs attention first; else the highest status.
+    #[implements("FR-066-AC-16")]
+    fn exit(&self) -> u8 {
+        let statuses = || self.records.iter().map(|record| record.result.exit());
+        let failed = Code::Tracker.exit();
+        if statuses().any(|status| status == failed) {
+            failed
+        } else {
+            statuses().max().unwrap_or(0)
+        }
+    }
+}
+
+/// The request and SR file of each record the arguments name.
+#[implements("FR-066-AC-16")]
+fn post_records(
+    args: &PostArgs,
+) -> Result<Vec<(PostRequest, sr_file::SrFile, &Path)>, ReviewError> {
+    let invalid = |message: String| ReviewError::new(Code::Invalid, message);
+    let count = args.methods.len();
+    if args.files.len() != count {
+        return Err(invalid(format!(
+            "{count} --method and {} --file: give one --file for each --method, in the same order",
+            args.files.len()
+        )));
+    }
+    if args.langs.len() > 1 && args.langs.len() != count {
+        return Err(invalid(format!(
+            "{count} --method and {} --lang: give --lang once, or once for each --method",
+            args.langs.len()
+        )));
+    }
     let first_id = args
         .first_id
         .as_deref()
         .map(|id| {
-            record::sr_number(id).ok_or_else(|| {
-                ReviewError::new(Code::Invalid, format!("--first-id {id} is not SR-NNN"))
-            })
+            record::sr_number(id).ok_or_else(|| invalid(format!("--first-id {id} is not SR-NNN")))
         })
         .transpose()?;
-    let text = std::fs::read_to_string(&args.file).map_err(|e| {
-        ReviewError::new(
-            Code::Invalid,
-            format!("cannot read {}: {e}", args.file.display()),
-        )
-    })?;
-    let sr = sr_file::SrFile::parse(&text).map_err(|e| ReviewError::new(Code::Invalid, e))?;
-    let request = PostRequest {
-        ticket: args.ticket.clone(),
-        pr: args.pr.clone(),
-        method: args.method.clone(),
-        head: args.head.clone(),
-        lang: args
-            .lang
-            .and_then(|l| l.to_possible_value())
-            .map(|v| v.get_name().to_owned()),
-        provenance: provenance(args)?,
-        first_id,
-        round: args.round,
-        mergeable: args.mergeable.map(|m| matches!(m, YesNo::Yes)),
-    };
+    let mut parsed = Vec::new();
+    for (index, file) in args.files.iter().enumerate() {
+        if args.files[..index].contains(file) {
+            return Err(invalid(format!("--file {} is given twice", file.display())));
+        }
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| invalid(format!("cannot read {}: {e}", file.display())))?;
+        let sr = sr_file::SrFile::parse(&text).map_err(|e| {
+            invalid(if count > 1 {
+                format!("{}: {e}", file.display())
+            } else {
+                e
+            })
+        })?;
+        parsed.push((sr, file.as_path()));
+    }
+    let provenance = provenance(args)?;
+    Ok(args
+        .methods
+        .iter()
+        .zip(parsed)
+        .enumerate()
+        .map(|(index, (method, (sr, file)))| {
+            let request = PostRequest {
+                ticket: args.ticket.clone(),
+                pr: args.pr.clone(),
+                method: method.clone(),
+                head: args.head.clone(),
+                lang: args
+                    .langs
+                    .get(index)
+                    .or(args.langs.first())
+                    .and_then(ValueEnum::to_possible_value)
+                    .map(|v| v.get_name().to_owned()),
+                provenance: provenance.clone(),
+                first_id,
+                round: args.round,
+                mergeable: args.mergeable.map(|m| matches!(m, YesNo::Yes)),
+            };
+            (request, sr, file)
+        })
+        .collect())
+}
+
+#[implements("FR-066-AC-10", "FR-066-AC-16", "FR-066-AC-18")]
+fn run_post<'a>(
+    args: &'a PostArgs,
+    env: &Env<'_>,
+    err: &mut dyn Write,
+) -> Result<RecordedAll<'a>, ReviewError> {
+    post::check_ticket_key(&args.ticket)?;
+    let records = post_records(args)?;
     let tracker = (env.tracker)()?;
-    let mut posted = post::post(&request, &sr, tracker.as_ref())?;
-    post::write_sr_file(&mut posted, |text| {
-        std::fs::write(&args.file, text)
-            .map_err(|e| format!("cannot write {}: {e}", args.file.display()))
-    });
-    Ok(posted)
+    let requests: Vec<_> = records.iter().map(|(r, sr, _)| (r, sr)).collect();
+    let batch = post::post_all(&requests, tracker.as_ref())?;
+    if !batch.comments.is_empty()
+        && let Err(error) = (env.keep)(&batch.issue_id, &batch.comments)
+    {
+        // The records are on the ticket, where the next reader finds them.
+        let _ = writeln!(err, "posted, but not noted in the local evidence: {error}");
+    }
+    let records = args
+        .methods
+        .iter()
+        .zip(&args.files)
+        .zip(batch.results)
+        .map(|((method, file), result)| {
+            let result = match result {
+                Ok(mut posted) => {
+                    post::write_sr_file(&mut posted, |text| {
+                        std::fs::write(file, text)
+                            .map_err(|e| format!("cannot write {}: {e}", file.display()))
+                    });
+                    Outcome::Posted(Box::new(posted))
+                }
+                Err(error) => Outcome::Failed(error),
+            };
+            Recorded {
+                method,
+                file,
+                result,
+            }
+        })
+        .collect();
+    Ok(RecordedAll { records })
 }
 
 #[implements(
@@ -749,17 +917,16 @@ pub(crate) fn run_with(
     err: &mut dyn Write,
 ) -> u8 {
     match command {
-        Command::Post(args) => match run_post(&args, env) {
-            Ok(posted) => {
-                if posted.outcome != PostOutcome::Posted {
-                    let _ = writeln!(
-                        err,
-                        "posted {} as {}, outcome {:?}",
-                        posted.comment_id, posted.sr_id, posted.outcome
-                    );
+        Command::Post(args) => match run_post(&args, env, err) {
+            Ok(all) => {
+                for record in &all.records {
+                    record.result.describe(err);
                 }
-                emit(out, &posted);
-                posted.outcome.exit()
+                match all.records.as_slice() {
+                    [one] => emit(out, &one.result),
+                    _ => emit(out, &all),
+                }
+                all.exit()
             }
             Err(error) => fail(out, err, &error),
         },
@@ -796,9 +963,11 @@ pub fn run(command: Command) -> ExitCode {
         )),
         _ => None,
     };
+    let namespace = OnceCell::new();
     let tracker = || -> Result<Box<dyn Tracker>, ReviewError> {
         crate::LinearGraphQlSource::from_env()
             .map(|source| {
+                namespace.get_or_init(|| crate::WorkspaceSource::cache_namespace(&source));
                 let source = match &request_caller {
                     Some(caller) => source.with_request_caller(caller.clone()),
                     None => source,
@@ -812,8 +981,18 @@ pub fn run(command: Command) -> ExitCode {
         PullRequestReads::live(GITHUB_TIMEOUT).markdown_files(repository, commit, profile::RECORDS)
     };
     let programs = || Programs::load().map_err(|error| error.to_string());
+    let keep = |issue: &str, comments: &[MarkerComment]| match namespace.get() {
+        Some(namespace) => crate::flow::review_evidence::keep_posted(
+            &crate::default_cache_path().map_err(|error| error.to_string())?,
+            namespace,
+            issue,
+            comments,
+        ),
+        None => Ok(()),
+    };
     let env = Env {
         tracker: &tracker,
+        keep: &keep,
         diff: &diff,
         records: &records,
         programs: &programs,

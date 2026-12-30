@@ -32,12 +32,19 @@ pub(crate) fn child_dispatch_granted(_: &str, _: &Binding) -> Result<(), String>
     Err(UNSUPPORTED.into())
 }
 
-#[implements("FR-057-AC-24")]
+/// Whether this host holds declared-child authority for `binding`. As on Linux, a lane running
+/// on another machine has none here; a local Codex lane cannot be verified on this host.
+#[implements("FR-057-AC-24", "FR-054-AC-27")]
 pub(crate) fn child_dispatch_enabled(_: &str, binding: &Binding) -> Result<bool, String> {
-    if binding.kind != "codex" {
+    if binding.kind != "codex" || (!cfg!(feature = "declared-lead-policy") && is_remote(binding)) {
         return Ok(false);
     }
     Err(UNSUPPORTED.into())
+}
+
+fn is_remote(binding: &Binding) -> bool {
+    relay_core::machine_name()
+        .is_ok_and(|machine| !machine.as_str().eq_ignore_ascii_case(&binding.machine))
 }
 
 #[cfg(test)]
@@ -56,6 +63,14 @@ mod tests {
             kind: "codex".into(),
             address: "fixture:dev:lead".into(),
         };
+        if cfg!(not(feature = "declared-lead-policy")) {
+            // The fixture machine is not this one, so this host holds no authority for it.
+            assert_eq!(child_dispatch_enabled("EXAMPLE", &binding), Ok(false));
+        }
+        binding.machine = relay_core::machine_name()
+            .expect("local machine name")
+            .as_str()
+            .to_owned();
         assert!(child_dispatch_enabled("EXAMPLE", &binding).is_err());
         assert!(child_dispatch_granted("EXAMPLE", &binding).is_err());
         assert!(child_hook_caller("EXAMPLE", &binding).is_err());

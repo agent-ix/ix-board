@@ -41,16 +41,37 @@ const MOST_MOVES_PER_CHANGE: usize = 8;
 
 /// The fact a source gives of one change: its pull requests are merged.
 const MERGED: &str = "merged";
-pub(super) const CLOSE_AUTHORIZED: &str = "tracker-close-authorized";
+pub(crate) const CLOSE_AUTHORIZED: &str = "tracker-close-authorized";
 const CLOSE_UNCONFIRMED: &str = "tracker-close-unconfirmed";
-const CLOSE_RECONCILED: &str = "tracker-close-reconciled";
+pub(crate) const CLOSE_RECONCILED: &str = "tracker-close-reconciled";
 
-pub(super) fn close_deadline(authorization: &Event) -> i64 {
+pub(crate) fn close_deadline(authorization: &Event) -> i64 {
     // One provider read and at most one update share this window. A different
     // controller can take over an unanswered attempt only after it expires.
     authorization
         .at_ms
         .saturating_add(crate::linear::REQUEST_TIMEOUT.as_secs() as i64 * 2_000)
+}
+
+/// Resolve the same governed change close that the plan controller would authorize.
+#[cfg(target_os = "linux")]
+pub(crate) fn protected_close_operation(
+    plan: &super::document::Plan,
+    rules: &super::rules::Rules,
+    ticket: &str,
+) -> Result<Option<Operation>, String> {
+    let pack = &rules
+        .of(Kind::Change)
+        .map_err(|error| error.to_string())?
+        .pack;
+    Editor::new(
+        plan.clone(),
+        rules,
+        "lead case-close",
+        "",
+        crate::work_scope::now_ms(),
+    )
+    .close_binding(ticket, pack, None)
 }
 
 /// The fact of a batch or group: every pull request of its members is merged.

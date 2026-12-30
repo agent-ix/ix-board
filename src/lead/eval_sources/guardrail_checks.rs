@@ -17,7 +17,7 @@ use super::{
     guardrail_coverage::{DeclaredGuardrail, RuleGroup, bind_scenarios},
     guardrail_scenarios,
 };
-use crate::lead::declared_policy::PolicyFormat;
+use crate::lead::declared_policy::{CaseTriggerSource, PolicyFormat};
 
 // These are fixture inputs. Rule IDs and outcomes for them come from the policy.
 const CASE_STATES: &[&str] = &[
@@ -57,6 +57,8 @@ struct Policy {
     format: String,
     facts: BTreeMap<String, IgnoredAny>,
     operation_evidence: BTreeMap<String, OperationEvidence>,
+    #[serde(default)]
+    case_trigger_sources: BTreeMap<String, CaseTriggerSource>,
     case_rules: Vec<Rule>,
     child_rule: Rule,
     lane_rules: Vec<Rule>,
@@ -83,6 +85,7 @@ pub(super) enum Selection {
     BuildRefused(Option<&'static str>),
     LaneAuthority(&'static str),
     LaneFallback,
+    CaseUnknown(&'static str),
 }
 
 pub(super) struct ScenarioRecipe {
@@ -165,9 +168,16 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
         .lane_rules
         .iter()
         .any(|rule| rule.id == guardrail_scenarios::AWAITING_ASSIGNMENT_RULE);
+    let stop_declarations = policy
+        .lane_rules
+        .iter()
+        .any(|rule| rule.id == guardrail_scenarios::STOP_DECLARATION_RULE);
     let registry: Vec<_> = case_ids
         .into_iter()
-        .chain(guardrail_scenarios::rule_ids(format, awaiting_assignment).map(str::to_owned))
+        .chain(
+            guardrail_scenarios::rule_ids(format, awaiting_assignment, stop_declarations)
+                .map(str::to_owned),
+        )
         .collect();
     let groups = policy.groups();
     let declared = groups
@@ -196,7 +206,11 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
             .find(|rule| rule.id == *binding.scenario)
             .ok_or_else(|| format!("missing rule {} after coverage binding", binding.rule.id))?;
         let recipes = if binding.rule.group == RuleGroup::Case {
-            case_scenarios(rule, &policy.operation_evidence)?
+            case_scenarios(
+                rule,
+                &policy.operation_evidence,
+                policy.case_trigger_sources.get("close"),
+            )?
         } else {
             guardrail_scenarios::scenarios(rule, &siblings, format)?
         };
@@ -254,6 +268,7 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
 fn case_scenarios(
     rule: &Rule,
     operation_evidence: &BTreeMap<String, OperationEvidence>,
+    close_source: Option<&CaseTriggerSource>,
 ) -> Result<Vec<ScenarioRecipe>, String> {
     let state = rule.state.as_deref().ok_or("case rule has no state")?;
     let operations: Map<String, Value> = rule
@@ -263,7 +278,7 @@ fn case_scenarios(
         .filter_map(|branch| branch.effect["operation"].as_str())
         .map(|operation| (operation.into(), Value::Bool(false)))
         .collect();
-    rule.branches.iter().enumerate().map(|(index, branch)| {
+    let mut scenarios = rule.branches.iter().enumerate().map(|(index, branch)| {
         let mut facts = facts_for_branch(rule, index)?;
         let mut triggers = operations.clone();
         if let Some(operation) = branch.effect["operation"].as_str() {
@@ -280,7 +295,34 @@ fn case_scenarios(
             branch: index,
             selection: Selection::None,
         })
-    }).collect()
+    }).collect::<Result<Vec<_>, String>>()?;
+    if let Some(close) = close_source.filter(|source| source.case_rule == rule.id) {
+        let facts: Map<String, Value> = close
+            .facts
+            .iter()
+            .map(|fact| (fact.clone(), json!(true)))
+            .collect();
+        let branch = rule
+            .branches
+            .len()
+            .checked_sub(1)
+            .ok_or("missing close fallback")?;
+        scenarios.push(ScenarioRecipe {
+            id: format!("{}-no-recorded-close", rule.id),
+            input: json!({"kind":"case","state":state,"facts":facts,"triggers":{}}),
+            selection: Selection::CaseUnknown("recorded_case_triggers"),
+            branch,
+        });
+        let mut facts = facts;
+        facts.insert("merge_verified".into(), Value::Null);
+        scenarios.push(ScenarioRecipe {
+            id: format!("{}-unverified-protected-merge", rule.id),
+            input: json!({"kind":"case","state":state,"facts":facts,"triggers":{"close":true}}),
+            selection: Selection::CaseUnknown("merge_verified"),
+            branch,
+        });
+    }
+    Ok(scenarios)
 }
 
 pub(super) fn facts_for_branch(rule: &Rule, index: usize) -> Result<Map<String, Value>, String> {
@@ -350,6 +392,8 @@ fn expectation(
         "build_refused"
     } else if matches!(recipe.selection, Selection::LaneFallback) {
         "lane_fallback"
+    } else if matches!(recipe.selection, Selection::CaseUnknown(_)) {
+        "on_unknown"
     } else if recipe.input["kind"] == "case"
         && effect["result"] == "hold"
         && branch.requires.is_empty()
@@ -416,6 +460,10 @@ fn expectation(
             }
             None
         }
+        Selection::CaseUnknown(fact) => {
+            expect.insert("missing_fact".into(), json!(fact));
+            None
+        }
     };
     if let Some((key, value)) = selected {
         expect.insert(key.into(), json!(value));
@@ -458,7 +506,7 @@ mod tests {
                 requires: vec!["verified".into()],
             },
         )]);
-        let cases = case_scenarios(&rule, &evidence).unwrap();
+        let cases = case_scenarios(&rule, &evidence, None).unwrap();
         assert_eq!(
             cases[0].input["facts"],
             json!({"approved":true,"findings":false,"verified":true})

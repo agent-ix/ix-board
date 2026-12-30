@@ -6,6 +6,8 @@ use std::{cell::RefCell, collections::VecDeque};
 use ix_trace_rs::trace;
 
 use super::*;
+use crate::flow::pack::time_text;
+use crate::flow::review_evidence::tests::{Comment, matches};
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const PR: &str = "https://github.com/fixture/private/pull/6";
@@ -262,4 +264,146 @@ fn changed_duplicate_or_wrong_author_readback_is_refused() {
         run(&request, Mode::Reader, &duplicate),
         Err(Refusal::Record)
     ));
+}
+
+/// Linear holding one issue: answers each query from its comments, 100 to a page.
+struct Issue {
+    comments: RefCell<Vec<Comment>>,
+    requests: RefCell<usize>,
+}
+
+const CREATED: i64 = 1_790_000_000;
+
+impl Issue {
+    fn new(unrelated: usize, records: &[String]) -> LinearTracker<Self> {
+        let notes = (0..unrelated).map(|_| "the reviewer waits for a build".to_owned());
+        let comments = notes
+            .chain(records.iter().cloned())
+            .enumerate()
+            .map(|(index, body)| Comment {
+                id: format!("comment-{index}"),
+                ticket: "issue-42".into(),
+                created: CREATED,
+                updated: CREATED,
+                body,
+            })
+            .collect();
+        LinearTracker(Self {
+            comments: RefCell::new(comments),
+            requests: RefCell::new(0),
+        })
+    }
+}
+
+impl GraphQl for Issue {
+    fn call(&self, query: &str, variables: Value) -> Result<Value, String> {
+        *self.requests.borrow_mut() += 1;
+        let mut comments = self.comments.borrow_mut();
+        let node =
+            |c: &Comment| json!({"id": c.id, "body": c.body, "createdAt": time_text(c.created)});
+        if query.contains("ProtectedReviewPostTarget") {
+            return Ok(identity("author-1"));
+        }
+        if query.contains("mutation ReviewComment") {
+            comments.push(Comment {
+                id: "comment-original".into(),
+                ticket: "issue-42".into(),
+                created: CREATED + 60,
+                updated: CREATED + 60,
+                body: variables["body"].as_str().unwrap().to_owned(),
+            });
+            return Ok(json!({"commentCreate": {"success": true,
+                "comment": {"id": "comment-original"}}}));
+        }
+        if query.contains("ProtectedReviewComment") {
+            let mut proof = proof("author-1");
+            proof["comment"]["createdAt"] = json!(time_text(CREATED + 60));
+            return Ok(proof);
+        }
+        let listed: Vec<_> = comments
+            .iter()
+            .filter(|c| matches(&variables["filter"], c))
+            .collect();
+        let start: usize = variables["after"]
+            .as_str()
+            .map_or(0, |cursor| cursor.parse().unwrap());
+        let end = (start + 100).min(listed.len());
+        let next = (end < listed.len()).then(|| end.to_string());
+        Ok(page(
+            listed[start..end].iter().map(|c| node(c)).collect(),
+            next.as_deref(),
+        ))
+    }
+}
+
+fn protected(tracker: &LinearTracker<Issue>, kind: &str, mode: Mode) -> Result<Value, Refusal> {
+    let request = serde_json::to_vec(&envelope(kind)).unwrap();
+    dispatch(&request, mode, &scope(), tracker, &head)
+}
+
+#[test]
+#[trace("FR-066-AC-12", "FR-066-AC-15")]
+fn protected_review_cost_ignores_unrelated_conversation() {
+    for unrelated in [0, 100, 500] {
+        let tracker = Issue::new(unrelated, &[]);
+        let reply = protected(&tracker, "post_reserved_review", Mode::Writer).unwrap();
+        assert_eq!(reply["result"]["comment_id"], "comment-original");
+        assert_eq!(*tracker.0.requests.borrow(), 3, "{unrelated}");
+        let reply = protected(&tracker, "read_review_snapshot", Mode::Reader).unwrap();
+        assert_eq!(reply["result"]["complete"], true);
+        assert_eq!(*tracker.0.requests.borrow(), 5, "{unrelated}");
+    }
+}
+
+#[test]
+#[trace("FR-066-AC-12")]
+fn protected_review_still_finds_every_conflict_among_unrelated_comments() {
+    let lead = "<!-- lead-record repo=fixture/private pr=private#6 kind=rebase exit=0 -->";
+    let conflicts = [
+        body(),
+        body().replace("SR-010", "SR-011"),
+        // Malformed records of this review or pull request, and a lead record among them.
+        "\t<!--reviewer repo=fixture/private id=SR-010 -->".to_owned(),
+        "<!-- reviewer-dispositions repo=fixture/private id=SR-010 -->".to_owned(),
+        lead.to_owned(),
+    ];
+    for conflict in conflicts {
+        let tracker = Issue::new(500, std::slice::from_ref(&conflict));
+        let refused = protected(&tracker, "post_reserved_review", Mode::Writer);
+        assert!(matches!(refused, Err(Refusal::Record)), "{conflict}");
+        assert_eq!(tracker.0.comments.borrow().len(), 501, "nothing is posted");
+
+        // The same record arrives after the post: the reader refuses it.
+        let tracker = Issue::new(500, &[]);
+        protected(&tracker, "post_reserved_review", Mode::Writer).unwrap();
+        let late = Comment {
+            id: "late".into(),
+            ticket: "issue-42".into(),
+            created: CREATED + 120,
+            updated: CREATED + 120,
+            body: conflict.clone(),
+        };
+        tracker.0.comments.borrow_mut().push(late);
+        let refused = protected(&tracker, "read_review_snapshot", Mode::Reader);
+        assert!(matches!(refused, Err(Refusal::Record)), "{conflict}");
+    }
+}
+
+#[test]
+#[trace("FR-066-AC-12")]
+fn protected_review_refuses_an_original_that_was_removed_or_lost_its_marker() {
+    for edited in [None, Some("the review was withdrawn")] {
+        let tracker = Issue::new(500, &[]);
+        protected(&tracker, "post_reserved_review", Mode::Writer).unwrap();
+        {
+            let mut comments = tracker.0.comments.borrow_mut();
+            let mut original = comments.pop().unwrap();
+            if let Some(text) = edited {
+                original.body = text.to_owned();
+                comments.push(original);
+            }
+        }
+        let refused = protected(&tracker, "read_review_snapshot", Mode::Reader);
+        assert!(matches!(refused, Err(Refusal::Linear)), "{edited:?}");
+    }
 }

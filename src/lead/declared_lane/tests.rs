@@ -41,6 +41,91 @@ fn view<'a>(
     }
 }
 
+fn verified_merged_record(ticket: &str) -> CaseRecord {
+    let mut case = record(ticket, "Merged", json!({}), json!({}));
+    let repository = "agent-ix/example";
+    let commit = "a".repeat(40);
+    let number = 8;
+    case.transition.operation = "adopt".into();
+    case.transition.from.clear();
+    case.transition.evidence = vec![format!("github:{repository}#{number}@{commit}")];
+    case.verified_merge = Some(
+        serde_json::from_value(json!({
+            "case_id":case.case_id, "ticket":case.ticket, "program":case.program, "lane":case.lane,
+            "native_binding":case.binding, "assignment_epoch_ms":case.assignment_epoch_ms,
+            "subject":{"repository":repository,"number":number,"commit":commit},
+            "merged_at_ms":9,
+        }))
+        .unwrap(),
+    );
+    case
+}
+
+#[test]
+#[trace("FR-057-AC-27")]
+fn recorded_case_facts_without_the_protected_merge_do_not_authorize_close() {
+    let policy = embedded().unwrap();
+    if policy.verified_merge_trigger_facts().is_none() {
+        return;
+    }
+    let mut unverified = record(
+        "SWM-3",
+        "Merged",
+        json!({"merge_verified":true,"guard:CloseAfterMerge":true}),
+        json!({"close":true}),
+    );
+    unverified.transition.evidence =
+        vec!["github:https://github.com/agent-ix/example/pull/8".into()];
+    let decision = evaluate_case(policy, &unverified, None).unwrap();
+    assert_eq!(decision.rule_id.as_deref(), Some("CL-STOP-07"));
+    assert_eq!(decision.resolution, Resolution::OnUnknown);
+    assert_eq!(decision.effect.result, EffectResult::Hold);
+    assert_eq!(
+        decision.missing_fact.as_deref(),
+        Some("recorded_case_triggers")
+    );
+    assert_eq!(
+        due_stop_tickets(
+            policy,
+            &Projection {
+                cases: vec![unverified],
+                missing_tickets: vec![],
+            },
+            true,
+            |_| true,
+        )
+        .unwrap(),
+        ["SWM-3"]
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-27")]
+fn naked_closed_facts_do_not_settle_a_case_under_the_protected_close_policy() {
+    let policy = embedded().unwrap();
+    if policy.verified_merge_trigger_facts().is_none() {
+        return;
+    }
+    let mut case = verified_merged_record("SWM-3");
+    case.state = "Closed".into();
+    case.revision = 3;
+    case.transition.operation = "close".into();
+    case.transition.from = "Merged".into();
+    case.transition.to = "Closed".into();
+    case.facts
+        .insert("close_evidence_verified".into(), Some(true));
+    case.facts
+        .insert("registered_resume_settled".into(), Some(true));
+    let decision = evaluate_case(policy, &case, None).unwrap();
+    assert_eq!(decision.rule_id.as_deref(), Some("CL-STOP-08"));
+    assert_eq!(decision.effect.result, EffectResult::Hold);
+    let legacy = crate::lead::declared_policy::embedded_legacy().unwrap();
+    assert_eq!(
+        evaluate_case(legacy, &case, None).unwrap().effect.result,
+        EffectResult::Settled
+    );
+}
+
 #[test]
 fn independent_move_survives_unknown_case_but_missing_authority_wins_first() {
     let policy = embedded().unwrap();
@@ -48,12 +133,7 @@ fn independent_move_survives_unknown_case_but_missing_authority_wins_first() {
     let mut cases = Projection {
         cases: vec![
             record("SWM-1", "Ready", json!({}), json!({"assign":true})),
-            record(
-                "SWM-2",
-                "Merged",
-                json!({"merge_verified":true,"guard:CloseAfterMerge":true}),
-                json!({"close":true}),
-            ),
+            verified_merged_record("SWM-2"),
         ],
         missing_tickets: vec![],
     };
@@ -162,12 +242,7 @@ fn reviewer_move_is_visible_without_granting_the_lead_and_absent_dependency_is_n
         Some("declared_move_owner_authority")
     );
 
-    cases.cases[0] = record(
-        "SWM-1",
-        "Merged",
-        json!({"merge_verified":true,"guard:CloseAfterMerge":true}),
-        json!({"close":true}),
-    );
+    cases.cases[0] = verified_merged_record("SWM-1");
     cases.cases[0].dependencies.push("SWM-OTHER".into());
     let answer = evaluate(policy, view(&scope, &cases, &children), |_, _| {
         HaltEvidence::Missing
@@ -223,7 +298,7 @@ fn declared_stop_result_checks_every_case_in_either_order() {
 #[test]
 #[trace("FR-057-AC-18", "FR-057-AC-20")]
 fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() {
-    let policy = embedded().unwrap();
+    let policy = crate::lead::declared_policy::embedded_legacy().unwrap();
     let children = declared_child::Projection::default();
     let scope = ["SWM-1".into(), "SWM-2".into()];
     let mut cases = Projection {
