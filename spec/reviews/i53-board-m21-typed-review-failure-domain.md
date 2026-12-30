@@ -15,9 +15,11 @@ FSL 0.4.1 checked the existing 3,072 one-offer admission combinations and named 
 
 Additional grant and definition traces use arbitrary issuer, identity and revision values for role and task kind. They verify adoption of a matching declaration, refusal of a different issuer, stale revision or different case kind, preservation of the already settled assignment grant, and exactly one spend of a named transfer approval. The intact model returned true. Mutations allowing duplicate assignment or transfer spend, reuse of the assignment grant as transfer approval, a stale definition revision, a wrong definition issuer, or a mismatched case kind each returned false.
 
+The exact replay witnesses cover stale and unavailable current evidence after a recorded adoption. They also cover changes to the original issuer, occurrence ID and immutable content, and an unseen attempt with unavailable evidence. Exact replay spends neither grant. The intact model returned true. Mutations requiring live definitions for replay, ignoring any original identity or content coordinate, or spending on replay each returned false.
+
 ### Review selection
 
-- Scope: large, covering one cross-repository operating requirement, 18 source rows, 47 typed binding variants and 10 states.
+- Scope: large, covering one cross-repository operating requirement, 18 source rows, 49 typed binding variants and 10 states.
 - Methods: base, integrity, dependency, failure-domain and scope-boundary, with direct object and criterion-strength checks.
 - Reason: the draft defines a shared interface and its cross-repository evidence and custody responsibilities.
 - Skipped: other lenses are outside the selected boundaries. The module catalog contains a skeleton and no applicable active AssuranceProfile was found.
