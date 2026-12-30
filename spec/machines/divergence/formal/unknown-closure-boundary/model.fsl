@@ -10,12 +10,14 @@ object Boundary identity (id) {
   closureAuth: Boolean;
   negativeEvidence: Boolean;
   stopHold: Boolean;
+  laterRoute: Boolean;
   operation PersistExactInvestigationBeforeDeadline() modifies self.duty, self.stopHold;
   operation T05UnknownAtOwnerDeadline() modifies self.due, self.duty, self.stopHold;
   operation T04FreshNegativeProof() modifies self.phase, self.negativeEvidence;
   operation IssueExactInquiryClosureAuthority() modifies self.closureAuth;
   operation T24CloseInquiryRetainDuty() modifies self.phase, self.stopHold;
   operation T25ProtectDutyInStopCut() modifies self.stopHold;
+  operation T26OriginalDeadlineAfterClosure() modifies self.due, self.laterRoute;
 }
 
 population boundaries: Boundary;

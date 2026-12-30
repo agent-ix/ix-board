@@ -48,6 +48,9 @@ post ToT23 using v on D::Machine::T23 { self.phase = pre(self.phase) }
 pre FromT24 using v on D::Machine::T24 { self.phase = 0 }
 post ToT24 using v on D::Machine::T24 { self.phase = 7 }
 
+pre FromT26 using v on D::Machine::T26 { self.phase = 7 }
+post ToT26 using v on D::Machine::T26 { self.phase = pre(self.phase) }
+
 terminal Finished using v on D when { self.phase = 7 };
 possible ReachDetected using v over (m: D::Machine) { m.phase = 0 }
 possible ReachClassified using v over (m: D::Machine) { m.phase = 1 }

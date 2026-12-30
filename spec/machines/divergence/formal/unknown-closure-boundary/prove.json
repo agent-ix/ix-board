@@ -35,6 +35,9 @@
         "claim": "StopSeesClosedInquiryBeforeDeadline"
       },
       {
+        "claim": "LaterDeadlineRoutesOriginalClosedInquiryDuty"
+      },
+      {
         "claim": "UnknownClosureStillHoldsStop"
       },
       {

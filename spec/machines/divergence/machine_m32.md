@@ -93,6 +93,13 @@ operating_contract:
     - id: source_clock
       authority: ix://agent-ix/ix-board/FR-1593
   transitions:
+    - id: m32_t26_closed_1_1
+      operation: m32_t26_closed_1_1
+      event: ix://agent-ix/ix-board/E085
+      actor: board_deadline_evaluator
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
     - id: m32_t03_detected_1_1
       operation: m32_t03_detected_1_1
       event: ix://agent-ix/dev-team/E211
@@ -801,6 +808,13 @@ operating_contract:
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-3"]
       emitted_events: []
   guards:
+    - clause: retained_investigation_deadline_due_after_closure
+      evidence:
+        - fact: ix://agent-ix/ix-board/E085
+          authority: ix://agent-ix/ix-board/FR-1574
+        - fact: ix://agent-ix/ix-board/E394
+          authority: ix://agent-ix/ix-board/FR-1593
+      on_unknown: reconcile
     - clause: all_types_reconciled_and_release_scoped
       evidence:
         - fact: ix://agent-ix/ix-board/E394
@@ -960,11 +974,11 @@ operating_contract:
       on_unknown: refuse
   clocks:
     - id: source_investigation
-      authority: ix://agent-ix/ix-board/FR-1593
+      authority: ix://agent-ix/ix-board/FR-1574
       starts_on: ix://agent-ix/dev-team/E084
       expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/FR-1593-AC-4
-      cancel_on: ["ix://agent-ix/ix-board/E394"]
+      cancel_on: []
 ---
 # [M32] M32 Divergence and reconciliation
 
@@ -978,6 +992,7 @@ Each guard field projects the named condition from authenticated, versioned evid
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
+| condition_retained_investigation_deadline_due_after_closure | Boolean | 0..1 | |
 | condition_all_types_reconciled_and_release_scoped | Boolean | 0..1 | |
 | condition_compatible_additional_type | Boolean | 0..1 | |
 | condition_corrective_duty_in_progress | Boolean | 0..1 | |
@@ -1007,6 +1022,14 @@ Each guard field projects the named condition from authenticated, versioned evid
 | condition_verified_outcome_needs_corrective_authority | Boolean | 0..1 | |
 
 ## Invariants
+
+### retained_investigation_deadline_due_after_closure
+
+The exact M14 E085 matches the live investigation duty, original clock, current case revision and continuing custody retained by the administrative E394 closure. A foreign or unreadable deadline cannot change the original hold.
+
+```filament
+self.condition_retained_investigation_deadline_due_after_closure = true
+```
 
 ### all_types_reconciled_and_release_scoped
 
@@ -1050,7 +1073,7 @@ self.condition_exact_corrective_move_and_provider_result = true
 
 ### exact_evidence_deadline_due
 
-Verified condition for M32-T12. exact occurrence's declared obligation and deadline.
+Verified condition for M32-T12. Compare the exact occurrence, current M14 obligation and original deadline. The Board case controller must verify an eligible independent recipient and commit the route on that same cut. Missing recipient evidence leaves the original duty and phase active.
 
 ```filament
 self.condition_exact_evidence_deadline_due = true
@@ -1058,7 +1081,7 @@ self.condition_exact_evidence_deadline_due = true
 
 ### exact_independent_read_refused
 
-Verified condition for M32-T15. same occurrence/source/claim; no effect dispatch.
+Verified condition for M32-T15. Match refusal to the same occurrence, source, original claim and absence of effect dispatch; verify the independent successor and exact original duty before committing a Board route. If the successor is unavailable, retain the original duty and phase.
 
 ```filament
 self.condition_exact_independent_read_refused = true
@@ -1218,13 +1241,19 @@ self.condition_verified_contradiction_with_all_supported_types = true
 
 ### verified_outcome_needs_corrective_authority
 
-Verified condition for M32-T14.
+Verified condition for M32-T14. Bind the verified E009 to its original effect, independent read claim and current occurrence, and verify the designated eligible owner before committing a Board route on the same protected cut.
 
 ```filament
 self.condition_verified_outcome_needs_corrective_authority = true
 ```
 
 ## Operations
+
+### m32_t26_closed_1_1
+
+M32-T26. Read the due event for the exact investigation retained after administrative closure. The inquiry stays Closed and the original claim/hold remains active. M14 owns the route and does not create another obligation.
+
+Pre: retained_investigation_deadline_due_after_closure
 
 ### m32_t03_detected_1_1
 
@@ -1378,7 +1407,7 @@ Pre: independent_read_retry_within_budget
 
 ### m32_t12_awaitingevidence_1_1
 
-M32-T12. Read E085 for K32-1. Record no further effect.
+M32-T12. Read E085 only from the exact persisted M14 deadline and live condition. The Board case controller separately commits one original occurrence, retained obligation and independently qualified recipient with stable E393 outbox. If no eligible recipient is verified, keep original custody and do not publish a route.
 
 Pre: exact_evidence_deadline_due
 
@@ -1402,13 +1431,13 @@ Pre: provider_and_case_agree
 
 ### m32_t14_reconciling_1_1
 
-M32-T14. Read E009 (verified outcome needs a corrective move, a lifecycle correction or an owner decision). Record no further effect.
+M32-T14. Read exact E009 requiring a corrective move or decision. The Board case controller commits the original occurrence and outstanding obligation to the independently verified recipient before publishing one E393; unavailable owner evidence retains original custody.
 
 Pre: verified_outcome_needs_corrective_authority
 
 ### m32_t15_reconciling_1_1
 
-M32-T15. Read typed refusal of independent read authorization. retain refusal evidence and old custody
+M32-T15. Retain the exact source refusal and original custody. The Board case controller alone commits any authenticated replacement route and one stable E393 outbox. A source refusal or missing recipient supplies no route.
 
 Pre: exact_independent_read_refused
 
@@ -1849,6 +1878,7 @@ Pre: owner_interrupted
 
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
+| Closed | Closed | m32_t26_closed_1_1 | retained_investigation_deadline_due_after_closure | |
 | Detected | Classified | m32_t03_detected_1_1 | verified_contradiction_with_all_supported_types | |
 | Detected | Classified | m32_t03_detected_1_2 | verified_contradiction_with_all_supported_types | |
 | Detected | Closed | m32_t04_detected_1_1 | fresh_verified_negative_evidence_for_exact_source | |
@@ -1964,6 +1994,8 @@ Pre: owner_interrupted
 ## Authority and scope
 
 
+For assigned activity the protected observation joins the exact original case kind and revision, role declaration and task kind, assignment epoch and applicable generation. Foreign role, kind or case evidence can support an attributable divergence finding when the expected and actual records identify the mismatch. It cannot authorize a corrective move, release or transfer. The independent reconciliation reviewer derives capabilities from the current role and task-kind declarations and exact claim and remains separate from the original actor. Non-assignment investigation records retain their explicit owner and scope without inventing a role, task kind or case.
+
 
 ## Guard evidence catalogue
 
@@ -1985,6 +2017,8 @@ Pre: owner_interrupted
 
 
 ## Protected operating records
+
+M14 reads the original committed E393 route and E394 closure as evidence, pinned to the exact occurrence, obligation, recipient and disposition. Replay returns the original evidence. Neither event creates an E086 claim, creates a second obligation or settles terminal accounting. Administrative E394 or a still-unknown E009 leaves the persisted M14 deadline and active Stop hold intact. Only M14's scoped settlement, or its verified authorised transfer with a successor and original disposition, can end the original clock.
 
 One occurrence keeps every type it supports. The routing label is the first in this order; it erases none.
 

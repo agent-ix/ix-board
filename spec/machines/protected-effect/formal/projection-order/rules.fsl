@@ -1,0 +1,44 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+profile inf = "filament.temporal.infinite-trace/v1";
+model D = "agent-ix/i53-m31-projection-order";
+
+pre BeforeReserveOriginal using v on D::Boundary::ReserveOriginal { self.stage = 0 }
+post AfterReserveOriginal using v on D::Boundary::ReserveOriginal { self.stage = 1 and self.scopeMatches }
+pre BeforeRefusePrematureE391 using v on D::Boundary::RefusePrematureE391 { self.stage = 0 }
+post AfterRefusePrematureE391 using v on D::Boundary::RefusePrematureE391 { self.prematureProjection }
+pre BeforeProjectCommittedE391 using v on D::Boundary::ProjectCommittedE391 { self.stage >= 1 and self.stage <= 5 }
+post AfterProjectCommittedE391 using v on D::Boundary::ProjectCommittedE391 { self.reserveProjected }
+pre BeforeAcceptExactAdapterAdmission using v on D::Boundary::AcceptExactAdapterAdmission { self.stage = 1 and self.reserveProjected and self.scopeMatches }
+post AfterAcceptExactAdapterAdmission using v on D::Boundary::AcceptExactAdapterAdmission { self.stage = 2 }
+pre BeforeSpendClaimBeforeInvocation using v on D::Boundary::SpendClaimBeforeInvocation { self.stage = 2 and self.scopeMatches and not self.claimUnknown }
+post AfterSpendClaimBeforeInvocation using v on D::Boundary::SpendClaimBeforeInvocation { self.stage = 3 }
+pre BeforeInvokeOnce using v on D::Boundary::InvokeOnce { self.stage = 3 and self.invoked = 0 }
+post AfterInvokeOnce using v on D::Boundary::InvokeOnce { self.stage = 4 and self.invoked = 1 }
+pre BeforeProjectOwningE005 using v on D::Boundary::ProjectOwningE005 { self.stage = 4 and self.invoked = 1 }
+post AfterProjectOwningE005 using v on D::Boundary::ProjectOwningE005 { self.dispatchProjected }
+pre BeforeRefusePrematureE005 using v on D::Boundary::RefusePrematureE005 { self.stage <= 3 }
+post AfterRefusePrematureE005 using v on D::Boundary::RefusePrematureE005 { self.prematureProjection }
+pre BeforeUnknownClaimStore using v on D::Boundary::UnknownClaimStore { self.stage = 2 }
+post AfterUnknownClaimStore using v on D::Boundary::UnknownClaimStore { self.claimUnknown }
+pre BeforeSealProvablyUnclaimedAtExpiry using v on D::Boundary::SealProvablyUnclaimedAtExpiry { (self.stage = 1 or self.stage = 2) and not self.claimUnknown }
+post AfterSealProvablyUnclaimedAtExpiry using v on D::Boundary::SealProvablyUnclaimedAtExpiry { self.stage = 7 }
+pre BeforeKeepCustodyAtExpiry using v on D::Boundary::KeepCustodyAtExpiry { (self.stage = 2 and self.claimUnknown) or self.stage = 3 or self.stage = 4 }
+post AfterKeepCustodyAtExpiry using v on D::Boundary::KeepCustodyAtExpiry { self.stage = 5 }
+pre BeforeReadOriginalM14ClaimAndAcceptCustody using v on D::Boundary::ReadOriginalM14ClaimAndAcceptCustody { self.stage = 5 }
+post AfterReadOriginalM14ClaimAndAcceptCustody using v on D::Boundary::ReadOriginalM14ClaimAndAcceptCustody { self.readbackOwner }
+pre BeforeReadUnknownE009 using v on D::Boundary::ReadUnknownE009 { self.stage = 5 and self.readbackOwner }
+post AfterReadUnknownE009 using v on D::Boundary::ReadUnknownE009 { self.stage = 5 }
+pre BeforeReadM14Settlement using v on D::Boundary::ReadM14Settlement { self.stage = 5 and self.readbackOwner }
+post AfterReadM14Settlement using v on D::Boundary::ReadM14Settlement { self.stage = 8 and self.m14Accepted }
+
+possible PrematureProjectionDoesNotReserveOrSend using v over (b: D::Boundary) { b.stage = 0 and b.prematureProjection and b.invoked = 0 }
+possible OriginalReserveThenOneDispatchFact using v over (b: D::Boundary) { b.stage = 4 and b.reserveProjected and b.dispatchProjected and b.invoked = 1 }
+possible SealedUnclaimedExpiry using v over (b: D::Boundary) { b.stage = 7 and b.invoked = 0 }
+possible UncertainClaimBeforeE005HasCustody using v over (b: D::Boundary) { b.stage = 5 and b.claimUnknown and not b.dispatchProjected and not b.m14Accepted }
+possible PossiblyInvokedWithoutE005StillOwned using v over (b: D::Boundary) { b.stage = 5 and b.invoked = 1 and not b.dispatchProjected and not b.m14Accepted }
+possible AcceptedReadbackOwnerLeavesDutyActive using v over (b: D::Boundary) { b.stage = 5 and b.readbackOwner and not b.m14Accepted }
+temporal OnlyM14SettlementSettlesDuty using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.m14Accepted implies (b.stage = 8 and b.readbackOwner)) }
+temporal NoDispatchFactBeforeInvocation using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.dispatchProjected implies b.invoked = 1) }
+temporal NoReplayInvocation using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.invoked <= 1) }
+temporal NoSealWhenClaimMayExist using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.stage = 7 implies (b.invoked = 0 and not b.claimUnknown)) }

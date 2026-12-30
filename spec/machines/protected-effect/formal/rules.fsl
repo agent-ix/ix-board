@@ -17,7 +17,7 @@ pre FromT07 using v on D::Machine::T07 { (self.phase = 2) }
 post ToT07 using v on D::Machine::T07 { self.phase = 3 }
 pre FromT08 using v on D::Machine::T08 { (self.phase = 2) }
 post ToT08 using v on D::Machine::T08 { self.phase = 10 }
-pre FromT09 using v on D::Machine::T09 { (self.phase = 2) }
+pre FromT09 using v on D::Machine::T09 { (self.phase = 2 or self.phase = 3) }
 post ToT09 using v on D::Machine::T09 { self.phase = 10 }
 pre FromT10 using v on D::Machine::T10 { (self.phase = 3) }
 post ToT10 using v on D::Machine::T10 { self.phase = 4 and self.firstCalls = (if pre(self.intent) != 0 then pre(self.firstCalls) else if pre(self.firstCalls) = 0 then 1 else 2) and self.secondCalls = (if pre(self.intent) != 1 then pre(self.secondCalls) else if pre(self.secondCalls) = 0 then 1 else 2) }
@@ -67,6 +67,12 @@ pre FromT31 using v on D::Machine::T31 { (self.phase = 0 or self.phase = 1 or se
 post ToT31 using v on D::Machine::T31 { self.phase = 10 }
 pre FromT32 using v on D::Machine::T32 { (self.phase = 3 or self.phase = 4 or self.phase = 5 or self.phase = 6 or self.phase = 7 or self.phase = 8) }
 post ToT32 using v on D::Machine::T32 { self.phase = 8 }
+pre FromT33 using v on D::Machine::T33 { self.phase = 2 }
+post ToT33 using v on D::Machine::T33 { self.phase = pre(self.phase) }
+pre FromT34 using v on D::Machine::T34 { self.phase = 4 }
+post ToT34 using v on D::Machine::T34 { self.phase = pre(self.phase) }
+pre FromT35 using v on D::Machine::T35 { self.phase = 2 or self.phase = 3 }
+post ToT35 using v on D::Machine::T35 { self.phase = 6 }
 
 terminal Settled using v on D when { self.phase = 9 or self.phase = 10 or (self.phase = 11 and self.intent = 1) };
 possible ReachProposed using v over (m: D::Machine) { m.phase = 0 }

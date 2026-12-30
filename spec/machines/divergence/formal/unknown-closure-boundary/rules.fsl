@@ -15,9 +15,12 @@ pre FromT24CloseInquiryRetainDuty using v on D::Boundary::T24CloseInquiryRetainD
 post ToT24CloseInquiryRetainDuty using v on D::Boundary::T24CloseInquiryRetainDuty { self.phase = 2 and self.stopHold }
 pre FromT25ProtectDutyInStopCut using v on D::Boundary::T25ProtectDutyInStopCut { self.phase = 2 and self.duty }
 post ToT25ProtectDutyInStopCut using v on D::Boundary::T25ProtectDutyInStopCut { self.stopHold }
+pre FromT26OriginalDeadlineAfterClosure using v on D::Boundary::T26OriginalDeadlineAfterClosure { self.phase = 2 and self.duty and not self.due }
+post ToT26OriginalDeadlineAfterClosure using v on D::Boundary::T26OriginalDeadlineAfterClosure { self.due and self.laterRoute }
 
 possible UnreadableAtDeadlineRetainsDuty using v over (b: D::Boundary) { b.phase = 0 and b.due and b.duty and b.stopHold }
 possible StopSeesClosedInquiryBeforeDeadline using v over (b: D::Boundary) { b.phase = 2 and not b.due and b.duty and b.stopHold }
+possible LaterDeadlineRoutesOriginalClosedInquiryDuty using v over (b: D::Boundary) { b.phase = 2 and b.laterRoute and b.due and b.duty and b.stopHold }
 possible UnknownClosureStillHoldsStop using v over (b: D::Boundary) { b.phase = 2 and b.due and b.duty and b.stopHold and not b.negativeEvidence }
 possible VerifiedNegativeCanClose using v over (b: D::Boundary) { b.phase = 1 and b.negativeEvidence }
 temporal UnknownNeverLiftsStopHold using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.due implies (b.duty and b.stopHold)) }

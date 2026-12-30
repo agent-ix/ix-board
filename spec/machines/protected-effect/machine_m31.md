@@ -4,6 +4,14 @@ title: "M31 Protected effect"
 type: state_machine
 object: state_machine
 relationships:
+  - type: consumes
+    target: ix://agent-ix/ix-board/m31_reserve_cut
+  - type: consumes
+    target: ix://agent-ix/ix-board/m31_dispatch_claim_request
+  - type: consumes
+    target: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+  - type: raises
+    target: ix://agent-ix/ix-board/E391
   - type: references
     target: ix://agent-ix/ix-board/subject_m31
   - type: consumes
@@ -121,6 +129,41 @@ operating_contract:
     - id: runtime_authority
       authority: ix://agent-ix/ix-runtime/M26
   transitions:
+    - id: m31_t33_reserved_1_1
+      operation: m31_t33_reserved_1_1
+      event: ix://agent-ix/ix-board/E391
+      actor: board_case_controller
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: m31_t34_submitted_1_1
+      operation: m31_t34_submitted_1_1
+      event: ix://agent-ix/dev-team/E005
+      actor: provider_adapter
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: m31_t09_dispatching_1_1
+      operation: m31_t09_dispatching_1_1
+      event: ix://agent-ix/ix-board/m31_k31_2
+      actor: board_protected_clock
+      guard_mode: clause
+      permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-1"]
+      emitted_events: []
+    - id: m31_t35_dispatching_1_1
+      operation: m31_t35_dispatching_1_1
+      event: ix://agent-ix/ix-board/m31_k31_2
+      actor: board_protected_clock
+      guard_mode: clause
+      permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
+      emitted_events: []
+    - id: m31_t35_reserved_1_1
+      operation: m31_t35_reserved_1_1
+      event: ix://agent-ix/ix-board/m31_k31_2
+      actor: board_protected_clock
+      guard_mode: clause
+      permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
+      emitted_events: []
     - id: m31_t02_proposed_1_1
       operation: m31_t02_proposed_1_1
       event: ix://agent-ix/dev-team/E004
@@ -137,11 +180,11 @@ operating_contract:
       emitted_events: []
     - id: m31_t04_authorized_1_1
       operation: m31_t04_authorized_1_1
-      event: ix://agent-ix/ix-board/E391
+      event: ix://agent-ix/ix-board/m31_reserve_cut
       actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-1"]
-      emitted_events: []
+      emitted_events: ["ix://agent-ix/ix-board/E391"]
     - id: m31_t05_authorized_1_1
       operation: m31_t05_authorized_1_1
       event: ix://agent-ix/ix-board/m31_reserve_decision
@@ -179,7 +222,7 @@ operating_contract:
       emitted_events: []
     - id: m31_t10_dispatching_1_1
       operation: m31_t10_dispatching_1_1
-      event: ix://agent-ix/dev-team/E005
+      event: ix://agent-ix/ix-board/m31_dispatch_claim_request
       actor: provider_adapter
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-2"]
@@ -850,6 +893,25 @@ operating_contract:
       permitted_effects: ["ix://agent-ix/ix-board/FR-1592-AC-4"]
       emitted_events: ["ix://agent-ix/dev-team/E211"]
   guards:
+    - clause: exact_committed_e391_readback
+      evidence:
+        - fact: ix://agent-ix/ix-board/E391
+          authority: ix://agent-ix/ix-board/FR-1592
+        - fact: ix://agent-ix/ix-board/m31_reserve_cut
+          authority: ix://agent-ix/ix-board/FR-1592
+      on_unknown: wait-for-evidence
+    - clause: original_attributable_dispatch_readback
+      evidence:
+        - fact: ix://agent-ix/dev-team/E005
+          authority: ix://agent-ix/ix-board/FR-1592
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_readback
+          authority: ix://agent-ix/ix-board/FR-1592
+      on_unknown: reconcile
+    - clause: expired_reservation_with_unresolved_claim
+      evidence:
+        - fact: ix://agent-ix/ix-board/m31_k31_2
+          authority: ix://agent-ix/ix-board/FR-1592
+      on_unknown: reconcile
     - clause: acknowledgement_matches_exact_attempt
       evidence:
         - fact: ix://agent-ix/dev-team/E001
@@ -857,7 +919,7 @@ operating_contract:
       on_unknown: refuse
     - clause: atomic_current_and_unused_dispatch_claim
       evidence:
-        - fact: ix://agent-ix/dev-team/E005
+        - fact: ix://agent-ix/ix-board/m31_dispatch_claim_request
           authority: ix://agent-ix/ix-board/FR-1592
         - fact: ix://agent-ix/ix-board/E391
           authority: ix://agent-ix/ix-board/FR-1592
@@ -951,6 +1013,8 @@ operating_contract:
       evidence:
         - fact: ix://agent-ix/dev-team/E211
           authority: ix://agent-ix/ix-board/FR-1592
+        - fact: ix://agent-ix/ix-board/E086
+          authority: ix://agent-ix/ix-board/FR-1574
       on_unknown: reconcile
     - clause: false_or_unknown_before_adapter_admission
       evidence:
@@ -1069,7 +1133,7 @@ operating_contract:
       on_unknown: reconcile
     - clause: unused_intent_and_no_competing_effect
       evidence:
-        - fact: ix://agent-ix/ix-board/E391
+        - fact: ix://agent-ix/ix-board/m31_reserve_cut
           authority: ix://agent-ix/ix-board/FR-1592
         - fact: ix://agent-ix/dev-team/E004
           authority: ix://agent-ix/ix-board/FR-1592
@@ -1091,19 +1155,19 @@ operating_contract:
       starts_on: ix://agent-ix/ix-board/E391
       expires_as: ix://agent-ix/ix-board/m31_k31_2
       duration_rule: ix://agent-ix/ix-board/FR-1592-AC-5
-      cancel_on: ["ix://agent-ix/dev-team/E005"]
+      cancel_on: ["ix://agent-ix/ix-board/m31_dispatch_claim_readback"]
     - id: provider_readback
       authority: ix://agent-ix/ix-board/FR-1592
-      starts_on: ix://agent-ix/dev-team/E005
+      starts_on: ix://agent-ix/ix-board/m31_dispatch_claim_readback
       expires_as: ix://agent-ix/dev-team/E008
       duration_rule: ix://agent-ix/ix-board/FR-1592-AC-5
       cancel_on: ["ix://agent-ix/dev-team/E006","ix://agent-ix/dev-team/E007"]
     - id: reconciliation
-      authority: ix://agent-ix/ix-board/FR-1592
+      authority: ix://agent-ix/ix-board/FR-1574
       starts_on: ix://agent-ix/dev-team/E084
       expires_as: ix://agent-ix/ix-board/E085
       duration_rule: ix://agent-ix/ix-board/FR-1592-AC-5
-      cancel_on: ["ix://agent-ix/dev-team/E009"]
+      cancel_on: []
 ---
 # [M31] M31 Protected effect
 
@@ -1117,6 +1181,9 @@ Each guard field projects the named condition from authenticated, versioned evid
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
+| condition_exact_committed_e391_readback | Boolean | 0..1 | |
+| condition_original_attributable_dispatch_readback | Boolean | 0..1 | |
+| condition_expired_reservation_with_unresolved_claim | Boolean | 0..1 | |
 | condition_acknowledgement_matches_exact_attempt | Boolean | 0..1 | |
 | condition_atomic_current_and_unused_dispatch_claim | Boolean | 0..1 | |
 | condition_authorized_cancel_and_no_dispatch_claim | Boolean | 0..1 | |
@@ -1160,6 +1227,30 @@ Each guard field projects the named condition from authenticated, versioned evid
 | condition_verified_absence | Boolean | 0..1 | |
 
 ## Invariants
+
+### exact_committed_e391_readback
+
+The E391 identity, original E160, case revision, intent, contention key and recovery lookup agree with the protected reservation already committed by the Board.
+
+```filament
+self.condition_exact_committed_e391_readback = true
+```
+
+### original_attributable_dispatch_readback
+
+The original adapter's E005 names the attributed dispatch of exactly the operation joined to the durable and already-spent claim.
+
+```filament
+self.condition_original_attributable_dispatch_readback = true
+```
+
+### expired_reservation_with_unresolved_claim
+
+K31-2 is due and the exact original admission may have spent the claim, or authoritative evidence cannot prove that it remained unclaimed. Preserve original custody and never issue a new call.
+
+```filament
+self.condition_expired_reservation_with_unresolved_claim = true
+```
 
 ### acknowledgement_matches_exact_attempt
 
@@ -1491,6 +1582,36 @@ self.condition_verified_absence = true
 
 ## Operations
 
+### m31_t33_reserved_1_1
+
+M31-T33. Verify E391 against the original Board commit and read back the existing reservation. Replay returns that evidence without reserving again.
+
+Pre: exact_committed_e391_readback
+
+### m31_t34_submitted_1_1
+
+M31-T34. Read E005 from the owning adapter and join its attributable dispatch to the durable original one-use claim. Keep the original dispatch and outbox identities. Late receipt identity is historical evidence on the original attempt and cannot reopen a settled or transferred stage. This row and its replay authorize no provider call.
+
+Pre: original_attributable_dispatch_readback
+
+### m31_t09_dispatching_1_1
+
+M31-T09. K31-2 in pre-call Dispatching releases only after the complete claim store proves the exact admission unclaimed and atomically seals it against any later claim.
+
+Pre: exact_reservation_expiry_with_no_dispatch_claim_and_seal
+
+### m31_t35_dispatching_1_1
+
+M31-T35. If K31-2 arrives and the original admission might already be spent, preserve the attempt and conflict key. Recover with the original provider lookup and claim deadline when readable, even if E005 is missing.
+
+Pre: expired_reservation_with_unresolved_claim
+
+### m31_t35_reserved_1_1
+
+M31-T35. The Reserved projection may lag the durable store. If K31-2 cannot prove absence of the original claim, preserve custody and reconcile by the original lookup. Do not infer absence from the projected phase.
+
+Pre: expired_reservation_with_unresolved_claim
+
 ### m31_t02_proposed_1_1
 
 M31-T02. Read E004 `effect.authorized`. Record no further effect.
@@ -1505,7 +1626,7 @@ Pre: false_or_unknown_before_adapter_admission
 
 ### m31_t04_authorized_1_1
 
-M31-T04. Read E391 `effect.reserved`. reserve the case revision and the intent
+M31-T04. Only the Board case controller compares the authorized revision and unused contention key and commits the original E160, intent, idempotency key, provider-supported recovery lookup and stable E391 outbox together. Publish E391 after that commit.
 
 Pre: unused_intent_and_no_competing_effect
 
@@ -1541,7 +1662,7 @@ Pre: exact_reservation_expiry_with_no_dispatch_claim_and_seal
 
 ### m31_t10_dispatching_1_1
 
-M31-T10. Read E005 `effect.dispatched`. commit the one dispatch claim before the provider call; allow exactly that call
+M31-T10. Before any provider call, the designated adapter compares and spends the one-use claim for the original admission, native generation, epoch and unexpired authority. Persist the original provider recovery lookup and receipt before allowing one invocation. The owner emits E005 only for attributable dispatch. The durable claim starts K31-3 even when E005 is missing; lost acknowledgement or uncertainty holds the original claim and forbids retry.
 
 Pre: atomic_current_and_unused_dispatch_claim
 
@@ -1673,13 +1794,13 @@ Pre: commit_compare_failed
 
 ### m31_t21_commitunknown_1_1
 
-M31-T21. Read E211 `divergence.recorded` (effect) and a reconciliation claim. read the provider back through the adapter
+M31-T21. Read the exact M14 E086 as owning claim evidence, together with the original E211. Verify independent principal, obligation, claim identity and epoch, ordinal, exact provider operation lookup and budget revision. M31 durably records [acceptance of that exact handoff and its custodian](m31_m14_custody_readback.md) before reading the provider or allowing M14 to account for transfer. Correlate subsequent E009 to the same claim and original effect. Missing claim or acceptance preserves the original M14 owner.
 
 Pre: exact_uncertain_intent_and_read_claim
 
 ### m31_t21_commitunknown_1_2
 
-M31-T21. Use the Runtime observation as evidence only when the independent Board reconciliation claim is already present.
+M31-T21. Runtime's E211 is observation evidence. Apply the same M14 E086 scope and durable M31 custody acceptance as for the Board observation, before readback. E211 and E393 cannot supply claim or settlement authority.
 
 Pre: exact_uncertain_intent_and_read_claim
 
@@ -2139,12 +2260,17 @@ Pre: interruption_with_possible_dispatch
 | Proposed | Authorized | m31_t02_proposed_1_1 | caller_grant_revision_and_guards_all_true | |
 | Proposed | Refused | m31_t03_proposed_1_1 | false_or_unknown_before_adapter_admission | |
 | Authorized | Reserved | m31_t04_authorized_1_1 | unused_intent_and_no_competing_effect | |
+| Reserved | Reserved | m31_t33_reserved_1_1 | exact_committed_e391_readback | |
 | Authorized | Refused | m31_t05_authorized_1_1 | reservation_conflict_or_stale_case | |
 | Authorized | Refused | m31_t06_authorized_1_1 | exact_intent_expiry_before_dispatch | |
 | Reserved | Dispatching | m31_t07_reserved_1_1 | exact_e391_original_e160_e004_active_grant_and_unused_admission | |
 | Reserved | Refused | m31_t08_reserved_1_1 | no_dispatch_claim_for_unverified_actor | |
 | Reserved | Refused | m31_t09_reserved_1_1 | exact_reservation_expiry_with_no_dispatch_claim_and_seal | |
+| Dispatching | Refused | m31_t09_dispatching_1_1 | exact_reservation_expiry_with_no_dispatch_claim_and_seal | |
+| Dispatching | CommitUnknown | m31_t35_dispatching_1_1 | expired_reservation_with_unresolved_claim | |
+| Reserved | CommitUnknown | m31_t35_reserved_1_1 | expired_reservation_with_unresolved_claim | |
 | Dispatching | Submitted | m31_t10_dispatching_1_1 | atomic_current_and_unused_dispatch_claim | |
+| Submitted | Submitted | m31_t34_submitted_1_1 | original_attributable_dispatch_readback | |
 | Dispatching | Refused | m31_t11_dispatching_1_1 | provider_proves_not_sent | |
 | Dispatching | CommitUnknown | m31_t12_dispatching_1_1 | unresolved_outbound_response | |
 | Dispatching | CommitUnknown | m31_t13_dispatching_1_1 | matching_interruption_after_dispatch_possible | |
@@ -2252,6 +2378,8 @@ Pre: interruption_with_possible_dispatch
 
 ## Authority and scope
 
+An assigned caller holds the exact role and task-kind declarations named by the protected assignment, with the same case ID and revision of that task kind, assignment epoch and native generation. M29 selection, original E160, Board E004/E391, adapter admission and M31 commit all compare that same tuple. A named capability from the current lifecycle and role grant authorizes the effect, independently of role or kind names. The role/task-kind join is immutable for this attempt. A change, mismatch or unreadable authority leaves original custody in place and cannot reserve or spend another dispatch.
+
 
 
 ## Guard evidence catalogue
@@ -2279,7 +2407,11 @@ Pre: interruption_with_possible_dispatch
 
 ## Protected operating records
 
-The contention key is the tenant, business subject, operation scope and conflicting-effect class named in the published policy revision. A protected intent binds that key, exact case and revision, assignment epoch, native generation, actor/grant, transition, provider instance, target, expected head/revision, policy revision and deadlines. Each dispatch uses one attempt ID and immutable operation arguments. Equal event ID plus equal snapshot and payload returns the original disposition. Conflicting data under the same identity is E003 and cannot spend an intent.
+M14 owns the original K31-4 deadline, revision, owner, budget and custody. Still-unknown E009 does not cancel it. Only exact M14 settlement or an authorized verified handoff that names source release and replacement disposition can end the original deadline. The live duty remains visible to Stop on the current cut even before expiry.
+
+For M06 managed start, the original ix-build accepted request and E163 are the authoritative provider evidence retained by the M31 E006 readback. Join exact case, task kind, worktree/source, original request and admission policy. Queue acceptance, admitted or running status all reference the same original acceptance. M06-T11-01 reads E163 and M06-CommitStart alone commits the case and journals E040. When E161 applies, the M29 Board adapter projects the same M06 commit with its original causal identity and stable E161 outbox. Generic E001, E164 and readback E161 cannot independently start or advance the case.
+
+The contention key is the tenant, business subject, operation scope and conflicting-effect class named in the published policy revision. A protected intent binds that key, exact case and revision, role definition and task-kind declaration, assignment epoch, native generation, actor/grant, transition, provider instance, target, expected head/revision, policy revision and deadlines. Each dispatch uses one attempt ID and immutable operation arguments. Equal event ID plus equal snapshot and payload returns the original disposition. Conflicting data under the same identity is E003 and cannot spend an intent.
 
 `AdapterAdmission` and `ProtectedEffectDecision` are protected Board/adapter records rather than new public event-catalogue items. Admission is stored in the reservation outbox as one immutable record keyed by E391 and original E160. It binds E004, intent/attempt, full protected case cut (tenant, case/revision, assignment epoch, turn/native generation, grant), conflict key, designated provider instance, target and canonical argument digest, policy revision and effective deadline. The durable T07 admission and T10 one-use claim compare these references against the original intent and current authority. Replaying a message returns the existing record; losing the T10 writer cannot make its possibly-spent admission usable again. The Board decision binds the same original E160/intent/attempt and relevant revision, named guard findings, issuer, and its no-dispatch proof or unresolved ownership. A missing decision leaves the original custody unsettled.
 
@@ -2330,4 +2462,4 @@ D-067 closes the operation list above. Pure reads belong to their existing evide
 
 ## Verification
 
-Run FSL 0.4.0 using the [structural prove inputs](formal/prove.json) and the [authority and adverse boundary inputs](formal/role-turn-boundary/prove.json). They check finite reachability, possible terminal paths and the named safety conditions. Provider and native qualification require independent evidence.
+Run FSL 0.4.0 using the [structural prove inputs](formal/prove.json) and the [authority and adverse boundary inputs](formal/role-turn-boundary/prove.json). They check finite reachability, possible terminal paths and the named safety conditions. The [projection-order proof](formal/projection-order/prove.json) separates committed reservation, adapter claim, invocation, original E005 readback and M14 settlement. Provider and native qualification require independent evidence.

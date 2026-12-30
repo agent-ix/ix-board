@@ -16,6 +16,7 @@ Origin of record: Designated provider adapter. The underlying record, not this r
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
+| assignment_scope_ref | String | 1..1 | |
 | occurred_at | Timestamp | 1..1 | |
 | record_id | String | 1..1 | |
 | subject_ref | String | 1..1 | |
@@ -63,7 +64,8 @@ Origin of record: Designated provider adapter. The underlying record, not this r
     "target_ref",
     "argument_digest",
     "policy_revision",
-    "deadline_ref"
+    "deadline_ref",
+    "assignment_scope_ref"
   ],
   "properties": {
     "occurred_at": {
@@ -168,6 +170,11 @@ Origin of record: Designated provider adapter. The underlying record, not this r
       "type": "string",
       "minLength": 1,
       "description": "Exact earliest applicable expiry"
+    },
+    "assignment_scope_ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Protected immutable assignment ID and epoch, exact declarations for role and task kind and the exact case ID/revision of that kind."
     }
   },
   "additionalProperties": false
