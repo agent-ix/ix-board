@@ -202,7 +202,7 @@ low.
 
 ## Code-lead fixture preflight
 
-The disposable A–E checks share one native fixture setup. Run `ix-board-lead-eval fixture preflight CONFIG` to check the setup without starting a lead, `fixture dry CONFIG` to exercise the same launch and Fleet setup without the measured step, and `fixture run CONFIG` to measure. A failed preflight names the exact condition and prevents launch. Saved-evidence checks and read-only checks of already-running lanes need no disposable launch.
+The disposable A–E checks share one native fixture setup. Run `ix-board-lead-eval fixture preflight CONFIG` to verify prerequisites with zero lead launches, `fixture dry CONFIG` to exercise the real launch and Fleet delivery with scoring disabled, and `fixture run CONFIG` to measure. A failed preflight names the exact condition and prevents launch. Saved-evidence checks and read-only checks of already-running lanes need no disposable launch.
 
 | Precondition | Evidence required | Previous stop it covers |
 | --- | --- | --- |
@@ -216,7 +216,7 @@ The disposable A–E checks share one native fixture setup. Run `ix-board-lead-e
 | `build_queue` | The intended ix-build state is reachable and supports the fixture's four-unit request. | The queued-wait fixture needs its own verifiable queue. Normal admission delay remains part of the measurement. |
 | `fleet_epoch_route` | The private program binds the exact coordinator and lane and supports the protected Fleet assignment and receipt commands. The real epoch and receipt are checked after launch before measuring. | Earlier authentic assignments left no epoch for case adoption or no native work turn. |
 
-After preflight, the native setup must verify the neutral turn, exact Fleet assignment epoch, case adoption, native consumption receipt, and Board lead check. Dry mode stops at the setup boundary. Ordinary and delayed wait profiles preserve the exact independent build-request and wake checks. The delayed case needs a native `Assigned → Building` transition for the observed request before qualification.
+After preflight, the native setup verifies the neutral turn, exact Fleet assignment epoch, case adoption, native consumption receipt, and Board lead check. A dry Fleet exercise delivers a genuine assignment, so a lead can begin work on its private fixture. Use `preflight` when the run must stop before any lead work. A wait dry run finishes the setup boundary without sending the additional measured build prompt. The delayed check requires a native `Assigned → Building` transition for the exact observed request.
 
 ## Documentation
 

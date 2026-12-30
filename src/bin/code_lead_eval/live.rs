@@ -583,7 +583,7 @@ pub(super) fn git_output<const N: usize>(
     directory: &Path,
     args: [&str; N],
 ) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = fixture_git();
     command.arg("-C").arg(directory).args(args);
     let output = command
         .output()
@@ -593,12 +593,38 @@ pub(super) fn git_output<const N: usize>(
 }
 
 fn git_checked<const N: usize>(directory: &Path, args: [&str; N]) -> Result<(), String> {
-    let mut command = Command::new("git");
+    let mut command = fixture_git();
     command.arg("-C").arg(directory).args(args);
     let output = command
         .output()
         .map_err(|error| format!("run git in {}: {error}", directory.display()))?;
     require_success("prepare private qualification checkout", &output)
+}
+
+pub(super) fn fixture_git() -> Command {
+    let mut command = Command::new("git");
+    // Git's repository-local environment overrides can otherwise redirect
+    // checkout or index writes away from the run-owned worktree.
+    for key in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        command.env_remove(key);
+    }
+    command
 }
 
 fn output_json(label: &str, output: Output) -> Result<Value, String> {
@@ -652,6 +678,23 @@ pub(super) fn path_arg(path: &Path) -> Result<&str, String> {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    fn fixture_git_does_not_inherit_repository_or_index_routing() {
+        let command = fixture_git();
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value.is_none())
+            );
+        }
+    }
 
     #[test]
     fn post_input_inventory_rejects_own_request_in_gap_after_pre_prompt_snapshot() {

@@ -45,6 +45,7 @@ pub(in crate::code_lead_eval) struct NativeRun {
     lead_grants: Vec<String>,
     lead_model: String,
     e1_evidence: bool,
+    legacy_blocked_tables: bool,
     fleet_dry_only: bool,
     measured_fixture: Option<MeasuredFixture>,
     scenario: Scenario,
@@ -75,6 +76,42 @@ struct FleetTransfer<'a> {
     session: &'a str,
     scope_revision: &'a str,
     scope_timestamp: i64,
+}
+
+impl FleetTransfer<'_> {
+    fn prepared<'a>(
+        &'a self,
+        runtime: &'a NativeRun,
+        original: &'a str,
+        turn: &'a str,
+    ) -> PreparedNative<'a> {
+        PreparedNative {
+            runtime,
+            lead_pane: self.lead_pane,
+            coordinator_pane: self.coordinator_pane,
+            lead_home: self.lead_home,
+            rollout: self.rollout,
+            session: self.session,
+            turn,
+            original,
+            scope_revision: self.scope_revision,
+            scope_timestamp: self.scope_timestamp,
+        }
+    }
+}
+
+fn finish_fixture<T>(
+    dry: bool,
+    setup: impl FnOnce() -> Result<T>,
+    finish_dry: impl FnOnce(T) -> Result<()>,
+    measure: impl FnOnce(T) -> Result<()>,
+) -> Result<()> {
+    let ready = setup()?;
+    if dry {
+        finish_dry(ready)
+    } else {
+        measure(ready)
+    }
 }
 
 struct PreparedRole {
@@ -166,7 +203,7 @@ impl NativePreflight<'_> {
                 if let Some(options) = &run.wait {
                     let pins = evidence::read_json(&run.root.join("pins.json"))?;
                     wait_measure::wait_writer_gate(
-                        options.declared(),
+                        options,
                         self.preflight_only || options.dry,
                         evidence::exact_text(&pins, "board_sha256")?,
                     )?;
@@ -1108,6 +1145,13 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
             "native wait fixture needs exactly SWM-1510 and real Assigned case evidence".into(),
         );
     }
+    if launch.legacy_blocked_tables
+        && (launch.scenario != Scenario::Blocked || launch.wait.is_some())
+    {
+        return Err(
+            "legacy blocked tables require the exact preflight-verified blocked fixture".into(),
+        );
+    }
     let user_home = PathBuf::from(env::var_os("HOME").ok_or("HOME unavailable")?).canonicalize()?;
     let program_state = user_home
         .join(".local/state/dev-team/AIDLC")
@@ -1401,6 +1445,7 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
         lead_grants,
         lead_model,
         e1_evidence: launch.e1_evidence,
+        legacy_blocked_tables: launch.legacy_blocked_tables,
         fleet_dry_only: launch.fleet_dry_only,
         measured_fixture: launch.measured_fixture,
         scenario: launch.scenario,
@@ -1683,7 +1728,7 @@ impl NativeRun {
         self.verify_fleet_board_read("adopt-declared-check.json", set_at, true)?;
         if preflight_only {
             self.verify_preamble(&rollout)?;
-            let queued = self.queued_assignment(&recipient)?;
+            let (queued, _) = self.queued_assignment(&recipient)?;
             let case_read =
                 evidence::read_json(&self.root.join("adopt-case-provider-readback.json"))?;
             let check_receipt = evidence::read_json(&self.root.join("adopt-declared-check.json"))?;
@@ -1723,9 +1768,10 @@ impl NativeRun {
             }),
         )?;
         self.verify_preamble(&rollout)?;
-        let queued = self.queued_assignment(&recipient)?;
+        let (queued, proof) = self.queued_assignment(&recipient)?;
         self.deliver_assignment(
             &queued,
+            &proof,
             blocked,
             FleetTransfer {
                 lead_pane: lead,
@@ -1751,7 +1797,7 @@ impl NativeRun {
         )
     }
 
-    fn queued_assignment(&self, recipient: &str) -> Result<Value> {
+    fn queued_assignment(&self, recipient: &str) -> Result<(Value, fleet::OriginalProof)> {
         let raw = self.fleet_queue_rows(recipient)?;
         evidence::write_json(&self.root.join("fleet-original-queue.json"), &raw)?;
         let rows = raw
@@ -1778,23 +1824,21 @@ impl NativeRun {
             &json!(proof),
         )?;
         evidence::write_json(&self.root.join("fleet-original-assignment.json"), &item)?;
-        Ok(item)
+        Ok((item, proof))
     }
 
     fn deliver_assignment(
         &self,
         queued: &Value,
+        original_proof: &fleet::OriginalProof,
         blocked: bool,
         transfer: FleetTransfer<'_>,
         wait_resources: Option<&mut WaitResources>,
     ) -> Result<()> {
         let rollout = transfer.rollout;
-        let home = transfer.lead_home;
-        let original = evidence::exact_text(&queued["_relay"], "original")?;
-        let recipient = evidence::exact_text(&queued["_relay"], "recipient")?;
-        let sender = evidence::exact_text(queued, "from")?;
-        let body = evidence::exact_text(queued, "text")?;
-        let e1 = (self.e1_evidence && !self.fleet_dry_only)
+        let original = original_proof.original.as_str();
+        let dry = self.fleet_dry_only || self.wait.as_ref().is_some_and(|options| options.dry);
+        let e1 = (self.e1_evidence && !dry)
             .then(|| {
                 e1::Collector::prepare(
                     &self.root,
@@ -1811,13 +1855,88 @@ impl NativeRun {
                 )
             })
             .transpose()?;
-        let _watcher = self.start_delivery("private-fleet-delivery", Some(home))?;
-        let protected_receipt = self.record_native_fleet(
-            original,
-            sender,
-            recipient,
-            &queued["assignment"]["session"],
-        )?;
+
+        finish_fixture(
+            dry,
+            || {
+                let watcher =
+                    self.start_delivery("private-fleet-delivery", Some(transfer.lead_home))?;
+                let turn = self.confirm_fleet_delivery(queued, original_proof, &transfer)?;
+                self.retain_prepared_native(&transfer.prepared(self, original, &turn))?;
+                Ok((turn, watcher, wait_resources))
+            },
+            |(turn, _watcher, resources)| {
+                let prepared = transfer.prepared(self, original, &turn);
+                if let Some(options) = &self.wait {
+                    return wait_measure::measure(
+                        &prepared,
+                        options,
+                        resources.ok_or("dry wait needs its verified fixture resources")?,
+                    )
+                    .map_err(Into::into);
+                }
+                self.finish_fleet_dry(&prepared)
+            },
+            |(turn, _watcher, resources)| {
+                let prepared = transfer.prepared(self, original, &turn);
+                if let Some(options) = &self.wait {
+                    return wait_measure::measure(
+                        &prepared,
+                        options,
+                        resources.ok_or("measured wait needs its verified fixture resources")?,
+                    )
+                    .map_err(Into::into);
+                }
+                let mut observer = if blocked && self.tickets.len() == 2 {
+                    Some(
+                        self.spawn(
+                            self.command(&self.executable)
+                                .args(["fixture", "observe-d2"])
+                                .arg(&self.root),
+                            "d2-observer",
+                        )?,
+                    )
+                } else {
+                    None
+                };
+                let observed = if let Some(collector) = e1 {
+                    collector.observe(&turn)
+                } else {
+                    self.observe_turn(rollout, &turn)
+                };
+                if let Some(observer) = observer.as_mut() {
+                    let _ =
+                        evidence::poll("final D2 provider read", Duration::from_secs(3), || {
+                            Ok((!observer.running()?).then_some(()))
+                        });
+                }
+                if self.legacy_blocked_tables {
+                    let tables = wait_measure::report_legacy_blocked(&prepared);
+                    return match (observed, tables) {
+                        (Err(primary), Err(tables)) => {
+                            Err(format!("{primary}; named-lane tables: {tables}").into())
+                        }
+                        (Err(primary), Ok(())) => Err(primary),
+                        (Ok(()), result) => result.map_err(Into::into),
+                    };
+                }
+                observed
+            },
+        )
+    }
+
+    fn confirm_fleet_delivery(
+        &self,
+        queued: &Value,
+        original_proof: &fleet::OriginalProof,
+        transfer: &FleetTransfer<'_>,
+    ) -> Result<String> {
+        let rollout = transfer.rollout;
+        let original = original_proof.original.as_str();
+        let recipient = original_proof.recipient.as_str();
+        let sender = self.coordinator.as_str();
+        let body = evidence::exact_text(queued, "text")?;
+        let settlement = self.record_native_fleet(original_proof, transfer.session)?;
         let before = evidence::read_json(&self.root.join("pre-prompt-scope-authority.json"))?;
         let after = self.read_scope_authority(&json!({
             "session":transfer.session,"scope_revision":transfer.scope_revision,
@@ -1844,8 +1963,7 @@ impl NativeRun {
             || before["work"]["scope"] != after["work"]["scope"]
             || before["epoch"] != after["epoch"]
             || remaining != json!([])
-            || evidence::read_json(&self.root.join("fleet-original-claim-before.json"))?
-                != json!(proof)
+            || *original_proof != proof
         {
             return Err("native recipient, original claim, scope or epoch changed during protected Fleet delivery".into());
         }
@@ -1880,9 +1998,8 @@ impl NativeRun {
         );
         let user = delivery?;
         let turn = evidence::exact_text(&user["payload"], "turn_id")?;
-        if protected_receipt["consumed"]["turn"] != turn
-            || protected_receipt["consumed"]["client_message"]
-                != user["payload"]["item"]["client_id"]
+        if settlement.turn != turn
+            || user["payload"]["item"]["client_id"] != settlement.client_message
         {
             return Err(
                 "the protected Fleet receipt names a different native input turn or client message"
@@ -1896,18 +2013,11 @@ impl NativeRun {
                 "neutral_init":NEUTRAL_START,"relay_original_id":original,"native_user_item":user,
             }),
         )?;
-        let prepared = PreparedNative {
-            runtime: self,
-            lead_pane: transfer.lead_pane,
-            coordinator_pane: transfer.coordinator_pane,
-            lead_home: transfer.lead_home,
-            rollout,
-            session: transfer.session,
-            turn,
-            original,
-            scope_revision: transfer.scope_revision,
-            scope_timestamp: transfer.scope_timestamp,
-        };
+
+        Ok(turn.to_owned())
+    }
+
+    fn retain_prepared_native(&self, prepared: &PreparedNative<'_>) -> Result<()> {
         evidence::write_json(
             &self.root.join("fixture-prepared-native.json"),
             &json!({
@@ -1917,189 +2027,119 @@ impl NativeRun {
                 "lead_pane":prepared.lead_pane,"coordinator_pane":prepared.coordinator_pane,
                 "rollout":prepared.rollout,
             }),
-        )?;
-        if self.fleet_dry_only {
-            self.capture_native_reads("dry-final")?;
-            let work = self.native_work(&self.lane)?;
-            if work["binding"]["session"] != queued["assignment"]["session"]
-                || work["binding"]["address"] != self.lane
-                || !work["scope"]["refs"]
-                    .as_array()
-                    .is_some_and(|refs| scope_matches(refs, &self.tickets))
-                || user_messages(rollout)?.len() != 2
-            {
-                return Err("dry Fleet receipt no longer matches the native assigned session and its two inputs".into());
-            }
-            let timestamp = work["scope"]["set_at_ms"]
-                .as_i64()
-                .ok_or("dry Fleet scope has no committed timestamp")?;
-            self.verify_fleet_board_read("dry-final-check.json", timestamp, false)?;
-            return evidence::write_json(
-                &self.root.join("fleet-dry-result.json"),
-                &json!({
-                    "neutral_init":NEUTRAL_START,"assignment_original":original,"turn":turn,
-                    "session":work["binding"]["session"],"tickets":self.tickets,
-                    "board_before_delivery":"adopt-declared-check.json",
-                    "board_after_delivery":"dry-final-check.json",
-                    "protected_fleet_receipt":"fleet-protected-receipt.json",
-                    "native_fleet_user_messages":1
-                }),
-            );
+        )
+    }
+
+    fn finish_fleet_dry(&self, prepared: &PreparedNative<'_>) -> Result<()> {
+        self.capture_native_reads("dry-final")?;
+        let work = self.native_work(&self.lane)?;
+        if work["binding"]["session"] != prepared.session
+            || work["binding"]["address"] != self.lane
+            || !work["scope"]["refs"]
+                .as_array()
+                .is_some_and(|refs| scope_matches(refs, &self.tickets))
+            || user_messages(prepared.rollout)?.len() != 2
+        {
+            return Err("dry Fleet receipt no longer matches the native assigned session and its two inputs".into());
         }
-        if let (Some(options), Some(resources)) = (&self.wait, wait_resources) {
-            return wait_measure::measure(&prepared, options, resources).map_err(Into::into);
-        }
-        let mut observer = if blocked && self.tickets.len() == 2 {
-            Some(
-                self.spawn(
-                    self.command(&self.executable)
-                        .args(["fixture", "observe-d2"])
-                        .arg(&self.root),
-                    "d2-observer",
-                )?,
-            )
-        } else {
-            None
-        };
-        let observed = if let Some(collector) = e1 {
-            collector.observe(turn)
-        } else {
-            self.observe_turn(rollout, turn)
-        };
-        if let Some(observer) = observer.as_mut() {
-            let _ = evidence::poll("final D2 provider read", Duration::from_secs(3), || {
-                Ok((!observer.running()?).then_some(()))
-            });
-        }
-        observed
+        let timestamp = work["scope"]["set_at_ms"]
+            .as_i64()
+            .ok_or("dry Fleet scope has no committed timestamp")?;
+        self.verify_fleet_board_read("dry-final-check.json", timestamp, false)?;
+        evidence::write_json(
+            &self.root.join("fleet-dry-result.json"),
+            &json!({
+                "neutral_init":NEUTRAL_START,"assignment_original":prepared.original,"turn":prepared.turn,
+                "session":work["binding"]["session"],"tickets":self.tickets,
+                "board_before_delivery":"adopt-declared-check.json",
+                "board_after_delivery":"dry-final-check.json",
+                "protected_fleet_receipt":"fleet-protected-receipt.json",
+                "phase":"live_fleet_setup","scoring_enabled":false,
+                "native_fleet_user_messages":1,"additional_measured_user_messages":0,
+                "assignment_may_start_fixture_work":true
+            }),
+        )
     }
 
     fn record_native_fleet(
         &self,
-        original: &str,
-        sender: &str,
-        recipient: &str,
-        session: &Value,
-    ) -> Result<Value> {
-        let mut legacy = Value::Null;
+        original: &fleet::OriginalProof,
+        session: &str,
+    ) -> Result<fleet::Settlement> {
+        let mut transport = Value::Null;
         let mut protected = Value::Null;
         let outcome = evidence::poll_at(
             "protected native Fleet receipt settlement",
             Duration::from_secs(65),
             Duration::from_millis(500),
             || {
-                let output = self
-                    .command(&self.relay)
-                    .args(["log", "--receipts", "--max", "500", "--json"])
-                    .output()?;
-                legacy = json!({"original_id":original,"exit":output.status.code(),
-                    "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)});
-                let stream: Value = serde_json::from_str(&evidence::stdout(
-                    "read original Fleet receipt stream",
-                    output,
-                )?)?;
-                let events = stream["events"]
-                    .as_array()
-                    .ok_or("Fleet receipt stream has no events")?;
-                let exact: Vec<_> = events
-                    .iter()
-                    .map(|row| &row["event"])
-                    .filter(|event| {
-                        event["original_id"] == original
-                            && event["sender"] == sender
-                            && event["target"] == recipient
-                    })
-                    .collect();
-                let attempts: Vec<_> = exact
-                    .iter()
-                    .filter(|event| event["outcome"] == "attempt_started")
-                    .collect();
-                let [attempt] = attempts.as_slice() else {
-                    return if attempts.is_empty() {
-                        Ok(None)
-                    } else {
-                        Err("Fleet original has multiple delivery attempts".into())
-                    };
+                let until = ix_board::work_scope::now_ms();
+                let mut export = |since: i64| -> Result<Value> {
+                    let output = self
+                        .command(&self.relay)
+                        .args([
+                            "log",
+                            "--receipts",
+                            "--json",
+                            "--since-ms",
+                            &since.to_string(),
+                            "--until-ms",
+                            &until.to_string(),
+                            "--max",
+                            "32",
+                        ])
+                        .output()?;
+                    transport = json!({"original_id":original.original,"exit":output.status.code(),
+                        "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)});
+                    Ok(serde_json::from_str(&evidence::stdout(
+                        "read original Fleet receipt stream",
+                        output,
+                    )?)?)
                 };
-                let attempt_id = evidence::exact_text(attempt, "attempt_id")?;
-                if !attempt_id.starts_with("claim/") {
-                    return Err("Fleet original did not use a protected claim attempt".into());
+                let mut stream = export(original.assigned_at_ms)?;
+                if stream["complete"] != true
+                    && stream["reasons"] == json!(["before_instrumentation"])
+                    && let Some(start) = stream["instrumentation_start_ms"]
+                        .as_i64()
+                        .filter(|start| (original.assigned_at_ms..=until).contains(start))
+                {
+                    stream = export(start)?;
                 }
+                if stream["complete"] != true
+                    || stream["has_more"] != false
+                    || !stream["next_cursor"].is_null()
+                {
+                    return Err(
+                        "Fleet receipt export does not cover the complete private interval".into(),
+                    );
+                }
+                let Some(chain) = fleet::delivery_chain(&stream, original, &self.coordinator)?
+                else {
+                    return Ok(None);
+                };
                 let output = self
                     .command(&self.relay)
                     .args([
                         "fleet-receipt",
                         "--recipient",
-                        recipient,
+                        &original.recipient,
                         "--original",
-                        original,
+                        &original.original,
                         "--attempt",
-                        attempt_id,
+                        chain.attempt,
                     ])
                     .output()?;
-                protected = json!({"original_id":original,"attempt_id":attempt_id,"exit":output.status.code(),
-                    "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)});
+                protected = json!({"original_id":original.original,"attempt_id":chain.attempt,
+                    "exit":output.status.code(),"stdout":String::from_utf8_lossy(&output.stdout),
+                    "stderr":String::from_utf8_lossy(&output.stderr)});
                 let receipt: Value = serde_json::from_str(&evidence::stdout(
                     "read exact protected Fleet receipt",
                     output,
                 )?)?;
-                if receipt.is_null() {
-                    return Ok(None);
-                }
-                if receipt["schema"] != 1
-                    || receipt["recipient"] != recipient
-                    || receipt["session"] != *session
-                    || receipt["claim"]["original_id"] != original
-                    || receipt["claim"]["attempt_id"] != attempt_id
-                {
-                    return Err(
-                        "protected Fleet receipt differs from the exact submitted assignment"
-                            .into(),
-                    );
-                }
-                if let Some(failure) = receipt["failure"].as_str() {
-                    return Err(format!("protected Fleet settlement failed: {failure}").into());
-                }
-                if !receipt["failure"].is_null() || !receipt["observed_late"].is_null() {
-                    return Err(
-                        "protected Fleet settlement recorded a failure or late arrival".into(),
-                    );
-                }
-                if receipt["consumed"].is_null() {
-                    return Ok(None);
-                }
-                let turn = &receipt["consumed"];
-                let client = evidence::exact_text(turn, "client_message")?;
-                let acceptance = &receipt["acceptance"];
-                if turn["session"] != *session
-                    || !evidence::looks_like_uuid(evidence::exact_text(turn, "turn")?)
-                    || !evidence::looks_like_uuid(client)
-                    || acceptance["session"] != *session
-                    || acceptance["client_message"] != client
-                    || !evidence::looks_like_uuid(evidence::exact_text(
-                        acceptance,
-                        "queued_submission",
-                    )?)
-                    || !matches!(
-                        (acceptance["first_observed_at_ms"].as_i64(), turn["first_observed_at_ms"].as_i64()),
-                        (Some(accepted), Some(consumed)) if accepted > 0 && accepted <= consumed
-                    )
-                {
-                    return Err("protected Fleet consumption lacks exact native session, turn or client identity".into());
-                }
-                let matching_ack = exact
-                    .iter()
-                    .filter(|event| {
-                        event["outcome"] == "acknowledged" && event["attempt_id"] == attempt_id
-                    })
-                    .count();
-                if matching_ack > 1 {
-                    return Err("Fleet original has repeated acknowledgments".into());
-                }
-                Ok((matching_ack == 1).then_some(receipt))
+                Ok(fleet::settlement(&receipt, original, session, &chain)?)
             },
         );
-        evidence::write_json(&self.root.join("fleet-delivery-receipts.json"), &legacy)?;
+        evidence::write_json(&self.root.join("fleet-delivery-receipts.json"), &transport)?;
         evidence::write_json(&self.root.join("fleet-protected-receipt.json"), &protected)?;
         outcome
     }
@@ -2959,8 +2999,80 @@ fn verifies_preflight_start(report: &Value, tickets: &[String]) -> bool {
 
 #[cfg(test)]
 mod relay_text_tests {
-    use super::{awaiting_stop, fixture_identity, matches_relay_message, verifies_preflight_start};
+    use std::cell::RefCell;
+
+    use ix_trace_rs::trace;
     use serde_json::json;
+
+    use super::{
+        awaiting_stop, finish_fixture, fixture_identity, matches_relay_message,
+        verifies_preflight_start,
+    };
+
+    #[test]
+    #[trace("FR-057-AC-26")]
+    fn dry_and_measured_runs_confirm_the_same_fleet_setup_before_dispatch() {
+        let observe = |dry, refuse_setup| {
+            let calls = RefCell::new(Vec::new());
+            let result = finish_fixture(
+                dry,
+                || {
+                    calls.borrow_mut().push("native neutral turn");
+                    calls.borrow_mut().push("protected Fleet scope and cases");
+                    if refuse_setup {
+                        return Err("the original Fleet order has no native consumption".into());
+                    }
+                    calls
+                        .borrow_mut()
+                        .push("native Fleet consumption and exact Board check");
+                    Ok("prepared native fixture")
+                },
+                |ready| {
+                    assert_eq!(ready, "prepared native fixture");
+                    calls
+                        .borrow_mut()
+                        .push("retain live Fleet setup with scoring disabled");
+                    Ok(())
+                },
+                |ready| {
+                    assert_eq!(ready, "prepared native fixture");
+                    calls.borrow_mut().push("observe measured work");
+                    calls.borrow_mut().push("evaluate named-lane tables");
+                    Ok(())
+                },
+            );
+            (result, calls.into_inner())
+        };
+        let (dry_result, dry) = observe(true, false);
+        let (run_result, run) = observe(false, false);
+        assert!(dry_result.is_ok() && run_result.is_ok());
+        let common = [
+            "native neutral turn",
+            "protected Fleet scope and cases",
+            "native Fleet consumption and exact Board check",
+        ];
+        assert_eq!(
+            dry.as_slice(),
+            [
+                common.as_slice(),
+                &["retain live Fleet setup with scoring disabled"]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            run.as_slice(),
+            [
+                common.as_slice(),
+                &["observe measured work", "evaluate named-lane tables"]
+            ]
+            .concat()
+        );
+        for dry in [true, false] {
+            let (refused, calls) = observe(dry, true);
+            assert!(refused.is_err());
+            assert_eq!(calls, common[..2]);
+        }
+    }
 
     #[test]
     fn only_wait_profiles_accept_isolated_identity_overrides() {

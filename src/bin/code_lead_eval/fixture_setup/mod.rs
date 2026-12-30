@@ -43,6 +43,8 @@ struct Launch {
     wait: Option<wait_measure::WaitOptions>,
     #[serde(default)]
     e1_evidence: bool,
+    #[serde(default)]
+    legacy_blocked_tables: bool,
     fleet_case_input: Option<PathBuf>,
     tickets: Vec<String>,
     checkout: PathBuf,

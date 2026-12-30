@@ -5,9 +5,9 @@
 
 use std::{
     env, fs,
+    io::Read,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -31,12 +31,145 @@ const INCOMPATIBLE_WRITER_BOARD: &str =
     "53b49ad504d2d868a6a15d03bf3a775a6a42cee4ee07e9aef9f5a78d808ea584";
 
 pub(crate) fn wait_writer_gate(
-    declared: bool,
+    options: &WaitOptions,
     dry: bool,
     verified_board_sha256: &str,
 ) -> Result<(), String> {
-    if declared && !dry && verified_board_sha256 == INCOMPATIBLE_WRITER_BOARD {
+    if dry || !options.declared() {
+        return Ok(());
+    }
+    if verified_board_sha256 == INCOMPATIBLE_WRITER_BOARD {
         return Err("C measurement is blocked on SWM-1389: Board 37d577c2 has no native Assigned-to-Building writer".into());
+    }
+    let evidence = options.writer_evidence.as_ref().ok_or(
+        "C measurement requires approved native writer evidence for the exact Board pin (SWM-1389)",
+    )?;
+    evidence.verify(verified_board_sha256)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WriterEvidencePin {
+    path: PathBuf,
+    sha256: String,
+}
+
+impl WriterEvidencePin {
+    fn verify(&self, board_sha256: &str) -> Result<(), String> {
+        const MAX_BYTES: u64 = 16 * 1024 * 1024;
+        let mut raw = Vec::new();
+        if !self.path.is_absolute() {
+            return Err("approved native writer evidence requires an absolute local path".into());
+        }
+        fs::File::open(&self.path)
+            .and_then(|file| {
+                if !file.metadata()?.is_file() {
+                    return Err(std::io::Error::other(
+                        "native writer evidence must be a regular file",
+                    ));
+                }
+                file.take(MAX_BYTES + 1).read_to_end(&mut raw)
+            })
+            .map_err(|error| format!("read approved native writer evidence: {error}"))?;
+        if raw.len() as u64 > MAX_BYTES || format!("{:x}", Sha256::digest(&raw)) != self.sha256 {
+            return Err("approved native writer evidence digest or length changed".into());
+        }
+        let proof: Value = serde_json::from_slice(&raw)
+            .map_err(|error| format!("decode approved native writer evidence: {error}"))?;
+        verify_writer_observation(&proof, board_sha256)
+    }
+}
+
+fn verify_writer_observation(proof: &Value, board_sha256: &str) -> Result<(), String> {
+    let assigned = &proof["assigned"];
+    let building = &proof["building"];
+    let transition = &building["transition"];
+    let identity = &assigned["binding"];
+    let exact = |value: &Value| value.as_str().is_some_and(|value| !value.is_empty());
+    let ticket = assigned["ticket"]
+        .as_str()
+        .filter(|ticket| ix_board::work_scope::is_ticket_identifier(ticket))
+        .ok_or("native writer evidence has no exact ticket")?;
+    let lane = assigned["lane"]
+        .as_str()
+        .ok_or("native writer evidence has no exact lane")?;
+    let machine = live::lane_parts(lane)?[0];
+    if proof["schema"] != 1
+        || proof["board_sha256"] != board_sha256
+        || !exact(&assigned["case_id"])
+        || !exact(&assigned["program"])
+        || !exact(&assigned["scope_revision"])
+        || !exact(&identity["session"])
+        || !exact(&identity["pane"])
+        || identity["address"] != lane
+        || identity["machine"] != machine
+        || identity["process_id"].as_u64().is_none_or(|pid| pid == 0)
+        || assigned["state"] != "Assigned"
+        || building["state"] != "Building"
+        || assigned["revision"]
+            .as_u64()
+            .filter(|revision| *revision > 0)
+            .and_then(|revision| revision.checked_add(1))
+            .is_none_or(|revision| building["revision"] != revision)
+        || [
+            "case_id",
+            "program",
+            "lane",
+            "ticket",
+            "binding",
+            "scope_revision",
+            "scope_set_at_ms",
+            "assignment_epoch_ms",
+        ]
+        .iter()
+        .any(|field| assigned[*field] != building[*field])
+        || transition["from"] != "Assigned"
+        || transition["to"] != "Building"
+        || transition["operation"] != "start_build"
+        || !exact(&transition["actor"])
+    {
+        return Err("approved writer evidence does not bind an exact native Assigned-to-Building transition to this Board".into());
+    }
+    let epoch = assigned["assignment_epoch_ms"]
+        .as_i64()
+        .filter(|value| *value > 0)
+        .ok_or("native writer evidence lacks its exact assignment epoch")?;
+    let scope = assigned["scope_set_at_ms"]
+        .as_i64()
+        .filter(|value| *value >= epoch)
+        .ok_or("native writer evidence lacks its exact assignment scope timestamp")?;
+    let build = fixture_build(&proof["build_status"], lane, ticket, scope)?
+        .ok_or("native writer evidence lacks its independent ix-build request")?;
+    let request_evidence = format!("ix-build:{}", build.id);
+    let observed = proof["build_status"]["observed_at_ms"].as_i64();
+    let active = match build.row["lifecycle_state"].as_str() {
+        Some("queued") => delayed_admission::queued_at(build.row).is_ok(),
+        Some("running") => build.row["running_at_ms"].as_i64().is_some_and(|at| {
+            build.queued_at_ms <= at && observed.is_some_and(|limit| at <= limit)
+        }),
+        _ => false,
+    };
+    if proof["request_id"] != build.id
+        || proof["build_status"]["host"] != machine
+        || build.row["suspect"] != false
+        || !build.row["finished_at_ms"].is_null()
+        || !active
+        || transition["at_ms"].as_i64().is_none_or(|at| {
+            at < build.queued_at_ms
+                || observed.is_none_or(|observed| observed < at)
+                || assigned["transition"]["at_ms"]
+                    .as_i64()
+                    .is_none_or(|assigned_at| !(scope..=build.queued_at_ms).contains(&assigned_at))
+        })
+        || !transition["evidence"].as_array().is_some_and(|references| {
+            references
+                .iter()
+                .any(|reference| reference == &request_evidence)
+        })
+    {
+        return Err(
+            "approved native writer transition does not bind the exact active build request".into(),
+        );
     }
     Ok(())
 }
@@ -111,7 +244,10 @@ pub(super) fn run_legacy_live(args: live::LiveArgs) -> Result<(), String> {
             config["wait"]["interval_ms"] = json!(args.interval_ms);
         }
         live::Scenario::D1 | live::Scenario::D2
-            if config["scenario"] == "blocked" && config["wait"].is_null() => {}
+            if config["scenario"] == "blocked" && config["wait"].is_null() =>
+        {
+            config["legacy_blocked_tables"] = json!(true);
+        }
         _ => {
             return Err(
                 "legacy live scenario does not match its approved shared fixture profile".into(),
@@ -157,6 +293,8 @@ pub(crate) struct WaitOptions {
     pub(crate) wait_check: WaitCheck,
     #[serde(default)]
     pub(crate) dry: bool,
+    #[serde(default)]
+    pub(crate) writer_evidence: Option<WriterEvidencePin>,
     #[serde(default = "default_samples")]
     pub(crate) samples: u8,
     #[serde(default = "default_interval")]
@@ -228,7 +366,7 @@ pub(crate) fn private_wait_checkout(
     if checkout.exists() {
         return Err("the private wait checkout already exists".into());
     }
-    let clone = Command::new("git")
+    let clone = live::fixture_git()
         .args(["clone", "--no-local", "--no-checkout", "--"])
         .arg(&source)
         .arg(&checkout)
@@ -411,7 +549,7 @@ fn measure_inner(
         let board = fs::read(runtime.board_path())
             .map_err(|error| format!("read staged C Board pin: {error}"))?;
         wait_writer_gate(
-            declared,
+            options,
             options.dry,
             &format!("{:x}", Sha256::digest(board)),
         )?;
@@ -622,6 +760,78 @@ fn wait_for_watcher(run: &WaitRun<'_>, log: &Path) -> Result<(), String> {
     Err("native wait watcher did not identify the exact shared fixture lane".into())
 }
 
+pub(super) fn report_legacy_blocked(prepared: &PreparedNative<'_>) -> Result<(), String> {
+    use std::io::Write;
+
+    let runtime = prepared.runtime;
+    let root = runtime.root();
+    let identity = fs::read(root.join("scope-identity.json"))
+        .map_err(|error| format!("read the exact legacy blocked scope: {error}"))?;
+    let identity: Value = serde_json::from_slice(&identity)
+        .map_err(|error| format!("decode the exact legacy blocked scope: {error}"))?;
+    if identity["program"] != runtime.program() || identity["lane"] != runtime.lane() {
+        return Err("legacy blocked reporting scope differs from the prepared native lane".into());
+    }
+    let check = match identity["tickets"].as_array().map(Vec::as_slice) {
+        Some([_]) => "D1",
+        Some([_, _]) => "D2",
+        _ => return Err("legacy blocked reporting lacks its exact prepared ticket order".into()),
+    };
+    let path = table_environment(prepared)?;
+    let mut results = Vec::new();
+    for attempt in 1..=3 {
+        println!("Disposable table {attempt}");
+        let started_at_ms = ix_board::work_scope::now_ms();
+        let output = runtime
+            .command(runtime.evaluator_path())
+            .args([
+                "run",
+                "--program",
+                runtime.program(),
+                "--lane",
+                runtime.lane(),
+                "--only",
+                check,
+            ])
+            .env("PATH", &path)
+            .output();
+        let finished_at_ms = ix_board::work_scope::now_ms();
+        let file = |extension| root.join(format!("table-{attempt}.{extension}"));
+        match output {
+            Ok(output) => {
+                results.push(write_once(&file("txt"), &output.stdout));
+                results.push(write_once(&file("stderr"), &output.stderr));
+                results.push(write_once(&file("json"), json!({"check":check,"started_at_ms":started_at_ms,
+                    "finished_at_ms":finished_at_ms,"exit_code":output.status.code(),"success":output.status.success()})
+                    .to_string().as_bytes()));
+                results.push(
+                    std::io::stdout()
+                        .write_all(&output.stdout)
+                        .map_err(|error| format!("display named legacy table {attempt}: {error}")),
+                );
+                if !output.status.success() {
+                    results.push(Err(format!(
+                        "named {check} table {attempt} exited with {}",
+                        output.status
+                    )));
+                }
+            }
+            Err(error) => {
+                results.push(write_once(&file("stderr"), error.to_string().as_bytes()));
+                results.push(write_once(
+                    &file("json"),
+                    json!({"check":check,"started_at_ms":started_at_ms,
+                    "finished_at_ms":finished_at_ms,"exit_code":null,"success":false})
+                    .to_string()
+                    .as_bytes(),
+                ));
+                results.push(Err(format!("run named {check} table {attempt}: {error}")));
+            }
+        }
+    }
+    require_fixture_proof(results)
+}
+
 fn table_environment(prepared: &PreparedNative<'_>) -> Result<std::ffi::OsString, String> {
     let runtime = prepared.runtime;
     let root = runtime.root().join("t/wait-table-bin");
@@ -686,6 +896,7 @@ mod tests {
         let options = WaitOptions {
             wait_check: WaitCheck::Short,
             dry: true,
+            writer_evidence: None,
             samples: 1,
             interval_ms: 100,
         };
@@ -711,11 +922,64 @@ mod tests {
     }
 
     #[test]
-    fn missing_writer_at_37d_only_blocks_its_declared_measured_wait() {
-        assert!(wait_writer_gate(true, false, INCOMPATIBLE_WRITER_BOARD).is_err());
-        assert!(wait_writer_gate(true, true, INCOMPATIBLE_WRITER_BOARD).is_ok());
-        assert!(wait_writer_gate(false, false, INCOMPATIBLE_WRITER_BOARD).is_ok());
-        assert!(wait_writer_gate(true, false, &"01".repeat(32)).is_ok());
+    fn declared_measurement_requires_positive_exact_writer_evidence() {
+        let mut options = WaitOptions {
+            wait_check: WaitCheck::DelayedAdmission,
+            dry: false,
+            writer_evidence: None,
+            samples: 1,
+            interval_ms: 100,
+        };
+        let pin = "01".repeat(32);
+        assert!(wait_writer_gate(&options, false, INCOMPATIBLE_WRITER_BOARD).is_err());
+        assert!(wait_writer_gate(&options, false, &pin).is_err());
+        assert!(wait_writer_gate(&options, true, INCOMPATIBLE_WRITER_BOARD).is_ok());
+        options.wait_check = WaitCheck::LongAndFailed;
+        assert!(wait_writer_gate(&options, false, INCOMPATIBLE_WRITER_BOARD).is_ok());
+        options.wait_check = WaitCheck::DelayedAdmission;
+
+        let lane = "titan:swm1500-native-writer-proof:lead";
+        let request = "proof-store:r42";
+        let assigned = json!({
+            "case_id":"case-1","program":"AIDLC_SW1500_NATIVE_WRITER_PROOF","lane":lane,"ticket":DECLARED_WAIT_TICKET,
+            "binding":{"address":lane,"machine":"titan","session":"native-session","pane":"w1:p1","process_id":42},
+            "scope_revision":"1","scope_set_at_ms":20,"assignment_epoch_ms":20,"state":"Assigned",
+            "revision":1,"transition":{"at_ms":21},
+        });
+        let mut building = assigned.clone();
+        building["state"] = json!("Building");
+        building["revision"] = json!(2);
+        building["transition"] = json!({"from":"Assigned","to":"Building","operation":"start_build","actor":lane,
+            "at_ms":31,"evidence":[format!("ix-build:{request}")]});
+        let proof = json!({"schema":1,"board_sha256":pin,"assigned":assigned,"building":building,"request_id":request,
+            "build_status":{"observed_at_ms":33,"host":"titan","store_id":"proof-store","requests":[{"request_id":request,
+                "owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":30,"lifecycle_state":"queued","suspect":false}]}});
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("retained-qualification.json");
+        let native = serde_json::to_vec(&proof).unwrap();
+        fs::write(&path, &native).unwrap();
+        options.writer_evidence = Some(WriterEvidencePin {
+            path: path.clone(),
+            sha256: format!("{:x}", Sha256::digest(&native)),
+        });
+        assert!(wait_writer_gate(&options, false, &pin).is_ok());
+        assert!(wait_writer_gate(&options, false, &"02".repeat(32)).is_err());
+        assert!(wait_writer_gate(&options, false, INCOMPATIBLE_WRITER_BOARD).is_err());
+        let mut substituted = proof.clone();
+        substituted["building"]["revision"] = json!(3);
+        assert!(verify_writer_observation(&substituted, &pin).is_err());
+        substituted = proof.clone();
+        substituted["request_id"] = json!("proof-store:r43");
+        assert!(verify_writer_observation(&substituted, &pin).is_err());
+        substituted = proof;
+        substituted["build_status"]["requests"][0]["ticket"] = json!("SWM-1500");
+        assert!(verify_writer_observation(&substituted, &pin).is_err());
+        fs::write(path, serde_json::to_vec(&substituted).unwrap()).unwrap();
+        assert!(
+            wait_writer_gate(&options, false, &pin)
+                .unwrap_err()
+                .contains("digest")
+        );
     }
 
     #[test]

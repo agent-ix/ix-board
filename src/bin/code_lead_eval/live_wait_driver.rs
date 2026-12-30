@@ -39,8 +39,21 @@ pub(crate) enum Check {
 
 pub(in crate::code_lead_eval) fn add_wait_tests(checkout: &Path) -> Result<(), String> {
     let directory = checkout.join("tests");
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("create local wait fixture test directory: {error}"))?;
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(
+                "the wait fixture tests directory must be a real directory in the clone".into(),
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&directory)
+            .map_err(|error| format!("create local wait fixture test directory: {error}"))?,
+        Err(error) => {
+            return Err(format!(
+                "verify local wait fixture tests directory: {error}"
+            ));
+        }
+    }
     let source = format!(
         "use std::{{thread, time::Duration}};\n\
          #[test]\nfn short_success() {{ thread::sleep(Duration::from_secs({SHORT_SECONDS})); }}\n\
@@ -51,17 +64,24 @@ pub(in crate::code_lead_eval) fn add_wait_tests(checkout: &Path) -> Result<(), S
     );
     let file = format!("tests/{TEST}.rs");
     let destination = checkout.join(&file);
-    match fs::read(&destination) {
-        Ok(existing) if existing == source.as_bytes() => {}
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.is_file() => {
+            if fs::read(&destination)
+                .map_err(|error| format!("read local wait fixture test: {error}"))?
+                != source.as_bytes()
+            {
+                return Err(
+                    "the existing local wait fixture differs from the approved test source".into(),
+                );
+            }
+        }
         Ok(_) => {
-            return Err(
-                "the existing local wait fixture differs from the approved test source".into(),
-            );
+            return Err("the local wait fixture test must be a regular file in the clone".into());
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             write_once(&destination, source.as_bytes())?
         }
-        Err(error) => return Err(format!("read local wait fixture test: {error}")),
+        Err(error) => return Err(format!("verify local wait fixture test: {error}")),
     }
     git_checked(checkout, ["add", "--", &file])
 }
@@ -634,6 +654,16 @@ pub(in crate::code_lead_eval) fn retain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_test_staging_refuses_a_tests_symlink_outside_the_private_clone() {
+        let outside = tempfile::tempdir().unwrap();
+        let clone = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), clone.path().join("tests")).unwrap();
+        let error = add_wait_tests(clone.path()).unwrap_err();
+        assert!(error.contains("real directory"), "{error}");
+        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
 
     #[test]
     fn wait_observation_requires_the_wake_turn_input_to_be_written() {

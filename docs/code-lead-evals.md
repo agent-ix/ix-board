@@ -114,6 +114,15 @@ the real watcher output rather than manually authored results.
 
 ## Wait and wake
 
+Declared wait measurements require qualification evidence for the exact
+Board binary. In the shared launch configuration, `wait.writer_evidence`
+identifies the owner-approved local evidence file by `path` and `sha256`.
+The schema-1 record contains the Board SHA-256, the consecutive native
+`Assigned` and `Building` case records, the exact `request_id`, and the
+independent `build_status` read. The native `start_build` transition must
+cite that request under the same scope and binding. Dry Fleet runs exercise
+setup without this measurement prerequisite.
+
 Replay C2, C3 and C5 together using one wait attempt and its terminal wake.
 Capture the Board journal, the parent rollout and any submitting child's
 rollout, independent build status, verified program and lane scope,
