@@ -328,14 +328,7 @@ fn current_assignment<'a>(
 }
 
 fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, String> {
-    let gaps = report["gaps"]
-        .as_array()
-        .ok_or("lead check has no gap list")?;
-    if let Some(gap) = gaps
-        .iter()
-        .filter_map(Value::as_str)
-        .find(|gap| gap.split_once(": ").is_some_and(|(key, _)| key == ticket))
-    {
+    if let Some(gap) = ticket_gap(report, ticket)? {
         return Err(gap.into());
     }
     if !matches!(
@@ -364,6 +357,16 @@ fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, Str
         return Err(format!("{ticket}: candidate action is ambiguous"));
     }
     Ok(found)
+}
+
+fn ticket_gap<'a>(report: &'a Value, ticket: &str) -> Result<Option<&'a str>, String> {
+    let gaps = report["gaps"]
+        .as_array()
+        .ok_or("lead check has no gap list")?;
+    Ok(gaps
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|gap| gap.split_once(": ").is_some_and(|(key, _)| key == ticket)))
 }
 
 fn mentions_ticket(reason: &str, ticket: &str) -> bool {
@@ -617,6 +620,25 @@ pub(crate) fn evaluate_multiple_prs(
     issues: Option<&IssueBatch>,
     github: Option<&Value>,
 ) -> Result<(), String> {
+    if let Some(lanes) = report["rows"].as_array() {
+        // The fleet capture preserves negative evidence. It cannot by itself
+        // establish the fresh per-ticket candidate required for a pass.
+        let mut rows = lanes.iter().filter(|row| row["lane"] == lane);
+        let row = rows.next().ok_or("fleet capture has no matching lane")?;
+        if rows.next().is_some()
+            || !row["scope"]["refs"].as_array().is_some_and(|refs| {
+                refs.iter()
+                    .any(|item| item["kind"] == "ticket" && item["id"] == ticket)
+            })
+        {
+            return Err("fleet capture has no unique assigned ticket in the requested lane".into());
+        }
+        let continuation = &row["activity"]["signals"]["continuation"];
+        if let Some(gap) = ticket_gap(continuation, ticket)? {
+            return Err(gap.into());
+        }
+        return Err("fleet capture does not establish a current selected pull head".into());
+    }
     // Retain the exact observed ticket gap even when no usable PR was selected for readback.
     let candidate = exact_candidate(report, ticket)?;
     if !checked_scope(report, program, lane)?.contains(ticket) {

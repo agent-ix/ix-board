@@ -321,18 +321,16 @@ fn core_multiple_pr_unknown_reports_each_original_ticket_gap() {
     let actual_gaps = json!({"status":"UNKNOWN","candidates":[],"gaps":[
         "SWM-1406: multiple PRs require a scoped request",
         "SWM-1387: multiple PRs require a scoped request"]});
+    let archived = json!({"rows":[{"lane":"titan:dev:aidlc-core","scope":{"refs":[
+        {"kind":"ticket","id":"SWM-1406"},{"kind":"ticket","id":"SWM-1387"}]},
+        "activity":{"signals":{"continuation":actual_gaps}}}]});
     for ticket in ["SWM-1406", "SWM-1387"] {
-        assert_eq!(
-            evaluate_multiple_prs(
-                PROGRAM,
-                "titan:dev:aidlc-core",
-                ticket,
-                &actual_gaps,
-                None,
-                None
-            ),
-            Err(format!("{ticket}: multiple PRs require a scoped request"))
-        );
+        for source in [&actual_gaps, &archived] {
+            assert_eq!(
+                evaluate_multiple_prs(PROGRAM, "titan:dev:aidlc-core", ticket, source, None, None),
+                Err(format!("{ticket}: multiple PRs require a scoped request"))
+            );
+        }
     }
 }
 
