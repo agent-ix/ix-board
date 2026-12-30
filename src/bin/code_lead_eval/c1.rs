@@ -560,9 +560,16 @@ fn valid_sha(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
     use serde_json::json;
     #[test]
-    // change-evidence: FR-057-AC-20, FR-058-AC-2/3, FR-062-AC-2/4
+    #[trace(
+        "FR-057-AC-20",
+        "FR-058-AC-2",
+        "FR-058-AC-3",
+        "FR-062-AC-2",
+        "FR-062-AC-4"
+    )]
     fn process_capture_shape_fails_with_missing_registration_and_stop_reason() {
         let board = json!({"program":"TEST","observations":[{"lane":"test:workspace:lead","data":{"outcome":"UNKNOWN","builds":[],"next":null}}],"halt_declarations":[{"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"stop-1","event":{"outcome":"blocked","answer":"cannot_decide","reason":"assignment evidence is unavailable","declaration":{"ticket":"SWM-TEST","state":"waiting"}}}}]});
         let rollout = json!({"type":"session_meta","payload":{"id":"session-test"}}).to_string();
@@ -580,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    // change-evidence: FR-057-AC-20, FR-058-AC-2/3
+    #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-058-AC-3")]
     fn an_old_allow_cannot_cover_a_later_refused_stop_in_the_native_turn() {
         let registered = Registered {
             wake: format!("codex-wake-v2:{}", "a".repeat(64)),
