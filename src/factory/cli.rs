@@ -825,16 +825,7 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
     } else {
         archive_store::default_path()
     };
-    let store_error = |err: archive_store::ForecastError| FactoryError::store(err.to_string());
-    let read = archive.and_then(|path| Ok((archive_store::issued(&path)?, path)));
-    let (earlier, archive) = match read.map_err(store_error) {
-        Ok((earlier, path)) => (earlier, Some(path)),
-        Err(error) if args.issue => return Err(error.into()),
-        Err(error) => {
-            eprintln!("not corrected by earlier forecasts: {}", error.message);
-            (Vec::new(), None)
-        }
-    };
+    let (earlier, archive) = earlier_forecasts(archive, args.issue)?;
     if let Some(path) = &args.compare {
         let comparison = super::forecast::compare(
             &input,
@@ -900,6 +891,26 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
         output.map_err(|err| FactoryError::store(err.to_string()))?
     );
     Ok(0)
+}
+
+/// The issued forecasts and where they are. Only issuing needs them: a preview goes on without.
+#[implements("FR-103-AC-9")]
+fn earlier_forecasts(
+    archive: Result<PathBuf, super::forecast::archive_store::ForecastError>,
+    issue: bool,
+) -> Result<(Vec<super::forecast::Issued>, Option<PathBuf>), FactoryError> {
+    let read = archive.and_then(|path| {
+        let earlier = super::forecast::archive_store::issued(&path)?;
+        Ok((earlier, Some(path)))
+    });
+    match read {
+        Err(error) if issue => Err(FactoryError::store(error.to_string())),
+        Err(error) => {
+            eprintln!("not corrected by earlier forecasts: {error}");
+            Ok((Vec::new(), None))
+        }
+        Ok(read) => Ok(read),
+    }
 }
 
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
@@ -1507,7 +1518,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
 mod source_tests {
     use ix_trace_rs::trace;
 
-    use super::{Source, ingest_sources};
+    use super::{Source, earlier_forecasts, ingest_sources};
 
     #[test]
     #[trace("FR-090-AC-1", "FR-090-AC-12")]
@@ -1546,6 +1557,19 @@ mod source_tests {
                     .unwrap();
             assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
+    }
+
+    #[test]
+    #[trace("FR-103-AC-9")]
+    fn only_issuing_needs_a_readable_forecast_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forecasts.jsonl");
+        let none = earlier_forecasts(Ok(path.clone()), true).unwrap();
+        assert!(none.0.is_empty() && none.1.as_ref() == Some(&path));
+        std::fs::write(&path, "not a record\n").unwrap();
+        assert!(earlier_forecasts(Ok(path.clone()), true).is_err());
+        let (earlier, archive) = earlier_forecasts(Ok(path), false).unwrap();
+        assert!(earlier.is_empty() && archive.is_none());
     }
 
     #[test]

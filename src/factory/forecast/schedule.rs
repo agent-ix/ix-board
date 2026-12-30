@@ -1088,8 +1088,10 @@ pub(super) fn simulate_reserved(
     }
     let windows = jobs.iter().filter(|job| job.window.is_some());
     let windows = windows.map(|job| &job.id);
+    // An operation whose booking has run out moves like any other.
     let owners = reserved.iter().map(|booking| &booking.owner);
-    correction.booked = windows.chain(owners).cloned().collect();
+    let others = owners.filter(|owner| jobs.iter().all(|job| job.id != **owner));
+    correction.booked = windows.chain(others).cloned().collect();
     finishes.retain(|id, _| !failures.contains_key(id));
     let uncorrected = correct(jobs, &mut finishes, &correction);
     let mut last: Vec<_> = (0..runs as usize)

@@ -453,8 +453,8 @@ fn a_goal_counts_a_ticket_the_log_saw_cancelled_as_not_delivered() {
     assert_eq!(goals, [("lost", true), ("both", true), ("both", true)]);
 
     // An earlier forecast of both is compared with the one that is done.
-    let earlier = earlier_forecast("e", 0, ["T-1", "T-2"], [1, 1, 1]);
-    let next = forecast_after(&input, &facts, secs(3), &[earlier]);
+    let earlier = earlier_forecast("e", 0, ["T-1", "T-2"], [1000; 3]);
+    let next = forecast_after(&input, &facts, secs(3000), &[earlier]);
     assert_eq!((next.track[0].items, next.track[0].inside), (1, 0));
 }
 
@@ -499,6 +499,7 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     use super::forecast::{Finish, Issued};
 
     const SIDE: i64 = 20;
+    const NOW: i64 = 20_000_000;
     let (mut fixture, mut facts) = open_tickets(3, None);
     let done: Vec<_> = (1..=11).map(|n| format!("D-{n}")).collect();
     for ticket in &done {
@@ -530,8 +531,8 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
         "deliverables":[{"name":"base", "title":"Base", "done_when":"it is there"}],
         "delivers":[{"ticket":"W-1", "deliverable":"base"}, {"ticket":"W-2", "deliverable":"base"}],
         "targets":[
-            {"name":"near", "title":"Near", "on":{"deliverable":"base"}, "by":"1970-01-01T00:00:29Z"},
-            {"name":"twice", "title":"Twice", "on":{"deliverable":"base"}, "by":"1970-01-01T00:00:38Z"}
+            {"name":"near", "title":"Near", "on":{"deliverable":"base"}, "by":"1970-01-01T08:03:20Z"},
+            {"name":"twice", "title":"Twice", "on":{"deliverable":"base"}, "by":"1970-01-01T10:33:20Z"}
         ]
     }))
     .unwrap();
@@ -540,7 +541,7 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     let voided = super::event::ForecastVoided {
         item: ItemId::new("D-11").unwrap(),
     };
-    let first = earlier_forecast("first", 1, names(), [8, 9, 10]);
+    let first = earlier_forecast("first", 1000, names(), [8000, 9000, 10_000]);
     let voided = Payload::FactoryForecastVoided(voided);
     facts.push(event(
         "void",
@@ -548,14 +549,20 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
         Subject::Forecast(first.id.clone()),
         voided,
     ));
-    let mut other = earlier_forecast("other", 0, names(), [1, 1, 1]);
+    let mut other = earlier_forecast("other", 0, names(), [1000; 3]);
     other.model_version = 2;
     let earlier = [
         other,
-        earlier_forecast("again", 2, names(), [17, 17, 17]),
+        earlier_forecast("again", 2000, names(), [17_000; 3]),
         first,
     ];
 
+    // The events are seconds apart, which is too short to learn from.
+    for fact in &mut facts {
+        let later = |at: Timestamp| Timestamp::from_millis(at.millis() * 1000).unwrap();
+        fact.observed_time = later(fact.observed_time);
+        fact.fact.event_time = fact.fact.event_time.map(later);
+    }
     let input = Replay {
         rules: &fixture.rules,
         plan: &fixture.plan,
@@ -563,12 +570,12 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
         plan_revision: 10,
         runner: &Guards,
     };
-    let before = forecast_after(&input, &facts, secs(20), &[]);
-    let after = forecast_after(&input, &facts, secs(20), &earlier);
+    let before = forecast_after(&input, &facts, secs(20_000), &[]);
+    let after = forecast_after(&input, &facts, secs(20_000), &earlier);
     // The slow tickets are among the samples since.
     let mut slower = earlier.clone();
     slower[2].pace_ms = before.pace_ms.map(|pace| pace / 2);
-    let learned = forecast_after(&input, &facts, secs(20), &slower);
+    let learned = forecast_after(&input, &facts, secs(20_000), &slower);
     assert_eq!(learned.track[0].items, 11);
     assert_eq!(learned.track[0].shift_basis_points, 10_000);
     assert!(before.uncorrected.is_empty());
@@ -581,13 +588,13 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     );
     assert_eq!(after.track[1].items, 0);
 
-    let twice = |ms: i64| 20_000 + 2 * (ms - 20_000);
+    let twice = |ms: i64| NOW + 2 * (ms - NOW);
     let median = |finish: &Finish| match finish {
         Finish::Range { range, .. } => range.median_ms,
         other @ Finish::NoEstimate { .. } => panic!("{other:?}"),
     };
     for (item, finish) in &before.items {
-        assert!(median(finish) > 20_000, "{item}");
+        assert!(median(finish) > NOW, "{item}");
         assert_eq!(median(&after.items[item]), twice(median(finish)), "{item}");
         assert_eq!(after.uncorrected[item].median_ms, median(finish), "{item}");
         let start = |of: &Issued| of.starts[item].high_ms;
@@ -596,7 +603,7 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
     let goal = |of: &Issued| median(&of.goals[0].finish);
     // A range narrower than a tenth of its lead time is spread to that, so the later of two tickets is
     // a little later.
-    let near = |ms: i64, other: i64| (0..=(other - 20_000) / SIDE).contains(&(ms - other));
+    let near = |ms: i64, other: i64| (0..=(other - NOW) / SIDE).contains(&(ms - other));
     assert!(
         near(goal(&after), twice(goal(&before))),
         "{:?}",
@@ -624,7 +631,7 @@ fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
             &input,
             &[],
             &facts,
-            secs(20),
+            secs(20_000),
             (17, 1000),
             &question,
             false,
@@ -3082,6 +3089,7 @@ mod view_tests {
         assert_eq!(found.goals, records[1].goals);
         assert_eq!(found.goals[0].kind, GoalKind::Deliverable);
         assert_eq!(found.targets[0].name, "fair");
+        assert_eq!((found.track.len(), &found.track), (3, &records[1].track));
         let without = |plan_revision, history| read(plan_revision, history).unwrap_err().unwrap();
         assert!(without(10, Ok(&records)).contains("plan revision 9"));
         assert!(without(9, Ok(&records[..1])).contains("not in the forecast history"));

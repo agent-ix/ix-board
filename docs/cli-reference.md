@@ -890,6 +890,11 @@ See [FR-100](../spec/functional/FR-100-forecast-what-is-delivered.md),
 [FR-098](../spec/functional/FR-098-release-work-by-needs-and-milestones.md) and
 [FR-099](../spec/functional/FR-099-what-is-left.md).
 
+A forecast corrects itself by the error of earlier ones: once ten items with a similar lead time have
+finished or are long overdue, it moves and widens its dates by what was off. `uncorrected` keeps the dates
+before that, and `track` says for each lead time how many earlier ranges held. See
+[FR-103](../spec/functional/FR-103-correct-forecasts.md).
+
 `factory forecast --compare question.json` puts the finish of one milestone, release, deliverable
 or target beside its finish with more capacity or in another order. It says how many more workers,
 build machines and reviewers help, and issues nothing. `--json` prints `forecast-comparison/1`. See

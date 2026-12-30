@@ -81,6 +81,9 @@ pub struct DeliveryForecast {
     /// The targets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<TargetForecast>,
+    /// How earlier forecasts held for each lead time (FR-103).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track: Vec<super::Track>,
 }
 
 /// The plan with what the log saw of its tickets. A landing or a cancellation can precede its

@@ -500,6 +500,7 @@ fn delivery_forecast(
         runs: record.runs,
         goals: record.goals.clone(),
         targets: record.targets.clone(),
+        track: record.track.clone(),
     })
 }
 

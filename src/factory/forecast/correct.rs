@@ -22,6 +22,8 @@ const ONE: i128 = 10_000;
 /// A shift is at least a quarter and at most four.
 const SHIFT: (i128, i128) = (ONE / 4, 4 * ONE);
 const WIDEST: i128 = 10 * ONE;
+/// A shorter lead time than this says nothing about how long work takes.
+const LEAST_MS: i64 = 15 * 60 * 1000;
 /// The share of a lead time that a side of a range has at least.
 const SIDE: i128 = 20;
 
@@ -119,7 +121,9 @@ impl Correction {
         let mut firsts = BTreeMap::new();
         for forecast in earlier {
             let from = forecast.as_of.millis();
-            let paces = pace.zip(forecast.pace_ms).filter(|(_, then)| *then > 0);
+            let paces = pace
+                .zip(forecast.pace_ms)
+                .filter(|(now, then)| *now > 0 && *then > 0);
             let lead = |ms: i64| {
                 let lead = i128::from(ms.saturating_sub(from).max(0));
                 let lead = paces.map_or(lead, |(now, then)| {
@@ -137,6 +141,9 @@ impl Correction {
                     median_ms: lead(raw.median_ms),
                     high_ms: lead(raw.high_ms),
                 };
+                if range.median_ms < LEAST_MS {
+                    continue;
+                }
                 if let Entry::Vacant(first) =
                     firsts.entry((LeadTimeBand::of(range.median_ms), item))
                 {
@@ -479,7 +486,9 @@ mod tests {
     #[trace("FR-103-AC-4")]
     fn an_item_counts_once_in_a_band_and_only_when_twice_its_range_has_passed() {
         let range = |name: &str| (name.to_owned(), [8, 10, 12]);
-        let all = ["done", "open", "cancelled", "known"].map(range);
+        let mut all = ["done", "open", "cancelled", "known"].map(range).to_vec();
+        // It was as good as done.
+        all.push(("ready".to_owned(), [0; 3]));
         let forecasts = [
             issued("f1", 0, &all),
             issued("f2", 5, &all),
@@ -530,7 +539,8 @@ mod tests {
             .collect();
         assert!(dates.windows(2).all(|pair| pair[0] < pair[1]));
         let hour = i128::from(HOUR);
-        assert_eq!((dates[10], dates[200]), (30 * hour, 200 * hour));
+        // Half of a hundred hours would come before what a day has moved to.
+        assert_eq!([10, 100, 200].map(|lead| dates[lead] / hour), [30, 90, 200]);
 
         // A lead time without a record keeps its distances after one that is four times as long.
         let learned = taught([8, 10, 12], &[40; 10]);

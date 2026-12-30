@@ -1069,4 +1069,30 @@ fn a_corrected_item_never_ends_before_one_that_it_waits_for() {
         assert_eq!(wide.begins[&id(name)], plain.begins[&id(name)]);
     }
     assert!(!wide.uncorrected.contains_key(&id("C")));
+
+    // The waits move with the dates, but for that on the booking. The landing order holds too.
+    let mut late = varied("E", &[1], &[vec![]]);
+    late.after = vec![("C".into(), Constraint::Dependency)];
+    let mut landing = varied("F", &[1], &[vec![]]);
+    landing.landing_after = Some("A".into());
+    let jobs = [jobs.to_vec(), vec![late, landing]].concat();
+    let twice = super::schedule::simulate_reserved(
+        &jobs,
+        &[],
+        0,
+        3,
+        1000,
+        super::schedule::Draws::InTurn,
+        super::correct::Correction::of_all(0, 20_000, 10_000),
+    );
+    let wait = |name: &str| match &twice.items[&id(name)] {
+        Finish::Range { range, chain, .. } => (range.median_ms, chain.last().unwrap().until_ms),
+        other @ Finish::NoEstimate { .. } => panic!("{other:?}"),
+    };
+    assert_eq!(wait("B"), (202, 200));
+    assert_eq!(wait("E").1, 60);
+    for run in 0..1000 {
+        let end = |name| twice.replays.of(name).unwrap().ends[run].at;
+        assert!(end("A") <= end("F"));
+    }
 }

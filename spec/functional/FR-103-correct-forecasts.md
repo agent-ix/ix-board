@@ -47,7 +47,8 @@ An item counts once in each band, with the first of its forecasts there. It coun
 time to the end of its range has passed, whether it has finished or not. Before that, the early finishes
 would be compared without the late ones. An item that is still open by then counts as finished at the
 cut and outside its range. A cancelled item, a voided forecast of an item, an item without a known
-finish time and one that had finished before the forecast do not count.
+finish time and one that had finished before the forecast do not count. Neither does a forecast with a
+lead time under 15 minutes.
 
 The error of an item is that of its range before the correction. Finished work also changes the samples
 of FR-091, so the same error could count twice. The forecast SHALL therefore record its pace, the median
@@ -64,7 +65,9 @@ It is at least a quarter and at most four. From the median lead time of its item
 shortest band from the start, a lead time is multiplied by the shift of its band. Between the end of
 the shorter band and that median the dates run evenly from the one to the other. A band without enough
 items keeps the distances between its dates and moves with the end of the band before it. The shift
-never puts a later date on or before an earlier one.
+never puts a later date on or before an earlier one. So where a band has a much smaller shift than the
+one before it, the dates up to that median still move apart by a quarter of the time between them, and
+the shift of the band holds only in part.
 
 After the shift, a range is widened around its median by the factor of its band. That is the smallest
 with which 80 percent of the compared items fall in their range, at least 1 and at most 10. For this a
@@ -72,7 +75,9 @@ side of a range counts as at least a twentieth of the lead time, and a range tha
 that side before it is widened. A start is widened around its own median.
 
 The forecast SHALL correct each replay of a ticket, batch and operation. Within a replay no item then
-starts or ends before one that it waits for has ended, and an item without work of its own ends with
+starts before an item that it depends on has ended, and none ends before the one that lands before it.
+The correction moves dates and does not schedule again, so two items that share a worker can overlap.
+An item without work of its own ends with
 the last that it waits for. The finish of a goal and the chance of a target follow from the corrected
 replays. No date comes before the schedule origin. An operation with a confirmed booking keeps its times.
 
@@ -85,8 +90,8 @@ issued without the archive.
 
 For each band the forecast gives how many items were compared, how many of them finished inside the
 range they were given, how many are needed, their median lead time, and the shift and the widening that
-it used. The scoreboard of FR-091 gives, for a band with corrected forecasts, the median error without
-the correction too.
+it used. The scoreboard of FR-091 gives, for a band with corrected forecasts, the median error without the correction too. The forecast that the `delivery` section carries
+([FR-100](./FR-100-forecast-what-is-delivered.md)) has the track record too.
 
 A forecast that was issued without these fields is read as before.
 
@@ -97,11 +102,12 @@ A forecast that was issued without these fields is read as before.
 | FR-103-AC-1 | After 10 items that took twice their forecast lead time, a forecast in that band has twice the lead time, and keeps the range before the correction. | Test |
 | FR-103-AC-2 | With 9 items every range is unchanged, and the track gives 9 of 10. | Test |
 | FR-103-AC-3 | With a right median and ranges that hold for half of the items, a range is widened until it would hold 8 of 10, also when it had no width. | Test |
-| FR-103-AC-4 | An item with three forecasts in one band counts once, and not before twice the time to the end of its range. A cancelled or voided one, and one that had finished before, do not count. One that is still open counts as outside. | Test |
-| FR-103-AC-5 | The shift keeps the order of any two dates, also across bands with other shifts, and a band without a record keeps its distances. In a replay no item starts or ends before the end of one that it waits for. | Test |
+| FR-103-AC-4 | An item with three forecasts in one band counts once, and not before twice the time to the end of its range. A cancelled or voided one, and one that had finished before, do not count, nor does a lead time under 15 minutes. One that is still open counts as outside. | Test |
+| FR-103-AC-5 | The shift keeps the order of any two dates, also across bands with other shifts, and a band without a record keeps its distances. In a replay no item starts or ends before the end of one that it depends on. | Test |
 | FR-103-AC-6 | The chance of a target follows from the corrected replays, a comparison of a plan with itself gives the corrected finish, and an item that has only a booked operation keeps its times. | Test |
 | FR-103-AC-7 | The scoreboard gives the median error with and without the correction. A forecast after a correction learns from the uncorrected ranges. | Test |
 | FR-103-AC-8 | When the samples have since become twice as slow, ten items that took twice their forecast lead time give no shift. | Test |
+| FR-103-AC-9 | With an archive that cannot be read, a preview goes on without a correction and issuing is refused. | Test |
 
 ## Dependencies
 
