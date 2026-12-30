@@ -284,7 +284,7 @@ fn post(
         )
         .map_err(|_| Refusal::Linear)?;
     let history = tracker
-        .ticket(target.issue_id)
+        .record_history(target.issue_id)
         .map_err(|_| Refusal::Linear)?;
     if history.id != target.issue_id || history.identifier != ticket {
         return Err(Refusal::Linear);

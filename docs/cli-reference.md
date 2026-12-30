@@ -137,8 +137,7 @@ Options:
 Record one review method's result, or one disposition round, as one marked
 comment on the pull request's Linear ticket. The command allocates the SR id,
 builds the marker and data block from the SpecReview file, refuses duplicates
-and GitHub targets, posts the comment, adds `has-review` and reads the comment
-back.
+and GitHub targets, posts the comment, reads it back and adds `has-review`.
 
 ```bash
 ix-board review post --ticket TEAM-12 --pr example-repo#42 \
@@ -151,6 +150,24 @@ ix-board review post --ticket TEAM-12 --pr example-repo#42 \
   --head <full sha checked> --model <model id> --run <run id> \
   --round 1 --mergeable yes --file "$SCRATCHPAD/team-12-code-review.md"
 ```
+
+Record every method of a review run in one call. Repeat `--method` and `--file`
+in pairs, for one ticket, pull request, head and round. Give `--lang` once, or
+once for each record:
+
+```bash
+ix-board review post --ticket TEAM-12 --pr example-repo#42 \
+  --repo example-org/example-repo --head <full sha> \
+  --model <model id> --run <run id> \
+  --method code-review --lang rust --file "$SCRATCHPAD/team-12-code-review.md" \
+  --method spec-review --lang spec --file "$SCRATCHPAD/team-12-spec-review.md"
+```
+
+The ticket's review history is read once for the whole call, so six records cost
+8 Linear requests instead of 18. A record that breaks a rule stops the call
+before anything is posted. A record the ticket already holds is refused as a
+duplicate and the others are posted: to complete a call that was cut short, run
+it again.
 
 The SpecReview file carries the data the comment posts:
 
@@ -173,7 +190,7 @@ the disposition round reads the same id. `--visibility`, `--quoin` and
 For one repository on one ticket, an SR id belongs to the earliest reviewer
 record that carries it. A later reviewer record with the same repository and SR
 id is a collision loser, and every reader ignores it. After posting, the
-command reads the ticket again. If its record lost, the outcome is
+command reads the review records that changed meanwhile. If its record lost, the outcome is
 `sr_id_collision` (exit 6) with `collision.winner_comment_id` and
 `collision.loser_comment_id`. Run the same command again: it allocates the next
 free id, or is refused as a duplicate when the winner already records this pull
@@ -181,17 +198,28 @@ request, method and head.
 
 Output is one JSON object with `outcome`, `sr_id`, `comment_id`, `label`,
 `read_back` and `sr_file_id_updated`. A refusal or failure prints
-`{"error": <code>, "message": ...}`.
+`{"error": <code>, "message": ...}`. With several records it is
+`{"records": [...]}`: one such object for each, in the order given, with its
+`method` and `file`. The exit status is then 4 when a record has 4, else the
+highest status of the records.
+
+The error `write_unknown` means that Linear did not say whether it wrote the
+comment and does not list it. The command never sends a comment twice. Run it
+again: a comment that did arrive is refused as a duplicate. A comment that a
+request limit held back was not posted, and is a `tracker` failure.
 
 | Exit | `review post` | `review merge-ready` |
 |------|---------------|----------------------|
 | 0 | posted, read back, SR id unique | ready |
 | 1 | - | not ready |
-| 2 | refused, nothing posted | refused (GitHub target) |
+| 2 | refused, this record not posted | refused (GitHub target) |
 | 3 | invalid input, nothing posted | invalid input, pack or `--repo-dir` |
-| 4 | tracker failure, or posted and the read-back failed (comment id given) | tracker failure, or the assurance profiles were not read |
+| 4 | tracker failure, or posted and the read-back failed (comment id given), or not known to be posted (`write_unknown`) | tracker failure, or the assurance profiles were not read |
 | 6 | posted, SR id collision | - |
 | 7 | posted, SR file id not written | - |
+
+With several records the status speaks for one of them, and others may have been
+posted: each object of `records` says what became of its record.
 
 ## ix-board review merge-ready
 

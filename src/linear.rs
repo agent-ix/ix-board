@@ -4117,7 +4117,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-071-AC-15")]
+    #[trace("FR-066-AC-17", "FR-071-AC-15")]
     fn a_request_the_tracker_refuses_is_told_from_one_it_holds_back() {
         use crate::tracker::{CallFailure, GraphQl};
         let answer = |status: u16, code: &str| {
@@ -4127,16 +4127,19 @@ mod tests {
             let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
             let failure = source.try_call("query A { b }", Value::Null).unwrap_err();
             server.join().unwrap();
-            failure
+            (failure, source)
         };
         assert!(matches!(
-            answer(400, "INVALID_INPUT"),
+            answer(400, "INVALID_INPUT").0,
             CallFailure::Refused(_)
         ));
-        assert!(matches!(
-            answer(400, "RATELIMITED"),
-            CallFailure::Unanswered(_)
-        ));
+        let (limited, source) = answer(400, "RATELIMITED");
+        assert!(matches!(limited, CallFailure::Held(_)));
+        // The local gate now holds the next request back, and sends nothing.
+        let sent = source.metrics_start().0;
+        let held = source.try_call("query A { b }", Value::Null).unwrap_err();
+        assert!(matches!(held, CallFailure::Held(_)), "{held:?}");
+        assert_eq!(source.metrics_start().0, sent);
     }
 
     #[test]

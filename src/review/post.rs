@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `review post`: build, validate, deduplicate, post and verify one review record.
+//! `review post`: build, validate, deduplicate, post and verify the review records of a ticket.
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, TimeDelta};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
@@ -17,7 +18,7 @@ use super::{
     sr_file::{self, SrFile, is_placeholder},
 };
 use crate::MarkerComment;
-use crate::tracker::{LabelChange, Ticket, Tracker};
+use crate::tracker::{CallFailure, LabelChange, Ticket, Tracker};
 
 /// One `review post` invocation.
 #[derive(Clone, Debug)]
@@ -546,57 +547,287 @@ pub struct Collision {
     pub loser_comment_id: String,
 }
 
-/// Post one record: refuse, plan, post, label, read back, check the SR id is unique.
-#[implements("FR-066-AC-4", "FR-066-AC-6", "FR-066-AC-7", "FR-066-AC-14")]
-pub(crate) fn post(
-    request: &PostRequest,
-    sr: &SrFile,
+/// How far before the newest record of the first read the last one asks for changes. It covers
+/// records the tracker lists late.
+const OVERLAP: TimeDelta = TimeDelta::minutes(10);
+
+/// The records of one call, in the order given.
+pub(crate) struct Batch {
+    /// The ticket's native id.
+    pub issue_id: String,
+    /// What became of each record.
+    pub results: Vec<Result<Posted, ReviewError>>,
+    /// The comments posted and verified, as the tracker returned them.
+    pub comments: Vec<MarkerComment>,
+}
+
+/// What became of one planned record when it was sent.
+enum Sent {
+    /// Refused, or not sent; nothing is on the ticket.
+    Not(ReviewError),
+    /// The tracker gave the comment this id.
+    Created(Plan, String),
+    /// The tracker gave no id. The comment may be on the ticket all the same.
+    Unconfirmed(Plan, CallFailure),
+}
+
+/// Plans every record against one read of the ticket, so that a record that breaks a rule stops
+/// the call before anything is posted. Each review takes an SR id above those before it. A record
+/// the ticket already holds keeps its refusal and does not stop the others: a call that was cut
+/// short is completed by giving it again.
+#[implements("FR-066-AC-2", "FR-066-AC-4", "FR-066-AC-16")]
+fn plan_all(
+    records: &[(&PostRequest, &SrFile)],
+    comments: &[MarkerComment],
+) -> Result<Vec<Result<Plan, ReviewError>>, ReviewError> {
+    let mut methods = BTreeSet::new();
+    let mut next = None;
+    let mut planned = Vec::new();
+    for (request, sr) in records {
+        let method = &request.method;
+        if !methods.insert(method) {
+            return Err(invalid(format!("method {method} is given twice")));
+        }
+        let request = PostRequest {
+            first_id: request.first_id.max(next),
+            ..(*request).clone()
+        };
+        match plan(&request, sr, comments) {
+            Ok(plan) => {
+                next = record::sr_number(&plan.sr_id).map(|id| id.saturating_add(1));
+                planned.push(Ok(plan));
+            }
+            Err(error) if error.code == Code::Duplicate => planned.push(Err(error)),
+            Err(mut error) => {
+                if records.len() > 1 {
+                    error.message = format!("{method}: {}", error.message);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(planned)
+}
+
+/// Sends each planned record once, and none after one that failed: what stopped it would stop
+/// the next one too.
+#[implements("FR-066-AC-16", "FR-066-AC-17")]
+fn send_all(
+    planned: Vec<Result<Plan, ReviewError>>,
+    issue_id: &str,
     tracker: &dyn Tracker,
-) -> Result<Posted, ReviewError> {
-    check_ticket_key(&request.ticket)?;
+) -> Vec<Sent> {
+    let mut stopped = false;
+    planned
+        .into_iter()
+        .map(|plan| match plan {
+            Err(refusal) => Sent::Not(refusal),
+            Ok(_) if stopped => Sent::Not(refuse(
+                Code::Tracker,
+                "not posted: an earlier record of this call failed",
+            )),
+            Ok(plan) => match tracker.try_post_comment(issue_id, &plan.body) {
+                Ok(id) => Sent::Created(plan, id),
+                Err(failure) => {
+                    stopped = true;
+                    match failure {
+                        CallFailure::Held(message) => Sent::Not(refuse(
+                            Code::Tracker,
+                            format!("not posted: a request limit held it back ({message})"),
+                        )),
+                        failure => Sent::Unconfirmed(plan, failure),
+                    }
+                }
+            },
+        })
+        .collect()
+}
+
+/// The comment of a record that was sent: its id, its body as the tracker returns it, and its
+/// creation time where `changes` lists it.
+#[implements("FR-066-AC-7", "FR-066-AC-17")]
+fn find_sent(
+    plan: &Plan,
+    sent: Result<&str, &CallFailure>,
+    changes: &Result<Vec<MarkerComment>, String>,
+    tracker: &dyn Tracker,
+) -> Result<MarkerComment, ReviewError> {
+    let listed = changes.as_deref().unwrap_or_default();
+    let error = |code, message| {
+        let mut error = refuse(code, message);
+        error.sr_id = Some(plan.sr_id.clone());
+        error
+    };
+    match sent {
+        Ok(id) => {
+            if let Some(found) = listed.iter().find(|c| c.id.as_deref() == Some(id)) {
+                return Ok(found.clone());
+            }
+            let read_back = match changes {
+                // The list was made before the tracker knew the comment.
+                Ok(_) => tracker.comment_body(id),
+                Err(failure) => Err(failure.clone()),
+            };
+            read_back
+                .map(|body| MarkerComment {
+                    id: Some(id.to_owned()),
+                    created_at: None,
+                    body,
+                })
+                .map_err(|message| {
+                    let mut error = error(Code::ReadBack, message);
+                    error.comment_id = Some(id.to_owned());
+                    error
+                })
+        }
+        // The body names the SR id and the run, so no other comment has it.
+        Err(failure) => listed
+            .iter()
+            .find(|c| c.id.is_some() && c.body.trim_end() == plan.body.trim_end())
+            .cloned()
+            .ok_or_else(|| match (failure, changes) {
+                (CallFailure::Refused(message), Ok(_)) => error(Code::Tracker, message.clone()),
+                (failure, _) => error(
+                    Code::WriteUnknown,
+                    format!(
+                        "the tracker did not confirm the comment, which may still appear on the \
+                         ticket ({}); it was not sent again: check the ticket, then run \
+                         the same command, which refuses a record the ticket holds",
+                        failure.clone().into_message()
+                    ),
+                ),
+            }),
+    }
+}
+
+/// Post the records of one ticket: read its review history once, refuse, plan, post each, then
+/// verify them all and that their SR ids are unique with one more read, and label the ticket.
+#[implements(
+    "FR-066-AC-4",
+    "FR-066-AC-6",
+    "FR-066-AC-7",
+    "FR-066-AC-9",
+    "FR-066-AC-14",
+    "FR-066-AC-15",
+    "FR-066-AC-16"
+)]
+pub(crate) fn post_all(
+    records: &[(&PostRequest, &SrFile)],
+    tracker: &dyn Tracker,
+) -> Result<Batch, ReviewError> {
+    let Some((first, _)) = records.first() else {
+        return Err(invalid("no record to post"));
+    };
+    check_ticket_key(&first.ticket)?;
+    if records.iter().any(|(r, _)| r.ticket != first.ticket) {
+        return Err(invalid("the records of one call go to one ticket"));
+    }
     let ticket: Ticket = tracker
-        .review_ticket(&request.ticket)
+        .review_ticket(&first.ticket)
         .map_err(|e| refuse(Code::Tracker, e))?;
-    if !ticket.identifier.eq_ignore_ascii_case(&request.ticket) {
+    if !ticket.identifier.eq_ignore_ascii_case(&first.ticket) {
         return Err(invalid(format!(
             "the tracker resolved {} to {}",
-            request.ticket, ticket.identifier
+            first.ticket, ticket.identifier
         )));
     }
-    let plan = plan(request, sr, &ticket.comments)?;
-    let comment_id = tracker
-        .post_comment(&ticket.id, &plan.body)
-        .map_err(|e| refuse(Code::Tracker, e))?;
+    let sent = send_all(plan_all(records, &ticket.comments)?, &ticket.id, tracker);
+    let mut batch = Batch {
+        issue_id: ticket.id.clone(),
+        results: Vec::new(),
+        comments: Vec::new(),
+    };
+    let changes = if sent.iter().all(|sent| matches!(sent, Sent::Not(_))) {
+        Ok(Vec::new())
+    } else {
+        // The tracker's own times decide, never this host's clock. A record that takes one of
+        // the new SR ids is a change: the first read had none that carries them.
+        let since = ticket
+            .comments
+            .iter()
+            .filter_map(|c| DateTime::parse_from_rfc3339(c.created_at.as_deref()?).ok())
+            .max()
+            .map(|newest| newest.to_utc() - OVERLAP);
+        tracker.review_changes(&ticket.id, since)
+    };
+    let mut label = None;
+    for ((request, _), sent) in records.iter().zip(sent) {
+        let (plan, found) = match sent {
+            Sent::Not(refusal) => {
+                batch.results.push(Err(refusal));
+                continue;
+            }
+            Sent::Created(plan, id) => {
+                let found = find_sent(&plan, Ok(&id), &changes, tracker);
+                (plan, found)
+            }
+            Sent::Unconfirmed(plan, failure) => {
+                let found = find_sent(&plan, Err(&failure), &changes, tracker);
+                (plan, found)
+            }
+        };
+        let on_ticket = match &found {
+            Ok(_) => true,
+            Err(error) => error.comment_id.is_some(),
+        };
+        if on_ticket && label.is_none() {
+            label = Some(tracker.ensure_label(&ticket, record::LABEL));
+        }
+        let result = found.and_then(|comment| {
+            let changes = changes.as_deref().unwrap_or_default();
+            settle(request, plan, &ticket, &comment, changes, label.as_ref())
+                .inspect(|_| batch.comments.push(comment))
+        });
+        batch.results.push(result);
+    }
+    Ok(batch)
+}
+
+/// The result of a record whose comment is on the ticket.
+#[implements("FR-066-AC-7", "FR-066-AC-9")]
+fn settle(
+    request: &PostRequest,
+    plan: Plan,
+    ticket: &Ticket,
+    comment: &MarkerComment,
+    changes: &[MarkerComment],
+    label: Option<&Result<LabelChange, String>>,
+) -> Result<Posted, ReviewError> {
+    let comment_id = comment.id.clone().unwrap_or_default();
     let with_comment = |code: Code, message: String| {
         let mut error = refuse(code, message);
         error.comment_id = Some(comment_id.clone());
         error.sr_id = Some(plan.sr_id.clone());
         error
     };
-    let label = tracker
-        .ensure_label(&ticket, record::LABEL)
-        .map_err(|e| with_comment(Code::Tracker, e))?;
-    let returned = tracker
-        .comment_body(&comment_id)
-        .map_err(|e| with_comment(Code::ReadBack, e))?;
-    verify(&comment_id, &plan.body, &returned).map_err(|e| with_comment(Code::ReadBack, e))?;
-    let found = if plan.kind == Kind::Reviewer {
-        let after = tracker
-            .review_ticket(&request.ticket)
-            .map_err(|e| with_comment(Code::Tracker, e))?;
-        collision(&comment_id, &after.comments)
-    } else {
-        None
+    verify(&comment_id, &plan.body, &comment.body).map_err(|e| with_comment(Code::ReadBack, e))?;
+    let label = match label {
+        Some(Ok(change)) => *change,
+        Some(Err(error)) => return Err(with_comment(Code::Tracker, error.clone())),
+        None => return Err(with_comment(Code::Tracker, "the label was not set".into())),
+    };
+    let found = match plan.kind {
+        Kind::Reviewer if comment.created_at.is_some() => collision(&comment_id, changes),
+        // Not listed yet, so every record that is listed with this SR id came before it.
+        Kind::Reviewer => {
+            let mut all = changes.to_vec();
+            all.push(MarkerComment {
+                created_at: Some("9999-12-31T23:59:59Z".into()),
+                ..comment.clone()
+            });
+            collision(&comment_id, &all)
+        }
+        Kind::ReviewerDispositions => None,
     };
     let lost = found.is_some();
     Ok(Posted {
-        outcome: if found.is_some() {
+        outcome: if lost {
             PostOutcome::SrIdCollision
         } else {
             PostOutcome::Posted
         },
         collision: found,
-        ticket: ticket.identifier,
+        ticket: ticket.identifier.clone(),
         kind: plan.kind,
         sr_id: plan.sr_id,
         round: request.round,
