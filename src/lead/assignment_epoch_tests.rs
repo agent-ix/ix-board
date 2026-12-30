@@ -83,27 +83,36 @@ fn fleet_assign_epoch_allows_case_adoption_and_declared_lead_check() {
     let server = PrivateRedis::start(directory.path());
     let settings = directory.path().join("board.toml");
     std::fs::write(&settings, "").unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", TEST, "--nocapture", "--test-threads=4"])
-        .env(CHILD, "1")
-        .env("IX_RELAY_URL", &server.url)
-        .env("IX_RELAY_PREFIX", PREFIX)
-        .env("IX_RELAY_MACHINE", "host-c")
-        .env("IX_RELAY_CONFIG", directory.path().join("absent-relay.toml"))
-        .env("IX_BOARD_CONFIG_PATH", settings)
-        .env("IX_BOARD_LEDGER_PATH", directory.path().join("fleet.sqlite3"))
-        .env("HOME", directory.path())
-        .env("XDG_STATE_HOME", directory.path())
-        .env_remove("LINEAR_API_KEY")
-        .env_remove("LINEAR_API_TOKEN")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "isolated assignment → adoption → declared check failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    for filter in [TEST, "lead::codex_wake::tests::"] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        if filter == TEST {
+            command.arg("--exact");
+        }
+        let output = command
+            .args([filter, "--nocapture", "--test-threads=4"])
+            .env(CHILD, "1")
+            .env("IX_RELAY_URL", &server.url)
+            .env("IX_RELAY_TEST_URL", &server.url)
+            .env("IX_RELAY_PREFIX", PREFIX)
+            .env("IX_RELAY_MACHINE", "host-c")
+            .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
+            .env("IX_RELAY_CONFIG", directory.path().join("absent-relay.toml"))
+            .env("IX_BOARD_CONFIG_PATH", &settings)
+            .env("IX_BOARD_LEDGER_PATH", directory.path().join("fleet.sqlite3"))
+            .env("HOME", directory.path())
+            .env("XDG_STATE_HOME", directory.path())
+            .env_remove("LINEAR_API_KEY")
+            .env_remove("LINEAR_API_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated {filter} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+    }
 }
 
 fn registered_binding(relay: &mut Relay) -> WorkBinding {
@@ -205,9 +214,10 @@ fn assigned_case_scenario() {
     assert_eq!(replay.scope_set_at_ms, assigned.scope_set_at_ms);
     assert_eq!(epochs::read_scope_version(&mut raw, &key, LANE).unwrap().1.as_deref(), Some(record.as_str()));
 
-    let sample = native::fixture(&work, Vec::new())
-        .with_epochs(&work)
-        .with_declared_children(PROGRAM, &work, true, None);
+    // The Linux host-local native inventory is an external boundary fixture on macOS.
+    // Epoch reads, adoption, protected case projection and the check attachment stay real.
+    let mut sample = native::fixture(&work, Vec::new()).with_epochs(&work);
+    sample.declared_children = Some(Ok(super::declared_child::Projection::default()));
     let verified = sample.epochs_for_declared_child(&work).unwrap();
     let assignment = verified.assignment_revision(&work).unwrap();
     assert!(assignment.matches_scope_version(revision.as_deref(), Some(&record)));
