@@ -589,7 +589,9 @@ fn mark(
         }
         Level::Proven => {
             let piece = Piece::new(&deliverable, part.as_ref());
-            let state = State::new(&editor.plan, Some(event.at_ms));
+            // What another host saw is not undone by a clock that is behind that host's.
+            let seen = editor.plan.handoffs.observations.iter().map(|o| o.at_ms);
+            let state = State::new(&editor.plan, seen.chain([event.at_ms]).max());
             if !state.reached(piece, Level::InPlace) {
                 return Err(PlanError::refused(format!(
                     "{name} is not in place, so it cannot be proven yet"
@@ -636,7 +638,7 @@ pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
     if !status.ended {
         return Some(false);
     }
-    if rules.lifecycle.id != status.lifecycle {
+    if rules.lifecycle.id != status.lifecycle || untold_endings(rules).is_some() {
         return None;
     }
     let cancels: BTreeSet<_> = rules
@@ -650,6 +652,29 @@ pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
     (cancels.len() == 1).then(|| cancels.contains(&true))
 }
 
+/// Why the pack cannot tell a cancelled ticket from a done one, when it cannot.
+fn untold_endings(rules: &KindRules) -> Option<PlanError> {
+    let lifecycle = &rules.lifecycle;
+    let endings: Vec<_> = lifecycle
+        .states
+        .iter()
+        .filter(|state| lifecycle.is_final(state))
+        .map(String::as_str)
+        .collect();
+    let marked = rules
+        .pack
+        .operations
+        .values()
+        .any(|operation| operation.cancels);
+    (endings.len() > 1 && !marked).then(|| {
+        PlanError::refused(format!(
+            "lifecycle {} ends in {}, and its pack declares no operation that cancels; without \"cancels\": true on one, a cancelled ticket would count as done",
+            lifecycle.id,
+            endings.join(" and ")
+        ))
+    })
+}
+
 /// Refuses to record what a ticket delivers where nobody could tell later, or now, whether the ticket
 /// was done or cancelled: only the change pack says so.
 fn check_endings(
@@ -658,20 +683,8 @@ fn check_endings(
     given: &[Delivers],
 ) -> Result<(), PlanError> {
     let rules = editor.rules().of(Kind::Change)?;
-    let lifecycle = &rules.lifecycle;
-    let endings: Vec<_> = lifecycle
-        .states
-        .iter()
-        .filter(|state| lifecycle.is_final(state))
-        .map(String::as_str)
-        .collect();
-    let cancels = |operation: &String| rules.pack.operations[operation].cancels;
-    if endings.len() > 1 && !rules.pack.operations.keys().any(cancels) {
-        return Err(PlanError::refused(format!(
-            "lifecycle {} ends in {}, and its pack declares no operation that cancels; without \"cancels\": true on one, a cancelled ticket would count as done",
-            lifecycle.id,
-            endings.join(" and ")
-        )));
+    if let Some(error) = untold_endings(rules) {
+        return Err(error);
     }
     for entry in given {
         let unknown = editor
@@ -681,7 +694,7 @@ fn check_endings(
         if unknown && !before.delivers.iter().any(|old| old.ticket == entry.ticket) {
             return Err(PlanError::refused(format!(
                 "{} is over, and lifecycle {} does not say whether it was done or cancelled",
-                entry.ticket, lifecycle.id
+                entry.ticket, rules.lifecycle.id
             )));
         }
     }
@@ -822,14 +835,24 @@ fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
 ///
 /// # Errors
 ///
-/// The command takes away something the records name, or makes a chain of waits that leads back to
-/// its start.
+/// The command takes away something the records name, makes a chain of waits that leads back to its
+/// start, or ends a ticket that delivers something with a pack that cannot say whether it was done.
 #[implements("FR-097-AC-7", "FR-097-AC-8")]
 pub(crate) fn settle(earlier: &Plan, editor: &mut Editor<'_>) -> Result<(), PlanError> {
     if editor.plan.delivery.is_empty() {
         return Ok(());
     }
     let before = editor.plan.delivery.clone();
+    let ended = |plan: &Plan, id: &str| plan.status(id).is_some_and(|status| status.ended);
+    if let Ok(rules) = editor.rules().of(Kind::Change)
+        && let Some(error) = untold_endings(rules)
+        && before
+            .delivers
+            .iter()
+            .any(|entry| ended(&editor.plan, &entry.ticket) && !ended(earlier, &entry.ticket))
+    {
+        return Err(error);
+    }
     let now: BTreeSet<String> = editor
         .events()
         .iter()

@@ -111,7 +111,8 @@ as dropped until it is removed or its ticket is taken up again.
 Recording what a ticket delivers needs the change pack, because only its operations marked `cancels`
 say whether a ticket that is over was done or cancelled. The record is refused when the lifecycle has
 several final states and the pack marks no such operation, and for a ticket that is over in a state
-that does not say which it was.
+that does not say which it was. A command with such a pack is also refused when it ends a ticket that
+delivers something, and leaves what was known of earlier tickets as it was.
 
 Removing a deliverable, or the last ticket that delivers a part, removes the marks on it.
 

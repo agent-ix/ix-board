@@ -309,6 +309,10 @@ fn a_named_output_decides_in_place_of_the_ticket_state() {
     assert_eq!(desk.reached("import/reader"), Some(Level::InPlace));
     assert!(!desk.gates().contains_key("EX-4"));
     assert!(desk.queue(LANE).contains(&"EX-4".to_owned()));
+    // Another host, with a clock ahead of this one, saw it: the proof is taken all the same.
+    desk.plan.handoffs.observations[0].at_ms = i64::MAX / 2;
+    desk.mark("import/reader", Level::Proven).unwrap();
+    desk.plan.handoffs.observations[0].at_ms = START;
     // Both reads judge an observation that has expired at the moment they are made.
     desk.plan.handoffs.observations[0].claim.expires_at_ms = Some(START + 1);
     assert!(!desk.queue(LANE).contains(&"EX-4".to_owned()));
@@ -1261,6 +1265,21 @@ fn a_pack_that_cannot_tell_cancelled_from_done_records_no_delivery() {
     desk.rules = cancelling();
     desk.give(&entry).unwrap();
     desk.settled(|e| e.move_item("EX-4", "drop", None)).unwrap();
+    // A host that still has the older pack changes nothing of that, and ends no such ticket.
+    desk.rules = rules();
+    desk.need("EX-6", "import", Level::InPlace).unwrap();
+    assert!(
+        desk.plan
+            .delivery
+            .delivers
+            .iter()
+            .any(|d| d.ticket == "EX-4" && d.dropped)
+    );
+    let error = desk
+        .settled(|e| e.move_item("EX-3", "drop", None))
+        .unwrap_err();
+    assert!(error.message.contains("cancels"), "{error}");
+    desk.rules = cancelling();
     desk.end("EX-5");
     for ticket in ["EX-4", "EX-5"] {
         desk.plan.status_mut(ticket).unwrap().lifecycle = "EARLIER".into();
