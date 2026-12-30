@@ -48,6 +48,41 @@ pub(crate) const fn embedded_sha256() -> Option<&'static str> {
     }
 }
 
+/// Policy retained for previously registered v1 build waits.
+#[cfg(feature = "declared-lead-policy")]
+pub(crate) fn embedded_legacy() -> Result<&'static Policy, PolicyError> {
+    static POLICY: std::sync::OnceLock<Result<Policy, PolicyError>> = std::sync::OnceLock::new();
+    POLICY
+        .get_or_init(|| {
+            Policy::parse(
+                include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/declared-lead-legacy-policy.json"
+                )),
+                include_bytes!(concat!(env!("OUT_DIR"), "/declared-lead-lifecycle.json")),
+                include_bytes!(concat!(env!("OUT_DIR"), "/declared-lead-execution.json")),
+            )
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+#[cfg(not(feature = "declared-lead-policy"))]
+pub(crate) fn embedded_legacy() -> Result<&'static Policy, PolicyError> {
+    Err(PolicyError::Unavailable)
+}
+
+pub(crate) const fn embedded_legacy_sha256() -> Option<&'static str> {
+    #[cfg(feature = "declared-lead-policy")]
+    {
+        Some(env!("IX_BOARD_EMBEDDED_LEAD_LEGACY_POLICY_SHA256"))
+    }
+    #[cfg(not(feature = "declared-lead-policy"))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod conformance;
 #[cfg(test)]

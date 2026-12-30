@@ -22,6 +22,7 @@ fn main() {
 
 #[cfg(feature = "declared-lead-policy")]
 fn verify_and_embed() -> Result<(), String> {
+    use engine::PolicyFormat;
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
@@ -31,24 +32,51 @@ fn verify_and_embed() -> Result<(), String> {
     let checks = input("IX_BOARD_DECLARED_LEAD_CHECKS")?;
     let digest = format!("{:x}", Sha256::digest(&policy));
     println!("cargo:rerun-if-env-changed=IX_BOARD_DECLARED_LEAD_POLICY_SHA256");
-    if let Some(pin) = env::var_os("IX_BOARD_DECLARED_LEAD_POLICY_SHA256")
-        && pin.to_str() != Some(digest.as_str())
-    {
-        return Err("policy bytes do not match their release digest".into());
-    }
     let parsed = engine::Policy::parse(&policy, &lifecycle, &execution)
         .map_err(|error| error.to_string())?;
+    match env::var_os("IX_BOARD_DECLARED_LEAD_POLICY_SHA256") {
+        Some(pin) if pin.to_str() != Some(digest.as_str()) => {
+            return Err("policy bytes do not match their release digest".into());
+        }
+        None if parsed.format() == PolicyFormat::V2 => {
+            return Err("the request wait policy requires an exact release digest".into());
+        }
+        _ => {}
+    }
     let count =
         conformance::verify(&parsed, &checks, &digest).map_err(|error| error.to_string())?;
+    let (legacy, legacy_digest) = match parsed.format() {
+        PolicyFormat::V1 => (policy.clone(), digest.clone()),
+        PolicyFormat::V2 => {
+            const LEGACY_PIN: &str =
+                "8c388dff38d799fb4cd580ddb1ddf91d01ecb15aee3e79783b2a074cb3248641";
+            let legacy = input("IX_BOARD_DECLARED_LEAD_LEGACY_POLICY")?;
+            let legacy_checks = input("IX_BOARD_DECLARED_LEAD_LEGACY_CHECKS")?;
+            let legacy_digest = format!("{:x}", Sha256::digest(&legacy));
+            if legacy_digest != LEGACY_PIN {
+                return Err("retained v1 policy bytes do not match their release digest".into());
+            }
+            let legacy_policy = engine::Policy::parse(&legacy, &lifecycle, &execution)
+                .map_err(|error| error.to_string())?;
+            let legacy_count = conformance::verify(&legacy_policy, &legacy_checks, &legacy_digest)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "cargo:warning=retained declared lead policy {legacy_digest} passed {legacy_count} conformance scenarios"
+            );
+            (legacy, legacy_digest)
+        }
+    };
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing build output directory")?);
     for (name, bytes) in [
         ("declared-lead-policy.json", &policy),
+        ("declared-lead-legacy-policy.json", &legacy),
         ("declared-lead-lifecycle.json", &lifecycle),
         ("declared-lead-execution.json", &execution),
     ] {
         fs::write(dir.join(name), bytes).map_err(|_| format!("could not embed verified {name}"))?;
     }
     println!("cargo:rustc-env=IX_BOARD_EMBEDDED_LEAD_POLICY_SHA256={digest}");
+    println!("cargo:rustc-env=IX_BOARD_EMBEDDED_LEAD_LEGACY_POLICY_SHA256={legacy_digest}");
     println!("cargo:warning=declared lead policy {digest} passed {count} conformance scenarios");
     Ok(())
 }

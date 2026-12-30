@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     EvaluationMode, Report, Target,
-    declared_lane::WaitStop,
+    declared_lane::{AttemptWaitStop, WaitStop},
     declared_policy::{BuildPhase, EffectResult},
     duty::Task,
     fresh_ms, inspect_with_native_mode, recovery,
@@ -190,13 +190,13 @@ pub(crate) fn read_declared_stop_lease(
     });
     Ok(Some((
         proof,
-        WaitStop {
+        WaitStop::Attempt(AttemptWaitStop {
             expected: case.identity,
             observed,
             registration_current: Some(true),
             running_build_verified: Some(true),
             native_wait_halt_matches: Some(true),
-        },
+        }),
     )))
 }
 

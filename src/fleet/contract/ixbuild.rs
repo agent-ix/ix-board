@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{Rule, Violation};
 
 mod request_evidence;
-pub(crate) use request_evidence::RequestObservation;
+pub(crate) use request_evidence::{RequestObservation, RequestPhase};
 
 /// A parsed ix-build owner, either `user@host:label` or a lane address.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]

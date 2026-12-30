@@ -246,16 +246,17 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
         job_id: "job".into(),
         attempt_id: "attempt".into(),
     };
-    let mut wait = WaitStop {
+    let mut wait = AttemptWaitStop {
         expected: identity.clone(),
         observed: identity,
         registration_current: Some(true),
         running_build_verified: Some(true),
         native_wait_halt_matches: Some(true),
     };
-    let evaluate_wait = |cases: &Projection, wait: &WaitStop, other_halt| {
+    let evaluate_wait = |cases: &Projection, wait: &AttemptWaitStop, other_halt| {
+        let wait = WaitStop::Attempt(wait.clone());
         let mut evidence = view(&scope, cases, &children);
-        evidence.wait = Some(wait);
+        evidence.wait = Some(&wait);
         evaluate(policy, evidence, |record, _| {
             if record.ticket == "SWM-1" {
                 HaltEvidence::Verified

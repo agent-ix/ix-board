@@ -9,7 +9,7 @@ use super::{
     declared_child,
     declared_policy::{
         BuildIdentity, BuildPhase, Decision, Disposition, EffectResult, FactSource, Facts, Input,
-        Owner, Policy, PolicyError, Resolution,
+        Owner, Policy, PolicyError, RequestBuildIdentity, Resolution,
     },
 };
 use crate::fleet::ledger::declared_cases::{CaseRecord, Projection};
@@ -25,7 +25,25 @@ pub(crate) struct LaneEvidence<'a> {
 }
 
 /// An existing exact lease and the separately observed native HALT and live build.
-pub(crate) struct WaitStop {
+pub(crate) enum WaitStop {
+    Attempt(AttemptWaitStop),
+    Request {
+        expected: RequestBuildIdentity,
+        observed: RequestBuildIdentity,
+    },
+}
+
+impl WaitStop {
+    fn ticket(&self) -> &str {
+        match self {
+            Self::Attempt(wait) => &wait.expected.ticket,
+            Self::Request { expected, .. } => &expected.ticket,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AttemptWaitStop {
     pub(crate) expected: BuildIdentity,
     pub(crate) observed: BuildIdentity,
     pub(crate) registration_current: Option<bool>,
@@ -108,7 +126,7 @@ pub(crate) fn evaluate(
         let (waiting_index, waiting_case) = records
             .iter()
             .enumerate()
-            .find(|(_, record)| record.ticket == wait.expected.ticket)
+            .find(|(_, record)| record.ticket == wait.ticket())
             .ok_or(PolicyError::InvalidInput(
                 "build wait has no current declared case",
             ))?;
@@ -366,6 +384,36 @@ fn verify_wait(
     wait: &WaitStop,
     permits_wait: bool,
 ) -> Result<Decision, PolicyError> {
+    use super::declared_policy::{PolicyFormat, embedded_legacy};
+
+    if let WaitStop::Request { expected, observed } = wait {
+        let current_case = expected.case_id == record.case_id
+            && expected.ticket == record.ticket
+            && expected.parent_session == record.binding.session
+            && expected.assignment_generation == record.scope_revision;
+        let facts = [
+            ("wait_registration_current", current_case),
+            ("accepted_nonterminal_build_request_verified", true),
+            ("stop_admission_binding_matches", true),
+            ("native_wait_halt_matches", true),
+            ("lane_dispositions_permit_wait", permits_wait),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), Some(value)))
+        .collect();
+        return policy.evaluate(&Input::RequestBuild {
+            phase: BuildPhase::Stop,
+            state: record.state.clone(),
+            facts,
+            expected: expected.clone(),
+            observed: observed.clone(),
+        });
+    }
+    let WaitStop::Attempt(wait) = wait else {
+        return Err(PolicyError::InvalidInput(
+            "build wait attempt evidence unavailable",
+        ));
+    };
     let current_case = wait.expected.case_id == record.case_id
         && wait.expected.ticket == record.ticket
         && wait.expected.parent_session == record.binding.session
@@ -383,7 +431,11 @@ fn verify_wait(
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
     .collect();
-    policy.evaluate(&Input::Build {
+    let wait_policy = match policy.format() {
+        PolicyFormat::V1 => policy,
+        PolicyFormat::V2 => embedded_legacy()?,
+    };
+    wait_policy.evaluate(&Input::Build {
         phase: BuildPhase::Stop,
         state: record.state.clone(),
         facts,
