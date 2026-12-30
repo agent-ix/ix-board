@@ -1255,8 +1255,8 @@ mod tests {
             Err(EvidenceFailure::Unknown(_))
         ));
         crate::role_state::replay_case(
-            "waiting-without-a-registered-wake",
-            "refused",
+            "waiting-with-unavailable-wake-registry",
+            "cannot_decide",
             if matches!(&missing_registry, Err(EvidenceFailure::Refused(_))) {
                 "refused"
             } else if matches!(&missing_registry, Err(EvidenceFailure::Unknown(_))) {
@@ -1265,6 +1265,24 @@ mod tests {
                 "accepted"
             },
             &["authoritative wake registry read"],
+        );
+        let absent_registry = Input {
+            last_assistant_message: None,
+            session_crons: Some(vec![]),
+        }
+        .verify(&context, &waiting, &facts, &mut None);
+        assert!(matches!(absent_registry, Err(EvidenceFailure::Refused(_))));
+        crate::role_state::replay_case(
+            "waiting-with-readable-registry-and-no-matching-wake",
+            "refused",
+            if matches!(absent_registry, Err(EvidenceFailure::Refused(_))) {
+                "refused"
+            } else if matches!(absent_registry, Err(EvidenceFailure::Unknown(_))) {
+                "cannot_decide"
+            } else {
+                "accepted"
+            },
+            &[],
         );
         let source_evidence = serde_json::to_value(source_evidence).unwrap();
         assert_eq!(source_evidence["kind"], "wake");

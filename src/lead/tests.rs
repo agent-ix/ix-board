@@ -213,9 +213,16 @@ fn progress_and_candidates_follow_assignment_order_and_readiness() {
 
 #[test]
 #[trace("FR-057-AC-2", "FR-057-AC-11")]
-fn only_current_unambiguous_lane_evidence_permits_a_start() {
+fn swm1474_role_replay_ambiguous_lane_evidence_does_not_permit_a_start() {
     let (mut program, mut work, mut data) = fixture();
-    assert!(evaluate("other:QSL:code", &program, &work, &data, NOW).is_err());
+    let ambiguous_lane = evaluate("other:QSL:code", &program, &work, &data, NOW).is_err();
+    assert!(ambiguous_lane);
+    crate::role_state::replay_case(
+        "ambiguous-lane-evidence",
+        "unknown",
+        if ambiguous_lane { "unknown" } else { "ready" },
+        &["current lane binding"],
+    );
     assert!(evaluate(LANE, &program, &work, &data, NOW + 11_000).is_err());
     data.fetched_at -= 301;
     assert!(evaluate(LANE, &program, &work, &data, NOW).is_err());
@@ -287,12 +294,12 @@ fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
     );
     assert!(report.action.is_none());
     crate::role_state::replay_case(
-        "truthful-blocked-without-operator-pause",
-        "blocked_refused",
+        "truthful-blocked-dependency-prevents-new-start",
+        "start_refused",
         if refusal {
-            "blocked_refused"
+            "start_refused"
         } else {
-            "blocked_accepted"
+            "start_allowed"
         },
         &["operator pause evidence"],
     );
