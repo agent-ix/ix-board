@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::lead::codex_wake::{self, LeaseEvidence, StopExpected};
+use crate::lead::codex_wake::{self, LeaseEvidence, StopExpected, request::StopEvidence};
 
 mod wait_journal;
 
@@ -27,6 +27,8 @@ pub(crate) struct Input {
     session_crons: Option<Vec<Wake>>,
     #[serde(skip)]
     declared_wait_lease: Option<(String, LeaseEvidence)>,
+    #[serde(skip)]
+    declared_request_wait: Option<StopEvidence>,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +317,8 @@ struct WakeRegistryEvidence {
     matching_entries: Vec<WakeEntryEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex: Option<LeaseEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_request: Option<StopEvidence>,
 }
 
 #[derive(Clone, Serialize)]
@@ -349,6 +353,7 @@ fn verify_codex_wait(
         requested_id: bounded(wake, 128),
         matching_entries: Vec::new(),
         codex: None,
+        codex_request: None,
     };
     let result = (|| {
         let id = codex_wake::lease_id(wake).ok_or(EvidenceFailure::Refused(
@@ -668,6 +673,10 @@ impl Input {
         true
     }
 
+    pub(crate) fn install_declared_request_wait(&mut self, proof: StopEvidence) {
+        self.declared_request_wait = Some(proof);
+    }
+
     fn declarations(&self) -> impl Iterator<Item = Declaration> + '_ {
         self.last_assistant_message
             .as_deref()
@@ -894,6 +903,41 @@ impl Input {
                 ));
             }
             Disposition::Waiting { job, wake } => {
+                if let Some(proof) = &self.declared_request_wait {
+                    let request = &proof.lease.request;
+                    let binding = facts
+                        .codex
+                        .as_ref()
+                        .and_then(|codex| codex_wake::work_binding(&codex.recipient));
+                    let current = request.request_id == *job
+                        && codex_wake::lease_id(wake) == Some(proof.lease.id.as_str())
+                        && request.ticket == ticket
+                        && request.program == context.program
+                        && request.lane.eq_ignore_ascii_case(context.lane)
+                        && proof.lease.recipient.session.as_str() == context.session
+                        && binding.as_ref() == Some(&proof.lease.recipient)
+                        && context.child.is_none()
+                        && request.scope_set_at_ms == facts.since_ms
+                        && Some(request.ticket_epoch_ms) == facts_for_ticket.codex_epoch_ms
+                        && facts_for_ticket.builds_available;
+                    *source_evidence = Some(SourceEvidence::Wake {
+                        job: JobEvidence {
+                            id: request.request_id.clone(),
+                            live: Some(current),
+                        },
+                        registry: WakeRegistryEvidence {
+                            available: true,
+                            requested_id: bounded(wake, 128),
+                            matching_entries: Vec::new(),
+                            codex: None,
+                            codex_request: Some(proof.clone()),
+                        },
+                        verified: Some(current),
+                    });
+                    return current.then_some(()).ok_or(EvidenceFailure::Refused(
+                        "the registered Codex request does not match the current waiting HALT",
+                    ));
+                }
                 if facts.codex.is_some() {
                     return verify_codex_wait(
                         context,
@@ -947,6 +991,7 @@ impl Input {
                         requested_id: bounded(wake, 128),
                         matching_entries: matching,
                         codex: None,
+                        codex_request: None,
                     },
                     verified: accepted,
                 });
@@ -1795,6 +1840,7 @@ mod tests {
             last_assistant_message: None,
             session_crons: Some(vec![]),
             declared_wait_lease: None,
+            declared_request_wait: None,
         }
         .verify(&context, &waiting, &facts, &mut None);
         assert!(matches!(absent_registry, Err(EvidenceFailure::Refused(_))));

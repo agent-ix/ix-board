@@ -191,6 +191,24 @@ pub(crate) struct StopRequest<'a> {
     pub(crate) now: i64,
 }
 
+pub(crate) fn read_stop(
+    wake: &str,
+    expected: StopRequest<'_>,
+) -> Result<Option<(StopEvidence, WaitStop)>, &'static str> {
+    let Some(id) = lease_id(wake) else {
+        return Ok(None);
+    };
+    let settings =
+        load_core(Default::default()).map_err(|_| "request wake registry unavailable")?;
+    let mut relay = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(300))
+        .map_err(|_| "request wake registry unavailable")?
+        .with_prefix(settings.prefix.value);
+    let lease = relay
+        .read_codex_wake_v2(&expected.recipient.address, id)
+        .map_err(|_| "request wake registry unavailable")?;
+    Ok(lease.and_then(|lease| verify_stop(lease, expected)))
+}
+
 #[implements("FR-057-AC-18")]
 pub(crate) fn verify_stop(
     lease: CodexWakeLeaseV2,

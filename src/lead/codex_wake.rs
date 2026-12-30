@@ -10,8 +10,8 @@ use std::{
 
 use ix_trace_rs::implements;
 use relay_core::{
-    CodexWakeCompletion, CodexWakeLease, CodexWakeRequest, RecoveryOutcome, config::load_core,
-    work::WorkBinding,
+    CodexWakeCompletion, CodexWakeLease, CodexWakeRegistration, CodexWakeRequest, RecoveryOutcome,
+    config::load_core, work::WorkBinding,
 };
 use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,7 @@ use crate::{
 
 #[path = "declared_build.rs"]
 mod declared_build;
+pub(crate) mod request;
 
 // A hook predating the retained Stop journal must never accept a new wait.
 const ID_PREFIX: &str = "codex-wake-v2:";
@@ -306,6 +307,13 @@ pub(crate) fn declared_stop_index<'a>(
     observed_at_ms: i64,
 ) -> Option<(i64, &'a str, i64)> {
     let scope = audit["facts"]["assignment"]["since_ms"].as_i64()?;
+    if let Some((id, proof)) = request::accepted_evidence(audit, scope) {
+        return proof.journal_matches(context, observed_at_ms).then_some((
+            scope,
+            id,
+            proof.lease.expires_at_ms,
+        ));
+    }
     let (_, id, proof) = accepted_wait_evidence(audit, scope)?;
     (proof.declared_case.is_some()
         && proof.scope_set_at_ms == scope
@@ -441,6 +449,9 @@ pub(super) fn resume_projection_binding(report: &Report) -> Result<FencedRecipie
     if !report.native_complete || !report.codex_delivery_known {
         return Err("replacement Codex native lifecycle unavailable");
     }
+    if let Some(wait) = request::saved(report)? {
+        return verify_replacement(&report.program, wait.recipient(), &report.binding);
+    }
     let wait = saved_wait(report)?.ok_or("no accepted Stop for the replacement Codex thread")?;
     if wait.evidence.declared_case.is_none() {
         return Err("accepted Stop has no declared case receipt");
@@ -462,6 +473,19 @@ pub(crate) struct RegisteredWake {
     accepted_stop: Option<StopReference>,
     #[serde(skip_serializing_if = "Option::is_none")]
     completion: Option<CodexWakeCompletion>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum WakeRegistration {
+    Attempt(RegisteredWake),
+    Request(Box<request::RegisteredRequest>),
+}
+
+impl From<RegisteredWake> for WakeRegistration {
+    fn from(wake: RegisteredWake) -> Self {
+        Self::Attempt(wake)
+    }
 }
 
 impl RegisteredWake {
@@ -643,8 +667,41 @@ impl Watch {
             .builds
             .as_deref()
             .ok_or("attributed build inventory unavailable")?;
-        let accepted = saved_wait(&report)?;
         let declared = report.declared_build_route;
+        if declared
+            && super::declared_policy::embedded()
+                .is_ok_and(|policy| policy.format() == super::declared_policy::PolicyFormat::V2)
+        {
+            let current = relay
+                .read_current_codex_wake(&report.lane)
+                .map_err(|_| "current declared build registration unavailable")?;
+            match current {
+                Some(CodexWakeRegistration::V1(_)) => {}
+                Some(CodexWakeRegistration::V2(lease)) => {
+                    return request::observe(
+                        row,
+                        &report,
+                        relay,
+                        watcher,
+                        &recipient,
+                        Some(lease),
+                        source_time,
+                    );
+                }
+                None => {
+                    return request::observe(
+                        row,
+                        &report,
+                        relay,
+                        watcher,
+                        &recipient,
+                        None,
+                        source_time,
+                    );
+                }
+            }
+        }
+        let accepted = saved_wait(&report)?;
         if !declared
             && accepted
                 .as_ref()
@@ -760,11 +817,10 @@ impl Watch {
                     let mut result = recovery::RecoveryRow::state(&report.lane, "DUPLICATE", None);
                     result.ticket = Some(lease.request.ticket.clone());
                     result.action = Some(task.action);
-                    result.codex_wake = Some(RegisteredWake::new(
-                        lease,
-                        Some(wait.stop.clone()),
-                        Some(completion),
-                    ));
+                    result.codex_wake = Some(
+                        RegisteredWake::new(lease, Some(wait.stop.clone()), Some(completion))
+                            .into(),
+                    );
                     self.lease = None;
                     return Ok(result);
                 }
@@ -811,7 +867,8 @@ impl Watch {
         {
             let mut result = recovery::RecoveryRow::state(&row.lane, "WAIT_REGISTERED", None);
             result.ticket = Some(lease.request.ticket.clone());
-            result.codex_wake = Some(RegisteredWake::new(lease, Some(wait.stop.clone()), None));
+            result.codex_wake =
+                Some(RegisteredWake::new(lease, Some(wait.stop.clone()), None).into());
             return Ok(result);
         }
 
@@ -852,7 +909,7 @@ impl Watch {
         let stop = accepted
             .filter(|accepted| accepted.matches(&lease))
             .map(|accepted| accepted.stop);
-        result.codex_wake = Some(RegisteredWake::new(&lease, stop, None));
+        result.codex_wake = Some(RegisteredWake::new(&lease, stop, None).into());
         self.lease = Some(lease);
         Ok(result)
     }
@@ -980,7 +1037,29 @@ fn replacement_rebind_eligibility(
     expected: &CodexWakeLease,
     now: i64,
 ) -> Result<(), RebindGap> {
-    if work_binding(&report.binding).as_ref() != Some(&expected.recipient) {
+    let Some((builds, source_time)) =
+        replacement_quiescence(row, report, &expected.recipient, now)?
+    else {
+        return Ok(());
+    };
+    if (builds.running, builds.queued) != (1, 0) {
+        return Err(RebindGap::CompetingBuild);
+    }
+    if !resumed_attempt_running(&builds.tickets, expected, source_time) {
+        return Err(RebindGap::ExactBuild);
+    }
+    Ok(())
+}
+
+/// A rebind needs either ordinary idle evidence or a quiescent waiting lane
+/// whose active producer work is separately accounted for by its exact lease.
+fn replacement_quiescence<'a>(
+    row: &'a LaneRow,
+    report: &Report,
+    recipient: &WorkBinding,
+    now: i64,
+) -> Result<Option<(&'a crate::fleet::activity::Builds, i64)>, RebindGap> {
+    if work_binding(&report.binding).as_ref() != Some(recipient) {
         return Err(RebindGap::Recipient);
     }
     let activity = row.activity.as_ref().ok_or(RebindGap::LaneEvidence)?;
@@ -999,7 +1078,7 @@ fn replacement_rebind_eligibility(
         return Err(RebindGap::ForegroundClient);
     }
     if recovery::eligible_row(row, report) {
-        return Ok(());
+        return Ok(None);
     }
     if row.pause.is_some() {
         return Err(RebindGap::Paused);
@@ -1042,13 +1121,7 @@ fn replacement_rebind_eligibility(
         .builds_observed_at_ms
         .filter(|at| fresh_ms(now, *at, SOURCE_AGE_MS))
         .ok_or(RebindGap::BuildFreshness)?;
-    if (builds.running, builds.queued) != (1, 0) {
-        return Err(RebindGap::CompetingBuild);
-    }
-    if !resumed_attempt_running(&builds.tickets, expected, source_time) {
-        return Err(RebindGap::ExactBuild);
-    }
-    Ok(())
+    Ok(Some((builds, source_time)))
 }
 
 #[implements("FR-058-AC-5")]
@@ -1388,7 +1461,9 @@ fn may_skip_terminal_row(
             .scope
             .as_ref()
             .ok_or("current ticket assignment unavailable")?;
-        Ok(declared_wait_for_scope(&context, scope.set_at_ms)?.is_none())
+        Ok(may_skip_terminal_build(
+            saved_declared_stop(&context, scope.set_at_ms)?.as_ref(),
+        ))
     } else {
         Ok(may_skip_terminal_build(saved_stop(&context)?.as_ref()))
     }
@@ -1464,6 +1539,11 @@ pub(super) fn read_recipient(report: &Report, eligible: impl FnOnce(&str) -> boo
 
 #[implements("FR-058-AC-5")]
 pub(super) fn read_exact_recipient(report: &Report, id: &str) -> Result<Task, &'static str> {
+    if report.declared_build_route
+        && let Some(wait) = request::saved(report)?
+    {
+        return request::read_recipient(report, id, &wait);
+    }
     let wait = saved_wait(report)?
         .ok_or("accepted Stop for the requested Codex build wake unavailable")?;
     exact_recipient_task(report, &wait, id, read_recipient_wait)
@@ -1717,11 +1797,14 @@ fn recover(
     let mut result = recovery::RecoveryRow::state(&report.lane, outcome, reason);
     result.ticket = Some(lease.request.ticket.clone());
     result.action = Some(task.action);
-    result.codex_wake = Some(RegisteredWake::new(
-        lease,
-        accepted.map(|wait| wait.stop.clone()),
-        Some(completion.clone()),
-    ));
+    result.codex_wake = Some(
+        RegisteredWake::new(
+            lease,
+            accepted.map(|wait| wait.stop.clone()),
+            Some(completion.clone()),
+        )
+        .into(),
+    );
     Ok(result)
 }
 
