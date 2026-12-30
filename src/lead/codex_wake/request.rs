@@ -377,3 +377,667 @@ fn terminal_completion(
         admission,
     })
 }
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct RegisteredRequest {
+    wake: String,
+    job: String,
+    request: CodexWakeRequestV2,
+    watcher: WorkBinding,
+    recipient: WorkBinding,
+    scope_revision: u64,
+    expires_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admission: Option<CodexWakeAdmission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted_stop: Option<StopReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completion: Option<CodexWakeCompletionV2>,
+}
+
+fn result(
+    lease: &CodexWakeLeaseV2,
+    accepted: Option<&AcceptedRequestWait>,
+    completion: Option<CodexWakeCompletionV2>,
+    outcome: &str,
+    reason: Option<&str>,
+) -> recovery::RecoveryRow {
+    let mut row = recovery::RecoveryRow::state(&lease.request.lane, outcome, reason);
+    row.ticket = Some(lease.request.ticket.clone());
+    row.action = completion
+        .as_ref()
+        .map(|completion| terminal_task(lease, completion).action);
+    row.codex_wake = Some(WakeRegistration::Request(Box::new(RegisteredRequest {
+        wake: format!("{ID_PREFIX}{}", lease.id),
+        job: lease.request.request_id.clone(),
+        request: lease.request.clone(),
+        watcher: lease.watcher.clone(),
+        recipient: lease.recipient.clone(),
+        scope_revision: lease.scope_revision,
+        expires_at_ms: lease.expires_at_ms,
+        admission: lease.admission.clone(),
+        accepted_stop: accepted.map(|wait| wait.stop.clone()),
+        completion,
+    })));
+    row
+}
+
+fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -> Task {
+    let digest = format!("{:x}", Sha256::digest(lease.request.request_id.as_bytes()));
+    Task {
+        ticket: lease.request.ticket.clone(),
+        action: if completion.terminal_state == "succeeded" {
+            "CHECK_WORK"
+        } else {
+            "CHECK_BUILD"
+        },
+        subject: format!("build-{}-{}", &digest[..16], completion.terminal_state),
+    }
+}
+
+fn selected_request<'a>(
+    report: &Report,
+    builds: &'a [super::super::sources::Build],
+    source_time: i64,
+) -> Result<Option<&'a RequestObservation>, &'static str> {
+    let mut candidates = builds
+        .iter()
+        .filter_map(|build| build.request_evidence.as_ref())
+        .filter(|source| {
+            source.observed_at_ms == source_time
+                && nonterminal(source)
+                && report.wake_tickets.contains(&source.ticket)
+        });
+    let selected = candidates.next();
+    if candidates.next().is_some() {
+        return Err("more than one verified request would register a declared wait");
+    }
+    Ok(selected)
+}
+
+fn current_case<'a>(
+    report: &'a Report,
+    lease: &CodexWakeLeaseV2,
+    recipient: &WorkBinding,
+    accepted: Option<&AcceptedRequestWait>,
+) -> Result<&'a CaseRecord, &'static str> {
+    let ticket = &lease.request.ticket;
+    let resumed = accepted.filter(|wait| wait.recipient() != recipient);
+    let (case, assignment) = if let Some(wait) = resumed {
+        let projected = report
+            .resumed_build
+            .as_ref()
+            .filter(|resumed| !resumed.pending_move)
+            .ok_or("verified original case is unavailable for the resumed request wait")?;
+        let (work, assignment) = declared_work(report)?;
+        let former = verify_replacement(&report.program, wait.recipient(), &work.binding)?;
+        if former.binding() != projected.former.binding()
+            || work_binding(&work.binding).as_ref() != Some(recipient)
+            || projected.cases.cases.iter().any(|case| {
+                &case.binding != former.binding()
+                    || case.scope_revision != assignment.revision
+                    || assignment.tickets.get(&case.ticket) != Some(&case.assignment_epoch_ms)
+            })
+        {
+            return Err("resumed request wait case changed with its assignment");
+        }
+        let case = projected
+            .cases
+            .cases
+            .iter()
+            .find(|case| &case.ticket == ticket)
+            .ok_or("resumed request wait has no exact protected case")?;
+        (case, assignment)
+    } else {
+        if report.declared_build_pending_move {
+            return Err("declared request wait has a pending independent case move");
+        }
+        current_declared_case(report, ticket)?
+    };
+    if assignment.revision.parse::<u64>().ok() != Some(lease.scope_revision)
+        || assignment.tickets.get(ticket) != Some(&lease.request.ticket_epoch_ms)
+        || !lease_matches_case(lease, case)
+        || accepted.is_some_and(|wait| wait.proof.case_state != case.state || !wait.matches(lease))
+    {
+        return Err("declared request no longer matches the protected case and assignment");
+    }
+    Ok(case)
+}
+
+fn register(
+    report: &Report,
+    source: &RequestObservation,
+    relay: &mut relay_core::Relay,
+    watcher: &WorkBinding,
+    recipient: &WorkBinding,
+) -> Result<CodexWakeLeaseV2, &'static str> {
+    if report.declared_build_pending_move {
+        return Err("declared request registration has a pending independent case move");
+    }
+    let (case, assignment) = current_declared_case(report, &source.ticket)?;
+    let epoch = *assignment
+        .tickets
+        .get(&source.ticket)
+        .ok_or("request assignment epoch unavailable")?;
+    let generation = assignment
+        .revision
+        .parse::<u64>()
+        .map_err(|_| "request assignment revision unavailable")?;
+    let request = CodexWakeRequestV2 {
+        version: 2,
+        program: report.program.clone(),
+        program_revision: report.program_revision,
+        lane: report.binding.address.clone(),
+        scope_set_at_ms: report.scope_set_at_ms,
+        ticket: source.ticket.clone(),
+        ticket_epoch_ms: epoch,
+        case_id: case.case_id.clone(),
+        request_id: source.request_id.clone(),
+        provider: provider(source),
+        queued_at_ms: source.queued_at_ms,
+        observed_at_ms: source.observed_at_ms,
+    };
+    let observed_pair = admission(source);
+    let expected = case_identity(case, source, None);
+    let observed = case_identity(case, source, observed_pair.as_ref());
+    let bound = case.program == request.program
+        && case.scope_set_at_ms == request.scope_set_at_ms
+        && case.lane.eq_ignore_ascii_case(&request.lane)
+        && case.assignment_epoch_ms == epoch
+        && work_binding(&case.binding).as_ref() == Some(recipient);
+    policy_checkpoint(
+        BuildPhase::Register,
+        &case.state,
+        expected,
+        observed,
+        [
+            (
+                "accepted_nonterminal_build_request_verified",
+                nonterminal(source) && source.queued_at_ms >= epoch,
+            ),
+            ("registration_binding_matches", bound),
+        ],
+        EffectResult::RegisterWait,
+    )?;
+    let lease = relay
+        .register_codex_wake_v2(&request, watcher, recipient)
+        .map_err(|_| "declared request registration unavailable")?
+        .filter(|lease| {
+            same_request(&lease.request, &request)
+                && lease.watcher == *watcher
+                && lease.recipient == *recipient
+                && lease.scope_revision == generation
+        })
+        .ok_or("declared request registration was refused")?;
+    Ok(lease)
+}
+
+fn ensure_admission(
+    case: &CaseRecord,
+    lease: &mut CodexWakeLeaseV2,
+    source: &RequestObservation,
+    relay: &mut relay_core::Relay,
+) -> Result<(), &'static str> {
+    let Some(pair) = admission(source) else {
+        return lease
+            .admission
+            .is_none()
+            .then_some(())
+            .ok_or("registered admission conflicts with the provider request");
+    };
+    let compatible = lease
+        .admission
+        .as_ref()
+        .is_none_or(|bound| admission_matches(bound, source));
+    policy_checkpoint(
+        BuildPhase::Admit,
+        &case.state,
+        identity(lease, lease.admission.as_ref()),
+        case_identity(case, source, Some(&pair)),
+        [
+            ("wait_registration_current", true),
+            ("build_admission_verified", true),
+            ("admission_binding_compatible", compatible),
+        ],
+        EffectResult::BindBuildAttempt,
+    )?;
+    if lease.admission.is_none() {
+        let stored = relay
+            .bind_codex_wake_admission_v2(lease, &pair)
+            .map_err(|_| "request admission binding unavailable")?
+            .ok_or("request admission binding was refused")?;
+        let read = relay
+            .read_codex_wake_v2(&lease.request.lane, &lease.id)
+            .map_err(|_| "request admission readback unavailable")?
+            .ok_or("request admission readback was missing")?;
+        let expected = CodexWakeLeaseV2 {
+            admission: Some(pair),
+            ..lease.clone()
+        };
+        if read != stored || read != expected {
+            return Err("request admission readback did not retain the exact atomic pair");
+        }
+        *lease = read;
+    }
+    Ok(())
+}
+
+fn rebind(
+    row: &LaneRow,
+    report: &Report,
+    relay: &mut relay_core::Relay,
+    recipient: &WorkBinding,
+    source: &RequestObservation,
+    lease: &CodexWakeLeaseV2,
+    accepted: &AcceptedRequestWait,
+    now: i64,
+) -> Result<CodexWakeLeaseV2, &'static str> {
+    if !accepted.matches(lease)
+        || !same_thread_replacement(&lease.recipient, recipient)
+        || !same_thread_replacement(accepted.recipient(), recipient)
+    {
+        return Err("replacement Codex binding differs from the original accepted request wait");
+    }
+    let active = replacement_quiescence(row, report, recipient, now).map_err(RebindGap::reason)?;
+    match (&source.phase, active) {
+        (RequestPhase::Terminal { .. }, None) => {}
+        (RequestPhase::Queued | RequestPhase::Admitted, Some((builds, at)))
+            if (builds.running, builds.queued) == (0, 1) && source.observed_at_ms == at => {}
+        (RequestPhase::Running, Some((builds, at)))
+            if (builds.running, builds.queued) == (1, 0) && source.observed_at_ms == at => {}
+        _ => return Err("replacement Codex has work besides the exact accepted request"),
+    }
+    verify_replacement(&report.program, &lease.recipient, &report.binding)?;
+    let expected = CodexWakeLeaseV2 {
+        recipient: recipient.clone(),
+        ..lease.clone()
+    };
+    relay
+        .rebind_scoped_codex_wake_v2(lease, recipient)
+        .map_err(|_| "request lease rebind unavailable")?
+        .filter(|lease| *lease == expected)
+        .ok_or("request lease rebind refused or expired")
+}
+
+#[implements("FR-058-AC-5")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn observe(
+    row: &LaneRow,
+    report: &Report,
+    relay: &mut relay_core::Relay,
+    watcher: &WorkBinding,
+    recipient: &WorkBinding,
+    stored: Option<CodexWakeLeaseV2>,
+    source_time: i64,
+) -> Result<recovery::RecoveryRow, &'static str> {
+    if !report.codex_delivery_known {
+        return Err("verified Codex request wait lifecycle unavailable");
+    }
+    let now = crate::work_scope::now_ms();
+    let builds = report
+        .builds
+        .as_deref()
+        .ok_or("attributed request inventory unavailable")?;
+    let saved = saved(report)?;
+    let (mut lease, source) = if let Some(lease) = stored {
+        let request = &lease.request;
+        if lease.expires_at_ms <= now
+            || lease.watcher != *watcher
+            || request.program != report.program
+            || request.program_revision != report.program_revision
+            || !request.lane.eq_ignore_ascii_case(&report.lane)
+            || request.scope_set_at_ms != report.scope_set_at_ms
+            || !report.wake_tickets.contains(&request.ticket)
+        {
+            return Err("request registration differs from the current lane assignment");
+        }
+        let source = exact_request(builds, &request.ticket, &request.request_id)
+            .filter(|source| same_source(request, source) && source.observed_at_ms == source_time)
+            .ok_or(
+                "exact current provider observation for the registered request is unavailable",
+            )?;
+        (lease, source)
+    } else {
+        let Some(source) = selected_request(report, builds, source_time)? else {
+            return Ok(recovery::RecoveryRow::state(
+                &report.lane,
+                "SKIPPED",
+                Some("no exact accepted nonterminal build request"),
+            ));
+        };
+        if saved
+            .as_ref()
+            .is_some_and(|wait| same_source(&wait.proof.lease.request, source))
+        {
+            return Err("accepted request wait expired or its registration is unavailable");
+        }
+        (register(report, source, relay, watcher, recipient)?, source)
+    };
+    let accepted = saved
+        .as_ref()
+        .filter(|wait| wait.proof.lease.id == lease.id);
+    let case = current_case(report, &lease, recipient, accepted)?;
+    if lease.recipient != *recipient {
+        let accepted = accepted.ok_or("replacement request wait has no original accepted Stop")?;
+        lease = rebind(row, report, relay, recipient, source, &lease, accepted, now)?;
+        if nonterminal(source) {
+            return Ok(result(
+                &lease,
+                Some(accepted),
+                None,
+                "WAIT_REGISTERED",
+                None,
+            ));
+        }
+    }
+    if let Some(accepted) = accepted {
+        if source.owner != accepted.proof.observation.owner {
+            return Err("accepted request has a different attributed provider owner");
+        }
+        retain_declared_stop(
+            &StopContext {
+                program: &report.program,
+                lane: &report.lane,
+                session: &report.binding.session,
+                child: None,
+            },
+            report.scope_set_at_ms,
+        )?;
+    }
+    let spent = relay
+        .recovery_spent(&report.lane)
+        .map_err(|_| "request-stable wake claim unavailable")?
+        .contains(&lease.claim);
+    if !spent {
+        ensure_admission(case, &mut lease, source, relay)?;
+    }
+    if nonterminal(source) {
+        if !spent
+            && (1..=RESUMED_RENEWAL_WINDOW_MS).contains(&lease.expires_at_ms.saturating_sub(now))
+            && source_time > lease.request.observed_at_ms
+        {
+            let request = CodexWakeRequestV2 {
+                observed_at_ms: source_time,
+                ..lease.request.clone()
+            };
+            lease = relay
+                .renew_scoped_codex_wake_lease_v2(&lease, &request)
+                .map_err(|_| "request lease renewal unavailable")?
+                .ok_or("request lease renewal refused or expired")?;
+        }
+        return Ok(result(&lease, accepted, None, "WAIT_REGISTERED", None));
+    }
+    let Some(accepted) = accepted else {
+        return Ok(result(
+            &lease,
+            None,
+            None,
+            "SKIPPED",
+            Some("terminal request has no accepted waiting Stop"),
+        ));
+    };
+    let completion = terminal_completion(&lease, accepted, source, now)
+        .ok_or("terminal request did not prove the original accepted wait and provider order")?;
+    if spent {
+        return Ok(result(
+            &lease,
+            Some(accepted),
+            Some(completion),
+            "DUPLICATE",
+            None,
+        ));
+    }
+    if !recovery::eligible_row(row, report) || report.executing.contains(&lease.request.ticket) {
+        return Ok(result(
+            &lease,
+            Some(accepted),
+            Some(completion),
+            "SKIPPED",
+            Some("current idle delivery unavailable"),
+        ));
+    }
+    let task = terminal_task(&lease, &completion);
+    let wake = recovery::wake_request(report, &task.ticket, task.action, &task.subject)?;
+    let pair = lease.admission.as_ref();
+    policy_checkpoint(
+        BuildPhase::Wake,
+        &case.state,
+        identity(&lease, pair),
+        case_identity(case, source, pair),
+        [
+            ("wait_registration_current", true),
+            ("terminal_build_verified", true),
+            ("terminal_request_binding_matches", true),
+            ("accepted_wait_stop_matches", true),
+            ("delivery_unclaimed", true),
+        ],
+        EffectResult::Wake,
+    )?;
+    let outcome = match relay
+        .recover_codex_wake_v2(&wake, &lease, true, &completion)
+        .map_err(|_| "protected request wake outcome unavailable")?
+    {
+        RecoveryOutcome::Queued => "QUEUED",
+        RecoveryOutcome::Duplicate => "DUPLICATE",
+        RecoveryOutcome::Refused => "REFUSED",
+        _ => return Err("unexpected protected request wake outcome"),
+    };
+    Ok(result(
+        &lease,
+        Some(accepted),
+        Some(completion),
+        outcome,
+        None,
+    ))
+}
+
+#[implements("FR-058-AC-5")]
+pub(super) fn read_recipient(
+    report: &Report,
+    id: &str,
+    accepted: &AcceptedRequestWait,
+) -> Result<Task, &'static str> {
+    if !report.codex_delivery_known
+        || id != accepted.proof.lease.id
+        || !report
+            .wake_tickets
+            .contains(&accepted.proof.lease.request.ticket)
+    {
+        return Err("requested Codex wake does not match the accepted request Stop");
+    }
+    let settings =
+        load_core(Default::default()).map_err(|_| "request wake registry unavailable")?;
+    let mut relay = relay_core::Relay::connect(&settings.url.value, Duration::from_millis(350))
+        .map_err(|_| "request wake registry unavailable")?
+        .with_prefix(settings.prefix.value);
+    let lease = relay
+        .read_codex_wake_v2(&report.lane, id)
+        .map_err(|_| "request wake registry unavailable")?
+        .filter(|lease| accepted.matches(lease))
+        .ok_or("original request registration is unavailable or changed")?;
+    let caller = caller_lane(&mut relay, &settings.machine.value)
+        .filter(|caller| caller.to_string().eq_ignore_ascii_case(&report.lane))
+        .and_then(|_| current_caller_binding(&report.lane))
+        .filter(|caller| {
+            *caller == lease.recipient && work_binding(&report.binding).as_ref() == Some(caller)
+        })
+        .ok_or("request wake readback caller does not match the live recipient")?;
+    #[cfg(not(target_os = "linux"))]
+    return Err("request wake readback requires the local verified Codex host");
+    #[cfg(target_os = "linux")]
+    {
+        crate::agents::lead_eval::verify_declared_wake_caller(&report.binding)?;
+        current_case(report, &lease, &caller, Some(accepted))?;
+        let builds = report
+            .builds
+            .as_deref()
+            .ok_or("fresh local provider inventory unavailable")?;
+        let source = exact_request(builds, &lease.request.ticket, &lease.request.request_id)
+            .ok_or("current exact terminal request unavailable")?;
+        let now = crate::work_scope::now_ms();
+        if lease.expires_at_ms <= now
+            || report.executing.contains(&lease.request.ticket)
+            || !relay
+                .recovery_spent(&report.lane)
+                .map_err(|_| "request-stable wake claim unavailable")?
+                .contains(&lease.claim)
+        {
+            return Err(
+                "request registration expired, has competing activity, or has no spent wake claim",
+            );
+        }
+        let completion = terminal_completion(&lease, accepted, source, now)
+            .ok_or("request terminal source did not prove the original accepted wait")?;
+        Ok(terminal_task(&lease, &completion))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    fn queued() -> RequestObservation {
+        RequestObservation {
+            host: "titan".into(),
+            store_id: "provider-store".into(),
+            owner: "titan:fixture:lead".into(),
+            ticket: "SWM-1389".into(),
+            request_id: "accepted-provider-request".into(),
+            observed_at_ms: 5_000,
+            next_event_sequence: 42,
+            queued_at_ms: 2_000,
+            admitted_at_ms: None,
+            running_at_ms: None,
+            phase: RequestPhase::Queued,
+        }
+    }
+
+    fn accepted(source: RequestObservation) -> AcceptedRequestWait {
+        let recipient = WorkBinding {
+            address: "titan:fixture:lead".into(),
+            machine: "titan".parse().unwrap(),
+            pane: "w1:p1".parse().unwrap(),
+            session: "native-thread".parse().unwrap(),
+            process_id: 11,
+            kind: "codex".into(),
+        };
+        let mut watcher = recipient.clone();
+        watcher.address = "titan:fixture:coordinator".into();
+        watcher.pane = "w1:p2".parse().unwrap();
+        watcher.session = "coordinator-thread".parse().unwrap();
+        watcher.process_id = 12;
+        AcceptedRequestWait {
+            proof: StopEvidence {
+                lease: CodexWakeLeaseV2 {
+                    id: "a".repeat(64),
+                    request: CodexWakeRequestV2 {
+                        version: 2,
+                        program: "AIDLC".into(),
+                        program_revision: 8,
+                        lane: recipient.address.clone(),
+                        scope_set_at_ms: 1_500,
+                        ticket_epoch_ms: 1_500,
+                        ticket: source.ticket.clone(),
+                        case_id: "case-1".into(),
+                        request_id: source.request_id.clone(),
+                        provider: provider(&source),
+                        queued_at_ms: source.queued_at_ms,
+                        observed_at_ms: source.observed_at_ms,
+                    },
+                    watcher,
+                    recipient,
+                    scope_revision: 3,
+                    retained_tickets: vec![source.ticket.clone()],
+                    observed_at_ms: 5_100,
+                    expires_at_ms: 70_100,
+                    admission: admission(&source),
+                    claim: "b".repeat(64),
+                },
+                observation: source,
+                policy_sha256: "pinned-policy".into(),
+                case_state: "Building".into(),
+            },
+            stop: StopReference {
+                stream_id: "5200-1".into(),
+                observed_at_ms: 5_200,
+            },
+        }
+    }
+
+    fn terminal(
+        mut source: RequestObservation,
+        state: &str,
+        event_sequence: Option<u64>,
+    ) -> RequestObservation {
+        source.observed_at_ms = 5_300;
+        source.next_event_sequence = 44;
+        source.phase = RequestPhase::Terminal {
+            state: state.into(),
+            finished_at_ms: 4_999,
+            event_sequence,
+        };
+        source
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-5")]
+    fn queued_stop_can_settle_a_cancel_or_refusal_committed_before_the_stop_journal() {
+        let waiting = accepted(queued());
+        let lease = &waiting.proof.lease;
+        for state in ["cancelled", "refused"] {
+            let source = terminal(queued(), state, Some(42));
+            let wake = terminal_completion(lease, &waiting, &source, 5_400).unwrap();
+            assert_eq!(wake.admission, CodexWakeTerminalAdmission::NeverAdmitted);
+            assert!(wake.finished_at_ms < waiting.stop.observed_at_ms);
+            assert!(wake.finished_at_ms < wake.accepted_nonterminal_observed_at_ms);
+        }
+        assert!(
+            terminal_completion(
+                lease,
+                &waiting,
+                &terminal(queued(), "succeeded", Some(42)),
+                5_400
+            )
+            .is_none()
+        );
+        for sequence in [None, Some(41), Some(44)] {
+            let source = terminal(queued(), "cancelled", sequence);
+            assert!(terminal_completion(lease, &waiting, &source, 5_400).is_none());
+        }
+        let mut wrong_store = terminal(queued(), "refused", Some(42));
+        wrong_store.store_id = "different-store".into();
+        assert!(terminal_completion(lease, &waiting, &wrong_store, 5_400).is_none());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-5")]
+    fn queued_stop_retains_original_proof_through_admission_and_rebind() {
+        let original = accepted(queued());
+        let mut lease = original.proof.lease.clone();
+        assert!(stop_binding(&lease, &queued()));
+        let mut running = queued();
+        running.phase = RequestPhase::Running;
+        running.admitted_at_ms = Some(4_000);
+        running.running_at_ms = Some(4_500);
+        assert!(!stop_binding(&lease, &running));
+        lease.admission = admission(&running);
+        assert!(stop_binding(&lease, &running));
+        assert!(!stop_binding(&lease, &queued()));
+
+        lease.recipient.process_id = 13;
+        lease.expires_at_ms += 10_000;
+        lease.request.observed_at_ms += 1_000;
+        let completed = terminal(running, "succeeded", Some(43));
+        let wake = terminal_completion(&lease, &original, &completed, 5_400).unwrap();
+        assert_eq!(
+            wake.admission,
+            CodexWakeTerminalAdmission::Admitted(lease.admission.clone().unwrap())
+        );
+        assert!(original.proof.lease.admission.is_none());
+        assert_eq!(original.recipient().process_id, 11);
+        assert_eq!(wake.accepted_nonterminal_next_event_sequence, 42);
+        lease.recipient.session = "foreign-thread".parse().unwrap();
+        assert!(terminal_completion(&lease, &original, &completed, 5_400).is_none());
+    }
+}

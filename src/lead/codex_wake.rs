@@ -676,7 +676,7 @@ impl Watch {
                 .read_current_codex_wake(&report.lane)
                 .map_err(|_| "current declared build registration unavailable")?;
             match current {
-                Some(CodexWakeRegistration::V1(_)) => {}
+                Some(CodexWakeRegistration::V1(lease)) => self.lease = Some(lease),
                 Some(CodexWakeRegistration::V2(lease)) => {
                     return request::observe(
                         row,
