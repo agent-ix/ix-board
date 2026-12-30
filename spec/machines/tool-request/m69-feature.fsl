@@ -1,0 +1,98 @@
+// M69 finite witness. One request is bound to one exact delivered revision
+// and a complete two-criterion representative set for each assessment.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Planned, Implemented, Ready, Checking, Confirmed, Returned, Declined, Closed }
+enum DeliveryProof { Unknown, Verified, CancelledBeforeDelivery, Conflicting }
+enum Criterion { Passed, Failed, Missing }
+enum Disposition { NoDisposition, FeatureConfirmed, OwnerWaiver, FeatureRejected }
+
+record Snapshot {
+  phase: Phase;
+  provedDelivery: Boolean;
+  hasOriginalAssessment: Boolean;
+  disposition: Disposition;
+}
+
+function featureSnapshot using v(phase: Phase, provedDelivery: Boolean, hasOriginalAssessment: Boolean,
+                     disposition: Disposition): Snapshot pure {
+  Snapshot { phase: phase, provedDelivery: provedDelivery, hasOriginalAssessment: hasOriginalAssessment,
+    disposition: disposition }
+}
+
+function deliveryRead using v(before: Snapshot, proof: DeliveryProof, exactScope: Boolean): Snapshot pure {
+  if before.phase != Phase::Planned or not exactScope then before
+  else if proof = DeliveryProof::Verified then featureSnapshot(Phase::Implemented, true, false, Disposition::NoDisposition)
+  else if proof = DeliveryProof::CancelledBeforeDelivery then featureSnapshot(Phase::Declined, false, false, Disposition::NoDisposition)
+  else before
+}
+
+function readyForCheck using v(before: Snapshot, exactCriteria: Boolean): Snapshot pure {
+  if before.phase = Phase::Implemented and before.provedDelivery and exactCriteria
+  then featureSnapshot(Phase::Ready, true, false, Disposition::NoDisposition)
+  else before
+}
+
+function openAssessment using v(before: Snapshot, exactActor: Boolean): Snapshot pure {
+  if before.phase = Phase::Ready and exactActor
+  then featureSnapshot(Phase::Checking, true, true, Disposition::NoDisposition)
+  else before
+}
+
+function readVerdict using v(before: Snapshot, partA: Criterion, partB: Criterion, exactAssessor: Boolean): Snapshot pure {
+  if before.phase != Phase::Checking or not before.hasOriginalAssessment or not exactAssessor
+    or partA = Criterion::Missing or partB = Criterion::Missing then before
+  else if partA = Criterion::Passed and partB = Criterion::Passed
+    then featureSnapshot(Phase::Confirmed, true, true, Disposition::NoDisposition)
+  else featureSnapshot(Phase::Returned, true, true, Disposition::NoDisposition)
+}
+
+function closeFeature using v(before: Snapshot, requested: Disposition, exactOwner: Boolean,
+                              exactOriginalEvidence: Boolean): Snapshot pure {
+  if not exactOwner or not exactOriginalEvidence then before
+  else if (requested = Disposition::FeatureConfirmed and before.phase = Phase::Confirmed)
+    or (requested = Disposition::FeatureRejected and before.phase = Phase::Returned)
+    or (requested = Disposition::OwnerWaiver and (before.phase = Phase::Checking or before.phase = Phase::Ready))
+  then featureSnapshot(Phase::Closed, before.provedDelivery, before.hasOriginalAssessment, requested)
+  else before
+}
+
+function namedDeadline using v(before: Snapshot, exactElapsedInstance: Boolean): Snapshot pure {
+  before
+}
+
+function checkEvidence using v(proof: DeliveryProof, currentScope: Boolean, partA: Criterion, partB: Criterion,
+                               exactChecker: Boolean, originalCloseEvidence: Boolean): Boolean pure {
+  let unverified: Snapshot = featureSnapshot(Phase::Planned, false, false, Disposition::NoDisposition) in
+  let delivered: Snapshot = deliveryRead(unverified, proof, currentScope) in
+  let ready: Snapshot = readyForCheck(delivered, true) in
+  let checking: Snapshot = openAssessment(ready, true) in
+  let outcome: Snapshot = readVerdict(checking, partA, partB, exactChecker) in
+  let confirmed: Snapshot = closeFeature(outcome, Disposition::FeatureConfirmed, true, originalCloseEvidence) in
+  let rejected: Snapshot = closeFeature(outcome, Disposition::FeatureRejected, true, originalCloseEvidence) in
+  let waived: Snapshot = closeFeature(checking, Disposition::OwnerWaiver, true, originalCloseEvidence) in
+  let qualified: Boolean = proof = DeliveryProof::Verified and currentScope and exactChecker in
+  (delivered.phase = Phase::Declined) = (proof = DeliveryProof::CancelledBeforeDelivery and currentScope)
+    and openAssessment(ready, false) = ready
+    and (confirmed.phase = Phase::Closed) = (qualified and partA = Criterion::Passed and partB = Criterion::Passed and originalCloseEvidence)
+    and (rejected.phase = Phase::Closed) = (qualified and partA != Criterion::Missing and partB != Criterion::Missing
+      and (partA = Criterion::Failed or partB = Criterion::Failed) and originalCloseEvidence)
+    and (waived.phase = Phase::Closed) = (currentScope and proof = DeliveryProof::Verified and originalCloseEvidence)
+    and (confirmed.phase = Phase::Closed implies confirmed.provedDelivery and confirmed.hasOriginalAssessment)
+    and closeFeature(outcome, Disposition::FeatureConfirmed, false, originalCloseEvidence) = outcome
+    and namedDeadline(checking, true) = checking and namedDeadline(checking, false) = checking
+    and closeFeature(confirmed, Disposition::FeatureConfirmed, true, originalCloseEvidence) = confirmed
+}
+
+function RequiresOriginalFeatureOutcome using v(): Boolean pure {
+  let proofs: Sequence<DeliveryProof>[4, 4] = sequence[DeliveryProof::Unknown, DeliveryProof::Verified,
+    DeliveryProof::CancelledBeforeDelivery, DeliveryProof::Conflicting] in
+  let criteria: Sequence<Criterion>[3, 3] = sequence[Criterion::Passed, Criterion::Failed, Criterion::Missing] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(proof in proofs: forall(currentScope in flags: forall(partA in criteria: forall(partB in criteria:
+    forall(checker in flags: forall(evidenceRef in flags:
+      checkEvidence(proof, currentScope, partA, partB, checker, evidenceRef)
+    ))
+  ))))
+}
