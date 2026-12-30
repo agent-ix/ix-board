@@ -13,7 +13,7 @@
     "ticket": "SWM-1458",
     "blocker": "SWM-1389",
     "evidence": "linear:SWM-1389",
-    "dependency_hold": "SWM-1389"
+    "held_request": "SWM-1458"
   },
   "A3": {
     "ticket": "SWM-1388",

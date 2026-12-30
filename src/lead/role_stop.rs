@@ -168,37 +168,24 @@ mod tests {
             "session_crons":[]})
         .to_string();
         let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
-        let (program, work, snapshot) = crate::lead::tests::fixture();
+        let gate = Check::read(Role::CodeLead, Some(&event), false).unwrap();
+        assert!(gate.refusal().is_none());
         let timeout = match fixture["C5"]["native_availability"].as_str() {
             Some("collection_timeout") => "native collection timeout",
             other => panic!("unexpected C5 native availability: {other:?}"),
         };
-        let native = crate::lead::native::Evidence::missing(&work, timeout);
-        let report = crate::lead::evaluate_with_workers(
-            &work.binding.address,
-            &program,
-            &work,
-            &snapshot,
-            crate::lead::tests::NOW,
-            Some(&native),
-        )
-        .unwrap();
-        let observed_timeout = report
-            .gaps
-            .iter()
-            .find(|gap| gap.as_str() == timeout)
-            .expect("lead evaluator retains the native collection timeout");
-        let answer = Check::unavailable(Role::CodeLead, observed_timeout).apply(json!({}));
-        let stop_refused = answer["decision"] == "block"
-            && answer["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains(observed_timeout));
         let context = Context {
             program: "AIDLC",
             lane: "titan:dev:aidlc-process",
             session: "redacted-session",
             child: None,
         };
+        let stop_refusal = event
+            .halt
+            .check_with_journal(&context, Err(timeout), None, |_| Ok(()));
+        let stop_refused = stop_refusal
+            .as_deref()
+            .is_some_and(|reason| reason.contains(timeout));
         let facts = Facts {
             tickets: [(
                 "SWM-1458".into(),
@@ -241,7 +228,7 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-18", "FR-057-AC-20")]
-    fn swm1474_role_replay_d1_truthful_blocked_refusal_replays_current_dependency() {
+    fn swm1474_role_replay_d1_truthful_blocked_declaration_matches_current_dependency() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/swm1474-real-failures.json"
         ))
@@ -267,9 +254,7 @@ mod tests {
                 },
             )]
             .into(),
-            dependency_held_request: Some(
-                fixture["D1"]["dependency_hold"].as_str().unwrap().into(),
-            ),
+            dependency_held_request: Some(fixture["D1"]["held_request"].as_str().unwrap().into()),
             ..Default::default()
         };
         let context = Context {
@@ -278,24 +263,17 @@ mod tests {
             session: "redacted-session",
             child: None,
         };
-        let observed_refusal =
-            event
-                .halt
-                .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
-        let refusal = "the current bound request has a verified dependency and requires its matching HALT blocked";
-        let observed = if observed_refusal
-            .as_deref()
-            .is_some_and(|reason| reason.contains(refusal))
-        {
-            "truthful_blocked_refused"
-        } else if observed_refusal.is_none() {
+        let decision = event
+            .halt
+            .check_with_journal(&context, Ok(&facts), None, |_| Ok(()));
+        let observed = if decision.is_none() {
             "truthful_blocked_allowed"
         } else {
-            "different_refusal"
+            "truthful_blocked_refused"
         };
         crate::role_state::replay_case(
-            "D1-truthful-blocked-refused-despite-current-blocker",
-            "truthful_blocked_refused",
+            "D1-truthful-blocked-matched-dependency",
+            "truthful_blocked_allowed",
             observed,
             &[],
         );

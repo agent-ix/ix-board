@@ -146,7 +146,7 @@ impl Evidence {
     }
 
     #[implements("FR-057-AC-11")]
-    pub(super) fn missing(work: &Snapshot, reason: &'static str) -> Self {
+    fn missing(work: &Snapshot, reason: &'static str) -> Self {
         Self {
             guarded: Vec::new(),
             builds: None,
