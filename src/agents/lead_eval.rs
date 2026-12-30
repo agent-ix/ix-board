@@ -116,16 +116,6 @@ fn herdr_has_resume_thread(binding: &Binding, socket: &Path) -> Result<bool, &'s
     resume_thread_report(binding, &agents)
 }
 
-/// Check the exact live attachment without relying on the scoped resume lease.
-#[implements("FR-058-AC-5")]
-pub(crate) fn independent_native_attachment(binding: &Binding) -> bool {
-    let Ok((process, _, _, socket)) = configured_role(binding) else {
-        return false;
-    };
-    herdr_has_resume_thread(binding, &socket).is_ok_and(|attached| attached)
-        && process.still_current()
-}
-
 fn resume_thread_report(
     binding: &Binding,
     agents: &[super::HerdrAgent],

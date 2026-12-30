@@ -996,13 +996,7 @@ pub(super) fn read_recipient(
         }
         let completion = terminal_completion(&lease, accepted, source, now)
             .ok_or("request terminal source did not prove the original accepted wait")?;
-        let task = terminal_task(&lease, &completion);
-        release_after_readback(
-            &mut relay,
-            &report.binding,
-            CodexWakeRegistration::V2(lease),
-        );
-        Ok(task)
+        Ok(terminal_task(&lease, &completion))
     }
 }
 

@@ -302,3 +302,45 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
     );
     assert_eq!(answer.lane.effect.operation.as_deref(), Some("close"));
 }
+
+#[test]
+#[trace("FR-057-AC-18")]
+fn request_wait_uses_the_canonical_building_and_fixing_overlays() {
+    let policy = embedded().unwrap();
+    if policy.format() != crate::lead::declared_policy::PolicyFormat::V2 {
+        return;
+    }
+    let children = declared_child::Projection::default();
+    let scope = ["SWM-1".into()];
+    let identity = RequestBuildIdentity {
+        case_id: "case:SWM-1".into(),
+        ticket: "SWM-1".into(),
+        parent_session: "session".into(),
+        assignment_generation: "generation".into(),
+        request_id: "accepted-provider-request".into(),
+        job_id: None,
+        attempt_id: None,
+    };
+    let wait = WaitStop::Request {
+        expected: identity.clone(),
+        observed: identity,
+    };
+    for state in ["Building", "Fixing", "Ready"] {
+        let cases = Projection {
+            cases: vec![record("SWM-1", state, json!({}), json!({}))],
+            missing_tickets: Vec::new(),
+        };
+        let mut evidence = view(&scope, &cases, &children);
+        evidence.wait = Some(&wait);
+        let answer = evaluate(policy, evidence, |_, _| HaltEvidence::Verified).unwrap();
+        if state == "Ready" {
+            assert_eq!(
+                answer.build_wait.unwrap().resolution,
+                Resolution::BuildRefused
+            );
+        } else {
+            assert_eq!(answer.stop_result(), Some(TurnResult::Waiting), "{state}");
+            assert_eq!(answer.build_wait.unwrap().resolution, Resolution::Matched);
+        }
+    }
+}

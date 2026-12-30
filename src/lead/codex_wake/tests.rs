@@ -1110,7 +1110,7 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
 
 #[test]
 #[trace("FR-058-AC-5")]
-fn declared_wait_settlement_keeps_scoped_restore_until_readback_and_independent_attachment() {
+fn declared_readback_survives_output_failure_until_the_scoped_lease_expires() {
     exercise_scoped_rebound_wait(true);
 }
 
@@ -1120,7 +1120,7 @@ fn exercise_scoped_rebound_wait(settle: bool) {
     };
     if std::env::var("IX_RELAY_CODEX_WAKE_ROUTE").as_deref() != Ok("scoped") {
         let test = if settle {
-            "lead::codex_wake::tests::declared_wait_settlement_keeps_scoped_restore_until_readback_and_independent_attachment"
+            "lead::codex_wake::tests::declared_readback_survives_output_failure_until_the_scoped_lease_expires"
         } else {
             "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"
         };
@@ -1395,6 +1395,7 @@ fn exercise_scoped_rebound_wait(settle: bool) {
         exercise_request_settlement(
             &mut relay,
             &url,
+            &storage_key,
             &renewed,
             &wait,
             old_report,
@@ -1436,6 +1437,7 @@ fn exercise_scoped_rebound_wait(settle: bool) {
 fn exercise_request_settlement(
     relay: &mut relay_core::Relay,
     url: &str,
+    storage_key: &str,
     lease: &CodexWakeLease,
     accepted: &AcceptedWait,
     mut report: Report,
@@ -1447,7 +1449,6 @@ fn exercise_request_settlement(
     use std::num::NonZeroUsize;
 
     let registration = CodexWakeRegistration::V1(lease.clone());
-    assert!(!release_independently_attached(relay, &registration, true));
     let scoped = relay
         .scoped_codex_wake_prefix(&lease.request.program)
         .unwrap();
@@ -1465,13 +1466,11 @@ fn exercise_request_settlement(
         )
         .unwrap();
     assert_eq!(delivery.messages.len(), 1);
-    assert!(!release_independently_attached(relay, &registration, true));
     assert!(
         scoped_relay
             .ack(&target, delivery.batch.unwrap(), Popper::Watcher)
             .unwrap()
     );
-    assert!(!release_independently_attached(relay, &registration, false));
     assert!(
         relay
             .retains_codex_resume_registration(&lease.recipient, &lease.request.program)
@@ -1504,21 +1503,6 @@ fn exercise_request_settlement(
     )
     .unwrap()
     .tickets;
-    let task = exact_recipient_task(&report, accepted, &lease.id, |report, wait| {
-        Ok(recipient_task(
-            report,
-            lease,
-            wait,
-            &lease.recipient,
-            &builds,
-            &[claim.to_owned()],
-            now,
-        ))
-    })
-    .unwrap();
-    assert_eq!(task.ticket, TICKET);
-    assert!(!release_independently_attached(relay, &registration, false));
-
     let entries = relay
         .directory_entries(&lease.recipient.machine)
         .unwrap()
@@ -1531,17 +1515,38 @@ fn exercise_request_settlement(
             .publish_directory(&lease.recipient.machine, native, &entries)
             .unwrap()
     );
-    assert!(release_independently_attached(relay, &registration, true));
-    assert!(relay.read_current_codex_wake(LANE).unwrap().is_none());
-    assert!(
-        !relay
-            .retains_codex_resume_registration(&lease.recipient, &lease.request.program)
-            .unwrap()
+    let read = |report: &Report| {
+        exact_recipient_task(report, accepted, &lease.id, |report, wait| {
+            Ok(recipient_task(
+                report,
+                lease,
+                wait,
+                &lease.recipient,
+                &builds,
+                &[claim.to_owned()],
+                now,
+            ))
+        })
+        .unwrap()
+    };
+    report.recipient_wake = Some(read(&report));
+    recovery::present_recipient_wake(&mut report);
+    struct ClosedOutput;
+    impl std::io::Write for ClosedOutput {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    assert_eq!(report.status, "ALREADY_PROMPTED");
+    assert!(serde_json::to_writer(ClosedOutput, &report).is_err());
+    assert_eq!(
+        relay.read_current_codex_wake(LANE).unwrap(),
+        Some(registration)
     );
-    assert!(matches!(
-        relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
-        relay_core::DirectoryRead::Unique(_)
-    ));
+    assert_eq!(read(&report).ticket, TICKET);
 
     let next = relay_core::CodexWakeRequestV2 {
         version: 2,
@@ -1560,6 +1565,23 @@ fn exercise_request_settlement(
         queued_at_ms: now,
         observed_at_ms: now,
     };
+    assert!(
+        relay
+            .register_codex_wake_v2(&next, &lease.watcher, &lease.recipient)
+            .unwrap()
+            .is_none()
+    );
+    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    redis::cmd("PEXPIREAT")
+        .arg(storage_key)
+        .arg(1)
+        .exec(&mut raw)
+        .unwrap();
+    assert!(relay.read_current_codex_wake(LANE).unwrap().is_none());
+    assert!(matches!(
+        relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
+        relay_core::DirectoryRead::Unique(_)
+    ));
     assert!(
         relay
             .register_codex_wake_v2(&next, &lease.watcher, &lease.recipient)

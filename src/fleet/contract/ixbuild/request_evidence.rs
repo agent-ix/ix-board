@@ -61,8 +61,7 @@ pub(super) fn observations(value: &Value) -> Option<Vec<Option<RequestObservatio
     }
     let mut terminal_events: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for event in value["events"].as_array().into_iter().flatten() {
-        if event["kind"] == "transition"
-            && terminal_state(&event["lifecycle_state"]).is_some()
+        if terminal_state(&event["lifecycle_state"]).is_some()
             && let Some(id) = word(&event["request_id"])
         {
             terminal_events.entry(id).or_default().push(event);
@@ -193,6 +192,10 @@ fn terminal_event(
         return None;
     }
     let (sequence, event) = candidates.last_key_value()?;
+    let kind_matches = match row["lifecycle_state"].as_str()? {
+        "refused" => event["kind"] == "refused" && event["correction"] == false,
+        _ => event["kind"] == "transition",
+    };
     let same_projection = [
         "owner",
         "ticket",
@@ -205,7 +208,8 @@ fn terminal_event(
     ]
     .into_iter()
     .all(|field| event.get(field) == row.get(field));
-    (same_projection
+    (kind_matches
+        && same_projection
         && event["schema_version"].as_u64() == Some(1)
         && event["host"] == cut.host
         && event["observed_at_ms"].as_i64() == Some(finished_at_ms)
@@ -235,7 +239,11 @@ mod tests {
 
     fn terminal(row: &Value) -> Value {
         let mut event = row.clone();
-        event["kind"] = json!("transition");
+        event["kind"] = if row["lifecycle_state"] == "refused" {
+            json!("refused")
+        } else {
+            json!("transition")
+        };
         event["host"] = json!("titan");
         event["schema_version"] = json!(1);
         event["event_id"] = json!("source-a:e4");
@@ -342,6 +350,61 @@ mod tests {
         }
         assert!(matches!(
             read(&status(&row, None)).unwrap().phase,
+            RequestPhase::Terminal {
+                event_sequence: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn request_wait_accepts_producer_refusals_only_for_an_exact_accepted_row() {
+        let mut row = request("refused");
+        row["state"] = json!("failed");
+        row["finished_at_ms"] = json!(25);
+        for admitted in [Value::Null, json!(22)] {
+            row["admitted_at_ms"] = admitted;
+            let refused = terminal(&row);
+            assert_eq!(refused["kind"], "refused");
+            assert!(matches!(
+                read(&status(&row, Some(&refused))).unwrap().phase,
+                RequestPhase::Terminal {
+                    event_sequence: Some(4),
+                    ..
+                }
+            ));
+            let mut pre_acceptance = status(&row, Some(&refused));
+            pre_acceptance["requests"] = json!([]);
+            pre_acceptance["events"][0]["queued_at_ms"] = Value::Null;
+            assert!(read(&pre_acceptance).is_none());
+            pre_acceptance["requests"] = json!([row]);
+            assert!(matches!(
+                read(&pre_acceptance).unwrap().phase,
+                RequestPhase::Terminal {
+                    event_sequence: None,
+                    ..
+                }
+            ));
+
+            let mut conflicting = status(&row, Some(&refused));
+            let mut later = refused;
+            later["event_id"] = json!("source-a:e5");
+            later["kind"] = json!("transition");
+            conflicting["next_event_sequence"] = json!(6);
+            conflicting["events"].as_array_mut().unwrap().push(later);
+            assert!(matches!(
+                read(&conflicting).unwrap().phase,
+                RequestPhase::Terminal {
+                    event_sequence: None,
+                    ..
+                }
+            ));
+        }
+        row["lifecycle_state"] = json!("failed");
+        let mut conflicting = terminal(&row);
+        conflicting["kind"] = json!("refused");
+        assert!(matches!(
+            read(&status(&row, Some(&conflicting))).unwrap().phase,
             RequestPhase::Terminal {
                 event_sequence: None,
                 ..
