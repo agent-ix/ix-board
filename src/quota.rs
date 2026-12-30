@@ -19,6 +19,95 @@ use crate::{Deadline, Error};
 /// Conservative charge when the transport cannot estimate a query's complexity.
 pub const UNKNOWN_COMPLEXITY: u64 = 10_000;
 
+/// Non-secret identity for one admitted tracker request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RequestCaller {
+    /// Short command family, such as `lead.recover` or `flow.watch`.
+    pub command: String,
+    /// Registered program, when the command names one.
+    pub program: Option<String>,
+    /// Full lane address, when the command names one.
+    pub lane: Option<String>,
+}
+
+impl RequestCaller {
+    /// Builds a conservative caller identity from command and scoped CLI arguments.
+    pub fn from_process() -> Self {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        let command = command_label(&args);
+        let option = |name: &str| {
+            let prefix = format!("{name}=");
+            args.iter()
+                .enumerate()
+                .find_map(|(index, arg)| {
+                    if arg == name {
+                        args.get(index + 1).cloned()
+                    } else {
+                        arg.strip_prefix(&prefix).map(str::to_owned)
+                    }
+                })
+                .filter(|value| safe_label(value))
+        };
+        Self {
+            command,
+            program: option("--program"),
+            lane: option("--lane"),
+        }
+    }
+}
+
+/// One caller's admitted GraphQL requests in the last rolling hour.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RequestCallerCount {
+    /// Command family.
+    pub command: String,
+    /// Program, when present.
+    pub program: Option<String>,
+    /// Lane, when present.
+    pub lane: Option<String>,
+    /// Number of requests admitted for the caller.
+    pub requests: u64,
+}
+
+const REQUEST_CALLER_RETENTION_MS: i64 = 48 * 60 * 60 * 1000;
+
+fn safe_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
+}
+
+fn command_label(args: &[String]) -> String {
+    let roots = [
+        "lead",
+        "coordinator",
+        "flow",
+        "cadence",
+        "scope",
+        "program",
+        "cache",
+        "plan",
+        "review",
+        "fleet",
+        "automation",
+        "factory",
+    ];
+    let Some(index) = args.iter().position(|arg| roots.contains(&arg.as_str())) else {
+        return "other".to_owned();
+    };
+    let root = &args[index];
+    let subcommand = args
+        .get(index + 1)
+        .filter(|arg| !arg.starts_with('-'))
+        .map(String::as_str);
+    match subcommand {
+        Some(subcommand) => format!("{root}.{subcommand}"),
+        None => root.clone(),
+    }
+}
+
 // Three dimensions, 12,500 requests/window at the largest documented fallback
 // (Enterprise OAuth, half share, zero reserve), and adjacent boundary bursts
 // require 75,000 live observations for a one-window evidence horizon. Three
@@ -439,6 +528,14 @@ impl QuotaGate {
             );").map_err(Error::Cache)?;
             transaction.execute_batch("CREATE INDEX IF NOT EXISTS quota_observation_expiry ON linear_quota_observations(expires_at);
                 CREATE INDEX IF NOT EXISTS quota_observation_remaining ON linear_quota_observations(dimension,remaining);").map_err(Error::Cache)?;
+            transaction.execute_batch("CREATE TABLE IF NOT EXISTS linear_request_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_at INTEGER NOT NULL,
+                command TEXT NOT NULL,
+                program TEXT,
+                lane TEXT
+            );
+            CREATE INDEX IF NOT EXISTS linear_request_events_time ON linear_request_events(occurred_at);").map_err(Error::Cache)?;
             let migrated: bool = transaction.query_row("SELECT paired_evidence FROM linear_shared_quota WHERE singleton=1", [], |row| row.get(0)).map_err(Error::Cache)?;
             if !migrated {
                 for (dimension, remaining, reset, limit) in [
@@ -692,6 +789,24 @@ impl QuotaGate {
         estimated_cost: u64,
         deadline: Option<&Deadline<'_>>,
     ) -> Result<Reservation, Error> {
+        self.reserve_evaluated_for(
+            estimated_cost,
+            &RequestCaller {
+                command: "unattributed".to_owned(),
+                program: None,
+                lane: None,
+            },
+            deadline,
+        )
+    }
+
+    /// Atomically reserves an attempted request and records its non-secret command identity.
+    pub(crate) fn reserve_evaluated_for(
+        &self,
+        estimated_cost: u64,
+        caller: &RequestCaller,
+        deadline: Option<&Deadline<'_>>,
+    ) -> Result<Reservation, Error> {
         self.transaction(deadline, |transaction| {
             let now = self.effective_now(transaction)?;
             self.advance(transaction, now)?;
@@ -707,9 +822,51 @@ impl QuotaGate {
             transaction.execute("UPDATE linear_quota_observations SET charge=charge+CASE WHEN dimension='complexity' THEN ?1 ELSE 1 END", [cost]).map_err(Error::Cache)?;
             transaction.execute("INSERT INTO linear_quota_reservations(generation,estimate,server_complexity_generation,paired_owner)
                 SELECT local_generation,?1,server_complexity_generation,1 FROM linear_shared_quota WHERE singleton=1",[cost]).map_err(Error::Cache)?;
+            transaction.execute(
+                "INSERT INTO linear_request_events(occurred_at,command,program,lane) VALUES(?1,?2,?3,?4)",
+                params![now, caller.command, caller.program, caller.lane],
+            ).map_err(Error::Cache)?;
+            transaction.execute(
+                "DELETE FROM linear_request_events WHERE occurred_at < ?1",
+                [now.saturating_sub(REQUEST_CALLER_RETENTION_MS)],
+            ).map_err(Error::Cache)?;
             let (database_identity, server_complexity_generation) = transaction.query_row("SELECT database_identity,server_complexity_generation FROM linear_shared_quota WHERE singleton=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(Error::Cache)?;
             Ok(Ok(Reservation { id:transaction.last_insert_rowid(),generation:state.local_generation,estimated_cost:cost,database_identity,server_complexity_generation }))
         })?
+    }
+
+    /// Counts admitted requests by caller since an exact rolling-window boundary.
+    pub fn request_caller_counts_since(
+        &self,
+        since_epoch_millis: i64,
+    ) -> Result<Vec<RequestCallerCount>, Error> {
+        self.transaction(None, |connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT command,program,lane,COUNT(*) FROM linear_request_events
+                 WHERE occurred_at >= ?1 GROUP BY command,program,lane
+                 ORDER BY COUNT(*) DESC,command,program,lane",
+                )
+                .map_err(Error::Cache)?;
+            let rows = statement
+                .query_map([since_epoch_millis], |row| {
+                    Ok(RequestCallerCount {
+                        command: row.get(0)?,
+                        program: row.get(1)?,
+                        lane: row.get(2)?,
+                        requests: row.get(3)?,
+                    })
+                })
+                .map_err(Error::Cache)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Error::Cache)
+        })?
+    }
+
+    /// Counts admitted GraphQL requests in the preceding hour from the local cache only.
+    pub fn request_caller_counts_last_hour(&self) -> Result<Vec<RequestCallerCount>, Error> {
+        self.request_caller_counts_since(
+            self.clock.now_epoch_millis().saturating_sub(60 * 60 * 1000),
+        )
     }
 
     /// Evaluates a labeled GraphQL request estimate without granting permission to send.
@@ -1294,6 +1451,59 @@ mod tests {
     use super::*;
     use crate::Clock;
     use ix_trace_rs::trace;
+
+    #[test]
+    fn request_caller_identity_is_command_program_and_lane_only() {
+        let args = [
+            "--json".to_owned(),
+            "lead".to_owned(),
+            "recover".to_owned(),
+            "--program".to_owned(),
+            "AIDLC".to_owned(),
+            "--lane".to_owned(),
+            "titan:dev:aidlc-process".to_owned(),
+            "--token".to_owned(),
+            "secret-value".to_owned(),
+        ];
+        assert_eq!(command_label(&args), "lead.recover");
+        assert!(safe_label("titan:dev:aidlc-process"));
+        assert!(!safe_label("secret value"));
+    }
+
+    #[test]
+    fn caller_request_report_counts_only_admitted_requests_by_exact_identity() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let gate = QuotaGate::open(
+            &directory.path().join("quota.sqlite"),
+            &QuotaConfig::default(),
+        )
+        .expect("open quota");
+        let lead = RequestCaller {
+            command: "lead.recover".to_owned(),
+            program: Some("AIDLC".to_owned()),
+            lane: Some("titan:dev:aidlc-process".to_owned()),
+        };
+        let flow = RequestCaller {
+            command: "flow.watch".to_owned(),
+            program: Some("FPC".to_owned()),
+            lane: None,
+        };
+        for _ in 0..2 {
+            gate.reserve_evaluated_for(10_000, &lead, None)
+                .expect("admit lead request");
+        }
+        gate.reserve_evaluated_for(10_000, &flow, None)
+            .expect("admit flow request");
+        let counts = gate.request_caller_counts_since(0).expect("read callers");
+        assert_eq!(counts.len(), 2);
+        assert_eq!(counts[0].command, "lead.recover");
+        assert_eq!(counts[0].program.as_deref(), Some("AIDLC"));
+        assert_eq!(counts[0].lane.as_deref(), Some("titan:dev:aidlc-process"));
+        assert_eq!(counts[0].requests, 2);
+        assert_eq!(counts[1].command, "flow.watch");
+        assert_eq!(counts[1].program.as_deref(), Some("FPC"));
+        assert_eq!(counts[1].requests, 1);
+    }
 
     struct ControlledClock {
         start: Instant,

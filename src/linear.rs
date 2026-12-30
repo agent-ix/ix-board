@@ -1673,7 +1673,9 @@ impl LinearGraphQlSource {
         let quota =
             crate::quota::QuotaGate::open_within(&self.quota_path, &config, effective_deadline)?;
         const ESTIMATED_COMPLEXITY: u64 = 10_000;
-        let reservation = quota.reserve_evaluated(ESTIMATED_COMPLEXITY, effective_deadline)?;
+        let caller = crate::quota::RequestCaller::from_process();
+        let reservation =
+            quota.reserve_evaluated_for(ESTIMATED_COMPLEXITY, &caller, effective_deadline)?;
         EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.metrics
             .requests
