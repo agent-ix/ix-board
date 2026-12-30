@@ -64,6 +64,11 @@ pub(crate) fn run(
             _ => Verdict::Fail("configured lane read was unavailable".into()),
         }
     });
+    let b4 = selected("B4").then(|| match current.as_ref() {
+        Some(Ok(current)) => multiple_prs(program, lane, current),
+        Some(Err(reason)) => Verdict::Fail(reason.clone()),
+        _ => Verdict::Fail("current lead check is unavailable".into()),
+    });
     let c6 = selected("C6").then(|| match path {
         Ok(path) => {
             let verdict = crate::evaluate_live_c6(
@@ -118,11 +123,9 @@ pub(crate) fn run(
                     .map(|waits| waits[index].clone())
                     .unwrap_or_else(|| Verdict::Fail("wait sources unavailable".into()))
             }
-            "B4" => match current.as_ref() {
-                Some(Ok(current)) => multiple_prs(program, lane, current),
-                Some(Err(reason)) => Verdict::Fail(reason.clone()),
-                _ => Verdict::Fail("current lead check is unavailable".into()),
-            },
+            "B4" => b4
+                .clone()
+                .unwrap_or_else(|| Verdict::Fail("current lead check is unavailable".into())),
             _ => match history.as_ref() {
                 Some(Ok(history)) => match check {
                     "A1" | "A2" => live_lifecycle::launch(check, history),

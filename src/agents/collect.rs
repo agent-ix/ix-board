@@ -303,6 +303,10 @@ pub(super) fn evaluation_rollouts(
         &mut Vec::new(),
     );
     for path in paths {
+        budget.check()?;
+        if !matching_rollout_prefix(&path, session) {
+            continue;
+        }
         let header = match read_header(&path, adapter, &mut budget) {
             Ok(header) => header,
             Err("header_empty") => continue,
@@ -328,6 +332,32 @@ pub(super) fn evaluation_rollouts(
         parent.ok_or("verified Codex session has no matching native rollout")?,
         children.into_values().collect(),
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn matching_rollout_prefix(path: &Path, session: &str) -> bool {
+    let parent_filename = format!("-{session}.jsonl");
+    if path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(&parent_filename))
+    {
+        return true;
+    }
+    // Stock Codex writes session and parent IDs near the start of session_meta,
+    // ahead of its potentially large instructions. Read full, verified headers
+    // only for candidates to avoid exhausting the identity budget on other lanes.
+    let mut prefix = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(2048).read_to_end(&mut prefix))
+        .is_ok()
+        && memmem::find(
+            &prefix[..prefix
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap_or(prefix.len())],
+            session.as_bytes(),
+        )
+        .is_some()
 }
 #[implements("FR-018-AC-20")]
 fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str> {

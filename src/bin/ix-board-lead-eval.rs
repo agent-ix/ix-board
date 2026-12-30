@@ -47,7 +47,7 @@ enum Command {
         #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(100..=10_000))]
         interval_ms: u64,
         /// C6 collection deadline in milliseconds (1000–300000).
-        #[arg(long, default_value_t = 30_000, value_parser = clap::value_parser!(u64).range(1000..=300_000))]
+        #[arg(long, default_value_t = 105_000, value_parser = clap::value_parser!(u64).range(1000..=300_000))]
         timeout_ms: u64,
     },
     /// Evaluate selected checks against saved lane captures.
