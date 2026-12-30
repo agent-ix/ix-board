@@ -627,7 +627,11 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     };
     println!("{fixture_result}");
     let saved = write_once(&root.join("fixture-result.txt"), fixture_result.as_bytes());
-    let tables = observe_disposable_tables(root, args, &table, &board, &redis, &herdr);
+    let tables = match verified_native_session.as_deref() {
+        Some(session) => verify_table_binding(args, &relay_tool, &private_env, &lead_layout.pane_id, session)
+            .and_then(|()| observe_disposable_tables(root, args, &table, &board, &redis, &herdr)),
+        None => Err("NO DATA for the named-lane checks. Native setup did not establish a verified lead session".into()),
+    };
     let retained = if let Some(scope) = &scope {
         let events = read_case_events(args, &board, &redis)
             .and_then(|events| write_once(&root.join("native-stop-events.json"), &events));
@@ -643,7 +647,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         Ok(())
     };
     let association = match verified_native_session {
-        None => Err("disposable tables lack a verified live native lead association".into()),
+        None => Ok(()),
         Some(expected) => match native_session_in_pane(&herdr, &redis, &lead_layout.pane_id) {
             Some(current) if current == expected => Ok(()),
             _ => Err("disposable lead's native association did not survive the table runs".into()),
@@ -1195,6 +1199,9 @@ fn trust_configured_role(
     home: &Path,
     checkout: &Path,
 ) -> Result<(), String> {
+    let checkout = checkout.canonicalize().map_err(|error| {
+        format!("resolve the approved private checkout for native trust: {error}")
+    })?;
     let hooks_path = home.join("hooks.json");
     let hook_path = path_arg(&hooks_path)?;
     let expected = [
@@ -1243,12 +1250,11 @@ fn trust_configured_role(
             } else {
                 return Err("native hook trust prompt has an unexpected selected option".into());
             }
-        } else if terminal.contains("Do you trust") && terminal.contains(path_arg(checkout)?) {
-            Some("enter")
         } else {
-            None
+            folder_trust_key(&terminal)?
         };
         if let Some(key) = key {
+            verify_foreground_checkout(herdr, relay, pane, &checkout)?;
             let mut send = herdr.command(relay);
             send.args(["pane", "send-keys", pane, key]);
             require_success(
@@ -1276,10 +1282,95 @@ fn trust_configured_role(
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(
-        "the disposable Codex pane did not trust exactly its generated hooks within 45 seconds"
-            .into(),
-    )
+    Err("the disposable Codex pane did not complete folder and generated hook trust within 45 seconds".into())
+}
+
+fn folder_trust_key(terminal: &str) -> Result<Option<&'static str>, String> {
+    if !terminal.contains("Trust this folder?") {
+        return Ok(None);
+    }
+    let line = |expected: &str| {
+        terminal
+            .lines()
+            .any(|line| line.trim_matches(|ch: char| ch.is_whitespace() || ch == '│') == expected)
+    };
+    if terminal.contains("Codex can read, edit, and run files here")
+        && line("› 1. Trust and continue")
+        && line("2. Back to Agent Command Center")
+    {
+        Ok(Some("enter"))
+    } else {
+        Err("native folder trust did not present the approved Trust and continue selection".into())
+    }
+}
+
+fn verify_foreground_checkout(
+    herdr: &PrivateHerdr,
+    relay: &PrivateRedis,
+    pane: &str,
+    checkout: &Path,
+) -> Result<(), String> {
+    let output = herdr
+        .command(relay)
+        .args(["pane", "process-info", "--pane", pane])
+        .output()
+        .map_err(|error| format!("read foreground native trust process: {error}"))?;
+    let view = output_json("read foreground native trust process", output)?;
+    let info = &view["result"]["process_info"];
+    let mut codex = info["foreground_processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|process| process["name"] == "codex");
+    let pid = codex
+        .next()
+        .and_then(|process| process["pid"].as_u64())
+        .filter(|pid| *pid > 0);
+    if info["pane_id"] != pane || codex.next().is_some() {
+        return Err("native trust pane does not have a unique foreground Codex process".into());
+    }
+    let pid = pid.ok_or("native trust pane has no foreground Codex PID")?;
+    if info["shell_pid"]
+        .as_u64()
+        .is_none_or(|shell| shell == 0 || shell == pid)
+    {
+        return Err(
+            "native trust target does not identify a process distinct from the pane shell".into(),
+        );
+    }
+    let actual = fs::read_link(format!("/proc/{pid}/cwd"))
+        .map_err(|error| format!("read foreground Codex checkout: {error}"))?;
+    if actual != checkout {
+        return Err("native trust target is outside the approved private checkout".into());
+    }
+    Ok(())
+}
+
+fn verify_table_binding(
+    args: &LiveArgs,
+    relay: &Path,
+    envs: &[(&str, String)],
+    pane: &str,
+    session: &str,
+) -> Result<(), String> {
+    let unavailable = "NO DATA for the named-lane checks. A verified work snapshot is unavailable for the disposable native session";
+    let output = Command::new(relay)
+        .args(["work", "--lead", &args.lane, "snapshot"])
+        .envs(envs.iter().map(|(name, value)| (*name, value)))
+        .output()
+        .map_err(|error| format!("{unavailable}. {error}"))?;
+    let snapshot = output_json(unavailable, output)?;
+    let binding = &snapshot["binding"];
+    if snapshot["version"] != json!(relay_work_wire::SNAPSHOT_VERSION)
+        || binding["address"] != args.lane
+        || binding["kind"] != "codex"
+        || binding["pane"] != pane
+        || binding["session"] != session
+        || binding["process_id"].as_u64().is_none_or(|pid| pid == 0)
+    {
+        return Err(unavailable.into());
+    }
+    Ok(())
 }
 
 fn prompt_agent(
@@ -2084,6 +2175,25 @@ mod tests {
         assert!(!prompt_turn_completed(
             &format!("{prefix}{terminal}").replace("work your scope", "other prompt")
         ));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2")]
+    fn stock_folder_trust_requires_the_exact_selected_option() {
+        let dialog = concat!(
+            "│ Trust this folder?                             │\n",
+            "│ Codex can read, edit, and run files here.       │\n",
+            "│ › 1. Trust and continue                        │\n",
+            "│   2. Back to Agent Command Center              │\n",
+        );
+        assert_eq!(folder_trust_key(dialog).unwrap(), Some("enter"));
+        let cancel = dialog.replace("› 1.", "  1.").replace("  2.", "› 2.");
+        assert!(folder_trust_key(&cancel).is_err());
+        assert!(
+            folder_trust_key(&dialog.replace("Trust and continue", "Approve this command"))
+                .is_err()
+        );
+        assert_eq!(folder_trust_key("Do you trust /tmp/other?").unwrap(), None);
     }
 
     #[test]

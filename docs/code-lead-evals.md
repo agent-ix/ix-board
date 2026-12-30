@@ -56,7 +56,9 @@ declaration and Stop decision end acquisition. If the lead instead completes
 the turn without that attempt, or acquisition ends with evidence still
 missing, the driver reports `NO DATA` for the expected attempt. A D2 lead can
 take the runnable duty without attempting a blocked exit. The three table
-verdicts remain the evaluator's own outputs.
+verdicts remain the evaluator's own outputs. If startup cannot verify the
+native session and its work snapshot, the driver retains setup diagnostics
+and reports `NO DATA` without running the table.
 
 ## Build watcher
 
