@@ -393,7 +393,7 @@ pub(super) fn verify_native_resume(
         let started_ordinal = rows[next_start]["ordinal"]
             .as_u64()
             .ok_or("wake continuation task_started has no stream ordinal")?;
-        if started_ordinal != completed_ordinal + 1 {
+        if completed_ordinal.checked_add(1) != Some(started_ordinal) {
             return Err("native records between wait completion and wake start are missing".into());
         }
     }
