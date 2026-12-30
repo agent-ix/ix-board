@@ -519,6 +519,152 @@ fn forecast_duplicate_hosts_do_not_turn_two_journeys_into_three() {
     }
 }
 
+/// Three finished tickets give the durations. One worker has six open ones, of which two wait for
+/// another.
+#[test]
+#[trace("FR-101-AC-1", "FR-101-AC-3", "FR-101-AC-4", "FR-101-AC-5")]
+fn a_comparison_says_what_more_workers_bring_and_where_needs_hold_the_work() {
+    use super::forecast::{Constraint, Finish, Question, compare};
+
+    let mut fixture = world();
+    fixture.plan.batches.clear();
+    fixture.plan.landing_groups.clear();
+    for number in 1..=6 {
+        let mut open = fixture.plan.changes[0].clone();
+        open.ticket = format!("W-{number}");
+        open.status.state = "Building".into();
+        fixture.plan.changes.push(open);
+    }
+    fixture.plan.delivery = serde_json::from_value(json!({
+        "deliverables":[
+            {"name":"base", "title":"Base", "done_when":"it is there"},
+            {"name":"top", "title":"Top", "done_when":"it is there"}
+        ],
+        "delivers":[
+            {"ticket":"W-1", "deliverable":"base"}, {"ticket":"W-2", "deliverable":"base"},
+            {"ticket":"W-3", "deliverable":"top"}, {"ticket":"W-4", "deliverable":"top"},
+            {"ticket":"W-5", "deliverable":"top"}, {"ticket":"W-6", "deliverable":"top"}
+        ],
+        "needs":[
+            {"ticket":"W-5", "deliverable":"base", "reason":"it stands on it"},
+            {"ticket":"W-6", "deliverable":"base", "reason":"it stands on it"}
+        ],
+        "milestones":[{"name":"all", "title":"All", "contents":[{"deliverable":"base"}, {"deliverable":"top"}]}],
+        "targets":[{"name":"fair", "title":"Fair", "on":{"milestone":"all"}, "by":"1970-01-01T00:00:37Z"}]
+    }))
+    .unwrap();
+    let mut facts = Vec::new();
+    for i in 1..=3 {
+        for (n, (op, from, to)) in [
+            ("approve_queue", "Planned", "Ready"),
+            ("start_build", "Ready", "Building"),
+            ("freeze_for_review", "Building", "InReview"),
+            ("merge", "InReview", "Merged"),
+            ("close", "Merged", "Closed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 1 + i * i64::try_from(n).unwrap();
+            facts.push(plan_move(
+                &format!("plan:P:{i}:{n}"),
+                at,
+                &format!("T-{i}"),
+                op,
+                from,
+                to,
+            ));
+        }
+    }
+    let lanes = [serde_json::from_value(json!({"address":"h:s:w", "slots":1})).unwrap()];
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let ask = |question: serde_json::Value| {
+        let question: Question = serde_json::from_value(question).unwrap();
+        compare(
+            &input,
+            &lanes,
+            &facts,
+            secs(20),
+            (17, 1000),
+            &question,
+            false,
+        )
+    };
+    let plans = json!([
+        {"name":"The same"},
+        {"name":"Two more", "add":{"workers":2}},
+        {"name":"A faster worker", "lane_slots":{"h:s:w":3}},
+        {"name":"Late start", "order":["W-3", "W-4", "W-1", "W-2"]}
+    ]);
+    let told = ask(json!({"about":{"target":"fair"}, "plans":plans})).unwrap();
+    assert_eq!(
+        told,
+        ask(json!({"about":{"target":"fair"}, "plans":plans})).unwrap()
+    );
+    let median = |column: &super::forecast::Column| match &column.finish {
+        Finish::Range { range, .. } => range.median_ms,
+        other @ Finish::NoEstimate { .. } => panic!("{}: {other:?}", column.name),
+    };
+    let [now, same, more, slots, late] = told.plans.as_slice() else {
+        panic!("{:?}", told.plans);
+    };
+    // The same capacity and order give the same replays.
+    assert_eq!((&same.finish, same.sooner_ms), (&now.finish, Some(0)));
+    assert!(now.waits[&Constraint::Lane] > 9_000, "{now:?}");
+    assert!(median(more) < median(now));
+    assert_eq!(more.sooner_ms, Some(median(now) - median(more)));
+    assert!(more.chance_basis_points > now.chance_basis_points);
+    // Two workers beside one do what three slots do.
+    assert_eq!(slots.finish, more.finish);
+    assert!(late.sooner_ms <= Some(0), "{late:?}");
+    assert!(median(&told.needs_only) <= median(more));
+
+    let workers = &told.adding[0];
+    // Four tickets are free from the start, so a fifth worker has nothing to do.
+    assert!((1..=3).contains(&workers.enough.unwrap()), "{workers:?}");
+    assert_eq!(workers.then, Some(Constraint::Dependency));
+    assert!(workers.sooner_ms >= more.sooner_ms);
+    for (row, reason) in told.adding[1..]
+        .iter()
+        .zip(["no build machine", "no reviewer"])
+    {
+        assert!(row.reason.as_deref().unwrap().contains(reason), "{row:?}");
+    }
+    let text = told.to_string();
+    assert!(
+        text.contains("Target fair of P, plan revision 10"),
+        "{text}"
+    );
+    assert!(
+        text.contains("what the tickets need from each other hold it"),
+        "{text}"
+    );
+
+    let whole = ask(json!({})).unwrap();
+    assert_eq!(whole.plans.len(), 1);
+    for (question, reason) in [
+        (json!({"about":{"milestone":"none"}}), "none"),
+        (json!({"about":{"target":"none"}}), "no target none"),
+        (
+            json!({"plans":[{"name":"X", "lane_slots":{"nobody":2}}]}),
+            "X: ",
+        ),
+        (
+            json!({"plans":[{"name":"X", "add":{"reviewers":1}}]}),
+            "no reviewer",
+        ),
+    ] {
+        let error = ask(question).unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+    }
+}
+
 impl World {
     fn replay(&self, events: &[Event]) -> ReplayReport {
         self.replay_cut(events, Cut::default())

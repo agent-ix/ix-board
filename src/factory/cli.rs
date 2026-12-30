@@ -67,7 +67,7 @@ struct ForecastArgs {
     #[arg(long)]
     program: String,
     /// Save the immutable forecast and append its id to the log.
-    #[arg(long, conflicts_with_all = ["order", "scenario"])]
+    #[arg(long, conflicts_with_all = ["order", "scenario", "compare"])]
     issue: bool,
     /// Replay a priority order (a JSON list of item ids). Repeat for alternatives.
     #[arg(long, value_name = "FILE")]
@@ -75,6 +75,12 @@ struct ForecastArgs {
     /// Replay alternative capacity from a JSON scenario without issuing a forecast.
     #[arg(long, value_name = "FILE", requires = "operation_model")]
     scenario: Option<PathBuf>,
+    /// Put other plans beside the plan as it is, for one finish, from a JSON question.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["order", "scenario"])]
+    compare: Option<PathBuf>,
+    /// Print the comparison as JSON.
+    #[arg(long, requires = "compare")]
+    json: bool,
     /// Use the versioned operation forecast and its separate issue archive.
     #[arg(long)]
     operation_model: bool,
@@ -778,6 +784,13 @@ pub(crate) fn round_stalls(
     ))
 }
 
+fn json_file<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T, Failure> {
+    let bytes = std::fs::read(path)
+        .map_err(|err| FactoryError::store(format!("{}: {err}", path.display())))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|err| Failure::unknown(format!("{}: {err}", path.display())))
+}
+
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     use super::{
@@ -810,23 +823,35 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
         .max()
         .unwrap_or(Timestamp::EPOCH);
     let now = Timestamp::from_millis(now_ms())?;
+    if let Some(path) = &args.compare {
+        let comparison = super::forecast::compare(
+            &input,
+            &program.scope().lanes,
+            &events,
+            as_of,
+            (args.seed, args.runs),
+            &json_file(path)?,
+            args.operation_model,
+        )?;
+        if args.json {
+            let text = serde_json::to_string_pretty(&comparison);
+            println!(
+                "{}",
+                text.map_err(|err| FactoryError::store(err.to_string()))?
+            );
+        } else {
+            print!("{comparison}");
+        }
+        return Ok(0);
+    }
     let scenario = args
         .scenario
         .as_ref()
-        .map(|path| {
-            let bytes = std::fs::read(path)
-                .map_err(|err| FactoryError::store(format!("{}: {err}", path.display())))?;
-            serde_json::from_slice::<super::forecast::Scenario>(&bytes)
-                .map_err(|err| Failure::unknown(format!("{}: {err}", path.display())))
-        })
+        .map(|path| json_file::<super::forecast::Scenario>(path))
         .transpose()?;
     let mut orders = Vec::new();
     for path in &args.order {
-        let bytes = std::fs::read(path)
-            .map_err(|err| FactoryError::store(format!("{}: {err}", path.display())))?;
-        let order = serde_json::from_slice::<Vec<ItemId>>(&bytes)
-            .map_err(|err| Failure::unknown(format!("{}: {err}", path.display())))?;
-        orders.push(order);
+        orders.push(json_file::<Vec<ItemId>>(path)?);
     }
     if orders.is_empty() {
         orders.push(Vec::new());
@@ -845,6 +870,7 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
                     order: &order,
                     scenario: scenario.as_ref(),
                     operations: true,
+                    added: None,
                 },
             )?
         } else {

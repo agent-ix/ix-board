@@ -163,7 +163,8 @@ fn handoff_capacity_scenario_retains_the_booked_calendar() {
             from: 0,
             until: 30,
         }];
-        let simulated = simulate_reserved(&jobs, &reserved, 0, 1, 4);
+        let simulated =
+            simulate_reserved(&jobs, &reserved, 0, 1, 4, super::schedule::Draws::InTurn);
         let (results, starts) = (simulated.items, simulated.starts);
         assert_eq!(
             median(&results[&id("independent")]),
@@ -357,6 +358,7 @@ fn handoff_forecast_places_real_member_admissions_without_releasing_holds() {
                 order: &[],
                 scenario: Some(&scenario),
                 operations: true,
+                added: None,
             },
         )
         .unwrap();
@@ -676,7 +678,8 @@ fn goals_of(
     let plan: Plan =
         serde_json::from_value(json!({"changes":changes, "delivery":delivery})).unwrap();
     let left = crate::plan::delivery::report(&plan, None, Some(0));
-    let simulated = super::schedule::simulate_reserved(jobs, &[], 0, 3, 1000);
+    let simulated =
+        super::schedule::simulate_reserved(jobs, &[], 0, 3, 1000, super::schedule::Draws::InTurn);
     super::goals::forecast(&left, &simulated.replays, &[("A-build", "A")].into())
 }
 
@@ -871,4 +874,71 @@ fn a_goal_names_what_came_before_its_end() {
     jobs.insert(0, varied("A-build", &[500], &[vec![]]));
     let (own, _) = goals_of(delivered(&json!([])), &jobs);
     assert!(own[0].waits.is_empty(), "{:?}", own[0]);
+}
+
+#[test]
+#[trace("FR-101-AC-1")]
+fn a_ticket_keeps_its_durations_in_another_order() {
+    use super::schedule::{Draws, simulate_reserved};
+    let mut jobs = uncertain();
+    jobs[3].after.clear();
+    let given = simulate_reserved(&jobs, &[], 0, 3, 1000, Draws::ByItem);
+    jobs.reverse();
+    let turned = simulate_reserved(&jobs, &[], 0, 3, 1000, Draws::ByItem);
+    for ticket in ["A", "B", "R"] {
+        let ends = |of: &super::schedule::Simulated| -> Vec<i64> {
+            let row = of.replays.of(ticket).unwrap();
+            row.ends.iter().map(|end| end.at).collect()
+        };
+        assert_eq!(ends(&given), ends(&turned), "{ticket}");
+    }
+    let Finish::Range { range, .. } = &given.items[&id("A")] else {
+        panic!("A has durations");
+    };
+    assert_eq!((range.low_ms, range.high_ms), (10, 60));
+}
+
+#[test]
+#[trace("FR-101-AC-2")]
+fn added_machines_are_like_the_largest_and_added_reviewers_join_those_there_are() {
+    use super::compare::Added;
+    let sample = |host: &str, units, used, memory| Event {
+        fact: NewEvent::exact(
+            &format!("sample-{host}"),
+            Timestamp::EPOCH,
+            Subject::Host(HostName::new(host).unwrap()),
+            Payload::BuildCapacitySampled(CapacitySampled {
+                units_total: units,
+                units_used: used,
+                memory_total: Some(memory),
+                memory_used: Some(0),
+            }),
+        )
+        .unwrap(),
+        observed_time: Timestamp::EPOCH,
+    };
+    let events = [sample("small", 2, 0, 50), sample("large", 8, 7, 100)];
+    let reviewer: LaneRef = serde_json::from_value(json!({
+        "address":"h:s:r", "slots":1, "binding":{"domain":"o/r", "role":"reviewer"}
+    }))
+    .unwrap();
+    let plan = Plan::default();
+    let mut pool = Resources::new(&plan, &[reviewer], &events);
+    assert_eq!(pool.stage("Test", None, None, "o/r").len(), 2);
+    pool.add(&Added {
+        build_machines: 2,
+        reviewers: 2,
+        ..Added::default()
+    })
+    .unwrap();
+    assert_eq!(pool.stage("Test", None, None, "o/r").len(), 4);
+    assert_eq!(pool.machine("added build machine 1"), Some((8, Some(100))));
+    assert_eq!(pool.stage("Review", None, None, "o/r")[0][0].capacity, 3);
+    // Nobody knows the reviewers of another repository, and adding makes none known.
+    assert!(pool.stage("Review", None, None, "o/other")[0].is_empty());
+    let more = Added {
+        workers: 1,
+        ..Added::default()
+    };
+    assert!(pool.add(&more).is_err(), "no worker is on the roster");
 }

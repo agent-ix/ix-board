@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! What another order or more capacity would do to one finish, beside the plan as it is (FR-101).
+
+use std::{collections::BTreeMap, fmt};
+
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Base, Constraint, Finish, ForecastModel, GoalForecast, GoalKind, Issued, Scenario, goals,
+    invalid, schedule::Replays,
+};
+use crate::{
+    factory::{
+        error::FactoryError,
+        event::Event,
+        fold::Replay,
+        model::{Coverage, EnvironmentId, ItemId, ProgramId, Timestamp},
+    },
+    plan::delivery::On,
+    program_review::LaneRef,
+};
+
+const FORMAT: &str = "forecast-comparison/1";
+/// How many more of one resource are tried.
+const MORE: [u32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
+/// Finishes this close, in parts of the time that is left, count as the same.
+const SAME: i64 = 50;
+
+/// The finish that a comparison is about.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    /// Everything in a milestone.
+    Milestone(String),
+    /// A milestone with its release ticket.
+    Release(String),
+    /// A deliverable.
+    Deliverable(String),
+    /// What a target is on, with the chance of its date.
+    Target(String),
+}
+
+/// What is asked.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    /// Whose finish; absent for all open work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
+    /// The other plans.
+    #[serde(default)]
+    pub plans: Vec<Alternate>,
+}
+
+/// Another way to run the same open work.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alternate {
+    /// What it is called.
+    pub name: String,
+    /// Capacity beside what is there.
+    #[serde(default)]
+    pub add: Add,
+    /// Other slot counts for lanes of the roster.
+    #[serde(default)]
+    pub lane_slots: BTreeMap<String, u32>,
+    /// Other slot counts for shared environments.
+    #[serde(default)]
+    pub environment_slots: BTreeMap<EnvironmentId, u32>,
+    /// Tickets and batches that go first, in this order.
+    #[serde(default)]
+    pub order: Vec<ItemId>,
+}
+
+/// Capacity that is not there yet.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Add {
+    /// Workers who take any work that no lane has.
+    pub workers: u32,
+    /// Build machines like the largest one seen.
+    pub build_machines: u32,
+    /// Reviewers for every repository that has one.
+    pub reviewers: u32,
+}
+
+/// What a replay gets beside the observed capacity.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::factory) struct Added {
+    pub workers: u32,
+    pub build_machines: u32,
+    pub reviewers: u32,
+    /// No limit on any of the three.
+    pub unlimited: bool,
+}
+
+impl From<Add> for Added {
+    fn from(add: Add) -> Self {
+        Self {
+            workers: add.workers,
+            build_machines: add.build_machines,
+            reviewers: add.reviewers,
+            unlimited: false,
+        }
+    }
+}
+
+/// One plan of a comparison.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    /// What it is called.
+    pub name: String,
+    /// The finish in it.
+    pub finish: Finish,
+    /// How much sooner its median is than that of the plan as it is; negative when later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sooner_ms: Option<i64>,
+    /// The chance of the target's date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chance_basis_points: Option<u16>,
+    /// The share of the replays in which a wait of each kind led to the finish, in basis points.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub waits: BTreeMap<Constraint, u16>,
+}
+
+/// A resource that can be added.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Workers.
+    Workers,
+    /// Build machines.
+    BuildMachines,
+    /// Reviewers.
+    Reviewers,
+}
+
+impl Kind {
+    fn add(self, count: u32) -> Added {
+        let mut added = Added::default();
+        *match self {
+            Self::Workers => &mut added.workers,
+            Self::BuildMachines => &mut added.build_machines,
+            Self::Reviewers => &mut added.reviewers,
+        } = count;
+        added
+    }
+
+    fn constraint(self) -> Constraint {
+        match self {
+            Self::Workers => Constraint::Lane,
+            Self::BuildMachines => Constraint::Host,
+            Self::Reviewers => Constraint::Reviewer,
+        }
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Workers => "workers",
+            Self::BuildMachines => "build machines",
+            Self::Reviewers => "reviewers",
+        })
+    }
+}
+
+/// How far more of one resource helps, with the others as they are.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adding {
+    /// The resource.
+    pub kind: Kind,
+    /// The fewest to add after which more bring nothing; absent when none can be added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enough: Option<u32>,
+    /// How much sooner the median is with that many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sooner_ms: Option<i64>,
+    /// What holds the finish from there on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<Constraint>,
+    /// Why none can be added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The plan as it is beside others, for one finish.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Comparison {
+    /// Wire format.
+    pub format: String,
+    /// The program.
+    pub program: ProgramId,
+    /// The plan revision.
+    pub plan_revision: u64,
+    /// The moment it is made for.
+    pub as_of: Timestamp,
+    /// The seed that every plan shares.
+    pub seed: u64,
+    /// The replays of each plan.
+    pub runs: u32,
+    /// The finish it is about; absent for all open work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
+    /// The plan as it is, then the others in the order they were given.
+    pub plans: Vec<Column>,
+    /// The same work without a limit on workers, build machines and reviewers: only what the
+    /// tickets need from each other, the merge slots and the environments hold it.
+    pub needs_only: Column,
+    /// How far more of each resource helps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adding: Vec<Adding>,
+    /// Resources whose capacity nobody observed. No plan is limited by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
+}
+
+struct Asker<'a> {
+    base: Base<'a>,
+    about: Option<&'a About>,
+    seed: u64,
+    runs: u32,
+    operations: bool,
+}
+
+impl Asker<'_> {
+    fn column(
+        &self,
+        name: &str,
+        added: &Added,
+        scenario: &Scenario,
+        order: &[ItemId],
+    ) -> Result<(Column, Issued), FactoryError> {
+        let (record, replays) = self.base.run(
+            self.seed,
+            self.runs,
+            ForecastModel {
+                order,
+                scenario: Some(scenario),
+                operations: self.operations,
+                added: Some(added),
+            },
+        )?;
+        let (GoalForecast { finish, waits, .. }, chance) = self.answer(&record, &replays)?;
+        let column = Column {
+            name: name.to_owned(),
+            finish,
+            sooner_ms: None,
+            chance_basis_points: chance,
+            waits,
+        };
+        Ok((column, record))
+    }
+
+    fn answer(
+        &self,
+        record: &Issued,
+        replays: &Replays,
+    ) -> Result<(GoalForecast, Option<u16>), FactoryError> {
+        let goal = |kind, name: &str| {
+            let found = record
+                .goals
+                .iter()
+                .find(|g| g.kind == kind && g.name == name);
+            found
+                .cloned()
+                .ok_or_else(|| invalid(format!("the plan has nothing open under the name {name}")))
+        };
+        Ok(match self.about {
+            None => (goals::everything(record, replays), None),
+            Some(About::Milestone(name)) => (goal(GoalKind::Milestone, name)?, None),
+            Some(About::Release(name)) => (goal(GoalKind::Release, name)?, None),
+            Some(About::Deliverable(name)) => (goal(GoalKind::Deliverable, name)?, None),
+            Some(About::Target(name)) => {
+                let target = self.base.target(name);
+                let target =
+                    target.ok_or_else(|| invalid(format!("the plan has no target {name}")))?;
+                let on = match &target.on {
+                    On::Deliverable(on) => goal(GoalKind::Deliverable, on)?,
+                    On::Milestone(on) => goal(GoalKind::Milestone, on)?,
+                };
+                let told = record.targets.iter().find(|told| told.name == *name);
+                (on, told.and_then(|told| told.chance_basis_points))
+            }
+        })
+    }
+
+    /// Tries more of one resource until it brings nothing.
+    #[implements("FR-101-AC-3")]
+    fn adding(&self, kind: Kind, now: i64, least: i64) -> Result<Adding, FactoryError> {
+        let as_of = self.base.as_of.millis();
+        let same = |one: i64, other: i64| one - other <= (now - as_of).max(0) / SAME;
+        let mut tried = vec![(0, now, BTreeMap::new())];
+        for count in MORE {
+            let column = match self.column("", &kind.add(count), &Scenario::default(), &[]) {
+                Ok((column, _)) => column,
+                Err(error) => {
+                    return Ok(Adding {
+                        kind,
+                        enough: None,
+                        sooner_ms: None,
+                        then: None,
+                        reason: Some(error.message),
+                    });
+                }
+            };
+            let Some(at) = median(&column.finish) else {
+                break;
+            };
+            tried.push((count, at, column.waits));
+            if same(at, least) {
+                break;
+            }
+        }
+        let best = tried.iter().map(|(_, at, _)| *at).min().unwrap_or(now);
+        let (enough, at, waits) = tried
+            .into_iter()
+            .find(|(_, at, _)| same(*at, best))
+            .unwrap_or((0, now, BTreeMap::new()));
+        let other = waits
+            .iter()
+            .filter(|(wait, _)| ![Constraint::Dependency, kind.constraint()].contains(wait))
+            .max_by_key(|(_, share)| **share)
+            .map(|(wait, _)| *wait);
+        let then = if same(at, least) { None } else { other };
+        Ok(Adding {
+            kind,
+            enough: Some(enough),
+            sooner_ms: Some(now - at),
+            then: Some(then.unwrap_or(Constraint::Dependency)),
+            reason: None,
+        })
+    }
+}
+
+fn median(finish: &Finish) -> Option<i64> {
+    match finish {
+        Finish::Range { range, .. } => Some(range.median_ms),
+        Finish::NoEstimate { .. } => None,
+    }
+}
+
+/// Every plan gets the same evidence, seed and replays, and each ticket the same durations in all.
+/// Nothing is issued.
+#[implements("FR-101-AC-1", "FR-101-AC-4", "FR-101-AC-5")]
+pub fn compare(
+    input: &Replay<'_>,
+    lanes: &[LaneRef],
+    events: &[Event],
+    as_of: Timestamp,
+    (seed, runs): (u64, u32),
+    question: &Question,
+    operations: bool,
+) -> Result<Comparison, FactoryError> {
+    let asker = Asker {
+        base: Base::new(input, lanes, events, as_of),
+        about: question.about.as_ref(),
+        seed,
+        runs,
+        operations,
+    };
+    let none = Scenario::default();
+    let (current, record) = asker.column("As it is", &Added::default(), &none, &[])?;
+    let now = median(&current.finish);
+    let sooner = |mut column: Column| {
+        column.sooner_ms = now.zip(median(&column.finish)).map(|(now, at)| now - at);
+        column
+    };
+    let mut plans = vec![current];
+    for plan in &question.plans {
+        if !operations && !plan.environment_slots.is_empty() {
+            return Err(invalid("environment_slots need the operation model"));
+        }
+        let scenario = Scenario {
+            lane_slots: plan.lane_slots.clone(),
+            environment_slots: plan.environment_slots.clone(),
+        };
+        let (column, _) = asker
+            .column(&plan.name, &plan.add.into(), &scenario, &plan.order)
+            .map_err(|error| invalid(format!("{}: {}", plan.name, error.message)))?;
+        plans.push(sooner(column));
+    }
+    let free = Added {
+        unlimited: true,
+        ..Added::default()
+    };
+    let (needs_only, _) = asker.column("Only what tickets need", &free, &none, &[])?;
+    let needs_only = sooner(needs_only);
+    let mut adding = Vec::new();
+    if let Some((now, least)) = now.zip(median(&needs_only.finish)) {
+        for kind in [Kind::Workers, Kind::BuildMachines, Kind::Reviewers] {
+            adding.push(asker.adding(kind, now, least)?);
+        }
+    }
+    let mut unknown: Vec<_> = record
+        .resources
+        .iter()
+        .filter(|resource| matches!(resource.coverage, Coverage::Unknown))
+        .map(|resource| resource.name.clone())
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    Ok(Comparison {
+        format: FORMAT.into(),
+        program: ProgramId::new(input.program)?,
+        plan_revision: input.plan_revision,
+        as_of,
+        seed,
+        runs,
+        about: question.about.clone(),
+        plans,
+        needs_only,
+        adding,
+        unknown,
+    })
+}
+
+/// `2026-12-30 14:05`, in UTC.
+fn minute(ms: i64) -> String {
+    let text = Timestamp::from_millis(ms).map_or_else(|_| ms.to_string(), |at| at.to_string());
+    text.get(..16).unwrap_or(&text).replace('T', " ")
+}
+
+fn length(ms: i64) -> String {
+    let minutes = (ms.abs() + 30_000) / 60_000;
+    let text = match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+        (0, 0, minutes) => format!("{minutes} min"),
+        (0, hours, 0) => format!("{hours} h"),
+        (0, hours, minutes) => format!("{hours} h {minutes} min"),
+        (days, hours, _) => format!("{days} d {hours} h"),
+    };
+    if ms < 0 {
+        format!("{text} later")
+    } else {
+        format!("{text} sooner")
+    }
+}
+
+fn held_by(kind: Constraint) -> &'static str {
+    match kind {
+        Constraint::Dependency => "what the tickets need from each other",
+        Constraint::Lane => "workers",
+        Constraint::Host => "build machines",
+        Constraint::Reviewer => "reviewers",
+        Constraint::MergeSlot => "merge slots",
+        Constraint::Environment => "shared environments",
+        Constraint::Hold => "holds",
+    }
+}
+
+impl fmt::Display for Comparison {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let about = match &self.about {
+            None => "All open work".to_owned(),
+            Some(About::Milestone(name)) => format!("Milestone {name}"),
+            Some(About::Release(name)) => format!("Release of {name}"),
+            Some(About::Deliverable(name)) => format!("Deliverable {name}"),
+            Some(About::Target(name)) => format!("Target {name}"),
+        };
+        writeln!(
+            f,
+            "{about} of {}, plan revision {}, {} replays, times in UTC",
+            self.program, self.plan_revision, self.runs
+        )?;
+        for column in self.plans.iter().chain([&self.needs_only]) {
+            write!(f, "\n{}\n  ", column.name)?;
+            match &column.finish {
+                Finish::NoEstimate { reason, .. } => writeln!(f, "no estimate: {reason}")?,
+                Finish::Range { range, .. } => {
+                    write!(
+                        f,
+                        "{} ({} to {})",
+                        minute(range.median_ms),
+                        minute(range.low_ms),
+                        minute(range.high_ms)
+                    )?;
+                    if let Some(sooner) = column.sooner_ms {
+                        write!(f, ", {}", length(sooner))?;
+                    }
+                    if let Some(chance) = column.chance_basis_points {
+                        write!(f, ", {}% chance of the date", chance / 100)?;
+                    }
+                    writeln!(f)?;
+                }
+            }
+            let mut waits: Vec<_> = column.waits.iter().collect();
+            waits.sort_by_key(|(kind, share)| (std::cmp::Reverse(**share), **kind));
+            for (kind, share) in waits {
+                writeln!(
+                    f,
+                    "  waits for {} in {}% of the replays",
+                    held_by(*kind),
+                    share / 100
+                )?;
+            }
+        }
+        if !self.adding.is_empty() {
+            writeln!(f)?;
+        }
+        for row in &self.adding {
+            match (row.enough, row.sooner_ms, row.then) {
+                (Some(0), _, Some(then)) => {
+                    writeln!(
+                        f,
+                        "More {} bring nothing: {} hold it.",
+                        row.kind,
+                        held_by(then)
+                    )?;
+                }
+                (Some(count), Some(sooner), Some(then)) => writeln!(
+                    f,
+                    "{count} more {}: {}. Beyond that more bring nothing: {} hold it.",
+                    row.kind,
+                    length(sooner),
+                    held_by(then)
+                )?,
+                _ => {
+                    let reason = row.reason.as_deref().unwrap_or("not known");
+                    writeln!(f, "More {}: {reason}.", row.kind)?;
+                }
+            }
+        }
+        if !self.unknown.is_empty() {
+            writeln!(
+                f,
+                "Nobody observed the capacity of: {}.",
+                self.unknown.join(", ")
+            )?;
+        }
+        Ok(())
+    }
+}
