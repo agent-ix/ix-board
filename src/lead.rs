@@ -11,6 +11,7 @@ use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod assignment;
+mod cleanup;
 pub(crate) mod codex_wake;
 mod duty;
 mod epochs;
@@ -47,6 +48,8 @@ pub enum Command {
     List(list::Args),
     /// Report cached assignment progress and the next authorized duty as JSON.
     Check(Target),
+    /// Record a verified in-use target deferral after completing all other cleanup.
+    DeferCleanup(cleanup::Args),
     /// Reconcile scoped obligations after the turn ends.
     Recover(recovery::Args),
     /// Read bounded mechanical coordination history without probing any host.
@@ -186,6 +189,10 @@ pub(crate) struct Report {
     #[serde(skip)]
     recipient_wake: Option<duty::Task>,
     pub(crate) completed: usize,
+    #[serde(skip)]
+    completed_tickets: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cleanup_deferrals: Vec<cleanup::Receipt>,
     pub(crate) canceled: usize,
     pub(crate) remaining: usize,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -409,7 +416,7 @@ fn decide_with_workers_mode(
     {
         return Err("duplicate, missing or foreign tickets");
     }
-    let mut completed = 0;
+    let mut completed = BTreeSet::new();
     let mut canceled = 0;
     let mut active = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -424,7 +431,9 @@ fn decide_with_workers_mode(
                 return Err("ambiguous tracker ticket");
             }
             match issue.state_type {
-                WorkflowStateType::Completed => completed += 1,
+                WorkflowStateType::Completed => {
+                    completed.insert(ticket);
+                }
                 WorkflowStateType::Canceled | WorkflowStateType::Duplicate => canceled += 1,
                 WorkflowStateType::Started => {
                     active.insert(ticket);
@@ -458,7 +467,7 @@ fn decide_with_workers_mode(
             && work.paused.is_none(),
         program: program.program.clone(),
         lane: entry.address.clone(),
-        remaining: assigned.len() - completed - canceled,
+        remaining: assigned.len() - completed.len() - canceled,
         blockers: BTreeSet::new(),
         dependency_held_request: None,
         scope_set_at_ms: scope.set_at_ms,
@@ -468,7 +477,9 @@ fn decide_with_workers_mode(
         codex_delivery_known: false,
         recipient_wake: None,
         assigned,
-        completed,
+        completed: completed.len(),
+        completed_tickets: completed,
+        cleanup_deferrals: Vec::new(),
         canceled,
         // Tracker progress prevents duplicate starts but consumes no worker
         // capacity. Retain unresolved relay rows until a safe disposition.
@@ -577,35 +588,41 @@ fn decide_with_workers_mode(
             }
         }
     }
+    report.executing = executing;
     if !report.advance() {
-        report.status = if !report.gaps.is_empty() {
+        report.without_duty(entry.binding.is_some(), native.is_some(), snapshot);
+    }
+    Ok(report)
+}
+
+impl Report {
+    fn without_duty(&mut self, bound: bool, has_native: bool, snapshot: &WorkspaceSnapshot) {
+        self.status = if !self.gaps.is_empty() {
             "UNKNOWN"
-        } else if !report.blockers.is_empty() {
+        } else if !self.blockers.is_empty() {
             "BLOCKED"
-        } else if entry.binding.is_some() {
-            if executing.is_empty() {
+        } else if bound {
+            if self.executing.is_empty() {
                 "AVAILABLE"
             } else {
                 "IN_FLIGHT"
             }
-        } else if !executing.is_empty() && native.is_some() {
+        } else if !self.executing.is_empty() && has_native {
             "IN_FLIGHT"
-        } else if report.remaining == 0 {
+        } else if self.remaining == 0 {
             "COMPLETE"
-        } else if native.is_some()
-            && executing.is_empty()
-            && let Some(blockers) = all_blocked(snapshot, &ids)
+        } else if has_native
+            && self.executing.is_empty()
+            && let Some(blockers) = all_blocked(snapshot, &self.assigned.iter().cloned().collect())
         {
-            report.blockers = blockers;
+            self.blockers = blockers;
             "BLOCKED"
-        } else if report.occupied >= slots as usize {
+        } else if self.occupied >= self.slots as usize {
             "FULL"
         } else {
             "NO_START"
         };
     }
-    report.executing = executing;
-    Ok(report)
 }
 
 // A missing prerequisite is an evidence gap, not a confirmed external wait.
@@ -1036,6 +1053,15 @@ pub(super) fn inspect_with_native_mode(
         report
     };
     report.program_revision = program.revision();
+    if evaluation_mode == EvaluationMode::Fresh {
+        cleanup::apply(
+            &mut report,
+            program.scope(),
+            &snapshot,
+            native.is_some(),
+            now,
+        );
+    }
     if evaluation_mode == EvaluationMode::BuildWait {
         let waiting = event
             .as_ref()
@@ -1051,7 +1077,7 @@ pub(super) fn inspect_with_native_mode(
         {
             let mut facts = build_wait_facts(&report, program.scope(), &work, &waiting, now);
             if tracker_is_fresh(&snapshot, now / 1000)
-                && let Ok(current) = evaluate_with_workers(
+                && let Ok(mut current) = evaluate_with_workers(
                     &target.lane,
                     program.scope(),
                     &work,
@@ -1060,11 +1086,20 @@ pub(super) fn inspect_with_native_mode(
                     native,
                 )
             {
+                current.program_revision = report.program_revision;
+                cleanup::apply(
+                    &mut current,
+                    program.scope(),
+                    &snapshot,
+                    native.is_some(),
+                    now,
+                );
                 facts.dependency_held_request = current.dependency_held_request;
                 // Only the Stop gate sees these freshly verified obligations.
                 report.next = current.next;
                 report.action = current.action;
                 report.pending = current.pending;
+                report.cleanup_deferrals = current.cleanup_deferrals;
             }
             report.halt = Some(facts);
         }
@@ -1132,6 +1167,7 @@ fn with_recipient_wake(
             evaluate_with_workers(&report.lane, program, work, snapshot, now, native)
     {
         current.program_revision = report.program_revision;
+        cleanup::apply(&mut current, program, snapshot, native.is_some(), now);
         report = current;
     }
     report.recipient_wake = Some(task);
@@ -1580,6 +1616,7 @@ fn managed_code_lead_stop(
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
         Command::List(args) => return list::run(args),
+        Command::DeferCleanup(args) => return cleanup::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
         Command::Check(target) => (target, false, false),
