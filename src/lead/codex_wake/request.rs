@@ -642,7 +642,6 @@ fn rebind(
     source: &RequestObservation,
     lease: &CodexWakeLeaseV2,
     accepted: &AcceptedRequestWait,
-    now: i64,
 ) -> Result<CodexWakeLeaseV2, &'static str> {
     if !accepted.matches(lease)
         || !same_thread_replacement(&lease.recipient, recipient)
@@ -650,7 +649,8 @@ fn rebind(
     {
         return Err("replacement Codex binding differs from the original accepted request wait");
     }
-    let active = replacement_quiescence(row, report, recipient, now).map_err(RebindGap::reason)?;
+    let active = replacement_quiescence(row, report, recipient, crate::work_scope::now_ms())
+        .map_err(RebindGap::reason)?;
     match (&source.phase, active) {
         (RequestPhase::Terminal { .. }, None) => {}
         (RequestPhase::Queued | RequestPhase::Admitted, Some((builds, at)))
@@ -731,7 +731,7 @@ pub(super) fn observe(
     let case = current_case(report, &lease, recipient, accepted)?;
     if lease.recipient != *recipient {
         let accepted = accepted.ok_or("replacement request wait has no original accepted Stop")?;
-        lease = rebind(row, report, relay, recipient, source, &lease, accepted, now)?;
+        lease = rebind(row, report, relay, recipient, source, &lease, accepted)?;
         if nonterminal(source) {
             return Ok(result(
                 &lease,
@@ -875,7 +875,10 @@ pub(super) fn read_recipient(
         })
         .ok_or("request wake readback caller does not match the live recipient")?;
     #[cfg(not(target_os = "linux"))]
-    return Err("request wake readback requires the local verified Codex host");
+    {
+        let _ = caller;
+        Err("request wake readback requires the local verified Codex host")
+    }
     #[cfg(target_os = "linux")]
     {
         crate::agents::lead_eval::verify_declared_wake_caller(&report.binding)?;

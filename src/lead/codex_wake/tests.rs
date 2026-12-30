@@ -1140,7 +1140,10 @@ fn exercise_scoped_rebound_wait(settle: bool) {
     let mut relay = relay_core::Relay::connect(&url, Duration::from_secs(1))
         .unwrap()
         .with_prefix(prefix.clone());
-    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    let mut raw = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
     let fixture = Fixture::delivery(None);
     let mut report = fixture.classify("running");
     let template = fixture.register(&report);
