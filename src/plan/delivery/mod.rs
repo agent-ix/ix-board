@@ -8,8 +8,8 @@ mod state;
 mod write;
 
 pub use report::{
-    DeliverableRow, DelivererRow, GapRow, MilestoneRow, NeedRow, PartRow, Progress, ReleaseRow,
-    Report, TargetRow, TicketRow,
+    DeliverableRow, DelivererRow, GapRow, HeldRow, MilestoneRow, NeedRow, PartRow, Progress,
+    ReleaseRow, Report, TargetRow, TicketRow,
 };
 pub(crate) use report::{about, report, text};
 pub use state::{Cause, Gap, OpenMilestone, OpenNeed};

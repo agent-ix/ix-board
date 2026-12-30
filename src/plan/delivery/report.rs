@@ -107,6 +107,12 @@ pub struct DeliverableRow {
     pub parts: Vec<PartRow>,
     /// The tickets that deliver it.
     pub delivered_by: Vec<DelivererRow>,
+    /// The open tickets that will bring it to the level it counts as done at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
+    /// What no open ticket will bring to that level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Gap>,
 }
 
 /// Something a ticket needs.
@@ -155,6 +161,16 @@ pub struct TicketRow {
     pub wait: Option<Wait>,
 }
 
+/// The work that one link of a milestone holds.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRow {
+    /// The link, as the plan records it.
+    pub link: Opens,
+    /// The tickets that wait for the milestone by it now.
+    pub tickets: Vec<String>,
+}
+
 /// A milestone.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +203,9 @@ pub struct MilestoneRow {
     /// The tickets that wait for it by that link now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<String>,
+    /// The same tickets under the link that holds them, for each link that holds any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldRow>,
     /// The targets on it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<String>,
@@ -206,6 +225,9 @@ pub struct ReleaseRow {
     /// The state of that ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Where its work is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     /// Whether everything that goes in is there.
     pub ready: bool,
     /// Whether the release ticket is done.
@@ -373,6 +395,11 @@ impl Reader<'_> {
                 )
             };
             let (reached, done) = read(None);
+            let whole = Piece::new(&item.name, None);
+            let unmet = self
+                .state
+                .unmet(whole, item.level, None)
+                .unwrap_or_default();
             DeliverableRow {
                 name: item.name.clone(),
                 title: item.title.clone(),
@@ -407,6 +434,8 @@ impl Reader<'_> {
                         },
                     })
                     .collect(),
+                tickets: unmet.tickets.into_iter().collect(),
+                missing: unmet.missing.into_iter().collect(),
             }
         };
         delivery.deliverables.iter().map(row).collect()
@@ -509,19 +538,30 @@ impl Reader<'_> {
     #[implements("FR-099-AC-4")]
     fn milestone(&self, milestone: &Milestone) -> MilestoneRow {
         let left = self.state.left(milestone, None);
-        let holds = self
+        let waiting: Vec<_> = self
             .plan
             .changes
             .iter()
-            .filter(|change| !change.status.ended)
-            .filter(|change| {
-                milestone
-                    .opens
-                    .iter()
-                    .any(|entry| self.state.opens(entry, &change.ticket))
-                    && !self.state.names_needs(&change.ticket)
+            .filter(|change| !left.is_empty() && !change.status.ended)
+            .map(|change| change.ticket.as_str())
+            .filter(|ticket| {
+                let link = |link| self.state.opens(link, ticket);
+                milestone.opens.iter().any(link) && !self.state.names_needs(ticket)
             })
-            .map(|change| change.ticket.clone());
+            .collect();
+        let held: Vec<_> = milestone
+            .opens
+            .iter()
+            .map(|link| HeldRow {
+                link: link.clone(),
+                tickets: waiting
+                    .iter()
+                    .filter(|ticket| self.state.opens(link, ticket))
+                    .map(ToString::to_string)
+                    .collect(),
+            })
+            .filter(|row| !row.tickets.is_empty())
+            .collect();
         MilestoneRow {
             name: milestone.name.clone(),
             title: milestone.title.clone(),
@@ -541,11 +581,8 @@ impl Reader<'_> {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect(),
-            holds: if left.is_empty() {
-                Vec::new()
-            } else {
-                holds.collect()
-            },
+            holds: waiting.into_iter().map(str::to_owned).collect(),
+            held,
             left: left
                 .into_iter()
                 .map(|(content, _)| content.clone())
@@ -661,6 +698,9 @@ fn whole(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>, all: bool) -> 
                     version: release.version.clone(),
                     ticket: release.ticket.clone(),
                     state: status.map(|status| status.state.clone()),
+                    progress: status
+                        .and(release.ticket.as_ref())
+                        .map(|id| reader.progress(id)),
                     ready: row.reached,
                     shipped: release
                         .ticket
@@ -862,6 +902,7 @@ pub(crate) fn text(report: &Report) -> String {
                 by.progress
             ));
         }
+        lines.extend(row.missing.iter().map(|gap| format!("  GAP: {gap}")));
     }
     for row in &report.tickets {
         lines.push(format!("ticket {}: {}", row.ticket, row.progress));

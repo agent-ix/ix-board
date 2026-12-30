@@ -32,10 +32,10 @@ The report has the format `plan-delivery/1`.
 
 | Part | Content |
 |------|---------|
-| `deliverables` | Each with its title, `done_when`, component, the level it counts as done at, the highest level reached, whether it is done, its parts with the same, and the tickets that deliver it with their level, state and progress |
+| `deliverables` | Each with its title, `done_when`, component, the level it counts as done at, the highest level reached, whether it is done, its parts with the same, the tickets that deliver it with their level, state and progress, and the open tickets and gaps between it and the level it counts as done at |
 | `tickets` | Each ticket with a `delivers` or `needs` entry, a recorded dependency or a milestone that opens it: what it delivers, and every need, met or not, with its level, reason and open tickets |
-| `milestones` | Each with its contents, how many are done of how many, what is left, whether it is reached, its project, the work it opens and its targets |
-| `releases` | The milestones that carry a `release`: the version, the release ticket and its state, what goes in, what is left, and for each piece that is left its open tickets and their unmet needs |
+| `milestones` | Each with its contents, how many are done of how many, what is left, whether it is reached, its project, the work it opens with the tickets that each link still holds, and its targets |
+| `releases` | The milestones that carry a `release`: the version, the release ticket with its state and progress, what goes in, what is left, and for each piece that is left its open tickets and their unmet needs |
 | `targets` | Each with its date, what it is on, whether that is done, and whether the date has passed |
 
 ### Progress
@@ -74,10 +74,11 @@ are listed under `gaps`, each with its name and cause.
 | FR-099-AC-1 | For a release of several deliverables the report names those that are done, those that are left, the tickets that deliver each remaining one, their progress, and their unmet needs with reasons. | Test |
 | FR-099-AC-2 | A ticket in the start state with unmet needs is `queued`, and one that has started with an unmet need or a recorded wait is `blocked`. A ticket that waits to be assigned is `queued`. | Test |
 | FR-099-AC-3 | A ticket lists every need it has, met and unmet; a recorded dependency is listed without a reason and counted. | Test |
-| FR-099-AC-4 | A milestone names its contents, what is left, the work it opens in each project, and the targets on it. | Test |
+| FR-099-AC-4 | A milestone names its contents, what is left, the work it opens in each project, the tickets that each link holds, and the targets on it. | Test |
 | FR-099-AC-5 | A deliverable that no ticket delivers and a dropped entry are listed as gaps, and a milestone with either is not reached. | Test |
 | FR-099-AC-6 | `show <name>` prints one release, milestone, deliverable, target or ticket, and refuses a name the plan does not hold. | Test |
 | FR-099-AC-7 | The `delivery` section of `factory view` at an earlier cut gives the records and levels of that cut, is given only when it is asked for by name, and writes nothing. | Test |
+| FR-099-AC-8 | A deliverable names only the open tickets that bring it to the level it counts as done at. When the work is in place, no ticket brings the proof that it needs and nobody has recorded it, the deliverable says so. | Test |
 
 ## Dependencies
 

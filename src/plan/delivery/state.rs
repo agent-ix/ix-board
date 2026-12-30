@@ -370,6 +370,11 @@ impl<'a> State<'a> {
         };
         let mut wait_for = |entries: Vec<&Delivers>, certain: bool| {
             for entry in entries {
+                let own = Piece::new(&entry.deliverable, entry.part.as_ref());
+                let gap = |cause| Gap {
+                    piece: own.to_string(),
+                    cause,
+                };
                 if self.done_at(entry).is_some() {
                     continue;
                 }

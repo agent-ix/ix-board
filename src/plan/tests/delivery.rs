@@ -232,6 +232,35 @@ fn agreement_and_proof_come_from_tickets_or_from_marks() {
 }
 
 #[test]
+#[trace("FR-099-AC-8")]
+fn a_deliverable_names_what_is_left_up_to_its_own_level() {
+    let mut desk = planned();
+    let left = |desk: &Desk, name: &str| {
+        let report = desk.report();
+        let row = report.deliverables.iter().find(|row| row.name == name);
+        row.map(|row| (row.tickets.clone(), row.missing.len()))
+    };
+    desk.give(&json!({"delivers":[{"ticket":"EX-5", "deliverable":"guide", "level":"proven"}]}))
+        .unwrap();
+    assert_eq!(left(&desk, "guide"), Some((tickets([3]), 0)));
+    desk.end("EX-3");
+    assert_eq!(left(&desk, "guide"), Some((Vec::new(), 0)));
+
+    desk.give(&json!({"deliverables":[
+        {"name":"import", "title":"Import service", "done_when":"a file is read", "level":"proven"}
+    ]}))
+    .unwrap();
+    assert_eq!(left(&desk, "import"), Some((tickets([1, 2]), 2)));
+    desk.end("EX-1");
+    desk.end("EX-2");
+    assert_eq!(left(&desk, "import"), Some((Vec::new(), 2)));
+    let report = desk.report();
+    let row = report.deliverables.iter().find(|row| row.name == "import");
+    let gap = row.unwrap().missing[0].to_string();
+    assert!(crate::plan::delivery::text(&report).contains(&format!("  GAP: {gap}")));
+}
+
+#[test]
 #[trace("FR-097-AC-4")]
 fn a_proof_lapses_when_its_work_is_finished_again_or_it_is_withdrawn() {
     let mut desk = planned();
@@ -666,7 +695,34 @@ fn only_a_recorded_link_opens_a_wave_and_it_may_cross_projects() {
     let row = &report.milestones[0];
     assert_eq!(row.project.as_deref(), Some("Intake"));
     assert_eq!(row.holds, tickets([4, 6]));
+    assert_eq!(
+        serde_json::to_value(&row.held).unwrap(),
+        json!([
+            {"link":{"wave":"w2"}, "tickets":["EX-4"]},
+            {"link":{"ticket":"EX-6"}, "tickets":["EX-6"]}
+        ])
+    );
     assert_eq!(row.targets, ["late"]);
+    desk.give(&json!({"milestones":[{
+        "name":"first", "title":"First wave closed", "contents":[{"deliverable":"import"}],
+        "opens":[{"wave":"w2"}, {"ticket":"EX-4"}, {"ticket":"EX-6"}]
+    }]}))
+    .unwrap();
+    desk.need("EX-6", "guide", Level::InPlace).unwrap();
+    let held = |desk: &Desk| {
+        let report = desk.report();
+        let held = report.milestones[0].held.iter();
+        let tickets = held.map(|row| row.tickets.clone()).collect::<Vec<_>>();
+        (report.milestones[0].holds.clone(), tickets)
+    };
+    assert_eq!(
+        held(&desk),
+        (tickets([4]), vec![tickets([4]), tickets([4])]),
+        "a ticket with its own need follows that"
+    );
+    desk.end("EX-1");
+    desk.end("EX-2");
+    assert_eq!(held(&desk), (Vec::new(), Vec::new()), "it is reached");
     let passed: Vec<_> = report
         .targets
         .iter()
@@ -902,6 +958,7 @@ fn a_cancelled_ticket_stays_cancelled_however_its_records_are_given() {
     desk.settled(|e| e.move_item("EX-6", "drop", None)).unwrap();
     assert_eq!(desk.progress("EX-6"), Progress::Dropped);
     assert!(!desk.report().releases[0].shipped);
+    assert_eq!(desk.report().releases[0].progress, Some(Progress::Dropped));
     // Without the pack nobody can say whether a ticket that is over was done or cancelled.
     let none = PackDirs {
         change_pack: None,
