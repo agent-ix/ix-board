@@ -64,6 +64,7 @@ SHALL use a documented conservative estimate, never zero.
 | FR-031-AC-5 | Counters record requests attempted, returned complexity when available, estimated complexity otherwise, duration, mode, and success/failure for each refresh; partial failed refresh costs remain counted and are never described as a successful sync. | Test |
 | FR-031-AC-6 | `ix-board cache status` returns cache path, dataset coverage, snapshot age/staleness, last successful sync/full reconciliation, `rate_limit_until`, local budget/reset and latest refresh counters in JSON and text without resolving credentials or making any network request; unknown values are explicit. | Test |
 | FR-031-AC-7 | Tier fixtures produce the documented API-key/OAuth fallback limits and multipliers, default to free/basic with at most 50 percent share, and honor lower actual header capacity; explicit shares 0.1 and 0.5 apply to both request and complexity capacities, while zero, negative, above-0.5, non-finite, or malformed shares fail before network access. Two API keys sharing the cache consume one allowance and a query exceeding 10,000 estimated complexity is refused locally. | Test |
+| FR-031-AC-8 | Each admitted request is recorded in the caller ledger with the name of its GraphQL operation beside its command, program and lane, so the requests of one run can be told apart. A ledger written before this column is kept and read. | Test |
 
 ## Dependencies
 

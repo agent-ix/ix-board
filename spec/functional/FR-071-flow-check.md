@@ -97,6 +97,8 @@ A change's tickets are the ones FR-069 matches to its pull request, else the tic
 
 Linear tickets come from the shared cache while it is within its configured age. A copy that is kept only because Linear could not be read is not a reading: the ticket facts are missing with the reason, and the source is listed as not read. Cancel times are not in that cache, so they are read from Linear for the canceled tickets the check needs, as a source of their own.
 
+Review evidence is kept between runs in the workspace cache database and shared by every program and command that checks changes. A run asks the tracker only for the reviewer and lead records created or edited since the last run, for pull requests older than the kept evidence that were never looked up, and for tickets seen for the first time. Work elsewhere in the program (a pull request opened, pushed or merged, a ticket edited, a review posted) does not make it read the rest again.
+
 Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. `flow check` does not read assurance profiles, which would add a read at the head of every change, so methods that only a profile requires are not part of the fact. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when the coverage of the head or of a required method depends on a `final-fix` record whose diff was not measured, the review facts are missing.
 
 ### Changes observed
@@ -135,6 +137,8 @@ A check writes no log. A reading of a change, as `factory view --section reading
 | FR-071-AC-12 | The state of each subject is the first entry of the pack's `states` whose facts all match, and is null when an unread fact decides an earlier entry, when no entry matches and when the pack has no `states`. A reading with a null state gives the reason in `state_reason`. | Test |
 | FR-071-AC-13 | The fact `entered_as` names is the latest time in `entered_from` of the entry that names the state, whatever the source supplies under that name. It is null for an entry without `entered_from`, and missing with the reason when the state or one of those times is unknown. | Test |
 | FR-071-AC-14 | With `required_reviews` in the pack, `review_recorded` is true only when every required method has a record for the current head; otherwise it is false, its `detail` names each method without one, and the text report prints that detail with the finding. Without the section the facts are those of FR-071-AC-6. | Test |
+| FR-071-AC-15 | A check or plan controller run re-reads no review record it already holds: with nothing new it makes one tracker request for review evidence, whatever the number of pull requests, and a pull request opened, pushed, merged or reordered, or a review posted, since the last run adds at most the requests for that pull request's own tickets. A record created or edited since the last run is in the next run's facts, also when another host wrote it. A kept record is confirmed at the tracker within about an hour of use, in at most four requests a run, and a deleted one is dropped. An interrupted first read resumes where it stopped, and the kept evidence is read afresh after seven days. A tracker failure leaves the review facts missing. | Test |
+| FR-071-AC-16 | The cancel time of a ticket is read from the tracker once for each update time the workspace snapshot gives for the ticket. | Test |
 
 ## Dependencies
 
