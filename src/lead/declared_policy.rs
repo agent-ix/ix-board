@@ -10,8 +10,8 @@ mod engine;
 pub(crate) use engine::{
     BuildIdentity, BuildPhase, Decision, Delivery, Disposition, Effect, EffectResult,
     ExecutionBinding, ExecutionRole, FactSource, Facts, Input, Instruction, Lifecycle,
-    OperationEvidence, OperationMode, Owner, Policy, PolicyError, Resolution, Substate,
-    TrackerRead, Transition,
+    OperationEvidence, OperationMode, Owner, Policy, PolicyError, PolicyFormat,
+    RequestBuildIdentity, Resolution, Substate, TrackerRead, Transition,
 };
 
 /// Read the exact policy and authority bytes evaluated by the conformance gate.

@@ -6,6 +6,9 @@
 use serde_json::{Map, Value, json};
 
 use super::guardrail_checks::{Rule, ScenarioRecipe, Selection, facts_for_branch};
+use crate::lead::declared_policy::PolicyFormat;
+
+mod request_wait;
 
 const FIRST_TICKET: &str = "TST-20";
 const SECOND_TICKET: &str = "TST-10";
@@ -37,11 +40,23 @@ const RECIPES: &[(&str, Fixture)] = &[
     ("BuildWaitWake", Fixture::Build("wake")),
 ];
 
-pub(super) fn rule_ids() -> impl Iterator<Item = &'static str> {
-    RECIPES.iter().map(|(id, _)| *id)
+pub(super) fn rule_ids(format: PolicyFormat) -> impl Iterator<Item = &'static str> {
+    RECIPES
+        .iter()
+        .map(|(id, _)| *id)
+        .chain((format == PolicyFormat::V2).then_some(request_wait::ADMIT_RULE))
 }
 
-pub(super) fn scenarios(rule: &Rule, siblings: &[&Rule]) -> Result<Vec<ScenarioRecipe>, String> {
+pub(super) fn scenarios(
+    rule: &Rule,
+    siblings: &[&Rule],
+    format: PolicyFormat,
+) -> Result<Vec<ScenarioRecipe>, String> {
+    if format == PolicyFormat::V2
+        && let Some(recipes) = request_wait::scenarios(rule)?
+    {
+        return Ok(recipes);
+    }
     let fixture = RECIPES
         .iter()
         .find(|(id, _)| *id == rule.id)

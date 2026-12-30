@@ -13,7 +13,7 @@ type Checked<T = ()> = Result<T, super::PolicyError>;
 const LEAD_LIFECYCLE: &str = "SM-CODE-FACTORY-CHANGE";
 const LEAD_PROCESS: &str = "PROC-CODE-FACTORY";
 
-const BUILD_MATCH: [IdentityField; 6] = [
+const ATTEMPT_MATCH: [IdentityField; 6] = [
     IdentityField::CaseId,
     IdentityField::Ticket,
     IdentityField::ParentSession,
@@ -22,13 +22,20 @@ const BUILD_MATCH: [IdentityField; 6] = [
     IdentityField::AttemptId,
 ];
 
+const REQUEST_MATCH: [IdentityField; 5] = [
+    IdentityField::CaseId,
+    IdentityField::Ticket,
+    IdentityField::ParentSession,
+    IdentityField::AssignmentGeneration,
+    IdentityField::RequestId,
+];
+
 pub(super) fn validate(
     policy: &Policy,
     lifecycle: &LifecycleAuthority,
     execution: &ExecutionAuthority,
 ) -> Checked {
-    if policy.format != "lifecycle-lead-stop/1"
-        || lifecycle.format != "lifecycle/1"
+    if lifecycle.format != "lifecycle/1"
         || execution.format != "lifecycle-execution/1"
         || policy.lifecycle != LEAD_LIFECYCLE
         || lifecycle.id != LEAD_LIFECYCLE
@@ -510,21 +517,83 @@ fn validate_lane(policy: &Policy) -> Checked {
 }
 
 fn validate_build(policy: &Policy) -> Checked {
-    let phases = [
-        EffectResult::RegisterWait,
-        EffectResult::Wait,
-        EffectResult::Wake,
-    ];
+    let phases: &[(BuildPhase, &[&str])] = match policy.format {
+        PolicyFormat::V1 => &[
+            (
+                BuildPhase::Register,
+                &["running_build_verified", "registration_binding_matches"],
+            ),
+            (
+                BuildPhase::Stop,
+                &[
+                    "wait_registration_current",
+                    "running_build_verified",
+                    "native_wait_halt_matches",
+                    "lane_dispositions_permit_wait",
+                ],
+            ),
+            (
+                BuildPhase::Wake,
+                &[
+                    "wait_registration_current",
+                    "terminal_build_verified",
+                    "accepted_wait_stop_matches",
+                    "delivery_unclaimed",
+                ],
+            ),
+        ],
+        PolicyFormat::V2 => &[
+            (
+                BuildPhase::Register,
+                &[
+                    "accepted_nonterminal_build_request_verified",
+                    "registration_binding_matches",
+                ],
+            ),
+            (
+                BuildPhase::Stop,
+                &[
+                    "wait_registration_current",
+                    "accepted_nonterminal_build_request_verified",
+                    "stop_admission_binding_matches",
+                    "native_wait_halt_matches",
+                    "lane_dispositions_permit_wait",
+                ],
+            ),
+            (
+                BuildPhase::Admit,
+                &[
+                    "wait_registration_current",
+                    "build_admission_verified",
+                    "admission_binding_compatible",
+                ],
+            ),
+            (
+                BuildPhase::Wake,
+                &[
+                    "wait_registration_current",
+                    "terminal_build_verified",
+                    "terminal_request_binding_matches",
+                    "accepted_wait_stop_matches",
+                    "delivery_unclaimed",
+                ],
+            ),
+        ],
+    };
+    let matching: &[IdentityField] = match policy.format {
+        PolicyFormat::V1 => &ATTEMPT_MATCH,
+        PolicyFormat::V2 => &REQUEST_MATCH,
+    };
     if policy.build_wait_rules.len() != phases.len() {
         return Err(InvalidPolicy("missing build phase"));
     }
-    for (rule, phase) in policy.build_wait_rules.iter().zip(phases) {
+    for (rule, &(phase, required)) in policy.build_wait_rules.iter().zip(phases) {
         let [branch] = rule.branches.as_slice() else {
             return Err(InvalidPolicy("build phase must have one branch"));
         };
         let effect = &branch.effect;
-        if effect.result != phase
-            || effect.matching != BUILD_MATCH
+        if effect.result != phase.result()
+            || effect.matching != matching
             || effect.lifecycle != Some(Lifecycle::Retain)
             || effect.tracker_read != Some(TrackerRead::None)
             || !plain_effect(effect)
@@ -534,52 +603,113 @@ fn validate_build(policy: &Policy) -> Checked {
         {
             return Err(InvalidPolicy("invalid exact build identity or effects"));
         }
-        let (substate, disposition, delivery, instruction, required) = match phase {
-            EffectResult::RegisterWait => (
+        let (substate, disposition, delivery, instruction, rule_id) = match phase {
+            BuildPhase::Register => (
                 Substate::RegisteredBuildWait,
                 None,
                 None,
                 None,
-                &["running_build_verified", "registration_binding_matches"][..],
+                "BuildWaitRegister",
             ),
-            EffectResult::Wait => (
+            BuildPhase::Stop => (
                 Substate::RegisteredBuildWait,
                 Some(Disposition::Waiting),
                 None,
                 None,
-                &[
-                    "wait_registration_current",
-                    "running_build_verified",
-                    "native_wait_halt_matches",
-                    "lane_dispositions_permit_wait",
-                ][..],
+                "BuildWaitStop",
             ),
-            EffectResult::Wake => (
+            BuildPhase::Admit => (
+                Substate::RegisteredBuildWait,
+                None,
+                None,
+                None,
+                "BuildWaitAdmit",
+            ),
+            BuildPhase::Wake => (
                 Substate::EndRegisteredBuildWait,
                 None,
                 Some(Delivery::ClaimOnce),
                 Some(Instruction::InspectBuildResult),
-                &[
-                    "wait_registration_current",
-                    "terminal_build_verified",
-                    "accepted_wait_stop_matches",
-                    "delivery_unclaimed",
-                ][..],
+                "BuildWaitWake",
             ),
-            _ => return Err(InvalidPolicy("invalid build phase")),
+        };
+        let valid_evidence = match policy.format {
+            PolicyFormat::V1 => required
+                .iter()
+                .all(|id| branch.requires.iter().any(|fact| fact == id)),
+            PolicyFormat::V2 => {
+                rule.id == rule_id
+                    && branch
+                        .requires
+                        .iter()
+                        .map(String::as_str)
+                        .eq(required.iter().copied())
+            }
         };
         if effect.substate != Some(substate)
             || effect.disposition != disposition
             || effect.delivery != delivery
             || effect.instruction != instruction
-            || required
-                .iter()
-                .any(|id| !branch.requires.iter().any(|fact| fact == id))
+            || !valid_evidence
         {
             return Err(InvalidPolicy(
                 "invalid build transition, evidence, or delivery effect",
             ));
         }
+    }
+    if policy.format == PolicyFormat::V2 {
+        validate_request_sources(policy)?;
+    }
+    Ok(())
+}
+
+fn validate_request_sources(policy: &Policy) -> Checked {
+    use FactSource::{
+        IxBuild, LaneScope, NativeJournal, ProtectedCase, RelayDispatch, WakeRegistry,
+    };
+
+    let authorities: &[(&str, &[FactSource])] = &[
+        ("accepted_nonterminal_build_request_verified", &[IxBuild]),
+        (
+            "registration_binding_matches",
+            &[
+                ProtectedCase,
+                LaneScope,
+                NativeJournal,
+                IxBuild,
+                WakeRegistry,
+            ],
+        ),
+        (
+            "wait_registration_current",
+            &[WakeRegistry, ProtectedCase, LaneScope],
+        ),
+        ("stop_admission_binding_matches", &[IxBuild, WakeRegistry]),
+        ("native_wait_halt_matches", &[NativeJournal, WakeRegistry]),
+        (
+            "lane_dispositions_permit_wait",
+            &[
+                ProtectedCase,
+                LaneScope,
+                NativeJournal,
+                WakeRegistry,
+                RelayDispatch,
+            ],
+        ),
+        ("build_admission_verified", &[IxBuild]),
+        ("admission_binding_compatible", &[IxBuild, WakeRegistry]),
+        ("terminal_build_verified", &[IxBuild, NativeJournal]),
+        ("terminal_request_binding_matches", &[IxBuild, WakeRegistry]),
+        ("accepted_wait_stop_matches", &[NativeJournal, WakeRegistry]),
+        ("delivery_unclaimed", &[WakeRegistry]),
+    ];
+    if authorities.iter().any(|(id, required)| {
+        policy.fact_sources(id).is_none_or(|sources| {
+            sources.len() != required.len()
+                || required.iter().any(|source| !sources.contains(source))
+        })
+    }) {
+        return Err(InvalidPolicy("invalid request build fact authority"));
     }
     Ok(())
 }

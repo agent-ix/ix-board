@@ -11,11 +11,15 @@ mod model;
 #[path = "validation.rs"]
 mod validation;
 
-use model::{Branch, ExecutionAuthority, LifecycleAuthority, Rule, Selector, ValidatedAuthority};
+use model::{
+    Branch, ExecutionAuthority, IdentityField, LifecycleAuthority, Rule, Selector,
+    ValidatedAuthority,
+};
 pub(crate) use model::{
     BuildIdentity, BuildPhase, Decision, Delivery, Disposition, Effect, EffectResult,
     ExecutionBinding, ExecutionRole, FactSource, Facts, Input, Instruction, Lifecycle,
-    OperationEvidence, OperationMode, Owner, Policy, Resolution, Substate, TrackerRead, Transition,
+    OperationEvidence, OperationMode, Owner, Policy, PolicyFormat, RequestBuildIdentity,
+    Resolution, Substate, TrackerRead, Transition,
 };
 
 /// Typed failure at the input, export, or availability boundary.
@@ -81,6 +85,56 @@ impl Rule {
     }
 }
 
+enum BuildEvidence<'a> {
+    Attempt(&'a BuildIdentity, &'a BuildIdentity),
+    Request(&'a RequestBuildIdentity, &'a RequestBuildIdentity),
+}
+
+impl BuildEvidence<'_> {
+    fn format(&self) -> PolicyFormat {
+        match self {
+            Self::Attempt(..) => PolicyFormat::V1,
+            Self::Request(..) => PolicyFormat::V2,
+        }
+    }
+
+    fn ticket(&self) -> &str {
+        match self {
+            Self::Attempt(expected, _) => &expected.ticket,
+            Self::Request(expected, _) => &expected.ticket,
+        }
+    }
+
+    fn matches(&self, field: IdentityField) -> bool {
+        let (expected, observed) = match self {
+            Self::Attempt(expected, observed) => (expected.field(field), observed.field(field)),
+            Self::Request(expected, observed) => (expected.field(field), observed.field(field)),
+        };
+        expected.is_some_and(|wanted| !wanted.is_empty() && Some(wanted) == observed)
+    }
+
+    fn admission_gap(&self, phase: BuildPhase) -> Option<&'static str> {
+        let Self::Request(expected, observed) = self else {
+            return None;
+        };
+        let gap = match phase {
+            BuildPhase::Register => "registration_binding_matches",
+            BuildPhase::Admit => "admission_binding_compatible",
+            BuildPhase::Stop => "stop_admission_binding_matches",
+            BuildPhase::Wake => "terminal_request_binding_matches",
+        };
+        let (Ok(bound), Ok(seen)) = (expected.admission_pair(), observed.admission_pair()) else {
+            return Some(gap);
+        };
+        let compatible = match phase {
+            BuildPhase::Register => true,
+            BuildPhase::Admit => seen.is_some() && (bound.is_none() || bound == seen),
+            BuildPhase::Stop | BuildPhase::Wake => bound == seen,
+        };
+        (!compatible).then_some(gap)
+    }
+}
+
 impl Policy {
     /// Validate the policy and its cross-references to the canonical lifecycle and execution exports.
     pub(crate) fn parse(
@@ -94,6 +148,10 @@ impl Policy {
         validation::validate(&policy, &lifecycle, &execution)?;
         policy.authority = Some(ValidatedAuthority { lifecycle });
         Ok(policy)
+    }
+
+    pub(crate) fn format(&self) -> PolicyFormat {
+        self.format
     }
 
     fn rules(&self) -> impl Iterator<Item = &Rule> {
@@ -183,7 +241,24 @@ impl Policy {
                 facts,
                 expected,
                 observed,
-            } => self.build(*phase, state, facts, expected, observed),
+            } => self.build(
+                *phase,
+                state,
+                facts,
+                BuildEvidence::Attempt(expected, observed),
+            ),
+            Input::RequestBuild {
+                phase,
+                state,
+                facts,
+                expected,
+                observed,
+            } => self.build(
+                *phase,
+                state,
+                facts,
+                BuildEvidence::Request(expected, observed),
+            ),
         }
     }
 
@@ -428,9 +503,15 @@ impl Policy {
         phase: BuildPhase,
         state: &str,
         facts: &Facts,
-        expected: &BuildIdentity,
-        observed: &BuildIdentity,
+        evidence: BuildEvidence<'_>,
     ) -> Result<Decision, PolicyError> {
+        if evidence.format() != self.format()
+            || (phase == BuildPhase::Admit && self.format() == PolicyFormat::V1)
+        {
+            return Err(PolicyError::InvalidInput(
+                "build evidence or phase is incompatible with the policy version",
+            ));
+        }
         let case = self.case_rule(state)?;
         let (rule, branch) = self
             .build_wait_rules
@@ -448,11 +529,14 @@ impl Policy {
             return Ok(refused);
         }
         for field in &branch.effect.matching {
-            let wanted = expected.field(*field);
-            if wanted.is_empty() || wanted != observed.field(*field) {
+            if !evidence.matches(*field) {
                 refused.missing_fact = Some(field.key().into());
                 return Ok(refused);
             }
+        }
+        if let Some(gap) = evidence.admission_gap(phase) {
+            refused.missing_fact = Some(gap.into());
+            return Ok(refused);
         }
         match proof(&branch.requires, facts) {
             Proof::Refuted => Ok(refused),
@@ -462,7 +546,7 @@ impl Policy {
             }
             Proof::Proven => {
                 let mut answer = Decision::new(Some(rule), &branch.effect, Resolution::Matched);
-                answer.ticket = Some(expected.ticket.clone());
+                answer.ticket = Some(evidence.ticket().into());
                 Ok(answer)
             }
         }
