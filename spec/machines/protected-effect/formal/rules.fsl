@@ -1,0 +1,92 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+profile inf = "filament.temporal.infinite-trace/v1";
+model D = "agent-ix/i53-m31";
+
+pre FromT02 using v on D::Machine::T02 { (self.phase = 0) }
+post ToT02 using v on D::Machine::T02 { self.phase = 1 }
+pre FromT03 using v on D::Machine::T03 { (self.phase = 0) }
+post ToT03 using v on D::Machine::T03 { self.phase = 10 }
+pre FromT04 using v on D::Machine::T04 { (self.phase = 1) }
+post ToT04 using v on D::Machine::T04 { self.phase = 2 }
+pre FromT05 using v on D::Machine::T05 { (self.phase = 1) }
+post ToT05 using v on D::Machine::T05 { self.phase = 10 }
+pre FromT06 using v on D::Machine::T06 { (self.phase = 1) }
+post ToT06 using v on D::Machine::T06 { self.phase = 10 }
+pre FromT07 using v on D::Machine::T07 { (self.phase = 2) }
+post ToT07 using v on D::Machine::T07 { self.phase = 3 }
+pre FromT08 using v on D::Machine::T08 { (self.phase = 2) }
+post ToT08 using v on D::Machine::T08 { self.phase = 10 }
+pre FromT09 using v on D::Machine::T09 { (self.phase = 2) }
+post ToT09 using v on D::Machine::T09 { self.phase = 10 }
+pre FromT10 using v on D::Machine::T10 { (self.phase = 3) }
+post ToT10 using v on D::Machine::T10 { self.phase = 4 and self.firstCalls = (if pre(self.intent) != 0 then pre(self.firstCalls) else if pre(self.firstCalls) = 0 then 1 else 2) and self.secondCalls = (if pre(self.intent) != 1 then pre(self.secondCalls) else if pre(self.secondCalls) = 0 then 1 else 2) }
+pre FromT11 using v on D::Machine::T11 { (self.phase = 3) }
+post ToT11 using v on D::Machine::T11 { self.phase = 10 }
+pre FromT12 using v on D::Machine::T12 { (self.phase = 3) }
+post ToT12 using v on D::Machine::T12 { self.phase = 6 }
+pre FromT13 using v on D::Machine::T13 { (self.phase = 3 or self.phase = 4) }
+post ToT13 using v on D::Machine::T13 { self.phase = 6 }
+pre FromT14 using v on D::Machine::T14 { (self.phase = 4) }
+post ToT14 using v on D::Machine::T14 { self.phase = 5 }
+pre FromT15 using v on D::Machine::T15 { (self.phase = 4) }
+post ToT15 using v on D::Machine::T15 { self.phase = 10 }
+pre FromT16 using v on D::Machine::T16 { (self.phase = 4 or self.phase = 5) }
+post ToT16 using v on D::Machine::T16 { self.phase = 6 }
+pre FromT17 using v on D::Machine::T17 { (self.phase = 5) }
+post ToT17 using v on D::Machine::T17 { self.phase = 7 }
+pre FromT18 using v on D::Machine::T18 { (self.phase = 5) }
+post ToT18 using v on D::Machine::T18 { self.phase = 8 }
+pre FromT19 using v on D::Machine::T19 { (self.phase = 7) }
+post ToT19 using v on D::Machine::T19 { self.phase = 9 }
+pre FromT20 using v on D::Machine::T20 { (self.phase = 7) }
+post ToT20 using v on D::Machine::T20 { self.phase = 8 }
+pre FromT21 using v on D::Machine::T21 { (self.phase = 6) }
+post ToT21 using v on D::Machine::T21 { self.phase = 8 }
+pre FromT22 using v on D::Machine::T22 { (self.phase = 8) }
+post ToT22 using v on D::Machine::T22 { self.phase = 7 }
+pre FromT23 using v on D::Machine::T23 { (self.phase = 8) }
+post ToT23 using v on D::Machine::T23 { self.phase = 11 and self.absenceVerified }
+pre FromT24 using v on D::Machine::T24 { (self.phase = 8) }
+post ToT24 using v on D::Machine::T24 { self.phase = pre(self.phase) }
+pre FromT25 using v on D::Machine::T25 { (self.phase = 8) }
+post ToT25 using v on D::Machine::T25 { self.phase = pre(self.phase) }
+pre FromT26Committed using v on D::Machine::T26Committed { (self.phase = 8) }
+post ToT26Committed using v on D::Machine::T26Committed { self.phase = 9 }
+pre FromT26Abandoned using v on D::Machine::T26Abandoned { (self.phase = 8) }
+post ToT26Abandoned using v on D::Machine::T26Abandoned { self.phase = 11 and self.absenceVerified }
+pre FromT27 using v on D::Machine::T27 { (self.phase >= 0) }
+post ToT27 using v on D::Machine::T27 { self.phase = pre(self.phase) }
+pre FromT28 using v on D::Machine::T28 { (self.phase = 0 or self.phase = 1) }
+post ToT28 using v on D::Machine::T28 { self.phase = 10 }
+pre FromT29 using v on D::Machine::T29 { (self.phase = 2 or self.phase = 3 or self.phase = 4 or self.phase = 5 or self.phase = 6 or self.phase = 7 or self.phase = 8) }
+post ToT29 using v on D::Machine::T29 { self.phase = pre(self.phase) }
+pre FromT30 using v on D::Machine::T30 { (self.phase = 11) and self.intent = 0 and self.absenceVerified }
+post ToT30 using v on D::Machine::T30 { self.phase = 0 and self.intent = 1 }
+pre FromT31 using v on D::Machine::T31 { (self.phase = 0 or self.phase = 1 or self.phase = 2) }
+post ToT31 using v on D::Machine::T31 { self.phase = 10 }
+pre FromT32 using v on D::Machine::T32 { (self.phase = 3 or self.phase = 4 or self.phase = 5 or self.phase = 6 or self.phase = 7 or self.phase = 8) }
+post ToT32 using v on D::Machine::T32 { self.phase = 8 }
+
+terminal Settled using v on D when { self.phase = 9 or self.phase = 10 or (self.phase = 11 and self.intent = 1) };
+possible ReachProposed using v over (m: D::Machine) { m.phase = 0 }
+possible ReachAuthorized using v over (m: D::Machine) { m.phase = 1 }
+possible ReachReserved using v over (m: D::Machine) { m.phase = 2 }
+possible ReachDispatching using v over (m: D::Machine) { m.phase = 3 }
+possible ReachSubmitted using v over (m: D::Machine) { m.phase = 4 }
+possible ReachReadingBack using v over (m: D::Machine) { m.phase = 5 }
+possible ReachCommitUnknown using v over (m: D::Machine) { m.phase = 6 }
+possible ReachVerified using v over (m: D::Machine) { m.phase = 7 }
+possible ReachReconciling using v over (m: D::Machine) { m.phase = 8 }
+possible ReachCommitted using v over (m: D::Machine) { m.phase = 9 }
+possible ReachRefused using v over (m: D::Machine) { m.phase = 10 }
+possible ReachAbandoned using v over (m: D::Machine) { m.phase = 11 }
+always possible NonterminalCanFinish using v over (m: D::Machine)
+  from (m.phase < 9 or (m.phase = 11 and m.intent = 0)) { m.phase = 9 or m.phase = 10 or (m.phase = 11 and m.intent = 1) }
+
+temporal NoUnresolvedIrreversibleRepeat using inf over (m: D::Machine) clock "model-steps" on origin {
+  always holds(m.firstCalls <= 1 and m.secondCalls <= 1 and
+    (m.secondCalls > 0 implies (m.intent = 1 and m.absenceVerified)) and
+    (m.intent = 0 and (m.phase = 3 or m.phase = 4 or m.phase = 5 or m.phase = 6 or m.phase = 7 or m.phase = 8) implies m.secondCalls = 0))
+}
+possible ReplacementAfterProvenAbsence using v over (m: D::Machine) { m.firstCalls = 1 and m.secondCalls = 1 and m.absenceVerified }

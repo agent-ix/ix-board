@@ -1,0 +1,24 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+profile inf = "filament.temporal.infinite-trace/v1";
+model D = "agent-ix/i53-m32-closure-boundary";
+
+pre FromPersistExactInvestigationBeforeDeadline using v on D::Boundary::PersistExactInvestigationBeforeDeadline { self.phase = 0 and not self.due and not self.negativeEvidence }
+post ToPersistExactInvestigationBeforeDeadline using v on D::Boundary::PersistExactInvestigationBeforeDeadline { self.duty and self.stopHold }
+pre FromT05UnknownAtOwnerDeadline using v on D::Boundary::T05UnknownAtOwnerDeadline { self.phase = 0 and not self.negativeEvidence }
+post ToT05UnknownAtOwnerDeadline using v on D::Boundary::T05UnknownAtOwnerDeadline { self.due and self.duty and self.stopHold }
+pre FromT04FreshNegativeProof using v on D::Boundary::T04FreshNegativeProof { self.phase = 0 and not self.due }
+post ToT04FreshNegativeProof using v on D::Boundary::T04FreshNegativeProof { self.phase = 1 and self.negativeEvidence }
+pre FromIssueExactInquiryClosureAuthority using v on D::Boundary::IssueExactInquiryClosureAuthority { self.phase = 0 and self.duty }
+post ToIssueExactInquiryClosureAuthority using v on D::Boundary::IssueExactInquiryClosureAuthority { self.closureAuth }
+pre FromT24CloseInquiryRetainDuty using v on D::Boundary::T24CloseInquiryRetainDuty { self.phase = 0 and self.closureAuth and self.duty }
+post ToT24CloseInquiryRetainDuty using v on D::Boundary::T24CloseInquiryRetainDuty { self.phase = 2 and self.stopHold }
+pre FromT25ProtectDutyInStopCut using v on D::Boundary::T25ProtectDutyInStopCut { self.phase = 2 and self.duty }
+post ToT25ProtectDutyInStopCut using v on D::Boundary::T25ProtectDutyInStopCut { self.stopHold }
+
+possible UnreadableAtDeadlineRetainsDuty using v over (b: D::Boundary) { b.phase = 0 and b.due and b.duty and b.stopHold }
+possible StopSeesClosedInquiryBeforeDeadline using v over (b: D::Boundary) { b.phase = 2 and not b.due and b.duty and b.stopHold }
+possible UnknownClosureStillHoldsStop using v over (b: D::Boundary) { b.phase = 2 and b.due and b.duty and b.stopHold and not b.negativeEvidence }
+possible VerifiedNegativeCanClose using v over (b: D::Boundary) { b.phase = 1 and b.negativeEvidence }
+temporal UnknownNeverLiftsStopHold using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.due implies (b.duty and b.stopHold)) }
+temporal NoAdministrativeClosureWithoutAuthority using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.phase = 2 implies (b.closureAuth and b.duty and b.stopHold)) }

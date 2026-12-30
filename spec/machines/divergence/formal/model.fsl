@@ -1,0 +1,34 @@
+language "ix:native" edition "1-draft";
+domain "agent-ix/i53-m32";
+
+// Reviewable finite abstraction of the state-changing branches of M32.
+// Each enabled row chooses an admissible guard outcome; external facts are abstracted.
+// Phase codes: 0=Detected, 1=Classified, 2=Contained, 3=Reconciling, 4=AwaitingEvidence, 5=Routed, 6=Resolved, 7=Closed.
+object Machine identity (id) {
+  id: Int[1, 1];
+  phase: Int[0, 7];
+  operation T03() modifies self.phase;
+  operation T04() modifies self.phase;
+  operation T05() modifies self.phase;
+  operation T06() modifies self.phase;
+  operation T07() modifies self.phase;
+  operation T08() modifies self.phase;
+  operation T09() modifies self.phase;
+  operation T10() modifies self.phase;
+  operation T11() modifies self.phase;
+  operation T12() modifies self.phase;
+  operation T13() modifies self.phase;
+  operation T14() modifies self.phase;
+  operation T15() modifies self.phase;
+  operation T16() modifies self.phase;
+  operation T17() modifies self.phase;
+  operation T18() modifies self.phase;
+  operation T19() modifies self.phase;
+  operation T20() modifies self.phase;
+  operation T21() modifies self.phase;
+  operation T22() modifies self.phase;
+  operation T23() modifies self.phase;
+  operation T24() modifies self.phase;
+}
+
+population machines: Machine;

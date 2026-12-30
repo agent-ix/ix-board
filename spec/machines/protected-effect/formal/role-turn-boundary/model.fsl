@@ -1,0 +1,34 @@
+language "ix:native" edition "1-draft";
+domain "agent-ix/i53-m29-m31-boundary";
+
+// Join M29 T13/T17/T20 to M31 T01/T04/T07/T10/T17/T19/T27.
+// Publication of one E160 event binds one role attempt, one reservation and one adapter invocation.
+// The phase encodes authenticated stable original records; explicit foreign inputs exercise failed joins.
+object Boundary identity (id) {
+  id: Int[1, 1];
+  phase: Int[0, 8];
+  roleReplay: Boolean;
+  wrongAdmission: Boolean;
+  admissionReplay: Boolean;
+  claimReplay: Boolean;
+  wrongReceipt: Boolean;
+  calls: Int[0, 2];
+  exactProviderReceipt: Boolean;
+  localRefusal: Boolean;
+  turnRechecked: Boolean;
+  operation M29T13M31T01OriginalE160() modifies self.phase;
+  operation M31T04ReserveE391() modifies self.phase;
+  operation M31T27ReplayE160() modifies self.roleReplay;
+  operation M31RejectForeignAdmission() modifies self.wrongAdmission;
+  operation M31T07AdmitExactAdapter() modifies self.phase;
+  operation M31T27ReplayAdmission() modifies self.admissionReplay;
+  operation M31T10ClaimAndInvokeOnce() modifies self.phase, self.calls;
+  operation M31T27ReplayClaim() modifies self.claimReplay;
+  operation M31T17RejectForeignE201() modifies self.wrongReceipt;
+  operation M31T17VerifyOriginalE201() modifies self.phase, self.exactProviderReceipt;
+  operation M31T19M29T20CommitAndPublishE161() modifies self.phase;
+  operation M31T03LocalDecision() modifies self.phase, self.localRefusal;
+  operation M29T17RecheckProtectedDecision() modifies self.phase, self.turnRechecked;
+}
+
+population boundaries: Boundary;
