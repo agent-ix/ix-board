@@ -92,6 +92,44 @@ fn independent_move_survives_unknown_case_but_missing_authority_wins_first() {
 }
 
 #[test]
+fn exact_delivery_proves_dispatch_but_neither_audit_nor_unqualified_delegation() {
+    let policy = embedded().unwrap();
+    let mut record = record("SWM-1", "Assigned", json!({}), json!({}));
+    let binding = |kind: &str, tickets: &[&str]| -> declared_child::DeclaredBinding {
+        serde_json::from_value(json!({
+            "schema":1,"child_id":"child-a","kind":kind,"tickets":tickets,
+            "parent":{"program":"AIDLC","binding":record.binding,
+                "assignment":{"revision":"generation","set_at_ms":10,"tickets":{"SWM-1":9,"SWM-2":10}}},
+            "source":"declared_repair","call":null,
+            "envelope_sha256":"fixture","committed_at_ms":10,
+        })).unwrap()
+    };
+    let audit = declared_child::Projection {
+        bindings: vec![binding("audit", &["SWM-1", "SWM-2"])],
+        unbound_child_ids: vec![],
+    };
+    let delivery = declared_child::Projection {
+        bindings: vec![binding("delivery", &["SWM-1"])],
+        unbound_child_ids: vec![],
+    };
+    let answer = evaluate_case(policy, &record, Some(&audit)).unwrap();
+    assert_eq!(answer.effect.result, EffectResult::Hold);
+    assert_eq!(answer.missing_fact.as_deref(), Some("dispatch_verified"));
+    let answer = evaluate_case(policy, &record, Some(&delivery)).unwrap();
+    assert_eq!(answer.effect.result, EffectResult::Handoff);
+
+    record.facts.insert("dispatch_verified".into(), Some(false));
+    let answer = evaluate_case(policy, &record, Some(&delivery)).unwrap();
+    assert_eq!(answer.effect.result, EffectResult::Hold);
+    assert_eq!(answer.missing_fact.as_deref(), Some("dispatch_verified"));
+
+    record.state = "Building".into();
+    let answer = evaluate_case(policy, &record, Some(&delivery)).unwrap();
+    assert_eq!(answer.effect.result, EffectResult::Hold);
+    assert_eq!(answer.missing_fact.as_deref(), Some("delegation_verified"));
+}
+
+#[test]
 fn reviewer_move_is_visible_without_granting_the_lead_and_absent_dependency_is_named() {
     let policy = embedded().unwrap();
     let children = declared_child::Projection::default();

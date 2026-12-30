@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     declared_child,
     declared_policy::{
-        BuildIdentity, BuildPhase, Decision, EffectResult, Facts, Input, Owner, Policy,
+        BuildIdentity, BuildPhase, Decision, EffectResult, FactSource, Facts, Input, Owner, Policy,
         PolicyError, Resolution,
     },
 };
@@ -59,7 +59,7 @@ pub(crate) fn evaluate(
         .map_or(&[][..], |view| &view.cases);
     let mut cases = records
         .iter()
-        .map(|record| evaluate_case(policy, record))
+        .map(|record| evaluate_case(policy, record, evidence.children))
         .collect::<Result<Vec<_>, _>>()?;
     let (case_moves, mut missing) = move_evidence(policy, records, &cases);
     let mut counts = BTreeMap::new();
@@ -195,10 +195,39 @@ fn lane_authority_gap(evidence: &LaneEvidence<'_>) -> Option<String> {
     None
 }
 
-fn evaluate_case(policy: &Policy, record: &CaseRecord) -> Result<Decision, PolicyError> {
+fn evaluate_case(
+    policy: &Policy,
+    record: &CaseRecord,
+    children: Option<&declared_child::Projection>,
+) -> Result<Decision, PolicyError> {
+    let mut facts = record.facts.clone();
+    if policy
+        .fact_sources("dispatch_verified")
+        .is_some_and(|sources| {
+            sources.contains(&FactSource::RelayDispatch)
+                && sources.contains(&FactSource::NativeJournal)
+        })
+        && let Some(children) = children
+    {
+        // The projection already joins the direct child to the current
+        // native parent, assignment epoch and verified relay declaration.
+        let mut delivery = children.bindings.iter().filter(|binding| {
+            binding.kind == declared_child::Kind::Delivery
+                && binding.tickets.len() == 1
+                && binding.tickets[0] == record.ticket
+        });
+        if delivery.next().is_some() {
+            let unique = delivery.next().is_none();
+            let contradicted = facts.get("dispatch_verified") == Some(&Some(false));
+            facts.insert(
+                "dispatch_verified".into(),
+                (unique && !contradicted).then_some(true),
+            );
+        }
+    }
     let mut decision = policy.evaluate(&Input::Case {
         state: record.state.clone(),
-        facts: record.facts.clone(),
+        facts,
         triggers: record.triggers.clone(),
     })?;
     decision.ticket = Some(record.ticket.clone());
