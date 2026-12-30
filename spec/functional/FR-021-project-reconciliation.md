@@ -44,6 +44,7 @@ to 14. It SHALL perform read-only Linear and GitHub operations.
 | FR-021-AC-3 | The CLI accepts the project selector, optional scope, and positive stale-day threshold; terminal and JSON output expose the same five finding groups. | Test |
 | FR-021-AC-4 | A project's UUID, slug/identifier and exact name resolve to the same canonical project and identical reconciliation findings, without case sensitivity. UUID or slug matches take precedence over colliding names, using the same resolver as explicit project scope; unknown selectors and ambiguous names still fail. | Test |
 | FR-021-AC-5 | When an issue's first attachment page reports a next page, the reader requests the issue's following pages by issue id and cursor, 250 at a time, until a page reports none, and the issue lists every attachment with its list complete; a list still reporting a next page after four follow-up pages stays incomplete with the attachments read. | Test |
+| FR-021-AC-6 | Branches are searched only for started tickets that no pull request accounts for, by ticket identifier, never by listing a repository's branches. A search that fails or is cut off without an exact match emits a warning naming the ticket and repository and withholds only that ticket's missing-PR-or-branch finding. | Test |
 
 ## Dependencies
 

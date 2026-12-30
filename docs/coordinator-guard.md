@@ -36,7 +36,7 @@ ix-board scope set --program QSL "QSL Compiler, Runtime & Tooling"
 ```
 
 The collector resolves the scope's projects against a complete bounded Linear snapshot.
-It checks current lane assignments, open pull requests, branches and blocker references before identifying unowned ready work.
+It checks current lane assignments, open pull requests, blocker references and the branches that name a ready candidate before identifying unowned ready work. A GitHub repository that cannot be read is reported as its own `github.pulls:<owner>/<name>` or `github.branches:<owner>/<name>` source finding; lanes stay verified.
 The program's `lanes` list is the roster: the check evaluates exactly those lanes and no others.
 A lane's tickets come only from the ticket references of its ix-relay lane scope.
 A shared human assignee alone does not establish worker ownership. Branch-only ownership remains uncertain until reconciled.
