@@ -43,6 +43,7 @@ mod declared_build;
 const ID_PREFIX: &str = "codex-wake-v2:";
 pub(super) const RECHECK_INTERVAL: Duration = Duration::from_secs(20);
 const SOURCE_AGE_MS: i64 = 10_000;
+const RESUMED_RENEWAL_WINDOW_MS: i64 = 2 * RECHECK_INTERVAL.as_millis() as i64;
 
 pub(crate) fn lease_id(declared: &str) -> Option<&str> {
     let id = declared.strip_prefix(ID_PREFIX)?;
@@ -53,7 +54,7 @@ pub(crate) fn lease_id(declared: &str) -> Option<&str> {
     .then_some(id)
 }
 
-fn work_binding(binding: &Binding) -> Option<WorkBinding> {
+pub(crate) fn work_binding(binding: &Binding) -> Option<WorkBinding> {
     Some(WorkBinding {
         address: binding.address.clone(),
         machine: binding.machine.parse().ok()?,
@@ -329,23 +330,6 @@ pub(super) fn recipient_has_saved_wait(
     .as_ref()
     .and_then(|record| accepted_wait_for_scope(record, scope_set_at_ms))
     .is_some()
-}
-
-pub(super) fn recipient_has_declared_wait(
-    target: &Target,
-    session: &str,
-    scope_set_at_ms: i64,
-) -> bool {
-    declared_wait_for_scope(
-        &StopContext {
-            program: &target.program,
-            lane: &target.lane,
-            session,
-            child: None,
-        },
-        scope_set_at_ms,
-    )
-    .is_ok_and(|wait| wait.is_some())
 }
 
 fn declared_wait_for_scope(
@@ -686,14 +670,28 @@ impl Watch {
                 let expected = rebound_lease(wait, &stored, &recipient)
                     .filter(|lease| same_assignment(lease, &report, watcher, &recipient))
                     .ok_or("replacement Codex lease differs from the accepted wait")?;
-                declared_case_for_delivery(&report, wait, &expected)?;
+                let (case, _) = declared_case_for_delivery(&report, wait, &expected)?;
                 if !report.wake_tickets.contains(&expected.request.ticket)
                     || !resumed_attempt_is_current(builds, wait, &expected, source_time)
                 {
                     return Err("replacement Codex build differs from the accepted attempt");
                 }
                 if stored == expected {
-                    Some(stored)
+                    if let Some(request) =
+                        resumed_renewal_request(builds, &stored, now, source_time)
+                    {
+                        let renewed = relay
+                            .renew_scoped_codex_wake_lease(&stored, &request)
+                            .map_err(|_| "resumed Codex wake renewal unavailable")?
+                            .filter(|lease| verified_resumed_renewal(&stored, lease, &request))
+                            .ok_or("resumed Codex wake renewal refused or lease expired")?;
+                        let mut original = renewed.clone();
+                        original.recipient.clone_from(&wait.evidence.recipient);
+                        declared_build::bind(&original, &case)?;
+                        Some(renewed)
+                    } else {
+                        Some(stored)
+                    }
                 } else {
                     if !recovery::eligible_row(row, &report) {
                         return Err("replacement Codex lease rebind requires a verified idle lane");
@@ -871,10 +869,18 @@ fn resumed_attempt_is_current(
     lease: &CodexWakeLease,
     observed_at_ms: i64,
 ) -> bool {
-    let request = &lease.request;
     if let Some(completion) = completion_for(builds, lease, observed_at_ms) {
         return wait.stop.observed_at_ms <= completion.finished_at_ms;
     }
+    resumed_attempt_running(builds, lease, observed_at_ms)
+}
+
+fn resumed_attempt_running(
+    builds: &[super::sources::Build],
+    lease: &CodexWakeLease,
+    observed_at_ms: i64,
+) -> bool {
+    let request = &lease.request;
     let mut running = builds
         .iter()
         .filter(|build| build.ticket == request.ticket)
@@ -884,6 +890,40 @@ fn resumed_attempt_is_current(
             && attempt.queued_at_ms == request.queued_at_ms
             && attempt.running_at_ms == request.running_at_ms
     }) && running.next().is_none()
+}
+
+#[implements("FR-058-AC-5")]
+fn resumed_renewal_request(
+    builds: &[super::sources::Build],
+    lease: &CodexWakeLease,
+    now: i64,
+    observed_at_ms: i64,
+) -> Option<CodexWakeRequest> {
+    ((1..=RESUMED_RENEWAL_WINDOW_MS).contains(&lease.expires_at_ms.saturating_sub(now))
+        && observed_at_ms > lease.request.observed_at_ms
+        && completion_for(builds, lease, observed_at_ms).is_none()
+        && resumed_attempt_running(builds, lease, observed_at_ms))
+    .then(|| CodexWakeRequest {
+        observed_at_ms,
+        ..lease.request.clone()
+    })
+}
+
+fn verified_resumed_renewal(
+    stored: &CodexWakeLease,
+    renewed: &CodexWakeLease,
+    request: &CodexWakeRequest,
+) -> bool {
+    let exact = CodexWakeLease {
+        request: request.clone(),
+        observed_at_ms: renewed.observed_at_ms,
+        expires_at_ms: renewed.expires_at_ms,
+        ..stored.clone()
+    };
+    renewed == &exact
+        && renewed.observed_at_ms >= request.observed_at_ms
+        && renewed.observed_at_ms > stored.observed_at_ms
+        && renewed.expires_at_ms > stored.expires_at_ms
 }
 
 fn rebound_lease(
@@ -1238,12 +1278,22 @@ pub(super) fn read_recipient(report: &Report, eligible: impl FnOnce(&str) -> boo
 }
 
 #[implements("FR-058-AC-5")]
-pub(super) fn read_declared_recipient(report: &Report) -> Option<Task> {
-    let wait = saved_wait(report).ok()??;
-    if !report.wake_tickets.contains(&wait.ticket) {
-        return None;
+pub(super) fn read_exact_recipient(report: &Report, id: &str) -> Result<Task, &'static str> {
+    let wait = saved_wait(report)?
+        .ok_or("accepted Stop for the requested Codex build wake unavailable")?;
+    exact_recipient_task(report, &wait, id, read_recipient_wait)
+}
+
+fn exact_recipient_task(
+    report: &Report,
+    wait: &AcceptedWait,
+    id: &str,
+    read: impl FnOnce(&Report, &AcceptedWait) -> Result<Option<Task>, &'static str>,
+) -> Result<Task, &'static str> {
+    if wait.id != id || !report.wake_tickets.contains(&wait.ticket) {
+        return Err("requested Codex build wake does not match the current accepted Stop");
     }
-    read_recipient_wait(report, &wait).ok().flatten()
+    read(report, wait)?.ok_or("Codex build wake is unspent or its terminal attempt is unavailable")
 }
 
 fn read_recipient_wait(
@@ -1273,7 +1323,13 @@ fn read_recipient_wait(
         if !report.declared_build_route {
             return Err("accepted declared wait requires current declared role authority");
         }
-        declared_case_for_delivery(report, accepted, &lease)?;
+        #[cfg(not(target_os = "linux"))]
+        return Err("declared build readback requires the local verified Codex host");
+        #[cfg(target_os = "linux")]
+        {
+            crate::agents::lead_eval::verify_declared_wake_caller(&report.binding)?;
+            declared_case_for_delivery(report, accepted, &lease)?;
+        }
     }
     let builds =
         super::sources::local_builds(&report.lane, Instant::now() + Duration::from_millis(500))

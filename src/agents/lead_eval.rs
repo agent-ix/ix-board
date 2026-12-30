@@ -61,8 +61,32 @@ pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
 /// Check the attached thread reported by the exact live role's Herdr server.
 #[implements("FR-058-AC-5")]
 pub(crate) fn verify_resume_attachment(binding: &Binding) -> Result<(), &'static str> {
-    let (process, _, _, socket) =
+    let (process, _, home, socket) =
         configured_role(binding).map_err(|_| "replacement Codex role unavailable")?;
+    if !herdr_has_resume_thread(binding, &socket)? {
+        verify_declared_resume_role(binding, &home, &socket)?;
+        let recipient = crate::lead::codex_wake::work_binding(binding)
+            .ok_or("invalid retained Codex resume binding")?;
+        let proof = relay_core::codex_resume::verify(&relay_core::codex_resume::ResumeSite {
+            machine: &recipient.machine,
+            lane: &recipient.address,
+            pane: &recipient.pane,
+            socket: &socket,
+            process_id: recipient.process_id,
+        })
+        .map_err(|_| "protected Codex resume evidence unavailable")?
+        .ok_or("protected Codex resume completion unavailable")?;
+        if proof.session != recipient.session || proof.home != home {
+            return Err("protected Codex resume completion does not match the current role");
+        }
+    }
+    process
+        .still_current()
+        .then_some(())
+        .ok_or("replacement Codex process changed during native attachment verification")
+}
+
+fn herdr_has_resume_thread(binding: &Binding, socket: &Path) -> Result<bool, &'static str> {
     let raw = super::run_with_output_limit(
         Command::new("herdr")
             .env("HERDR_SOCKET_PATH", socket)
@@ -74,19 +98,88 @@ pub(crate) fn verify_resume_attachment(binding: &Binding) -> Result<(), &'static
     .map_err(|_| "replacement Herdr attachment unavailable")?;
     let agents =
         super::parse_agents(&raw).map_err(|_| "replacement Herdr attachment unavailable")?;
+    resume_thread_report(binding, &agents)
+}
+
+fn resume_thread_report(
+    binding: &Binding,
+    agents: &[super::HerdrAgent],
+) -> Result<bool, &'static str> {
     let mut matching = agents.iter().filter(|agent| {
         agent.pane_id == binding.pane || agent.session_id() == Some(binding.session.as_str())
     });
-    if !matching.next().is_some_and(|agent| {
-        agent.pane_id == binding.pane
-            && agent.agent == "codex"
-            && agent.session_id() == Some(binding.session.as_str())
-    }) || matching.next().is_some()
-        || !process.still_current()
+    let agent = matching
+        .next()
+        .ok_or("replacement Codex pane is absent from Herdr")?;
+    if agent.pane_id != binding.pane
+        || agent.agent != "codex"
+        || matching.next().is_some()
+        || agent
+            .session_id()
+            .is_some_and(|reported| reported != binding.session)
     {
         return Err("replacement Codex thread is not uniquely attached to the verified Herdr pane");
     }
+    Ok(agent.session_id().is_some())
+}
+
+#[implements("FR-058-AC-5")]
+pub(crate) fn verify_declared_wake_caller(binding: &Binding) -> Result<(), &'static str> {
+    let (process, _, home, socket) =
+        configured_role(binding).map_err(|_| "declared build readback role unavailable")?;
+    let start = process
+        .start_ticks()
+        .ok_or("declared readback process generation unavailable")?;
+    let native_thread = std::env::var_os("CODEX_THREAD_ID");
+    if native_thread.as_deref() != Some(OsStr::new(&binding.session))
+        || !callback_context_matches(binding, &home, &socket, |name| std::env::var_os(name))
+        || !process.owns_callback(start)
+    {
+        return Err("declared build readback did not originate inside the exact Codex process");
+    }
     Ok(())
+}
+
+fn verify_declared_resume_role(
+    binding: &Binding,
+    home: &Path,
+    socket: &Path,
+) -> Result<String, &'static str> {
+    let role = read_role_json(&home.join(".codex-role-lane.json"), 4096)
+        .map_err(|_| "replacement Codex role manifest unavailable")?;
+    let program = role["program"]
+        .as_str()
+        .filter(|program| relay_core::program::is_program_name(program))
+        .ok_or("replacement Codex role program unavailable")?;
+    role_child_dispatch(&role, program, &binding.address, socket)?
+        .then(|| program.to_owned())
+        .ok_or("replacement Codex role has no declared resume authority")
+}
+
+#[implements("FR-058-AC-5")]
+pub(crate) fn prepare_resume(
+    recipient: &relay_core::work::WorkBinding,
+    probe: &str,
+) -> Result<String, String> {
+    let binding = crate::lead::resume::native_binding(recipient);
+    let (process, owner_home, home, socket) = configured_role(&binding)?;
+    let program = verify_declared_resume_role(&binding, &home, &socket)?;
+    if herdr_has_resume_thread(&binding, &socket)? {
+        return Err("Codex already has a native Herdr session report".into());
+    }
+    let (rollout_home, rollout_socket, rollout) = parent_files(&binding)?;
+    if rollout_home != home || rollout_socket != socket || !process.still_current() {
+        return Err("replacement Codex process changed during resume preparation".into());
+    }
+    let hooks = read_role_json(&home.join("hooks.json"), 64 * 1024)?;
+    let pin = board_pin(&hooks, &program, &binding.address)?;
+    let (board, expected) = executable_identity(pin, &owner_home)?;
+    let running = std::env::current_exe().map_err(|error| error.to_string())?;
+    if executable_identity(&running, &owner_home)?.1 != expected {
+        return Err("resume preparation requires the Board executable pinned in the role".into());
+    }
+    relay_core::codex_resume::prepare(recipient, &socket, &rollout, &board, probe)
+        .map_err(|error| error.to_string())
 }
 
 fn configured_role(binding: &Binding) -> Result<(CodexProcess, PathBuf, PathBuf, PathBuf), String> {
@@ -479,6 +572,45 @@ mod tests {
 
     use super::role_child_dispatch;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-058-AC-5")]
+    fn only_a_unique_codex_pane_with_a_missing_report_may_consult_resume_proof() {
+        let binding = relay_work_wire::Binding {
+            machine: "titan".into(),
+            pane: "w1:p1".into(),
+            session: "thread".into(),
+            process_id: 123,
+            kind: "codex".into(),
+            address: "titan:dev:lead".into(),
+        };
+        let classify = |agents: serde_json::Value| {
+            let agents = super::super::parse_agents(
+                &serde_json::json!({"result":{"agents":agents}}).to_string(),
+            )
+            .unwrap();
+            super::resume_thread_report(&binding, &agents)
+        };
+        let row = |pane: &str, session: Option<&str>| {
+            serde_json::json!({
+                "pane_id":pane,"agent":"codex","agent_status":"idle",
+                "agent_session":session.map(|value| serde_json::json!({"value":value}))
+            })
+        };
+        assert_eq!(
+            classify(serde_json::json!([row("w1:p1", Some("thread"))])),
+            Ok(true)
+        );
+        assert_eq!(classify(serde_json::json!([row("w1:p1", None)])), Ok(false));
+        assert!(classify(serde_json::json!([row("w1:p1", Some("other"))])).is_err());
+        assert!(
+            classify(serde_json::json!([
+                row("w1:p1", None),
+                row("w1:p2", Some("thread"))
+            ]))
+            .is_err()
+        );
+    }
 
     #[test]
     #[trace("FR-057-AC-24")]

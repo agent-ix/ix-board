@@ -27,6 +27,7 @@ pub use evidence::{Freshness, prefetch_program};
 pub mod list;
 pub(crate) mod native;
 pub(crate) mod recovery;
+pub(crate) mod resume;
 mod review_authority;
 mod reviews;
 mod role_stop;
@@ -64,7 +65,13 @@ pub enum Command {
     /// Show the leads and assigned tickets in one program.
     List(list::Args),
     /// Report cached assignment progress and the next authorized duty as JSON.
-    Check(Target),
+    Check {
+        #[command(flatten)]
+        target: Target,
+        /// Read an explicit build wake receipt issued to the current native recipient.
+        #[arg(long)]
+        build_wake: Option<String>,
+    },
     /// Record a verified in-use target deferral after completing all other cleanup.
     DeferCleanup(cleanup::Args),
     /// Reconcile scoped obligations after the turn ends.
@@ -77,6 +84,12 @@ pub enum Command {
     DeclareChildBinding(DeclareChildBindingArgs),
     /// Coordinator-authenticated adoption of one exact currently assigned case.
     CaseAdopt(declared_case_cli::AdoptArgs),
+    /// Prepare a one-shot native Codex association for the specified pane and thread.
+    ResumePrepare(resume::PrepareArgs),
+    /// Record native proof from inside the resumed Codex process.
+    ResumeAttest(resume::AttestArgs),
+    /// Verify the exact native Codex activation without requiring a build lease.
+    ResumeVerify(resume::SiteArgs),
     /// Read a main Stop event on stdin. Observe only unless --enforce is present.
     Stop {
         #[command(flatten)]
@@ -962,28 +975,19 @@ pub(super) fn inspect_with_native_mode(
     } else {
         false
     };
-    let receipt_check = check_receipt
+    let legacy_receipt_check = check_receipt
+        && !declared
         && initial_work.as_ref().is_some_and(|work| {
             work.binding.kind == "codex"
                 && work.scope.as_ref().is_some_and(|scope| {
-                    if declared {
-                        codex_wake::recipient_has_declared_wait(
-                            target,
-                            &work.binding.session,
-                            scope.set_at_ms,
-                        )
-                    } else {
-                        codex_wake::recipient_has_saved_wait(
-                            target,
-                            &work.binding.session,
-                            scope.set_at_ms,
-                        )
-                    }
+                    codex_wake::recipient_has_saved_wait(
+                        target,
+                        &work.binding.session,
+                        scope.set_at_ms,
+                    )
                 })
         });
-    let legacy_receipt_check = receipt_check && !declared;
-    let mut declared_readback = None;
-    if (build_only || receipt_check)
+    if build_only
         && declared
         && let Some(work) = initial_work.as_ref()
     {
@@ -996,25 +1000,14 @@ pub(super) fn inspect_with_native_mode(
             event.as_ref(),
             true,
         );
-        let mut report = declared_build_inspection(
+        return declared_build_inspection(
             target,
             &program,
             work,
             native.as_ref(),
             event,
             evaluation_mode,
-        )?;
-        if build_only || declared_readback_only(&report) {
-            return Ok(report);
-        }
-        declared_readback = report.recipient_wake.take().map(|task| {
-            (
-                task,
-                report.binding,
-                report.scope_set_at_ms,
-                report.assigned,
-            )
-        });
+        );
     }
     if evaluation_mode == EvaluationMode::BuildWake && row.is_some() && snapshot_override.is_none()
     {
@@ -1207,15 +1200,8 @@ pub(super) fn inspect_with_native_mode(
         )?;
         report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
         report.program_revision = program.revision();
-        if declared {
-            report.recipient_wake = declared_readback
-                .filter(|(_, binding, scope_at, tickets)| {
-                    binding == &report.binding
-                        && *scope_at == report.scope_set_at_ms
-                        && tickets == &report.assigned
-                })
-                .map(|(task, _, _, _)| task);
-        } else if row.is_none()
+        if !declared
+            && row.is_none()
             && let Some(entry) = program
                 .scope()
                 .lanes
@@ -1444,14 +1430,24 @@ fn declared_build_inspection(
         now,
         true,
     );
-    if mode == EvaluationMode::Fresh {
-        report.recipient_wake = codex_wake::read_declared_recipient(&report);
-    }
     Ok(report)
 }
 
-fn declared_readback_only(report: &Report) -> bool {
-    report.recipient_wake.is_some() && report.assigned.len() == 1
+#[implements("FR-058-AC-5")]
+fn inspect_build_wake(target: &Target, wake: &str) -> Result<Report, &'static str> {
+    let id = codex_wake::lease_id(wake).ok_or("invalid Codex build wake receipt")?;
+    let mut report = inspect_with_native_mode(
+        target,
+        false,
+        None,
+        None,
+        &mut None,
+        None,
+        &mut None,
+        EvaluationMode::BuildWake,
+    )?;
+    report.recipient_wake = Some(codex_wake::read_exact_recipient(&report, id)?);
+    Ok(report)
 }
 
 fn read_halt_authority(
@@ -2225,7 +2221,7 @@ fn managed_code_lead_stop(
     "FR-062-AC-4"
 )]
 pub fn run(command: Command) -> ExitCode {
-    let (target, stop, enforce) = match command {
+    let (target, stop, enforce, build_wake) = match command {
         Command::List(args) => return list::run(args),
         Command::DeferCleanup(args) => return cleanup::run(args),
         Command::Recover(args) => return recovery::run(args),
@@ -2235,7 +2231,10 @@ pub fn run(command: Command) -> ExitCode {
             return declared_execution::declare_child_binding(args);
         }
         Command::CaseAdopt(args) => return declared_case_cli::run(args),
-        Command::Check(target) => (target, false, false),
+        Command::ResumePrepare(args) => return resume::prepare(args),
+        Command::ResumeAttest(args) => return resume::attest(args),
+        Command::ResumeVerify(args) => return resume::verify(args),
+        Command::Check { target, build_wake } => (target, false, false, build_wake),
         Command::Stop {
             target,
             enforce: _,
@@ -2257,14 +2256,18 @@ pub fn run(command: Command) -> ExitCode {
         }
         Command::Stop {
             target, enforce, ..
-        } => (target, true, enforce),
+        } => (target, true, enforce, None),
     };
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let (age_sender, age_receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut age = None;
         let mut event = None;
-        let result = inspect_with_native(&target, stop, None, None, &mut age, None, &mut event);
+        let result = if let Some(wake) = build_wake {
+            inspect_build_wake(&target, &wake)
+        } else {
+            inspect_with_native(&target, stop, None, None, &mut age, None, &mut event)
+        };
         let _ = age_sender.send(age);
         let result = result.map(|mut report| {
             if !enforce {
