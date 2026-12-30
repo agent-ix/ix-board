@@ -258,8 +258,10 @@ fn adoption_record(
     })
 }
 
-#[cfg(all(test, feature = "declared-lead-policy"))]
+#[cfg(all(test, feature = "declared-lead-policy", unix))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::lead::declared_policy::embedded;
     use serde_json::json;
@@ -267,6 +269,13 @@ mod tests {
     const NOW: i64 = 10_042;
     const COORDINATOR: &str = "titan:dev:coord";
     const LANE: &str = "titan:dev:lead";
+
+    fn protected_directory() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
 
     fn fixture() -> (ProgramDefinition, Snapshot, AssignmentRevision) {
         let program = serde_json::from_value(json!({
@@ -327,7 +336,7 @@ mod tests {
             "relay:fixture-receipt".to_string(),
         ];
         let request = request(&evidence);
-        let directory = tempfile::tempdir().unwrap();
+        let directory = protected_directory();
         let mut store = CaseStore::open(&directory.path().join("cases.sqlite3"), true).unwrap();
 
         let adopted = store
@@ -408,7 +417,7 @@ mod tests {
         let sample = native::fixture(&work, Vec::new());
         let target = read_target(&work, &sample, &assignment);
         let evidence = vec!["relay:fixture-receipt".into()];
-        let directory = tempfile::tempdir().unwrap();
+        let directory = protected_directory();
         let mut store = CaseStore::open(&directory.path().join("cases.sqlite3"), true).unwrap();
         store
             .connection
