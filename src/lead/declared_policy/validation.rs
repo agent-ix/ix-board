@@ -10,6 +10,9 @@ use super::model::*;
 
 type Checked<T = ()> = Result<T, super::PolicyError>;
 
+const LEAD_LIFECYCLE: &str = "SM-CODE-FACTORY-CHANGE";
+const LEAD_PROCESS: &str = "PROC-CODE-FACTORY";
+
 const BUILD_MATCH: [IdentityField; 6] = [
     IdentityField::CaseId,
     IdentityField::Ticket,
@@ -27,8 +30,9 @@ pub(super) fn validate(
     if policy.format != "lifecycle-lead-stop/1"
         || lifecycle.format != "lifecycle/1"
         || execution.format != "lifecycle-execution/1"
-        || policy.lifecycle != lifecycle.id
-        || !policy.process.starts_with("PROC-")
+        || policy.lifecycle != LEAD_LIFECYCLE
+        || lifecycle.id != LEAD_LIFECYCLE
+        || policy.process != LEAD_PROCESS
         || policy.role != "code_lead"
         || lifecycle.title.is_empty()
     {

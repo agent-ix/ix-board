@@ -31,7 +31,8 @@ fn build_input(phase: &str, facts: Value) -> Value {
 }
 
 fn fixture() -> (Value, Value, Value) {
-    let mut policy = json!({"format":"lifecycle-lead-stop/1","lifecycle":"SM-TEST","process":"PROC-TEST","role":"code_lead",
+    let mut policy = json!({"format":"lifecycle-lead-stop/1","lifecycle":"SM-CODE-FACTORY-CHANGE",
+        "process":"PROC-CODE-FACTORY","role":"code_lead",
         "case_move_selection":{"applicability":"recorded_case_triggers","evidence":"three_valued_all",
             "resolution":"unique_proven","fallback":"ordered_non_moves",
             "on_unknown":{"result":"hold","instruction":"verify_case_evidence"},
@@ -96,7 +97,7 @@ fn fixture() -> (Value, Value, Value) {
         })
         .collect::<serde_json::Map<_, _>>();
     policy["facts"] = Value::Object(names);
-    let lifecycle = json!({"format":"lifecycle/1","id":"SM-TEST","title":"Fixture","states":["Fixture"],"moves":[
+    let lifecycle = json!({"format":"lifecycle/1","id":"SM-CODE-FACTORY-CHANGE","title":"Fixture","states":["Fixture"],"moves":[
         {"from":"Fixture","to":"Fixture","operation":"freeze_for_review","guard":null},
         {"from":"Fixture","to":"Fixture","operation":"second_move","guard":null},
         {"from":"Fixture","to":"Fixture","operation":"third_move","guard":null}
@@ -106,7 +107,7 @@ fn fixture() -> (Value, Value, Value) {
     ]});
     let execution = json!({"format":"lifecycle-execution/1","compensation":{"default":{
         "refusal":"hold","timeout":"hold","crash":"hold","illegal_stop":"hold"}},
-        "lifecycles":{"SM-TEST":{"roles":{"code-lead":{"owned":["Fixture"],"wait":[],"resume_owner_field":null}},
+        "lifecycles":{"SM-CODE-FACTORY-CHANGE":{"roles":{"code-lead":{"owned":["Fixture"],"wait":[],"resume_owner_field":null}},
         "operations":{"freeze_for_review":binding,"second_move":binding,"third_move":binding}}}});
     (policy, lifecycle, execution)
 }
@@ -258,6 +259,28 @@ fn loader_rejects_bad_cross_references_and_weakened_stop_effects() {
     }
 }
 
+#[test]
+#[trace("FR-057-AC-18")]
+fn loader_requires_the_declared_code_factory_process_and_lifecycle() {
+    let mut wrong_process = fixture();
+    wrong_process.0["process"] = json!("PROC-DIFFERENT");
+    assert!(matches!(
+        load(&wrong_process),
+        Err(PolicyError::InvalidPolicy(_))
+    ));
+
+    let mut wrong_lifecycle = fixture();
+    wrong_lifecycle.0["lifecycle"] = json!("SM-DIFFERENT");
+    wrong_lifecycle.1["id"] = json!("SM-DIFFERENT");
+    let lifecycles = wrong_lifecycle.2["lifecycles"].as_object_mut().unwrap();
+    let execution = lifecycles.remove("SM-CODE-FACTORY-CHANGE").unwrap();
+    lifecycles.insert("SM-DIFFERENT".into(), execution);
+    assert!(matches!(
+        load(&wrong_lifecycle),
+        Err(PolicyError::InvalidPolicy(_))
+    ));
+}
+
 fn corpus() -> Value {
     let references = [
         (
@@ -373,4 +396,22 @@ fn conformance_checks_cover_the_export_and_compare_resolution() {
 fn ordinary_build_reports_unavailable_without_private_inputs() {
     assert!(matches!(embedded(), Err(PolicyError::Unavailable)));
     assert_eq!(embedded_sha256(), None);
+}
+
+#[test]
+#[cfg(feature = "declared-lead-policy")]
+#[trace("FR-057-AC-18")]
+fn release_runtime_loads_the_exact_conformance_checked_policy() {
+    use sha2::{Digest, Sha256};
+
+    let policy = embedded().unwrap();
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/declared-lead-policy.json"));
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    assert_eq!(embedded_sha256(), Some(digest.as_str()));
+    let initial = policy.initial_state().unwrap();
+    assert!(
+        policy
+            .canonical_transitions()
+            .any(|edge| edge.from == initial)
+    );
 }
