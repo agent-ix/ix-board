@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Keep the native observer's Board watcher tied to the disposable evaluator.
+
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    net::Shutdown,
+    os::unix::{
+        net::{UnixListener, UnixStream},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const START: u8 = 1;
+const REAPED: u8 = 2;
+const STARTED: u8 = 3;
+const POLL: Duration = Duration::from_millis(50);
+const CLEANUP_BOUND: Duration = Duration::from_secs(5);
+
+pub(super) struct NativeWatcher {
+    scratch: tempfile::TempDir,
+    listener: Option<UnixListener>,
+    control: Option<UnixStream>,
+}
+
+impl NativeWatcher {
+    pub(super) fn prepare() -> Result<Self, String> {
+        let scratch = tempfile::Builder::new()
+            .prefix("ix-board-wait-")
+            .tempdir()
+            .map_err(|error| format!("create private native wait scratch: {error}"))?;
+        let listener = UnixListener::bind(scratch.path().join("watch.sock"))
+            .map_err(|error| format!("bind private native watcher control: {error}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            scratch,
+            listener: Some(listener),
+            control: None,
+        })
+    }
+
+    pub(super) fn scratch(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    pub(super) fn socket(&self) -> PathBuf {
+        self.scratch().join("watch.sock")
+    }
+
+    pub(super) fn authorize(&mut self, timeout: Duration) -> Result<(), String> {
+        // Only an accepted connection receives permission to start. Dropping the
+        // listener fences simultaneous and late starts before they can spawn Board.
+        let listener = self
+            .listener
+            .take()
+            .ok_or("native watcher launch was already used")?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(CLEANUP_BOUND))
+                        .map_err(|error| error.to_string())?;
+                    stream
+                        .set_write_timeout(Some(CLEANUP_BOUND))
+                        .map_err(|error| error.to_string())?;
+                    self.control = Some(stream);
+                    let control = self.control.as_mut().expect("assigned control");
+                    control
+                        .write_all(&[START])
+                        .map_err(|error| format!("authorize private native watcher: {error}"))?;
+                    let mut response = [0];
+                    control.read_exact(&mut response).map_err(|error| {
+                        format!("wait for private native watcher startup: {error}")
+                    })?;
+                    return (response == [STARTED]).then_some(()).ok_or_else(|| {
+                        "private native watcher returned an invalid startup receipt".into()
+                    });
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(POLL);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(
+                        "the native observer did not connect to its private watcher control".into(),
+                    );
+                }
+                Err(error) => return Err(format!("accept private native watcher: {error}")),
+            }
+        }
+    }
+
+    pub(super) fn stop(&mut self) -> Result<(), String> {
+        self.listener.take();
+        let Some(mut control) = self.control.take() else {
+            return Ok(());
+        };
+        control
+            .shutdown(Shutdown::Write)
+            .map_err(|error| format!("close private native watcher control: {error}"))?;
+        let mut response = [0];
+        control.read_exact(&mut response).map_err(|error| {
+            format!("wait for the private native watcher to be reaped: {error}")
+        })?;
+        if response != [REAPED] {
+            return Err("private native watcher returned an invalid cleanup receipt".into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NativeWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+pub(crate) fn run(
+    socket: &Path,
+    board: &Path,
+    program: &str,
+    lane: &str,
+    log: &Path,
+) -> Result<(), String> {
+    if !board.is_absolute()
+        || !program.starts_with("AIDLC_SW1500_")
+        || !super::lane_parts(lane)?[1].starts_with("swm1500-")
+    {
+        return Err("native watcher requires its absolute Board and private fixture scope".into());
+    }
+    let control = await_authorization(socket)?;
+    let stdout = File::create_new(log)
+        .map_err(|error| format!("create private native Board watcher log: {error}"))?;
+    let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
+    let mut command = Command::new(board);
+    command
+        .args([
+            "lead",
+            "recover",
+            "--program",
+            program,
+            "--lane",
+            lane,
+            "--watch",
+            "--enforce",
+            "--codex-wake",
+            "--json",
+        ])
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
+    run_owned(command, control)
+}
+
+fn await_authorization(socket: &Path) -> Result<UnixStream, String> {
+    let mut control = UnixStream::connect(socket)
+        .map_err(|error| format!("connect to private evaluator watcher control: {error}"))?;
+    control
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(|error| error.to_string())?;
+    let mut start = [0];
+    control
+        .read_exact(&mut start)
+        .map_err(|error| format!("read native watcher authorization: {error}"))?;
+    if start != [START] {
+        return Err("the private evaluator did not authorize this watcher".into());
+    }
+    control
+        .set_read_timeout(Some(POLL))
+        .map_err(|error| error.to_string())?;
+    control
+        .set_write_timeout(Some(CLEANUP_BOUND))
+        .map_err(|error| error.to_string())?;
+    Ok(control)
+}
+
+fn run_owned(mut command: Command, mut control: UnixStream) -> Result<(), String> {
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        let supervisor = rustix::process::getpid();
+        // SAFETY: both calls here are direct process syscalls, with no allocation.
+        unsafe {
+            command.pre_exec(move || {
+                rustix::process::set_parent_process_death_signal(Some(
+                    rustix::process::Signal::KILL,
+                ))?;
+                if rustix::process::getppid() != Some(supervisor) {
+                    return Err(io::Error::from(rustix::io::Errno::SRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("start owned native Board watcher: {error}"))?;
+    let mut signal = [0];
+    let result = if let Err(error) = control.write_all(&[STARTED]) {
+        Err(format!(
+            "private evaluator did not receive watcher startup: {error}"
+        ))
+    } else {
+        loop {
+            match control.read(&mut signal) {
+                Ok(0) => break Ok(()),
+                Ok(_) => break Err("unexpected request on private watcher control".into()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => break Err(format!("private native watcher control lost: {error}")),
+            }
+            match child.try_wait() {
+                Ok(Some(exit)) => {
+                    return Err(format!(
+                        "native Board watcher exited before teardown ({exit})"
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => break Err(format!("inspect private Board watcher: {error}")),
+            }
+        }
+    };
+
+    // The child has not been reaped. Its PID is still reserved and identifies
+    // the process group formed for this one invocation.
+    let _ = rustix::process::kill_process_group(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::KILL,
+    );
+    let _ = child.kill();
+    let deadline = Instant::now() + CLEANUP_BOUND;
+    loop {
+        if child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            control
+                .write_all(&[REAPED])
+                .map_err(|error| error.to_string())?;
+            return result;
+        }
+        if Instant::now() >= deadline {
+            return Err("owned native Board watcher exceeded its cleanup bound".into());
+        }
+        thread::sleep(POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(exit: Result<(), &'static str>, explicit: bool) {
+        let evidence = tempfile::tempdir().unwrap();
+        let durable = evidence.path().join("watcher.jsonl");
+        std::fs::write(&durable, "retained watcher sample\n").unwrap();
+        let mut watcher = NativeWatcher::prepare().unwrap();
+        let scratch = watcher.scratch().to_owned();
+        std::fs::create_dir(scratch.join("native-lead-inputs.fixture")).unwrap();
+        let socket = watcher.socket();
+        let supervisor = thread::spawn(move || {
+            let control = await_authorization(&socket).unwrap();
+            let mut command = Command::new("/bin/sleep");
+            command.arg("60");
+            run_owned(command, control)
+        });
+        let start = Instant::now();
+        let run = (move || {
+            watcher.authorize(Duration::from_secs(5)).unwrap();
+            assert!(scratch_exists(&watcher));
+            if explicit {
+                watcher.stop().unwrap();
+            }
+            exit
+        })();
+
+        assert_eq!(run, exit);
+        assert_eq!(supervisor.join().unwrap(), Ok(()));
+        assert!(start.elapsed() < Duration::from_secs(12));
+        assert!(!scratch.exists());
+        assert_eq!(
+            std::fs::read_to_string(durable).unwrap(),
+            "retained watcher sample\n"
+        );
+    }
+
+    fn scratch_exists(watcher: &NativeWatcher) -> bool {
+        watcher
+            .scratch()
+            .join("native-lead-inputs.fixture")
+            .is_dir()
+    }
+
+    #[test]
+    fn successful_fixture_reaps_native_watcher_then_removes_scratch() {
+        fixture(Ok(()), true);
+    }
+
+    #[test]
+    fn failed_fixture_drop_reaps_native_watcher_then_removes_scratch() {
+        fixture(Err("fixture failed"), false);
+    }
+}

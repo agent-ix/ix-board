@@ -25,12 +25,15 @@ use super::lifecycle::{
 mod delayed_admission;
 #[path = "native_plan.rs"]
 mod native_plan;
+#[path = "live_native_watcher.rs"]
+mod native_watcher;
 #[path = "live_restart_driver.rs"]
 mod restart_driver;
 #[path = "live_wait_driver.rs"]
 mod wait_driver;
 pub(super) use delayed_admission::verify_private_build_queue;
 pub(crate) use delayed_admission::{fixture_queue_check, hold_slot};
+pub(crate) use native_watcher::run as run_native_watcher;
 pub(crate) use wait_driver::fixture_wait;
 
 const FIXTURE_TICKET: &str = "SWM-1500";
@@ -345,7 +348,12 @@ impl Drop for PrivateHerdr {
 struct PrivateWatcher(Child);
 
 impl PrivateWatcher {
-    fn relay(root: &Path, herdr: &PrivateHerdr, relay: &PrivateRedis) -> Result<Self, String> {
+    fn relay(
+        root: &Path,
+        herdr: &PrivateHerdr,
+        relay: &PrivateRedis,
+        envs: &[(&str, String)],
+    ) -> Result<Self, String> {
         let log = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -354,6 +362,7 @@ impl PrivateWatcher {
         Command::new(find_executable("relay-watcher")?)
             .args(["--url", &relay.url, "--prefix", &relay.prefix])
             .envs(relay.env())
+            .envs(envs.iter().map(|(name, value)| (*name, value)))
             .env("HERDR_SOCKET_PATH", &herdr.socket)
             .env("HERDR_CONFIG_PATH", &herdr.config)
             .stdout(Stdio::null())
@@ -465,13 +474,19 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let mut build_queue = (args.wait_check == wait_driver::Check::DelayedAdmission)
         .then(|| delayed_admission::PrivateQueue::new(root, &args.lane))
         .transpose()?;
-    let build_env = build_queue
-        .as_ref()
-        .map(delayed_admission::PrivateQueue::env);
-    let build_env = build_env.as_ref().map_or(&[][..], |env| &env[..]);
+    let mut owned_native_watcher = (!blocked_case)
+        .then(native_watcher::NativeWatcher::prepare)
+        .transpose()?;
+    let mut build_env = Vec::new();
+    if let Some(queue) = &build_queue {
+        build_env.extend(queue.env());
+    }
+    if let Some(watcher) = &owned_native_watcher {
+        build_env.push(("TMPDIR", path_arg(watcher.scratch())?.into()));
+    }
     let redis = PrivateRedis::start(root, &args.session)?;
-    let herdr = PrivateHerdr::start(root, &args.session, &redis, build_env)?;
-    let _relay_watcher = PrivateWatcher::relay(root, &herdr, &redis)?;
+    let herdr = PrivateHerdr::start(root, &args.session, &redis, &build_env)?;
+    let _relay_watcher = PrivateWatcher::relay(root, &herdr, &redis, &build_env)?;
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
     let lead_tab = lane_parts[2];
@@ -509,7 +524,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let lead_home = root.join("lead-codex-home");
     let watcher_home = root.join("watcher-codex-home");
     let mut private_env = redis.env().to_vec();
-    private_env.extend_from_slice(build_env);
+    private_env.extend_from_slice(&build_env);
     private_env.push(("HERDR_CONFIG_PATH", herdr.config.display().to_string()));
     private_env.push(("HERDR_SOCKET_PATH", herdr.socket.display().to_string()));
     private_env.push(("CODEX_ROLE_SANDBOX_MODE", FULL_ACCESS_MODE.into()));
@@ -644,15 +659,25 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                     verify_foreground_checkout(&herdr, &redis, &watcher_layout.pane_id, &checkout)?;
                 queue.verify_native_environment(&observer)?;
             }
+            let watcher = owned_native_watcher
+                .as_mut()
+                .ok_or("private native watcher control missing")?;
+            let evaluator = env::current_exe()
+                .map_err(|error| format!("resolve native watcher supervisor: {error}"))?;
             let watcher_prompt = format!(
-                "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It writes the scoped watcher evidence. Leave it running: `{board_command} lead recover --program {} --lane {} --watch --enforce --codex-wake --json > {} 2>&1`. Do not message, steer, or otherwise interact with the code lead.",
+                "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It runs the scoped Board watcher and writes its evidence. Leave it running: `{} fixture-native-watcher --socket {} --board {board_command} --program {} --lane {} --log {}`. Do not message, steer, or otherwise interact with the code lead.",
                 args.program,
+                shell_word(path_arg(&evaluator)?),
+                shell_word(path_arg(&watcher.socket())?),
                 args.program,
                 args.lane,
                 shell_word(path_arg(&watcher_log)?)
             );
             write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
             prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
+            watcher.authorize(Duration::from_millis(
+                u64::from(args.samples) * args.interval_ms,
+            ))?;
         }
         if !blocked_case
             && !wait_for_watcher(
@@ -842,6 +867,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                     &watcher_log,
                     |checks, request| {
                         let mut command = tables.command(Some(checks));
+                        command.envs(build_env.iter().map(|(key, value)| (*key, value)));
                         if let Some((request, queued)) = request {
                             command
                                 .args(["--wait-request", request, "--fixture-queue-window"])
@@ -909,7 +935,17 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             _ => Err("disposable lead's native association did not survive the table runs".into()),
         },
     };
-    let result = require_fixture_proof([fixture, saved, tables, retained, association]);
+    let native_cleanup = owned_native_watcher
+        .as_mut()
+        .map_or(Ok(()), native_watcher::NativeWatcher::stop);
+    let result = require_fixture_proof([
+        fixture,
+        saved,
+        tables,
+        retained,
+        association,
+        native_cleanup,
+    ]);
     if let Some(queue) = build_queue.as_mut() {
         drop(_relay_watcher);
         drop(herdr);
