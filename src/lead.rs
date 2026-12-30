@@ -209,6 +209,10 @@ pub(crate) struct Report {
     #[serde(skip)]
     declared_build_cases: Option<crate::fleet::ledger::declared_cases::Projection>,
     #[serde(skip)]
+    resumed_build: Option<codex_wake::ResumedBuild>,
+    #[serde(skip)]
+    declared_build_readback: bool,
+    #[serde(skip)]
     declared_build_route: bool,
     #[serde(skip)]
     declared_build_pending_move: bool,
@@ -533,6 +537,8 @@ fn decide_with_source(
         declared_evaluation: None,
         declared_role_result: None,
         declared_build_cases: None,
+        resumed_build: None,
+        declared_build_readback: false,
         declared_build_route: false,
         declared_build_pending_move: false,
         declared_fallback_metrics: None,
@@ -987,7 +993,7 @@ pub(super) fn inspect_with_native_mode(
             event,
             evaluation_mode,
         )?;
-        if build_only || report.recipient_wake.is_some() {
+        if build_only || report.declared_build_readback {
             return Ok(report);
         }
     }
@@ -1410,8 +1416,7 @@ fn declared_build_inspection(
         true,
     );
     if mode == EvaluationMode::Fresh {
-        report.recipient_wake =
-            codex_wake::read_recipient(&report, |ticket| report.wake_tickets.contains(ticket));
+        codex_wake::read_declared_recipient(&mut report);
     }
     Ok(report)
 }
@@ -1482,6 +1487,7 @@ fn attach_declared_evaluation(
             .map_err(|_| ())
         });
     let mut projection = None;
+    let mut resumed_projection = None;
     match fleet_result {
         Ok((fleet, selected))
             if selected
@@ -1501,7 +1507,23 @@ fn attach_declared_evaluation(
                             now_ms,
                         ) {
                             Ok(projected) => projection = Some(projected),
-                            Err(_) => authority_gap = Some("declared_case_projection"),
+                            Err(_) => {
+                                authority_gap = Some("declared_case_projection");
+                                if report.declared_build_route
+                                    && event.is_none()
+                                    && let Ok(former) =
+                                        codex_wake::resume_projection_binding(report)
+                                    && let Ok(cases) = store.project_accepted_build(
+                                        policy,
+                                        program_name,
+                                        work,
+                                        assignment,
+                                        &former,
+                                    )
+                                {
+                                    resumed_projection = Some((former, cases));
+                                }
+                            }
                         }
                     }
                     _ => authority_gap = Some("native_assignment_binding"),
@@ -1519,6 +1541,17 @@ fn attach_declared_evaluation(
     let children = native
         .and_then(|sample| sample.declared_children.as_ref())
         .and_then(|view| view.as_ref().ok());
+    if let Some((former, cases)) = resumed_projection
+        && let Some(children) = children
+        && let Ok(pending_move) =
+            declared_lane::resumed_build_pending_move(policy, &scope, &cases, children)
+    {
+        report.resumed_build = Some(codex_wake::ResumedBuild {
+            former,
+            cases,
+            pending_move,
+        });
+    }
     if children.is_none() && authority_gap.is_none() {
         authority_gap = Some("live_child_inventory");
     }
@@ -1611,9 +1644,11 @@ fn attach_declared_evaluation(
     }
     report.declared_fallback_metrics = Some(metrics);
     report.declared_role_result = evaluation.stop_result();
-    if report.declared_build_route && authority_gap.is_none() {
-        report.declared_build_pending_move =
-            evaluation.lane.effect.result == declared_policy::EffectResult::Move;
+    if report.declared_build_route
+        && authority_gap.is_none()
+        && children.is_some_and(|children| children.unbound_child_ids.is_empty())
+    {
+        report.declared_build_pending_move = evaluation.independent_case_move;
         report.declared_build_cases = projection;
     }
     report.declared_evaluation = Some(json!({

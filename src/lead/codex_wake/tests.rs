@@ -346,6 +346,188 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
 }
 
 #[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_resume_requires_fenced_pid_and_exact_attached_thread() {
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    let lease = fixture.register(&report);
+    let mut current = report.binding.clone();
+    current.process_id += 1;
+    let verify = |binding: &Binding| (binding == &current).then_some(()).ok_or("not attached");
+    let fenced = fence_recipient(
+        &lease.recipient,
+        &current,
+        |pid| pid == lease.recipient.process_id,
+        verify,
+    )
+    .expect("old process fenced and exact thread attached");
+    assert_eq!(fenced.binding(), &report.binding);
+    assert!(fence_recipient(&lease.recipient, &current, |_| false, verify).is_err());
+    assert!(
+        fence_recipient(
+            &lease.recipient,
+            &current,
+            |_| true,
+            |_| Err("not attached")
+        )
+        .is_err()
+    );
+
+    for foreign in [
+        Binding {
+            session: "foreign-thread".into(),
+            ..current.clone()
+        },
+        Binding {
+            pane: "other-pane".into(),
+            ..current.clone()
+        },
+        Binding {
+            machine: "other-host".into(),
+            ..current.clone()
+        },
+        Binding {
+            address: "draco:QSL:other".into(),
+            ..current
+        },
+    ] {
+        assert!(fence_recipient(&lease.recipient, &foreign, |_| true, |_| Ok(())).is_err());
+    }
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_resume_readback_uses_original_stop_and_same_spent_claim() {
+    let fixture = Fixture::delivery(None);
+    let running = fixture.classify("running");
+    let lease = fixture.register(&running);
+    let mut accepted = accepted_wait(&stop_record(&running, &lease), &running).unwrap();
+    accepted.evidence.declared_case = Some(DeclaredCaseProof {
+        case_id: "case".into(),
+        assignment_generation: "10".into(),
+    });
+    let mut report = fixture.classify("succeeded");
+    report.binding.process_id += 1;
+    report.declared_build_route = true;
+    let replacement = work_binding(&report.binding).unwrap();
+    let rebound = rebound_lease(&accepted, &lease, &replacement).unwrap();
+    assert_eq!(
+        rebound,
+        CodexWakeLease {
+            recipient: replacement.clone(),
+            ..lease.clone()
+        }
+    );
+    assert!(accepted.matches(&lease));
+    assert!(!accepted.matches(&rebound));
+    let builds = report.builds.clone().unwrap();
+    let completion = completion_for(&builds, &rebound, NOW).unwrap();
+    let task = terminal_duty(&rebound, &completion);
+    let claim = recovery::wake_request(&report, &task.ticket, task.action, &task.subject)
+        .unwrap()
+        .claim;
+    let spent = [claim.clone()];
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &spent,
+            NOW
+        )
+        .is_none()
+    );
+
+    report.resumed_build = Some(ResumedBuild {
+        former: FencedRecipient(running.binding.clone()),
+        cases: Projection::default(),
+        pending_move: false,
+    });
+    let outcome = recover(
+        true,
+        &report,
+        &rebound,
+        &completion,
+        Some(&accepted),
+        |request| {
+            assert_eq!(request.claim, claim);
+            assert_eq!(request.session, lease.recipient.session);
+            Ok(RecoveryOutcome::Queued)
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.outcome, "QUEUED");
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &[],
+            NOW
+        )
+        .is_none()
+    );
+    let duty = recipient_task(
+        &report,
+        &rebound,
+        &accepted,
+        &replacement,
+        &builds,
+        &spent,
+        NOW,
+    )
+    .expect("current replacement reads the already spent exact claim");
+    assert_eq!(duty.action, "CHECK_WORK");
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &lease.recipient,
+            &builds,
+            &spent,
+            NOW
+        )
+        .is_none()
+    );
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &spent,
+            rebound.expires_at_ms
+        )
+        .is_none()
+    );
+    let mut changed = rebound.clone();
+    changed.scope_revision += 1;
+    assert!(rebound_lease(&accepted, &changed, &replacement).is_none());
+    changed = rebound.clone();
+    changed.request.attempt_sha256 = "b".repeat(64);
+    assert!(rebound_lease(&accepted, &changed, &replacement).is_none());
+    report.resumed_build.as_mut().unwrap().pending_move = true;
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &spent,
+            NOW
+        )
+        .is_none()
+    );
+}
+
+#[test]
 #[trace("FR-058-AC-2", "FR-062-AC-2")]
 fn swm1474_role_replay_completion_before_watcher_registration_is_rejected() {
     let fixture = Fixture::delivery(None);

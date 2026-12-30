@@ -58,6 +58,37 @@ pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
     Ok(probe)
 }
 
+/// Check the attached thread reported by the exact live role's Herdr server.
+#[implements("FR-058-AC-5")]
+pub(crate) fn verify_resume_attachment(binding: &Binding) -> Result<(), &'static str> {
+    let (process, _, _, socket) =
+        configured_role(binding).map_err(|_| "replacement Codex role unavailable")?;
+    let raw = super::run_with_output_limit(
+        Command::new("herdr")
+            .env("HERDR_SOCKET_PATH", socket)
+            .args(["agent", "list"]),
+        None,
+        Duration::from_millis(500),
+        1024 * 1024,
+    )
+    .map_err(|_| "replacement Herdr attachment unavailable")?;
+    let agents =
+        super::parse_agents(&raw).map_err(|_| "replacement Herdr attachment unavailable")?;
+    let mut matching = agents.iter().filter(|agent| {
+        agent.pane_id == binding.pane || agent.session_id() == Some(binding.session.as_str())
+    });
+    if !matching.next().is_some_and(|agent| {
+        agent.pane_id == binding.pane
+            && agent.agent == "codex"
+            && agent.session_id() == Some(binding.session.as_str())
+    }) || matching.next().is_some()
+        || !process.still_current()
+    {
+        return Err("replacement Codex thread is not uniquely attached to the verified Herdr pane");
+    }
+    Ok(())
+}
+
 fn configured_role(binding: &Binding) -> Result<(CodexProcess, PathBuf, PathBuf, PathBuf), String> {
     optional_configured_role(binding)?
         .ok_or_else(|| "verified Codex process has no configured role home".into())

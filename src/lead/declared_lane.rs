@@ -46,6 +46,8 @@ pub(crate) struct Evaluation {
     pub(crate) lane: Decision,
     pub(crate) build_wait: Option<Decision>,
     pub(crate) counts: BTreeMap<Resolution, u64>,
+    #[serde(skip)]
+    pub(super) independent_case_move: bool,
 }
 
 impl Evaluation {
@@ -153,6 +155,7 @@ pub(crate) fn evaluate(
     let unbound_children = evidence
         .children
         .map_or_else(Vec::new, |child| child.unbound_child_ids.clone());
+    let independent_case_move = !case_moves.is_empty();
     let facts: Facts = [
         ("lane_authority_missing", Some(authority_gap.is_some())),
         ("lane_authority_verified", Some(authority_gap.is_none())),
@@ -166,7 +169,7 @@ pub(crate) fn evaluate(
         ),
         (
             "independent_case_move_available",
-            Some(!case_moves.is_empty()),
+            Some(independent_case_move),
         ),
         ("unsettled_case_evidence_missing", Some(!missing.is_empty())),
         ("all_case_dispositions_valid", Some(dispositions_valid)),
@@ -194,6 +197,7 @@ pub(crate) fn evaluate(
         lane,
         build_wait,
         counts,
+        independent_case_move,
     })
 }
 
@@ -226,6 +230,35 @@ fn lane_authority_gap(evidence: &LaneEvidence<'_>) -> Option<String> {
         return Some("declared_case_projection".into());
     }
     None
+}
+
+/// Check independent moves for the accepted build without applying old case effects to the lane.
+#[ix_trace_rs::implements("FR-058-AC-5")]
+pub(super) fn resumed_build_pending_move(
+    policy: &Policy,
+    scope: &[String],
+    projection: &Projection,
+    children: &declared_child::Projection,
+) -> Result<bool, PolicyError> {
+    let evidence = LaneEvidence {
+        scope,
+        projection: Some(projection),
+        children: Some(children),
+        authority_gap: None,
+        halt_source_verified: false,
+        wait: None,
+    };
+    if lane_authority_gap(&evidence).is_some() || !children.unbound_child_ids.is_empty() {
+        return Err(PolicyError::InvalidInput(
+            "incomplete declared case or child evidence for the accepted build",
+        ));
+    }
+    let records = &projection.cases;
+    let cases = records
+        .iter()
+        .map(|record| evaluate_case(policy, record, Some(children)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(!move_evidence(policy, records, &cases).0.is_empty())
 }
 
 fn evaluate_case(
