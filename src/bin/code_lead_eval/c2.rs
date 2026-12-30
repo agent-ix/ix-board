@@ -95,7 +95,7 @@ pub(crate) fn evaluate(
     if message.to.to_string() != lane {
         return Err("wake message destination does not match the assigned lane".into());
     }
-    verify_receipt_chain(
+    let delivered_at_ms = verify_receipt_chain(
         receipts,
         original_id,
         message.sent_at_ms,
@@ -111,12 +111,15 @@ pub(crate) fn evaluate(
         session,
         &proof.turn_id,
         proof.completed_at_ms,
+        delivered_at_ms,
         &rendered,
         false,
     )?;
     proof.terminal_state = wake["completion"]["terminal_state"]
         .as_str()
         .map(str::to_owned);
+    proof.delivered_at_ms = Some(delivered_at_ms);
+    proof.finished_at_ms = wake["completion"]["finished_at_ms"].as_i64();
     Ok(proof)
 }
 
@@ -265,7 +268,7 @@ fn verify_receipt_chain(
     finished_at_ms: i64,
     expected_target: &str,
     covered_until_ms: i64,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let events = receipts["events"]
         .as_array()
         .ok_or("scoped wake receipt has no event list")?;
@@ -305,7 +308,7 @@ fn verify_receipt_chain(
         .as_str()
         .ok_or("delivered wake receipt has no attempt identity")?;
     let delivered_at = delivered["observed_at_ms"].as_i64().unwrap_or(i64::MAX);
-    if !matching.iter().any(|event| {
+    let acknowledged = matching.iter().any(|event| {
         event["outcome"].as_str() == Some("acknowledged")
             && event["attempt_id"].as_str() == Some(attempt)
             && event["sender"].as_str() == Some("ix-board-recovery")
@@ -313,10 +316,11 @@ fn verify_receipt_chain(
             && event["observed_at_ms"]
                 .as_i64()
                 .is_some_and(|at| at >= delivered_at && at <= covered_until_ms)
-    }) {
+    });
+    if !acknowledged {
         return Err("wake delivery has no matching acknowledgement for this session".into());
     }
-    Ok(())
+    Ok(delivered_at)
 }
 
 pub(super) fn verify_native_resume(
@@ -324,6 +328,7 @@ pub(super) fn verify_native_resume(
     session: &str,
     completed_turn_id: &str,
     completed_at_ms: i64,
+    delivered_at_ms: i64,
     expected_message: &str,
     strict_gap: bool,
 ) -> Result<(), String> {
@@ -370,14 +375,27 @@ pub(super) fn verify_native_resume(
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp_millis())
         .ok_or("wake continuation task_started has no timestamp")?;
-    if next_start_ms <= completed_at_ms {
-        return Err("wake continuation task_started is not after the completed wait".into());
+    if next_start_ms <= completed_at_ms || next_start_ms < delivered_at_ms {
+        return Err(
+            "wake continuation task_started precedes the authenticated delivered receipt".into(),
+        );
     }
     if strict_gap && next_start != complete_index + 1 {
         return Err(
             "native rollout has an intermediate record between wait completion and wake start"
                 .into(),
         );
+    }
+    if strict_gap {
+        let completed_ordinal = rows[complete_index]["ordinal"]
+            .as_u64()
+            .ok_or("native waiting task_complete has no stream ordinal")?;
+        let started_ordinal = rows[next_start]["ordinal"]
+            .as_u64()
+            .ok_or("wake continuation task_started has no stream ordinal")?;
+        if started_ordinal != completed_ordinal + 1 {
+            return Err("native records between wait completion and wake start are missing".into());
+        }
     }
     if strict_gap
         && rows[complete_index + 1..next_start].iter().any(|row| {

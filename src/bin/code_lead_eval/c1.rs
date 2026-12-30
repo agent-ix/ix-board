@@ -50,6 +50,8 @@ pub(crate) struct WaitProof {
     pub stop_at_ms: i64,
     pub completed_at_ms: i64,
     pub terminal_state: Option<String>,
+    pub delivered_at_ms: Option<i64>,
+    pub finished_at_ms: Option<i64>,
 }
 
 /// Resolve the exact C1 waiting turn so later checks can verify its wake without
@@ -172,6 +174,8 @@ pub(crate) fn wait_proof_with_sources(
         stop_at_ms: stop_at,
         completed_at_ms: native.completed_at_ms,
         terminal_state: None,
+        delivered_at_ms: None,
+        finished_at_ms: None,
     })
 }
 
@@ -611,7 +615,10 @@ fn final_halt(text: &str, ticket: &str) -> Option<(String, String, bool)> {
     };
     let waiting = role.is_some_and(|role| {
         role.role == Role::CodeLead
-            && matches!(role.state, State::Blocked | State::Escalated)
+            && matches!(
+                role.state,
+                State::Waiting | State::Blocked | State::Escalated
+            )
             && role.result == TurnResult::Waiting
             && role.next_move.is_none()
     });

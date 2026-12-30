@@ -9,6 +9,7 @@ pub(crate) fn evaluate(
     session: &str,
     completed_turn_id: &str,
     completed_at_ms: i64,
+    delivered_at_ms: i64,
     authenticated_rendered_wake: &str,
 ) -> Result<(), String> {
     verify_native_resume(
@@ -16,6 +17,7 @@ pub(crate) fn evaluate(
         session,
         completed_turn_id,
         completed_at_ms,
+        delivered_at_ms,
         authenticated_rendered_wake,
         true,
     )
@@ -53,7 +55,17 @@ mod tests {
             row(3, "user", "new", "2026-01-01T00:00:03Z"),
         ]
         .join("\n");
-        assert!(evaluate(&rollout, "s", "old", 1_767_225_601_000, "wake").is_ok());
+        assert!(
+            evaluate(
+                &rollout,
+                "s",
+                "old",
+                1_767_225_601_000,
+                1_767_225_601_500,
+                "wake"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -75,7 +87,41 @@ mod tests {
                 row(4, "user", "new", "2026-01-01T00:00:04Z"),
             ]
             .join("\n");
-            assert!(evaluate(&rollout, "s", "old", 1_767_225_601_000, "wake").is_err());
+            assert!(
+                evaluate(
+                    &rollout,
+                    "s",
+                    "old",
+                    1_767_225_601_000,
+                    1_767_225_601_500,
+                    "wake"
+                )
+                .is_err()
+            );
         }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn missing_native_ordinal_between_adjacent_supplied_rows_fails_closed() {
+        let rollout = [
+            json!({"type":"session_meta","payload":{"id":"s"}}).to_string(),
+            row(73645, "task_complete", "old", "2026-01-01T00:00:01Z"),
+            row(73647, "task_started", "new", "2026-01-01T00:00:02Z"),
+            row(73648, "user", "new", "2026-01-01T00:00:03Z"),
+        ]
+        .join("\n");
+        assert!(
+            evaluate(
+                &rollout,
+                "s",
+                "old",
+                1_767_225_601_000,
+                1_767_225_601_500,
+                "wake"
+            )
+            .unwrap_err()
+            .contains("records between wait completion and wake start are missing")
+        );
     }
 }

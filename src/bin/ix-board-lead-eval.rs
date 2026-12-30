@@ -450,6 +450,38 @@ fn run(cli: Cli) -> ExitCode {
             (Err(error), _) => Err(format!("ix-build status capture read failed: {error}")),
             (_, Err(error)) => Err(format!("child rollout read failed: {error}")),
         };
+        if let Some(scope_path) = scope_capture.as_ref() {
+            let scope: Value = match fs::read(scope_path)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| {
+                    serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+                }) {
+                Ok(scope) => scope,
+                Err(error) => {
+                    println!(
+                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason=scope capture read failed: {error:?}"
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(submitted_at) = scope["submitted_at_ms"].as_i64() else {
+                println!(
+                    "FAIL C1 program={program} lane={lane} ticket={ticket} reason=scope capture has no submitted_at_ms"
+                );
+                return ExitCode::FAILURE;
+            };
+            if let Err(reason) = code_lead_eval::scope::validate(
+                &lane,
+                &ticket,
+                submitted_at,
+                &scope["lane_scope"],
+                &scope["program_scope"],
+                &scope["expanded_program"],
+            ) {
+                println!("FAIL C1 program={program} lane={lane} ticket={ticket} reason={reason:?}");
+                return ExitCode::FAILURE;
+            }
+        }
         match proof {
             Ok(proof) => {
                 let Some(scope_path) = scope_capture else {
@@ -583,11 +615,15 @@ fn run(cli: Cli) -> ExitCode {
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");
+                let delivered_at = proof
+                    .delivered_at_ms
+                    .ok_or("C2 did not retain authenticated wake delivery time")?;
                 code_lead_eval::c3::evaluate(
                     &rollout,
                     &session,
                     &proof.turn_id,
                     proof.completed_at_ms,
+                    delivered_at,
                     &rendered,
                 ).err()
             } else {

@@ -60,6 +60,11 @@ pub(crate) fn evaluate(
         )
         || wait.is_none()
         || !wake_verified
+        || !wait.is_some_and(|proof| {
+            proof
+                .finished_at_ms
+                .is_some_and(|finished| proof.completed_at_ms < finished)
+        })
     {
         return Err(
             "C5 needs the same verified C1 wait, exact build terminal and authenticated C2 wake"
@@ -138,5 +143,35 @@ mod tests {
             independent_duty: Some(false),
         };
         assert!(evaluate(&snapshot, None, false).is_err());
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn closed_wait_requires_task_completion_before_the_exact_build_terminal() {
+        let snapshot = Snapshot {
+            build_state: "succeeded".into(),
+            native_availability: "available".into(),
+            wake_registered: true,
+            turn_after_stop: "closed".into(),
+            open_for_ms: None,
+            independent_duty: None,
+        };
+        let proof = WaitProof {
+            turn_id: "turn-test".into(),
+            request_id: "request-test".into(),
+            request_started_at_ms: 100,
+            job: "job-test".into(),
+            wake: "wake-test".into(),
+            stop_attempt: "stop-test".into(),
+            stop_at_ms: 101,
+            completed_at_ms: 200,
+            terminal_state: Some("succeeded".into()),
+            delivered_at_ms: Some(250),
+            finished_at_ms: Some(300),
+        };
+        assert!(evaluate(&snapshot, Some(&proof), true).is_ok());
+        let mut early_terminal = proof.clone();
+        early_terminal.finished_at_ms = Some(199);
+        assert!(evaluate(&snapshot, Some(&early_terminal), true).is_err());
     }
 }
