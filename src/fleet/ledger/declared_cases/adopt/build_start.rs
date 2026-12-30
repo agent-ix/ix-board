@@ -293,3 +293,222 @@ mod live {
 
 #[cfg(target_os = "linux")]
 pub(crate) use live::BuildStartSources;
+
+#[cfg(all(test, target_os = "linux", feature = "declared-lead-policy"))]
+mod tests {
+    use std::cell::Cell;
+
+    use super::super::tests::{COORDINATOR, LANE, fixture, protected_directory, read_target};
+    use super::*;
+    use crate::{
+        fleet::contract::ixbuild::RequestPhase,
+        lead::declared_policy::{
+            self, BuildPhase, EffectResult, Input, RequestBuildIdentity, Resolution,
+        },
+    };
+    use ix_trace_rs::trace;
+
+    const ID: &str = "provider-store:r42";
+    const TICKET: &str = "SWM-1389";
+
+    fn provider() -> BuildProvider {
+        BuildProvider {
+            host: "titan".into(),
+            store_id: "provider-store".into(),
+        }
+    }
+
+    fn row(state: RequestPhase) -> RequestObservation {
+        let at = crate::work_scope::now_ms();
+        RequestObservation {
+            host: "titan".into(),
+            store_id: "provider-store".into(),
+            owner: LANE.into(),
+            ticket: TICKET.into(),
+            request_id: ID.into(),
+            observed_at_ms: at,
+            next_event_sequence: 4,
+            queued_at_ms: at,
+            admitted_at_ms: None,
+            running_at_ms: None,
+            phase: state,
+        }
+    }
+
+    fn assigned(policy: &Policy) -> (tempfile::TempDir, CaseStore, CaseRecord) {
+        let (program, work, assignment) = fixture();
+        let native = native::fixture(&work, Vec::new());
+        let target = read_target(&work, &native, &assignment);
+        let directory = protected_directory();
+        let mut store = CaseStore::open(&directory.path().join("cases.sqlite3"), true).unwrap();
+        let case = store
+            .adopt_case(
+                policy,
+                &program,
+                COORDINATOR,
+                &Request {
+                    lane: LANE,
+                    ticket: TICKET,
+                    state: "Assigned",
+                    evidence: &["relay:exact-assignment".into()],
+                },
+                &target,
+            )
+            .unwrap();
+        (directory, store, case)
+    }
+
+    #[test]
+    #[trace("FR-057-AC-28", "FR-058-AC-2")]
+    fn assigned_to_building_binds_the_exact_request_and_can_register_its_wait() {
+        let policy = declared_policy::embedded().unwrap();
+        if !policy.has_managed_build_start() {
+            return;
+        }
+        for phase in [
+            RequestPhase::Queued,
+            RequestPhase::Admitted,
+            RequestPhase::Running,
+        ] {
+            let (_directory, mut store, case) = assigned(policy);
+            let provider_observation = Cell::new(None);
+            let building = store
+                .start_managed_build(
+                    policy,
+                    &case,
+                    provider(),
+                    "checkout-and-command".into(),
+                    BuildStartSources {
+                        check_authority: || Ok(()),
+                        submit: || Ok(ID.into()),
+                        read_request: |request: &str| {
+                            assert_eq!(request, ID);
+                            let mut observed = row(phase.clone());
+                            if phase != RequestPhase::Queued {
+                                observed.admitted_at_ms = Some(observed.queued_at_ms);
+                            }
+                            if phase == RequestPhase::Running {
+                                observed.running_at_ms = Some(observed.queued_at_ms);
+                            }
+                            provider_observation.set(Some(observed.clone()));
+                            Ok(observed)
+                        },
+                        commit_fence: |binding: &BuildStartBinding| {
+                            assert_eq!(binding.request_id(), ID);
+                            Ok(())
+                        },
+                    },
+                )
+                .unwrap();
+            assert_eq!((&*building.state, building.revision), ("Building", 2));
+            let binding = building.build_start.as_ref().unwrap();
+            let observed = provider_observation.take().unwrap();
+            assert!(binding.matches_request(&building, &observed));
+            let expected = RequestBuildIdentity {
+                case_id: building.case_id.clone(),
+                ticket: building.ticket.clone(),
+                parent_session: building.binding.session.clone(),
+                assignment_generation: building.scope_revision.clone(),
+                request_id: binding.request_id().into(),
+                job_id: None,
+                attempt_id: None,
+            };
+            let decision = policy
+                .evaluate(&Input::RequestBuild {
+                    phase: BuildPhase::Register,
+                    state: building.state.clone(),
+                    expected: expected.clone(),
+                    observed: expected,
+                    facts: [
+                        (
+                            "accepted_nonterminal_build_request_verified".to_string(),
+                            Some(true),
+                        ),
+                        ("registration_binding_matches".to_string(), Some(true)),
+                    ]
+                    .into(),
+                })
+                .unwrap();
+            assert_eq!(decision.resolution, Resolution::Matched);
+            assert_eq!(decision.effect.result, EffectResult::RegisterWait);
+            let foreign = RequestObservation {
+                request_id: "other-request".into(),
+                ..observed
+            };
+            assert!(!binding.matches_request(&building, &foreign));
+            let replay = store
+                .start_managed_build(
+                    policy,
+                    &building,
+                    provider(),
+                    "checkout-and-command".into(),
+                    BuildStartSources {
+                        check_authority: || Ok(()),
+                        submit: || panic!("replay submitted again"),
+                        read_request: |_: &str| panic!("historical replay sampled provider"),
+                        commit_fence: |_: &BuildStartBinding| {
+                            panic!("historical replay committed again")
+                        },
+                    },
+                )
+                .unwrap();
+            assert_eq!(replay, building);
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-28")]
+    fn uncertainty_terminal_and_changed_authority_leave_one_assigned_revision() {
+        let policy = declared_policy::embedded().unwrap();
+        if !policy.has_managed_build_start() {
+            return;
+        }
+        for (sent, failure) in [
+            (false, "build_start_evidence_required"),
+            (true, "build_start_request_ineligible"),
+            (true, "build_start_request_conflict"),
+            (true, "build_start_request_ambiguous"),
+        ] {
+            let (_directory, mut store, case) = assigned(policy);
+            let attempts = Cell::new(0);
+            for _ in 0..2 {
+                let result = store.start_managed_build(
+                    policy,
+                    &case,
+                    provider(),
+                    "same-checkout".into(),
+                    BuildStartSources {
+                        check_authority: || Ok(()),
+                        submit: || {
+                            attempts.set(attempts.get() + 1);
+                            sent.then(|| ID.into())
+                                .ok_or_else(|| "build_start_evidence_required".into())
+                        },
+                        read_request: |_: &str| {
+                            if failure == "build_start_request_ambiguous" {
+                                return Err(failure.into());
+                            }
+                            let phase = if failure == "build_start_request_ineligible" {
+                                RequestPhase::Terminal {
+                                    state: "cancelled".into(),
+                                    finished_at_ms: crate::work_scope::now_ms(),
+                                    event_sequence: Some(3),
+                                }
+                            } else {
+                                RequestPhase::Queued
+                            };
+                            Ok(row(phase))
+                        },
+                        commit_fence: |_: &BuildStartBinding| {
+                            Err("build_start_request_conflict".into())
+                        },
+                    },
+                );
+                assert_eq!(result.unwrap_err(), failure);
+            }
+            assert_eq!(attempts.get(), 1);
+            let tx = store.connection.transaction().unwrap();
+            read_current_revision(&tx, &case, 1).unwrap();
+        }
+    }
+}

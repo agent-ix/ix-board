@@ -168,3 +168,27 @@ fn trusted_executable(path: &Path) -> Result<fs::Metadata, String> {
     }
     Ok(metadata)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-28")]
+    fn receipt_acceptance_cannot_select_a_request_from_extra_output() {
+        assert_eq!(
+            acceptance("request=raw-store:r42\n").unwrap(),
+            "raw-store:r42"
+        );
+        assert_eq!(
+            acceptance("request=raw-store:r42\nrequest=other\n").unwrap_err(),
+            AMBIGUOUS
+        );
+        assert_eq!(
+            acceptance("diagnostic request=raw-store:r42\n").unwrap_err(),
+            UNKNOWN
+        );
+        assert_eq!(acceptance("request=multi word\n").unwrap_err(), UNKNOWN);
+    }
+}
