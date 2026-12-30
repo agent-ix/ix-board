@@ -925,7 +925,13 @@ fn run(cli: Cli) -> ExitCode {
                 scope_capture.as_deref(),
             )?;
             let original_id = code_lead_eval::c2::recovery_original_id(&receipts)?;
-            let wake_message = code_lead_eval::c2::read_wake_message(&program, original_id)?;
+            let wake_message =
+                code_lead_eval::c2::read_wake_message_at(&program, original_id, wait.uses_request_v2())?;
+            let phase = if wait.stopped_while_queued(&board, &program, &lane, &session, &ticket)? {
+                code_lead_eval::c2::RegistrationPhase::Queued
+            } else {
+                code_lead_eval::c2::RegistrationPhase::Running
+            };
             let proof = code_lead_eval::c2::evaluate_with_wait(
                 &program,
                 &lane,
@@ -937,7 +943,8 @@ fn run(cli: Cli) -> ExitCode {
                 &receipts,
                 &wake_message,
                 wait,
-                code_lead_eval::c2::RegistrationPhase::Running,
+                phase,
+                Some(&status),
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");

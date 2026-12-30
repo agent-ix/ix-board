@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use relay_core::{
-    Message,
+    CodexWakeCompletionV2, CodexWakeTerminalAdmission, Message,
     config::{CoreFlags, load_core},
 };
 use serde_json::Value;
 use sha2::Digest;
 
-use super::c1::WaitProof;
+use super::c1::{WaitProof, wire};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegistrationPhase {
@@ -40,24 +40,17 @@ pub(crate) fn evaluate_with_wait(
     wake_record: &(String, Message),
     mut proof: WaitProof,
     phase: RegistrationPhase,
+    build_status: Option<&Value>,
 ) -> Result<WaitProof, String> {
-    let request_digest = format!("{:x}", sha2::Sha256::digest(proof.request_id.as_bytes()));
-    if request_digest.len() != 64 {
-        return Err("native request digest is malformed".into());
-    }
     let terminal = exact_terminal(program, lane, ticket, &proof, watcher_jsonl, phase)?;
     let request = &terminal["codex_wake"]["request"];
     let wake = &terminal["codex_wake"];
     let recipient = &wake["recipient"];
-    if wake["attempt_sha256"].as_str() != Some(&request_digest)
-        || request["attempt_sha256"].as_str() != Some(&request_digest)
-    {
-        return Err("terminal wake does not match the native build request".into());
-    }
     if request["program"] != program
         || request["lane"] != lane
         || request["ticket"] != ticket
-        || !registration_start_matches(request, proof.request_started_at_ms, phase)
+        || (!wire::v2(wake)
+            && !registration_start_matches(request, proof.request_started_at_ms, phase))
         || recipient["address"] != lane
         || recipient["session"] != session
         || recipient["kind"] != "codex"
@@ -73,17 +66,54 @@ pub(crate) fn evaluate_with_wait(
     if proof.stop_stream_id(board, program, lane, session)? != Some(stop_id) {
         return Err("accepted Stop stream ID is absent from the exact Board session".into());
     }
+    if wire::v2(wake) {
+        let observations = board["halt_declarations"]
+            .as_array()
+            .ok_or("Board has no halt stream")?;
+        let mut rows = observations.iter().filter(|row| row["id"] == stop_id);
+        let row = rows
+            .next()
+            .ok_or("protected v2 Stop stream record is absent")?;
+        if rows.next().is_some() {
+            return Err("protected v2 Stop stream record is ambiguous".into());
+        }
+        let stop = wire::stop_v2(
+            &row["data"]["event"],
+            ticket,
+            lane,
+            session,
+            &proof.request_id,
+            &proof.wake,
+            proof.stop_at_ms,
+        )?;
+        if !wire::stop_matches_wake(stop, wake)
+            || (stop["observation"]["phase"] == "queued") != (phase == RegistrationPhase::Queued)
+        {
+            return Err(
+                "terminal wake conflicts with the protected v2 Stop phase or identity".into(),
+            );
+        }
+        verify_v2_completion(
+            wake,
+            stop,
+            build_status.ok_or("v2 wake needs independent terminal ix-build status")?,
+            proof.completed_at_ms,
+        )?;
+    }
     let message = &wake_record.1;
     let original_id = recovery_original_id(receipts)?;
+    if let Some(exact) = watcher_original(&terminal)?
+        && original_id != exact
+    {
+        return Err("terminal watcher and exact Relay original IDs disagree".into());
+    }
     let finished_at_ms = wake["completion"]["finished_at_ms"]
         .as_i64()
         .ok_or("terminal wake has no completion time")?;
     if wake_record.0 != original_id
         || message.from.as_str() != "ix-board-recovery"
         || message.forwarded
-        || !message.text.starts_with(&format!(
-            "Recheck {ticket} with ix-board lead check --program {program} --lane "
-        ))
+        || !wake_message_matches(&message.text, program, lane, ticket, wake)
         || message.sent_at_ms < finished_at_ms
     {
         return Err("original wake message does not match the covered recovery receipt".into());
@@ -123,10 +153,38 @@ pub(crate) fn evaluate_with_wait(
     Ok(proof)
 }
 
+pub(super) fn watcher_original(terminal: &Value) -> Result<Option<&str>, String> {
+    let mut ids = [
+        terminal.get("relay_original_id"),
+        terminal["codex_wake"].get("relay_original_id"),
+    ]
+    .into_iter()
+    .flatten();
+    let Some(first) = ids.next() else {
+        return Ok(None);
+    };
+    let first = first
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("watcher has a malformed Relay original ID")?;
+    if ids.any(|id| id != first) {
+        return Err("watcher has conflicting Relay original IDs".into());
+    }
+    Ok(Some(first))
+}
+
 /// Reads exactly one persisted relay message named by its scoped receipt.
 pub(crate) fn read_wake_message(
     program: &str,
     original_id: &str,
+) -> Result<(String, Message), String> {
+    read_wake_message_at(program, original_id, false)
+}
+
+pub(crate) fn read_wake_message_at(
+    program: &str,
+    original_id: &str,
+    scoped: bool,
 ) -> Result<(String, Message), String> {
     use redis::streams::StreamRangeReply;
 
@@ -142,7 +200,11 @@ pub(crate) fn read_wake_message(
     connection
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| format!("relay read timeout: {e}"))?;
-    let key = format!("{}log", settings.prefix.value);
+    let key = if scoped {
+        format!("{}codex-build-wake:{program}:log", settings.prefix.value)
+    } else {
+        format!("{}log", settings.prefix.value)
+    };
     let reply: StreamRangeReply = redis::cmd("XRANGE")
         .arg(key)
         .arg(stream_id)
@@ -199,7 +261,8 @@ pub(super) fn exact_terminal(
                 continue;
             }
             let wake = &row["codex_wake"];
-            if wake["attempt_sha256"].as_str() == Some(&attempt)
+            if wire::matches_request(wake, &proof.request_id)
+                && wire::v2(wake) == proof.uses_request_v2()
                 && wake["job"].as_str() == Some(&proof.job)
                 && wake["wake"].as_str() == Some(&proof.wake)
                 && matches!(
@@ -221,21 +284,43 @@ pub(super) fn exact_terminal(
                             "CHECK_BUILD"
                         },
                     )
-                && wake["completion"]["attempt_sha256"].as_str() == Some(&attempt)
-                && wake["completion"]["lease_id"].as_str()
-                    == proof.wake.strip_prefix("codex-wake-v2:")
             {
-                if !registration_start_matches(&wake["request"], proof.request_started_at_ms, phase)
-                {
-                    return Err("terminal wake carries a contradictory registration start".into());
-                }
-                if !wake["completion"]["finished_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| at >= proof.request_started_at_ms)
-                {
-                    return Err(
-                        "terminal wake predates the independently verified command start".into(),
-                    );
+                if wire::v2(wake) {
+                    let request = wire::verify_v2_request(wake)?;
+                    let completion = completion_v2(wake)?;
+                    if completion.request_id != request.request_id
+                        || completion.provider != request.provider
+                        || completion.finished_at_ms <= proof.completed_at_ms
+                    {
+                        return Err(
+                            "terminal v2 wake conflicts with its exact request or native wait"
+                                .into(),
+                        );
+                    }
+                } else {
+                    if wake["completion"]["attempt_sha256"].as_str() != Some(&attempt)
+                        || wake["completion"]["lease_id"].as_str()
+                            != proof.wake.strip_prefix("codex-wake-v2:")
+                        || !registration_start_matches(
+                            &wake["request"],
+                            proof.request_started_at_ms,
+                            phase,
+                        )
+                    {
+                        return Err(
+                            "terminal wake carries a contradictory registration start or attempt"
+                                .into(),
+                        );
+                    }
+                    if !wake["completion"]["finished_at_ms"]
+                        .as_i64()
+                        .is_some_and(|at| at >= proof.request_started_at_ms)
+                    {
+                        return Err(
+                            "terminal wake predates the independently verified command start"
+                                .into(),
+                        );
+                    }
                 }
                 matches.push(row.clone());
             }
@@ -248,6 +333,131 @@ pub(super) fn exact_terminal(
         return Err("conflicting terminal wakes match the exact waiting turn".into());
     }
     Ok(first)
+}
+
+pub(super) fn wake_message_matches(
+    text: &str,
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    wake: &Value,
+) -> bool {
+    if wire::v2(wake) {
+        let Some(lease) = wake["wake"].as_str() else {
+            return false;
+        };
+        text.starts_with(&format!(
+            "Recheck {ticket} with this command.\nix-board lead check --program {program} --lane '{}' --build-wake {lease}\n",
+            lane.replace('\'', "'\\''")
+        ))
+    } else {
+        text.starts_with(&format!(
+            "Recheck {ticket} with ix-board lead check --program {program} --lane "
+        ))
+    }
+}
+
+fn completion_v2(wake: &Value) -> Result<CodexWakeCompletionV2, String> {
+    serde_json::from_value(wake["completion"].clone())
+        .map_err(|_| "terminal v2 watcher has malformed provider completion".into())
+}
+
+fn verify_v2_completion(
+    wake: &Value,
+    stop: &Value,
+    status: &Value,
+    stopped_at: i64,
+) -> Result<(), String> {
+    let request = wire::verify_v2_request(wake)?;
+    let completion = completion_v2(wake)?;
+    let observed = &stop["observation"];
+    let mut requests = status["requests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["request_id"] == request.request_id);
+    let row = requests
+        .next()
+        .ok_or("terminal ix-build status lacks the exact v2 request")?;
+    if requests.next().is_some() {
+        return Err("terminal ix-build status has competing exact v2 requests".into());
+    }
+    let sequence = status["next_event_sequence"]
+        .as_u64()
+        .ok_or("terminal ix-build status has no provider event cut")?;
+    let event_id = format!(
+        "{}:e{}",
+        request.provider.store_id, completion.terminal_event_sequence
+    );
+    let mut events = status["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["event_id"] == event_id);
+    let event = events
+        .next()
+        .ok_or("terminal ix-build status lacks the exact v2 transition event")?;
+    let same_outcome = [
+        "request_id",
+        "ticket",
+        "owner",
+        "lifecycle_state",
+        "queued_at_ms",
+        "admitted_at_ms",
+        "running_at_ms",
+        "finished_at_ms",
+    ]
+    .into_iter()
+    .all(|key| row.get(key) == event.get(key));
+    let admission = wire::admission(wake)?;
+    let valid_admission = match (&completion.admission, admission.as_ref()) {
+        (CodexWakeTerminalAdmission::Admitted(evidence), Some(bound)) => {
+            evidence == bound && wire::admission_matches(bound, row)
+        }
+        (CodexWakeTerminalAdmission::NeverAdmitted, None) => {
+            (completion.terminal_state == "cancelled" || completion.terminal_state == "refused")
+                && row.get("admitted_at_ms") == Some(&Value::Null)
+                && row.get("running_at_ms") == Some(&Value::Null)
+        }
+        _ => false,
+    };
+    if events.next().is_some()
+        || status["schema_version"] != 1
+        || status["host"] != request.provider.host
+        || status["store_id"] != request.provider.store_id
+        || completion.request_id != request.request_id
+        || completion.provider != request.provider
+        || row["owner"] != request.lane
+        || row["ticket"] != request.ticket
+        || row["suspect"] != false
+        || row["queued_at_ms"] != request.queued_at_ms
+        || row["lifecycle_state"] != completion.terminal_state
+        || row["finished_at_ms"] != completion.finished_at_ms
+        || completion.finished_at_ms <= stopped_at
+        || completion.terminal_observed_at_ms < completion.finished_at_ms
+        || !status["observed_at_ms"]
+            .as_i64()
+            .is_some_and(|at| completion.terminal_observed_at_ms <= at)
+        || observed["observed_at_ms"] != completion.accepted_nonterminal_observed_at_ms
+        || observed["next_event_sequence"] != completion.accepted_nonterminal_next_event_sequence
+        || !(completion.accepted_nonterminal_next_event_sequence..sequence)
+            .contains(&completion.terminal_event_sequence)
+        || !same_outcome
+        || event["schema_version"] != 1
+        || event["host"] != request.provider.host
+        || event["observed_at_ms"] != completion.finished_at_ms
+        || !(if completion.terminal_state == "refused" {
+            event["kind"] == "refused" && event["correction"] == false
+        } else {
+            event["kind"] == "transition" && event["correction"].is_boolean()
+        })
+        || !valid_admission
+    {
+        return Err(
+            "terminal v2 wake conflicts with the exact accepted Stop and provider event".into(),
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn recovery_original_id(receipts: &Value) -> Result<&str, String> {
@@ -560,6 +770,62 @@ pub(super) fn native_turn_id(row: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_terminal_wake_binds_late_admission_to_the_exact_provider_event_and_lease() {
+        use serde_json::json;
+
+        let id = "build-store:r781";
+        let lane = "titan:swm1500-v2:lead";
+        let ticket = "SWM-1510";
+        let program = "AIDLC_SW1500_V2";
+        let wake_id = format!("codex-wake-v2:{}", "a".repeat(64));
+        let provider = json!({"host":"titan","store_id":"build-store"});
+        let digest = wire::digest(id);
+        let admission = json!({"job_id":&digest[..16],"attempt_sha256":digest,"evidence":{"admitted_at":91_000}});
+        let mut wake = json!({
+            "job":id,"wake":wake_id,"scope_revision":3,"admission":admission,
+            "request":{"version":2,"program":program,"program_revision":7,"lane":lane,
+                "scope_set_at_ms":100,"ticket":ticket,"ticket_epoch_ms":100,"case_id":"case-v1-exact",
+                "request_id":id,"provider":provider,"queued_at_ms":200,"observed_at_ms":220},
+            "completion":{"request_id":id,"provider":provider,"finished_at_ms":93_000,"terminal_state":"succeeded",
+                "terminal_observed_at_ms":93_001,"accepted_nonterminal_observed_at_ms":260,
+                "accepted_nonterminal_next_event_sequence":29,"terminal_event_sequence":31,
+                "admission":{"admitted":admission}}
+        });
+        let stop = json!({"observation":{"observed_at_ms":260,"next_event_sequence":29}});
+        let build = json!({"request_id":id,"owner":lane,"ticket":ticket,"lifecycle_state":"succeeded",
+            "suspect":false,"queued_at_ms":200,"admitted_at_ms":91_000,"running_at_ms":92_000,"finished_at_ms":93_000});
+        let mut transition = build.clone();
+        transition.as_object_mut().unwrap().extend(
+            json!({
+                "event_id":"build-store:e31","kind":"transition","host":"titan",
+                "schema_version":1,"observed_at_ms":93_000,"correction":false
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let mut status = json!({"schema_version":1,"host":"titan","store_id":"build-store",
+            "observed_at_ms":93_010,"next_event_sequence":32,"requests":[build],"events":[transition]});
+        assert_eq!(verify_v2_completion(&wake, &stop, &status, 400), Ok(()));
+        let scoped = format!(
+            "Recheck {ticket} with this command.\nix-board lead check --program {program} --lane '{lane}' --build-wake {wake_id}\n"
+        );
+        assert!(wake_message_matches(&scoped, program, lane, ticket, &wake));
+        assert!(!wake_message_matches(
+            &scoped.replace(&wake_id, "other-lease"),
+            program,
+            lane,
+            ticket,
+            &wake
+        ));
+        status["events"][0]["owner"] = json!("titan:swm1500-v2:other");
+        assert!(verify_v2_completion(&wake, &stop, &status, 400).is_err());
+        status["events"][0]["owner"] = json!(lane);
+        wake["completion"]["accepted_nonterminal_next_event_sequence"] = json!(28);
+        assert!(verify_v2_completion(&wake, &stop, &status, 400).is_err());
+    }
     use ix_trace_rs::trace;
     use serde_json::json;
 

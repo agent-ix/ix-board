@@ -10,7 +10,7 @@ use relay_core::config::{CoreFlags, load_core};
 use relay_work_wire::Binding;
 use serde_json::{Value, json};
 
-use super::super::live_history::parse_time;
+use super::super::{c1::wire, live_history::parse_time};
 
 const MAX_ROWS: usize = 256;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -38,11 +38,11 @@ pub(super) fn read(
         &native_window,
         key.stream_offset,
     )?;
-    let running = key.running_at..=key.stop_at;
+    let registered = key.registration_from..=key.stop_at;
     let observations = range(
         &mut connection,
         &format!("{prefix}board:lead:events:v1:{program}"),
-        &running,
+        &registered,
         key.stream_offset,
     )?;
     let halts = key.stop_rows(stops, &native_window)?;
@@ -253,7 +253,7 @@ struct WaitKey<'a> {
     recipient: Value,
     stop_id: &'a str,
     stop_at: i64,
-    running_at: i64,
+    registration_from: i64,
     stream_offset: i64,
 }
 
@@ -282,10 +282,14 @@ impl<'a> WaitKey<'a> {
             .filter(|at| *at > 0)
             .ok_or("accepted Stop has no positive producer timestamp")?;
         let request = &wake["request"];
-        let running_at = request["running_at_ms"]
-            .as_i64()
-            .filter(|at| (1..=stop_at).contains(at))
-            .ok_or("terminal watcher has no valid pre-Stop running timestamp")?;
+        let registration_from = request[if wire::v2(wake) {
+            "queued_at_ms"
+        } else {
+            "running_at_ms"
+        }]
+        .as_i64()
+        .filter(|at| (1..=stop_at).contains(at))
+        .ok_or("terminal watcher has no valid pre-Stop provider timestamp")?;
         let recipient = serde_json::to_value(binding)
             .map_err(|_| "cannot encode the verified native binding")?;
         if wake["recipient"] != recipient
@@ -305,7 +309,7 @@ impl<'a> WaitKey<'a> {
             recipient,
             stop_id,
             stop_at,
-            running_at,
+            registration_from,
             stream_offset: millis - stop_at,
         })
     }
@@ -350,6 +354,22 @@ impl<'a> WaitKey<'a> {
     }
 
     fn has_exact_stop_binding(&self, answer: &Value) -> bool {
+        if wire::v2(self.wake) {
+            let Some((job, wake)) = self.wake["job"].as_str().zip(self.wake["wake"].as_str())
+            else {
+                return false;
+            };
+            return wire::stop_v2(
+                answer,
+                self.ticket,
+                self.binding.address.as_str(),
+                self.binding.session.as_str(),
+                job,
+                wake,
+                self.stop_at,
+            )
+            .is_ok_and(|proof| wire::stop_matches_wake(proof, self.wake));
+        }
         answer["facts"]["source_evidence"]
             .as_array()
             .into_iter()
@@ -364,13 +384,13 @@ impl<'a> WaitKey<'a> {
                     && codex["recipient"] == self.recipient
                     && codex["attempt_sha256"] == self.wake["attempt_sha256"]
                     && codex["scope_set_at_ms"] == self.scope_at
-                    && codex["running_at_ms"] == self.running_at
+                    && codex["running_at_ms"] == self.registration_from
             })
     }
 
     fn registration_rows(&self, rows: Vec<StreamId>) -> Result<Vec<Value>, String> {
         let mut registrations = Vec::new();
-        let observed_window = self.running_at..=self.stop_at;
+        let observed_window = self.registration_from..=self.stop_at;
         for row in rows {
             let Some(lane) = row.get::<String>("lane") else {
                 return Err("historical Board registration row has no lane".into());
@@ -382,7 +402,7 @@ impl<'a> WaitKey<'a> {
             let wake = &data["codex_wake"];
             if data["outcome"] != "WAIT_REGISTERED"
                 || data["next"] != self.ticket
-                || wake["attempt_sha256"] != self.wake["attempt_sha256"]
+                || wake["job"] != self.wake["job"]
             {
                 continue;
             }
@@ -401,7 +421,9 @@ impl<'a> WaitKey<'a> {
                 || request["lane"] != self.binding.address
                 || request["ticket"] != self.ticket
                 || request["scope_set_at_ms"] != self.scope_at
-                || request["running_at_ms"] != self.running_at
+                || !wire::same_request(wake, self.wake)
+                || (!wire::v2(wake) && request["running_at_ms"] != self.registration_from)
+                || (wire::v2(wake) && wake["scope_revision"] != self.wake["scope_revision"])
                 || request["queued_at_ms"] != self.wake["request"]["queued_at_ms"]
                 || request["ticket_epoch_ms"] != self.wake["request"]["ticket_epoch_ms"]
             {
