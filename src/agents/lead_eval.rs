@@ -363,6 +363,10 @@ pub(crate) struct NativeChildHookCaller {
 }
 
 impl NativeChildHookCaller {
+    pub(crate) fn generation(&self) -> u64 {
+        self.start_ticks
+    }
+
     pub(crate) fn check_current(&self) -> Result<(), &'static str> {
         self.process
             .owns_callback(self.start_ticks)
@@ -377,8 +381,34 @@ pub(crate) fn child_hook_caller(
     program: &str,
     binding: &Binding,
 ) -> Result<NativeChildHookCaller, &'static str> {
+    let (caller, role, socket) = managed_hook_caller(binding)?;
+    if !role_child_dispatch(&role, program, &binding.address, &socket)? {
+        return Err("declared child dispatch is not granted by the exact native role manifest");
+    }
+    caller.check_current()?;
+    Ok(caller)
+}
+
+#[cfg(target_os = "linux")]
+#[implements("FR-057-AC-25")]
+pub(crate) fn lead_stop_caller(
+    program: &str,
+    binding: &Binding,
+) -> Result<(NativeChildHookCaller, bool), &'static str> {
+    let (caller, role, socket) = managed_hook_caller(binding)?;
+    if role["role"] != "code_lead" {
+        return Err("native Stop does not belong to a configured code lead");
+    }
+    let child_dispatch = role_child_dispatch(&role, program, &binding.address, &socket)?;
+    caller.check_current()?;
+    Ok((caller, child_dispatch))
+}
+
+fn managed_hook_caller(
+    binding: &Binding,
+) -> Result<(NativeChildHookCaller, Value, PathBuf), &'static str> {
     let (process, _, home, socket) = configured_role(binding)
-        .map_err(|_| "native child callback lacks the verified local Codex role process")?;
+        .map_err(|_| "native callback lacks the verified local Codex role process")?;
     let start_ticks = process
         .start_ticks()
         .ok_or("native Codex parent generation is unavailable")?;
@@ -388,15 +418,11 @@ pub(crate) fn child_hook_caller(
     };
     caller.check_current()?;
     if !callback_context_matches(binding, &home, &socket, |name| std::env::var_os(name)) {
-        return Err("native child callback context does not match the verified parent role");
+        return Err("native callback context does not match the verified parent role");
     }
     let role = read_role_json(&home.join(".codex-role-lane.json"), 4096)
-        .map_err(|_| "native child callback role configuration is unavailable")?;
-    if !role_child_dispatch(&role, program, &binding.address, &socket)? {
-        return Err("declared child dispatch is not granted by the exact native role manifest");
-    }
-    caller.check_current()?;
-    Ok(caller)
+        .map_err(|_| "native callback role configuration is unavailable")?;
+    Ok((caller, role, socket))
 }
 
 fn callback_context_matches(
