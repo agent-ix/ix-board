@@ -11,7 +11,7 @@ review_set: subset
 
 ## Summary
 
-M12's Board transaction commits adoption and issues the sole E075. M21 reads that result without a second ownership write. Relay authenticates original transport and recipient evidence. Runtime owns native session and wait facts. The state model grants no provider effect pending authority validation.
+M12's Board transaction commits adoption and issues the sole E075. Its own assignment ledger confirms the earlier grant settlement. Only a distinctly bound transfer approval can be consumed at adoption. M21 reads that result without a second ownership write or grant spend. Relay authenticates original transport and recipient evidence. Runtime owns native session and wait facts. The offer carries declared role and task-kind references and the case's matching task kind.
 
 ### Review selection
 

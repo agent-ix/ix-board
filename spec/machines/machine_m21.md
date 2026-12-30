@@ -549,12 +549,18 @@ operating_contract:
         - fact: ix://agent-ix/ix-relay/E107
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/FR-1584
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
       on_unknown: wait-for-evidence
     - clause: m21_guard_020
       evidence:
         - fact: ix://agent-ix/ix-relay/E107
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/FR-1584
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
       on_unknown: wait-for-evidence
     - clause: m21_guard_021
       evidence:
@@ -591,18 +597,27 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E073
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/FR-1584
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
       on_unknown: wait-for-evidence
     - clause: m21_guard_027
       evidence:
         - fact: ix://agent-ix/ix-board/E074
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/FR-1584
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
       on_unknown: wait-for-evidence
     - clause: m21_guard_028
       evidence:
         - fact: ix://agent-ix/ix-board/E076
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/FR-1584
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
       on_unknown: wait-for-evidence
     - clause: m21_guard_029
       evidence:
@@ -741,6 +756,9 @@ operating_contract:
         - fact: ix://agent-ix/ix-relay/E107
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/dev-team/E001
+          authority: ix://agent-ix/ix-board/FR-1584
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
       on_unknown: wait-for-evidence
   clocks:
     - id: offer_deadline_committed
@@ -770,6 +788,8 @@ The P20 clock bindings are alternative origins for one instance, keyed by durabl
 
 The scope evidence attributes for affected rows are projected from one authenticated, current, revision-fenced snapshot. The recipient generation verdict is a single discriminator. An unrelated or unknown result is neither `matching` nor `stale`. Thus the matching and stale rows for an event cannot select together. Each other named Boolean denotes the exact joined predicate in the FR, with unknown preserved as unavailable evidence.
 
+`offer_definition_binding_verified` compares the named assignment's issuer, identity and immutable revision for both definitions against the declaring sources and the case's task kind. `role_task_binding_matches_offer` compares the same immutable references at readback, including the recipient's granted role and the current case's task kind. `adoption_authority_matches_offer` verifies the settled assignment grant receipt plus the policy-scoped no-separate-approval or exact-once transfer-approval disposition. The projection never writes grant ledgers.
+
 ## Properties
 
 | Field | Type | Multiplicity | Constraints |
@@ -781,9 +801,6 @@ The scope evidence attributes for affected rows are projected from one authentic
 | evidence_023 | Boolean | 0..1 | |
 | evidence_024 | Boolean | 0..1 | |
 | evidence_025 | Boolean | 0..1 | |
-| evidence_026 | Boolean | 0..1 | |
-| evidence_027 | Boolean | 0..1 | |
-| evidence_028 | Boolean | 0..1 | |
 | evidence_039 | Boolean | 0..1 | |
 | evidence_040 | Boolean | 0..1 | |
 | recipient_generation_verdict | String | 0..1 | |
@@ -793,6 +810,9 @@ The scope evidence attributes for affected rows are projected from one authentic
 | acceptance_matches_read | Boolean | 0..1 | |
 | decline_matches_offer | Boolean | 0..1 | |
 | adoption_commit_verified | Boolean | 0..1 | |
+| offer_definition_binding_verified | Boolean | 0..1 | |
+| role_task_binding_matches_offer | Boolean | 0..1 | |
+| adoption_authority_matches_offer | Boolean | 0..1 | |
 | withdrawal_matches_offer | Boolean | 0..1 | |
 | expiry_matches_open_offer | Boolean | 0..1 | |
 | forward_matches_bound_generation | Boolean | 0..1 | |
@@ -821,13 +841,13 @@ self.evidence_003 = true
 ### m21_guard_004
 
 ```filament
-self.recipient_generation_verdict = "matching" and self.read_matches_order = true
+self.recipient_generation_verdict = "matching" and self.read_matches_order = true and self.role_task_binding_matches_offer = true
 ```
 
 ### m21_guard_005
 
 ```filament
-self.recipient_generation_verdict = "matching" and self.read_matches_order = true
+self.recipient_generation_verdict = "matching" and self.read_matches_order = true and self.role_task_binding_matches_offer = true
 ```
 
 ### m21_guard_006
@@ -845,7 +865,7 @@ self.dead_letter_matches_order = true
 ### m21_guard_008
 
 ```filament
-self.recipient_generation_verdict = "matching" and self.acceptance_matches_read = true
+self.recipient_generation_verdict = "matching" and self.acceptance_matches_read = true and self.role_task_binding_matches_offer = true
 ```
 
 ### m21_guard_009
@@ -857,7 +877,7 @@ self.recipient_generation_verdict = "matching" and self.decline_matches_offer = 
 ### m21_guard_010
 
 ```filament
-self.recipient_generation_verdict = "matching" and self.adoption_commit_verified = true
+self.recipient_generation_verdict = "matching" and self.adoption_commit_verified = true and self.role_task_binding_matches_offer = true and self.adoption_authority_matches_offer = true
 ```
 
 ### m21_guard_011
@@ -911,13 +931,13 @@ self.expiry_matches_open_offer = true
 ### m21_guard_019
 
 ```filament
-self.forward_matches_bound_generation = true
+self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true
 ```
 
 ### m21_guard_020
 
 ```filament
-self.forward_matches_bound_generation = true
+self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true
 ```
 
 ### m21_guard_021
@@ -953,19 +973,19 @@ self.evidence_025 = true
 ### m21_guard_026
 
 ```filament
-self.evidence_026 = true
+self.offer_definition_binding_verified = true
 ```
 
 ### m21_guard_027
 
 ```filament
-self.evidence_027 = true
+self.offer_definition_binding_verified = true
 ```
 
 ### m21_guard_028
 
 ```filament
-self.evidence_028 = true
+self.offer_definition_binding_verified = true
 ```
 
 ### m21_guard_029
@@ -1079,7 +1099,7 @@ self.withdrawal_matches_offer = true
 ### m21_guard_047
 
 ```filament
-self.forward_matches_bound_generation = true
+self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true
 ```
 
 ## Operations
@@ -1128,7 +1148,7 @@ Pre: m21_guard_007
 
 ### m21_step_008
 
-Source `M21-T07`. Record E105 only for the current verified recipient when it matches the handoff, delivery and exact E101 proof from the same snapshot.
+Source `M21-T07`. Record E105 only for the current verified recipient when it matches the handoff, delivery and exact E101 proof from the same snapshot. Verify that the offered role and task-kind definitions still match the recipient's grant and current case.
 
 Pre: m21_guard_008
 
@@ -1140,7 +1160,7 @@ Pre: m21_guard_009
 
 ### m21_step_010
 
-Source `M21-T09`. Project an existing Board E075 only after reading M12's independently committed journal entry with the exact E101 and E105 original IDs. Verify that entry's intended live recipient generation, offered case revision, assignment epoch and valid transfer grant comparison. Ownership has already moved once at that compare-and-swap. This projection cancels the matched offer clock and has no ownership effect.
+Source `M21-T09`. Project an existing Board E075 only after reading M12's committed journal entry with the exact E101 and E105 original IDs. Verify the recipient generation, case revision, epoch and unchanged issuer-qualified definitions for the assigned role and case task kind. Read the settled assignment grant and the policy-scoped separate-transfer disposition from the commit. The Board compare-and-swap already applied custody. This projection cancels the matched offer clock without another grant spend or ownership write.
 
 Pre: m21_guard_010
 
@@ -1194,13 +1214,13 @@ Pre: m21_guard_018
 
 ### m21_step_019
 
-Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient and unchanged epoch. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
+Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient, unchanged epoch and exact same role and task-kind definitions. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
 
 Pre: m21_guard_019
 
 ### m21_step_020
 
-Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient and unchanged epoch. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
+Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient, unchanged epoch and exact same role and task-kind definitions. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
 
 Pre: m21_guard_020
 
@@ -1236,19 +1256,19 @@ Pre: m21_guard_025
 
 ### m21_step_026
 
-Source `M21-T01`. Actor Board assignment controller. Trigger E073 `assignment.committed`. Verified guard: Initial entry requires exact authorized sender, named recipient and current case. This row binds the recorded transition evidence and does not itself permit an external effect.
+Source `M21-T01`. Actor Board assignment controller. Trigger E073 `assignment.committed`. Verified guard: Verify the recorded offer's authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
 
 Pre: m21_guard_026
 
 ### m21_step_027
 
-Source `M21-T01`. Actor Board assignment controller. Trigger E074 `assignment.appended`. Verified guard: Initial entry requires exact authorized sender, named recipient and current case. This row binds the recorded transition evidence and does not itself permit an external effect.
+Source `M21-T01`. Actor Board assignment controller. Trigger E074 `assignment.appended`. Verified guard: Verify the recorded offer's authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
 
 Pre: m21_guard_027
 
 ### m21_step_028
 
-Source `M21-T01`. Actor Board assignment controller. Trigger E076 `assignment.transfer_requested`. Verified guard: Initial entry requires exact authorized sender, named recipient and current case. This row binds the recorded transition evidence and does not itself permit an external effect.
+Source `M21-T01`. Actor Board assignment controller. Trigger E076 `assignment.transfer_requested`. Verified guard: Verify the recorded offer's authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
 
 Pre: m21_guard_028
 
@@ -1362,7 +1382,7 @@ Pre: m21_guard_046
 
 ### m21_step_047
 
-Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient and unchanged epoch. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
+Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient, unchanged epoch and exact same role and task-kind definitions. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
 
 Pre: m21_guard_047
 

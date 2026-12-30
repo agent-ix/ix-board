@@ -11,7 +11,7 @@ review_set: subset
 
 ## Summary
 
-Quire semantic extraction against explicit corpus members found zero machine diagnostics and extracted 47 transition bindings and three P20 origins. The FSL model checks 3,072 one-offer adoption cases and named custody sequences. The normalized machine binds 17 source rows. The FR preserves all 18.
+Quire semantic extraction against explicit corpus members found zero machine diagnostics and extracted 47 transition bindings and three P20 origins. The FSL model checks 3,072 one-offer adoption cases and named custody, declared-definition and grant traces. The normalized machine binds 17 source rows. The FR preserves all 18.
 
 ### Review selection
 

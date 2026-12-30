@@ -1,5 +1,6 @@
 // M21. One offered handoff, intended versus other recipient, current
-// scope/epoch/generation and exact proof. The Board commit is serialized.
+// scope, epoch, generation, immutable definitions and separate grant effects.
+// The Board commit is serialized. Definition numbers are bounded witnesses.
 language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 
@@ -28,6 +29,46 @@ enum Origin { Committed, Appended, Transfer }
 enum DeadlineState { Armed, Cancelled, Fired, Unset }
 enum ClockProof { Due, Early, Stale }
 enum Commit { Write, Replay, Refuse }
+enum TransferRule { NoSeparateApproval, SeparateApproval, Unknown }
+enum SpendState { Unspent, SpentHere, SpentElsewhere }
+
+record DefinitionRef {
+  issuerKey: Integer;
+  definitionId: Integer;
+  definitionRevision: Integer;
+}
+
+record BindingReadback {
+  assignmentRole: DefinitionRef;
+  assignmentTask: DefinitionRef;
+  recipientRole: DefinitionRef;
+  caseTask: DefinitionRef;
+  verified: Boolean;
+}
+
+record AuthorityReadback {
+  assignmentGrantId: Integer;
+  assignmentSettled: Boolean;
+  rule: TransferRule;
+  namedApprovalId: Integer;
+  presentedApprovalId: Integer;
+  approvalBindingCurrent: Boolean;
+  approvalSpendState: SpendState;
+}
+
+record AdoptionEffect {
+  decision: Commit;
+  spendAssignment: Boolean;
+  spendTransfer: Boolean;
+}
+
+function definitionRef using v(issuerKey: Integer, definitionId: Integer, definitionRevision: Integer): DefinitionRef pure {
+  DefinitionRef {issuerKey: issuerKey, definitionId: definitionId, definitionRevision: definitionRevision}
+}
+
+function sameDefinition using v(a: DefinitionRef, b: DefinitionRef): Boolean pure {
+  a.issuerKey = b.issuerKey and a.definitionId = b.definitionId and a.definitionRevision = b.definitionRevision
+}
 
 record OfferState {
   offer: OfferId;
@@ -37,20 +78,29 @@ record OfferState {
   readReceipt: ReadId;
   actedReceipt: ActedId;
   deadlineState: DeadlineState;
+  roleDefinition: DefinitionRef;
+  taskDefinition: DefinitionRef;
+}
+
+function openWithDefinitions using v(offer: OfferId, definingKind: Origin, deadlineState: DeadlineState,
+                                     roleDefinition: DefinitionRef, taskDefinition: DefinitionRef): OfferState pure {
+  OfferState {
+    offer: offer, definingKind: definingKind, phase: Phase::Offered, generation: Generation::Original,
+    readReceipt: ReadId::Missing, actedReceipt: ActedId::Missing, deadlineState: deadlineState,
+    roleDefinition: roleDefinition, taskDefinition: taskDefinition
+  }
 }
 
 function openOffer using v(offer: OfferId, definingKind: Origin, deadlineState: DeadlineState): OfferState pure {
-  OfferState {
-    offer: offer, definingKind: definingKind, phase: Phase::Offered, generation: Generation::Original,
-    readReceipt: ReadId::Missing, actedReceipt: ActedId::Missing, deadlineState: deadlineState
-  }
+  openWithDefinitions(offer, definingKind, deadlineState, definitionRef(7, 81, 3), definitionRef(14, 51, 5))
 }
 
 function advanceOffer using v(offer: OfferState, phase: Phase, generation: Generation,
                               readReceipt: ReadId, actedReceipt: ActedId, deadlineState: DeadlineState): OfferState pure {
   OfferState {
     offer: offer.offer, definingKind: offer.definingKind, phase: phase, generation: generation,
-    readReceipt: readReceipt, actedReceipt: actedReceipt, deadlineState: deadlineState
+    readReceipt: readReceipt, actedReceipt: actedReceipt, deadlineState: deadlineState,
+    roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition
   }
 }
 
@@ -73,13 +123,40 @@ function recordActed using v(offer: OfferState, id: OfferId, generation: Generat
 
 function tryCommit using v(offer: OfferState, id: OfferId, generation: Generation, readReceipt: ReadId,
                            actedReceipt: ActedId, currentCase: Boolean, currentEpoch: Boolean,
-                           validGrant: Boolean): Commit pure {
+                           verifiedAdmission: Boolean): Commit pure {
   if offer.offer != id or offer.generation != generation or offer.readReceipt != readReceipt
     or offer.actedReceipt != actedReceipt or readReceipt = ReadId::Missing or actedReceipt = ActedId::Missing
   then Commit::Refuse
   else if offer.phase = Phase::Adopted then Commit::Replay
-  else if offer.phase = Phase::Accepted and currentCase and currentEpoch and validGrant then Commit::Write
+  else if offer.phase = Phase::Accepted and currentCase and currentEpoch and verifiedAdmission then Commit::Write
   else Commit::Refuse
+}
+
+function exactBindings using v(offer: OfferState, bindings: BindingReadback): Boolean pure {
+  bindings.verified and sameDefinition(offer.roleDefinition, bindings.assignmentRole)
+    and sameDefinition(offer.roleDefinition, bindings.recipientRole)
+    and sameDefinition(offer.taskDefinition, bindings.assignmentTask)
+    and sameDefinition(offer.taskDefinition, bindings.caseTask)
+}
+
+function transferAdmitted using v(proof: AuthorityReadback): Boolean pure {
+  proof.rule = TransferRule::NoSeparateApproval
+    or (proof.rule = TransferRule::SeparateApproval and proof.approvalBindingCurrent
+      and proof.namedApprovalId = proof.presentedApprovalId and proof.namedApprovalId != proof.assignmentGrantId
+      and proof.approvalSpendState = SpendState::Unspent)
+}
+
+function planAdoption using v(offer: OfferState, id: OfferId, generation: Generation, readReceipt: ReadId,
+                              actedReceipt: ActedId, currentCase: Boolean, currentEpoch: Boolean,
+                              bindings: BindingReadback, proof: AuthorityReadback): AdoptionEffect pure {
+  let decision: Commit = if exactBindings(offer, bindings)
+    then tryCommit(offer, id, generation, readReceipt, actedReceipt, currentCase, currentEpoch,
+                   proof.assignmentSettled and transferAdmitted(proof))
+    else Commit::Refuse in
+  AdoptionEffect {
+    decision: decision, spendAssignment: false,
+    spendTransfer: decision = Commit::Write and proof.rule = TransferRule::SeparateApproval
+  }
 }
 
 function recordCommit using v(offer: OfferState, decision: Commit): OfferState pure {
@@ -148,6 +225,64 @@ function custodyTraces using v(): Boolean pure {
     ))
 }
 
+function matchingReadback using v(roleDefinition: DefinitionRef, taskDefinition: DefinitionRef): BindingReadback pure {
+  BindingReadback {
+    assignmentRole: roleDefinition, assignmentTask: taskDefinition,
+    recipientRole: roleDefinition, caseTask: taskDefinition, verified: true
+  }
+}
+
+function authorityReadback using v(assignmentSettled: Boolean, rule: TransferRule, approvalId: Integer,
+                                   bindingCurrent: Boolean, approvalSpendState: SpendState): AuthorityReadback pure {
+  AuthorityReadback {
+    assignmentGrantId: 11, assignmentSettled: assignmentSettled, rule: rule, namedApprovalId: approvalId,
+    presentedApprovalId: approvalId, approvalBindingCurrent: bindingCurrent, approvalSpendState: approvalSpendState
+  }
+}
+
+function selectedAdoption using v(offer: OfferState, bindings: BindingReadback, proof: AuthorityReadback): AdoptionEffect pure {
+  planAdoption(offer, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
+               true, true, bindings, proof)
+}
+
+function definitionAndGrantTraces using v(): Boolean pure {
+  let ordinary: AuthorityReadback = authorityReadback(true, TransferRule::NoSeparateApproval, 0, true, SpendState::Unspent) in
+  let required: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::Unspent) in
+  let spent: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentHere) in
+  let roleDefinition: DefinitionRef = definitionRef(9, 61, 3) in
+  let taskDefinition: DefinitionRef = definitionRef(6, 91, 8) in
+  let offer: OfferState = openWithDefinitions(OfferId::Selected, Origin::Committed, DeadlineState::Armed,
+                                                roleDefinition, taskDefinition) in
+  let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
+  let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
+  let matchingBindings: BindingReadback = matchingReadback(roleDefinition, taskDefinition) in
+  let ordinaryPlan: AdoptionEffect = selectedAdoption(accepted, matchingBindings, ordinary) in
+  let transferPlan: AdoptionEffect = selectedAdoption(accepted, matchingBindings, required) in
+  let adopted: OfferState = recordCommit(accepted, transferPlan.decision) in
+  let replay: AdoptionEffect = selectedAdoption(adopted, matchingBindings, spent) in
+  let previouslySpent: AdoptionEffect = selectedAdoption(accepted, matchingBindings, spent) in
+  let spentByOther: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentElsewhere)) in
+  let assignmentAsTransfer: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(true, TransferRule::SeparateApproval, 11, true, SpendState::Unspent)) in
+  let unsettled: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(false, TransferRule::NoSeparateApproval, 0, true, SpendState::Unspent)) in
+  let unverifiedPolicy: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(true, TransferRule::Unknown, 0, true, SpendState::Unspent)) in
+  let wrongRoleIssuer: AdoptionEffect = selectedAdoption(accepted, matchingReadback(definitionRef(2, 61, 3), taskDefinition), ordinary) in
+  let staleRole: AdoptionEffect = selectedAdoption(accepted, matchingReadback(definitionRef(9, 61, 2), taskDefinition), ordinary) in
+  let staleTask: AdoptionEffect = selectedAdoption(accepted, matchingReadback(roleDefinition, definitionRef(6, 91, 7)), required) in
+  let wrongCaseBinding: BindingReadback = BindingReadback {
+    assignmentRole: roleDefinition, assignmentTask: taskDefinition, recipientRole: roleDefinition,
+    caseTask: definitionRef(6, 12, 8), verified: true
+  } in
+  let wrongCase: AdoptionEffect = selectedAdoption(accepted, wrongCaseBinding, required) in
+  ordinaryPlan.decision = Commit::Write and not ordinaryPlan.spendAssignment and not ordinaryPlan.spendTransfer
+    and transferPlan.decision = Commit::Write and not transferPlan.spendAssignment and transferPlan.spendTransfer
+    and replay.decision = Commit::Replay and not replay.spendAssignment and not replay.spendTransfer
+    and previouslySpent.decision = Commit::Refuse and spentByOther.decision = Commit::Refuse
+    and assignmentAsTransfer.decision = Commit::Refuse and unsettled.decision = Commit::Refuse
+    and unverifiedPolicy.decision = Commit::Refuse and wrongRoleIssuer.decision = Commit::Refuse
+    and staleRole.decision = Commit::Refuse and staleTask.decision = Commit::Refuse
+    and wrongCase.decision = Commit::Refuse
+}
+
 function checkHandoff using v(): Boolean pure {
   let actors: Sequence<Agent>[3, 3] = sequence[Agent::Intended, Agent::Other, Agent::Unknown] in
   let proofs: Sequence<Evidence>[4, 4] = sequence[Evidence::Missing, Evidence::Delivered, Evidence::Read, Evidence::Acted] in
@@ -165,4 +300,5 @@ function checkHandoff using v(): Boolean pure {
   and adopt(Phase::Accepted, Agent::Intended, Evidence::Acted, true, true, true, true, true, true) = Phase::Adopted
   and adopt(Phase::Accepted, Agent::Other, Evidence::Acted, true, true, true, true, true, true) = Phase::Accepted
   and custodyTraces()
+  and definitionAndGrantTraces()
 }

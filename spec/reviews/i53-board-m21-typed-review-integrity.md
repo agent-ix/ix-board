@@ -11,7 +11,7 @@ review_set: subset
 
 ## Summary
 
-M12's Board adoption compares the named recipient, assignment epoch, session generation, case revision, original E101/E105 identities and live grant. M21 verifies committed E075 as a projection. The matching and stale guards share one authenticated generation verdict, and the three durable offer origins arm the same exact P20 instance. Decline, withdrawal, expiry and supersession retain existing assignment custody.
+M12's Board adoption compares the named recipient, assignment epoch, session generation, case revision, original E101/E105 identities and exact immutable role and task-kind references. It verifies the existing assignment grant settlement and consumes only a distinct scoped transfer approval when required. M21 verifies committed E075 as a read-only projection. The matching and stale guards share one authenticated generation verdict, and the three durable offer origins arm the same exact P20 instance. Decline, withdrawal, expiry and supersession retain existing assignment custody.
 
 ### Review selection
 

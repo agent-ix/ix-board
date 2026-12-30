@@ -13,6 +13,8 @@ review_set: subset
 
 FSL 0.4.1 checked the existing 3,072 one-offer admission combinations and named sequences for duplicate Acted delivery, a competing offer, withdrawal and rebind after acceptance, early, stale and cancelled expiry, each of the three opening paths and replay of an already committed adoption. The intact model returned true. The wrong-recipient, early-expiry and wrong-offer mutations each returned false. The model abstracts receipt identities and assumes a serialized Board compare-and-swap. Provider conformance and complete interleaving coverage need separate evidence.
 
+Additional grant and definition traces use arbitrary issuer, identity and revision values for role and task kind. They verify adoption of a matching declaration, refusal of a different issuer, stale revision or different case kind, preservation of the already settled assignment grant, and exactly one spend of a named transfer approval. The intact model returned true. Mutations allowing duplicate assignment or transfer spend, reuse of the assignment grant as transfer approval, a stale definition revision, a wrong definition issuer, or a mismatched case kind each returned false.
+
 ### Review selection
 
 - Scope: large, covering one cross-repository operating requirement, 18 source rows, 47 typed binding variants and 10 states.
