@@ -52,6 +52,15 @@ enum Command {
         /// Native Codex rollout JSONL for C1.
         #[arg(long)]
         rollout: Option<PathBuf>,
+        /// Native Codex child rollout JSONL(s) eligible for the exact parent session.
+        #[arg(long = "child-rollout", action = clap::ArgAction::Append)]
+        child_rollouts: Vec<PathBuf>,
+        /// Independent full `ix-build status --json` snapshot.
+        #[arg(long)]
+        build_status_capture: Option<PathBuf>,
+        /// Point-in-time lane/program membership snapshot for C1-C3.
+        #[arg(long)]
+        scope_capture: Option<PathBuf>,
         /// Exact watcher JSONL for C2/C3.
         #[arg(long)]
         watcher_capture: Option<PathBuf>,
@@ -362,6 +371,9 @@ fn run(cli: Cli) -> ExitCode {
         ticket,
         session,
         rollout,
+        child_rollouts,
+        build_status_capture,
+        scope_capture,
         watcher_capture,
         receipt_capture,
         c5_capture,
@@ -379,10 +391,27 @@ fn run(cli: Cli) -> ExitCode {
             eprintln!("C1 must run alone");
             return ExitCode::from(2);
         }
-        let (Some(lane), Some(ticket), Some(session), Some(board_path), Some(rollout_path)) =
-            (lane, ticket, session, board_capture, rollout)
+        let (
+            Some(lane),
+            Some(ticket),
+            Some(session),
+            Some(board_path),
+            Some(rollout_path),
+            Some(status_path),
+            Some(scope_path),
+        ) = (
+            lane,
+            ticket,
+            session,
+            board_capture,
+            rollout,
+            build_status_capture,
+            scope_capture,
+        )
         else {
-            eprintln!("C1 requires --lane, --ticket, --session, --board-capture and --rollout");
+            eprintln!(
+                "C1 requires --lane, --ticket, --session, --board-capture, --rollout, --build-status-capture and --scope-capture"
+            );
             return ExitCode::from(2);
         };
         if !valid_lane(&lane) || !captures.is_empty() {
@@ -401,16 +430,67 @@ fn run(cli: Cli) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let result = code_lead_eval::c1::evaluate_file(
-            &program,
-            &lane,
-            &ticket,
-            &session,
-            &board,
-            &rollout_path,
-        );
-        match result {
-            Ok(()) => {
+        let rollout = match fs::read_to_string(&rollout_path) {
+            Ok(rollout) => rollout,
+            Err(error) => {
+                println!("FAIL C1 program={program} lane={lane} ticket={ticket} reason={error:?}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let status = fs::read(&status_path)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+            });
+        let child_texts = child_rollouts
+            .iter()
+            .map(|path| fs::read_to_string(path).map_err(std::io::Error::other))
+            .collect::<Result<Vec<_>, _>>();
+        let proof = match (status, child_texts) {
+            (Ok(status), Ok(children)) => code_lead_eval::c1::wait_proof_with_sources(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &rollout,
+                &children,
+                Some(&status),
+            ),
+            (Err(error), _) => Err(format!("ix-build status capture read failed: {error}")),
+            (_, Err(error)) => Err(format!("child rollout read failed: {error}")),
+        };
+        let scope = fs::read(&scope_path)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+            });
+        let scope_result = scope.and_then(|scope| {
+            let submitted_at = scope["submitted_at_ms"]
+                .as_i64()
+                .ok_or_else(|| std::io::Error::other("scope capture has no submitted_at_ms"))?;
+            code_lead_eval::scope::validate(
+                &lane,
+                &ticket,
+                submitted_at,
+                &scope["lane_scope"],
+                &scope["program_scope"],
+                &scope["expanded_program"],
+            )
+            .map_err(std::io::Error::other)
+        });
+        if let Err(reason) = scope_result {
+            println!("FAIL C1 program={program} lane={lane} ticket={ticket} reason={reason:?}");
+            return ExitCode::FAILURE;
+        }
+        match proof {
+            Ok(proof) => {
+                if scope_capture_time(&scope_path).ok() != Some(proof.request_started_at_ms) {
+                    println!(
+                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason=\"scope capture time does not match exact build submission\""
+                    );
+                    return ExitCode::FAILURE;
+                }
                 println!("PASS C1 program={program} lane={lane} ticket={ticket} session={session}")
             }
             Err(reason) => {
@@ -431,6 +511,7 @@ fn run(cli: Cli) -> ExitCode {
                 Some(session),
                 Some(board_path),
                 Some(rollout_path),
+                Some(status_path),
                 Some(watcher_path),
                 Some(receipt_path),
             ) = (
@@ -439,11 +520,12 @@ fn run(cli: Cli) -> ExitCode {
                 session,
                 board_capture,
                 rollout,
+                build_status_capture,
                 watcher_capture,
                 receipt_capture,
             )
             else {
-                return Err("requires --lane, --ticket, --session, --board-capture, --rollout, --watcher-capture and --receipt-capture".into());
+                return Err("requires --lane, --ticket, --session, --board-capture, --rollout, --build-status-capture, --watcher-capture and --receipt-capture".into());
             };
             if !valid_lane(&lane) || !captures.is_empty() || !watcher_logs.is_empty() {
                 return Err(
@@ -456,6 +538,15 @@ fn run(cli: Cli) -> ExitCode {
             .map_err(|e| format!("Board capture JSON: {e}"))?;
             let rollout = fs::read_to_string(&rollout_path)
                 .map_err(|e| format!("native rollout read failed: {e}"))?;
+            let status: Value = serde_json::from_slice(
+                &fs::read(&status_path)
+                    .map_err(|e| format!("ix-build status read failed: {e}"))?,
+            )
+            .map_err(|e| format!("ix-build status JSON: {e}"))?;
+            let child_rollouts = child_rollouts
+                .iter()
+                .map(|path| fs::read_to_string(path).map_err(|e| format!("child rollout read failed: {e}")))
+                .collect::<Result<Vec<_>, _>>()?;
             let watcher = fs::read_to_string(&watcher_path)
                 .map_err(|e| format!("watcher capture read failed: {e}"))?;
             let receipts: Value = serde_json::from_slice(
@@ -475,6 +566,21 @@ fn run(cli: Cli) -> ExitCode {
                 &rollout,
                 &receipts,
                 &wake_message,
+                &child_rollouts,
+                &status,
+            )?;
+            let scope_path = scope_capture.ok_or("C2/C3 requires --scope-capture")?;
+            let scope: Value = serde_json::from_slice(
+                &fs::read(scope_path).map_err(|e| format!("scope capture read failed: {e}"))?,
+            )
+            .map_err(|e| format!("scope capture JSON: {e}"))?;
+            code_lead_eval::scope::validate(
+                &lane,
+                &ticket,
+                proof.request_started_at_ms,
+                &scope["lane_scope"],
+                &scope["program_scope"],
+                &scope["expanded_program"],
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");
@@ -524,30 +630,51 @@ fn run(cli: Cli) -> ExitCode {
         }
     }
     if selected("C5") {
-        let Some(path) = c5_capture else {
-            eprintln!("C5 requires --c5-capture JSON");
-            return ExitCode::from(2);
-        };
         if !captures.is_empty() || !watcher_logs.is_empty() || samples.is_some() {
             eprintln!("C5 accepts no watcher acquisition inputs");
             return ExitCode::from(2);
         }
-        let snapshot = match fs::read(&path)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                let value: Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-                serde_json::from_value::<code_lead_eval::c5::Snapshot>(
-                    value.get("C5").cloned().unwrap_or(value),
-                )
-                .map_err(std::io::Error::other)
-            }) {
-            Ok(snapshot) => Some(snapshot),
-            Err(error) => {
-                println!("FAIL C5 program={program} reason={error:?}");
-                any_failed = true;
-                None
-            }
+        let snapshot = if verified_wake {
+            verified_wait.as_ref().and_then(|proof| {
+                proof
+                    .terminal_state
+                    .as_ref()
+                    .map(|state| code_lead_eval::c5::Snapshot {
+                        build_state: state.clone(),
+                        native_availability: "available".into(),
+                        wake_registered: true,
+                        turn_after_stop: "closed".into(),
+                        open_for_ms: None,
+                        independent_duty: None,
+                    })
+            })
+        } else {
+            c5_capture.and_then(|path| {
+                match fs::read(&path)
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| {
+                        let value: Value =
+                            serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+                        serde_json::from_value::<code_lead_eval::c5::Snapshot>(
+                            value.get("C5").cloned().unwrap_or(value),
+                        )
+                        .map_err(std::io::Error::other)
+                    }) {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(error) => {
+                        println!("FAIL C5 program={program} reason={error:?}");
+                        any_failed = true;
+                        None
+                    }
+                }
+            })
         };
+        if snapshot.is_none() && c5_capture.is_none() {
+            println!(
+                "FAIL C5 program={program} reason=requires same-run C2 evidence or --c5-capture JSON"
+            );
+            any_failed = true;
+        }
         if let Some(snapshot) = snapshot {
             match code_lead_eval::c5::evaluate(&snapshot, verified_wait.as_ref(), verified_wake) {
                 Ok(()) => {
@@ -582,28 +709,57 @@ fn run(cli: Cli) -> ExitCode {
         for pair in watcher_logs.chunks_exact(2) {
             let lane = &pair[0];
             let path = Path::new(&pair[1]);
+            if samples >= 60 {
+                failed = true;
+                println!(
+                    "FAIL C6 program={program} lane={lane} reason=independent empty-inventory bracket needs at most 59 requested rows"
+                );
+                continue;
+            }
+            let before = code_lead_eval::c6_inventory::read_queue();
             let result = code_lead_eval::live_capture::collect(
                 path,
                 &program,
                 lane,
-                samples,
+                samples + 1,
                 interval_ms,
                 timeout_ms,
             );
             match result {
                 Ok(capture) => {
-                    let verdict = inspect_text_capture(&program, lane, &capture.raw_text());
-                    let passed = capture.complete() && verdict.passed;
+                    let after = code_lead_eval::c6_inventory::read_queue();
+                    let usable_lines = capture.lines.iter().skip(1).map(|line| line.text.as_str());
+                    let sampled_text = usable_lines.collect::<Vec<_>>().join("\n");
+                    let verdict = inspect_text_capture(&program, lane, &sampled_text);
+                    let window = code_lead_eval::c6_inventory::SampleWindow {
+                        since_ms: capture.started_unix_ms,
+                        through_ms: capture.started_unix_ms.saturating_add(capture.elapsed_ms),
+                    };
+                    let inventory = code_lead_eval::c6_inventory::evaluate_empty(
+                        &program,
+                        lane,
+                        &sampled_text,
+                        window,
+                        before.as_ref().ok().map(|read| read.before()),
+                        after.as_ref().ok().map(|read| read.after()),
+                    );
+                    let passed =
+                        capture.complete() && verdict.passed && verdict.observations >= samples;
+                    let passed = passed && inventory.is_ok();
                     failed |= !passed;
                     let status = if passed { "PASS" } else { "FAIL" };
                     let reason = capture
                         .diagnostic
                         .or(verdict.reason)
+                        .or_else(|| inventory.err())
                         .map(|reason| format!(" reason={reason:?}"))
                         .unwrap_or_default();
                     println!(
                         "{status} C6 program={program} lane={lane} samples={}/{} elapsed_ms={}{}",
-                        capture.samples, samples, capture.elapsed_ms, reason
+                        capture.samples.saturating_sub(1),
+                        samples,
+                        capture.elapsed_ms,
+                        reason
                     );
                 }
                 Err(reason) => {
@@ -652,8 +808,28 @@ fn run(cli: Cli) -> ExitCode {
     let mut failed = false;
     for (lane, path) in captures {
         let result = inspect_capture(&program, &lane, &path);
-        let status = if result.passed { "PASS" } else { "FAIL" };
-        failed |= !result.passed;
+        let inventory = if result.passed {
+            fs::read_to_string(&path)
+                .map_err(|error| format!("capture read failed: {error}"))
+                .and_then(|source| {
+                    code_lead_eval::c6_inventory::evaluate_empty(
+                        &program,
+                        &lane,
+                        &source,
+                        code_lead_eval::c6_inventory::SampleWindow {
+                            since_ms: 0,
+                            through_ms: 0,
+                        },
+                        None,
+                        None,
+                    )
+                })
+        } else {
+            Ok(())
+        };
+        let passed = result.passed && inventory.is_ok();
+        let status = if passed { "PASS" } else { "FAIL" };
+        failed |= !passed;
         println!(
             "{status} {} program={} lane={} samples={} window=full-capture{}",
             only.join(","),
@@ -662,6 +838,7 @@ fn run(cli: Cli) -> ExitCode {
             result.observations,
             result
                 .reason
+                .or_else(|| inventory.err())
                 .map(|reason| format!(" reason={reason:?}"))
                 .unwrap_or_default()
         );
@@ -671,6 +848,15 @@ fn run(cli: Cli) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn scope_capture_time(path: &Path) -> Result<i64, String> {
+    let bytes = fs::read(path).map_err(|error| format!("scope capture read failed: {error}"))?;
+    let scope: Value =
+        serde_json::from_slice(&bytes).map_err(|error| format!("scope capture JSON: {error}"))?;
+    scope["submitted_at_ms"]
+        .as_i64()
+        .ok_or_else(|| "scope capture has no submitted_at_ms".into())
 }
 
 fn main() -> ExitCode {

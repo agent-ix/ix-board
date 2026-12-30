@@ -10,7 +10,7 @@ use relay_core::{
 use serde_json::Value;
 use sha2::Digest;
 
-use super::c1::{WaitProof, wait_proof};
+use super::c1::{WaitProof, wait_proof_with_sources};
 
 /// Validate the exact build wake that continues a completed code-lead wait.
 pub(crate) fn evaluate(
@@ -23,8 +23,19 @@ pub(crate) fn evaluate(
     rollout: &str,
     receipts: &Value,
     wake_record: &(String, Message),
+    child_rollouts: &[String],
+    build_status: &Value,
 ) -> Result<WaitProof, String> {
-    let proof = wait_proof(program, lane, ticket, session, board, rollout)?;
+    let mut proof = wait_proof_with_sources(
+        program,
+        lane,
+        ticket,
+        session,
+        board,
+        rollout,
+        child_rollouts,
+        Some(build_status),
+    )?;
     let request_digest = format!("{:x}", sha2::Sha256::digest(proof.request_id.as_bytes()));
     if request_digest.len() != 64 {
         return Err("native request digest is malformed".into());
@@ -81,8 +92,8 @@ pub(crate) fn evaluate(
             .ok_or("wake recipient has no machine")?,
         session,
     );
-    if message.to.to_string() != expected_target {
-        return Err("wake message is not addressed to the exact native session".into());
+    if message.to.to_string() != lane {
+        return Err("wake message destination does not match the assigned lane".into());
     }
     verify_receipt_chain(
         receipts,
@@ -90,6 +101,9 @@ pub(crate) fn evaluate(
         message.sent_at_ms,
         finished_at_ms,
         &expected_target,
+        receipts["covered_until_ms"]
+            .as_i64()
+            .ok_or("scoped receipt has no covered_until_ms")?,
     )?;
     let rendered = message.render_from("unverified");
     verify_native_resume(
@@ -100,6 +114,9 @@ pub(crate) fn evaluate(
         &rendered,
         false,
     )?;
+    proof.terminal_state = wake["completion"]["terminal_state"]
+        .as_str()
+        .map(str::to_owned);
     Ok(proof)
 }
 
@@ -171,7 +188,6 @@ fn exact_terminal(
             if row["lane"].as_str() != Some(lane)
                 || row["ticket"].as_str() != Some(ticket)
                 || row["outcome"].as_str() != Some("QUEUED")
-                || row["action"].as_str() != Some("CHECK_WORK")
             {
                 continue;
             }
@@ -248,6 +264,7 @@ fn verify_receipt_chain(
     sent_at_ms: i64,
     finished_at_ms: i64,
     expected_target: &str,
+    covered_until_ms: i64,
 ) -> Result<(), String> {
     let events = receipts["events"]
         .as_array()
@@ -269,8 +286,8 @@ fn verify_receipt_chain(
         return Err("scoped wake has no queued receipt after the terminal build result".into());
     };
     let queued_at = queued["event_time_ms"].as_i64().unwrap();
-    if sent_at_ms < queued_at {
-        return Err("persisted message send time precedes its queued receipt".into());
+    if sent_at_ms > queued_at || queued_at > covered_until_ms {
+        return Err("persisted message send time follows its queued receipt".into());
     }
     let delivered = matching.iter().find(|event| {
         event["outcome"].as_str() == Some("delivered")
@@ -279,7 +296,7 @@ fn verify_receipt_chain(
             && event["target"].as_str() == Some(expected_target)
             && event["observed_at_ms"]
                 .as_i64()
-                .is_some_and(|at| at >= sent_at_ms)
+                .is_some_and(|at| at >= queued_at && at >= sent_at_ms && at <= covered_until_ms)
     });
     let Some(delivered) = delivered else {
         return Err("receipt has no authenticated delivery to this native session".into());
@@ -287,6 +304,7 @@ fn verify_receipt_chain(
     let attempt = delivered["attempt_id"]
         .as_str()
         .ok_or("delivered wake receipt has no attempt identity")?;
+    let delivered_at = delivered["observed_at_ms"].as_i64().unwrap_or(i64::MAX);
     if !matching.iter().any(|event| {
         event["outcome"].as_str() == Some("acknowledged")
             && event["attempt_id"].as_str() == Some(attempt)
@@ -294,7 +312,7 @@ fn verify_receipt_chain(
             && event["target"].as_str() == Some(expected_target)
             && event["observed_at_ms"]
                 .as_i64()
-                .is_some_and(|at| at >= delivered["observed_at_ms"].as_i64().unwrap_or(i64::MAX))
+                .is_some_and(|at| at >= delivered_at && at <= covered_until_ms)
     }) {
         return Err("wake delivery has no matching acknowledgement for this session".into());
     }
