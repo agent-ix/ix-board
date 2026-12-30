@@ -1116,7 +1116,10 @@ fn collect_for(
                         let session = matching_rows.next()?.session_id.as_deref()?;
                         let mut selected = selected_agents();
                         let (agent, _) = selected.next()?;
-                        if matching_rows.next().is_some() || selected.next().is_some() {
+                        if matching_rows.next().is_some()
+                            || selected.next().is_some()
+                            || (agent.agent == "codex" && agent.has_non_native_session_report())
+                        {
                             return None;
                         }
                         let reported = agents

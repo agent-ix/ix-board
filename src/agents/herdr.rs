@@ -78,6 +78,8 @@ pub struct HerdrTab {
 #[derive(Clone, Debug, Deserialize)]
 struct AgentSession {
     value: String,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[implements("FR-034-AC-17", "FR-053-AC-5")]
@@ -91,6 +93,13 @@ impl HerdrAgent {
         self.agent_session
             .as_ref()
             .map(|session| session.value.as_str())
+    }
+
+    pub(crate) fn has_non_native_session_report(&self) -> bool {
+        self.agent_session
+            .as_ref()
+            .and_then(|session| session.kind.as_deref())
+            .is_some_and(|kind| kind != "id")
     }
 
     /// Classified lifecycle state.

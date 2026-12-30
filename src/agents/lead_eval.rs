@@ -113,6 +113,7 @@ fn resume_thread_report(
         .ok_or("replacement Codex pane is absent from Herdr")?;
     if agent.pane_id != binding.pane
         || agent.agent != "codex"
+        || agent.has_non_native_session_report()
         || matching.next().is_some()
         || agent
             .session_id()
@@ -603,6 +604,9 @@ mod tests {
         );
         assert_eq!(classify(serde_json::json!([row("w1:p1", None)])), Ok(false));
         assert!(classify(serde_json::json!([row("w1:p1", Some("other"))])).is_err());
+        let mut labelled = row("w1:p1", Some("thread"));
+        labelled["agent_session"]["kind"] = serde_json::json!("label");
+        assert!(classify(serde_json::json!([labelled])).is_err());
         assert!(
             classify(serde_json::json!([
                 row("w1:p1", None),
