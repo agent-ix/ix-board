@@ -681,6 +681,8 @@ operating_contract:
       evidence:
         - fact: ix://agent-ix/ix-runtime/E333
           authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
         - fact: ix://agent-ix/ix-board/Assignment
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -692,6 +694,8 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-runtime/E333
           authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
         - fact: ix://agent-ix/ix-relay/E101
           authority: ix://agent-ix/ix-relay/M20
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
@@ -705,6 +709,8 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-runtime/E333
           authority: ix://agent-ix/ix-runtime/M29
+        - fact: ix://agent-ix/ix-runtime/E067
+          authority: ix://agent-ix/ix-runtime/M26
         - fact: ix://agent-ix/ix-board/AssignmentIssuanceBasis
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -976,6 +982,7 @@ stateDiagram-v2
 | exactterminaldispatch_established | Boolean | 1..1 | |
 | exacthandoffoffer_established | Boolean | 1..1 | |
 | exactnativeacknowledgement_established | Boolean | 1..1 | |
+| originaluptakechain_established | Boolean | 1..1 | |
 | issuancebasiscurrent_established | Boolean | 1..1 | |
 | adoptioncurrent_established | Boolean | 1..1 | |
 | relayroute_established | Boolean | 1..1 | |
@@ -1138,26 +1145,28 @@ self.exacthandoffoffer_established = true
 
 ### ExactNativeAcknowledgement
 
-Read the original Runtime M29 E333 `assignment.taken_up`, with its exact `assignment`, `assignment_revision`, `recipient_seat`, `turn` and attributed `authentication`. Re-read the authoritative Board issued Assignment by exact original operation lookup and retain the original role-turn occurrence time. Compare Assignment ID and immutable issued revision, current role/task-kind pins, case/order/epoch binding and intended recipient. Independently resolve the current authenticated M27 seat, native session generation, provider generation where required, and exact native turn started for that issued binding. A positive exact observation records uptake for that scope only. A supposed consent, refusal, another turn, stale generation or mismatched issuance supplies no acknowledgment. E075 is not a prerequisite. E101 remains a separate transport fact at adoption for a declared Relay-routed attempt where required. E333 qualification has no Relay prerequisite, and arrival order cannot mint source evidence.
+Read the original Runtime M29 E333 `assignment.taken_up`, with its exact `assignment`, `assignment_revision`, `recipient_seat`, `turn` and attributed `authentication`. Re-read the authoritative Board issued Assignment by exact original operation lookup. Compare Assignment ID and immutable issued revision, current role/task-kind pins, case/order/epoch binding and intended recipient. Independently resolve the current authenticated M27 seat, native session generation and provider generation where required.
+
+Establish `originaluptakechain_established` from the E333 envelope's exact original E067 cause and the M26 protected ingress record for that opening. The readback must join the authenticated E067 native opening and its original occurrence to the exact protected assignment, immutable issued revision, case member, original M12 dispatch message and attempt, native session and generation, and exact native turn. Match the E333 turn and occurrence to that opening. Verify the dispatch identity against the original assigned dispatch record. This M26 readback is separate from the current M27 seat check. E067 is causal evidence read through M26, without a direct M12 subscription. Missing or conflicting original readback cannot qualify uptake or E075. A later opening, replay time, a current seat, E101 transport correlation, or an E105 offer response cannot supply that original chain. Exact replay retains the original identity, cause and occurrence. E333 qualification requires neither E075 nor Relay evidence.
 
 ```filament
-self.exactnativeacknowledgement_established = true
+self.exactnativeacknowledgement_established = true and self.originaluptakechain_established = true
 ```
 
 ### AdoptionRelayCurrent
 
-Require the exact original Board-issued `relay_routed` delivery binding. Read the original assigned dispatch and delivery and independently verify required M20 E101 consumption for the exact message, attempt, recipient, session, order and epoch. Independently qualify original M29 E333, issued revision, current M27 seat, generation and referenced original native turn. If the two provider facts name distinct turns, only an independently proved original lineage for the same message, binding and authenticated recipient qualifies. A qualified original turn start does not depend on Relay consumption. Verify current declared scope, exact issuing route, and any permitted case successor before adoption.
+Require the exact original Board-issued `relay_routed` delivery binding. Read the original assigned dispatch and delivery and independently verify required M20 E101 consumption for the exact message, attempt, recipient, session, order and epoch. Requalify original M29 E333 using both the exact E067/M26 original ingress chain and the current M27 seat and generation checks under ExactNativeAcknowledgement. If the two provider facts name distinct turns, only an independently proved original lineage for the same message, binding and authenticated recipient qualifies. Relay correlation does not replace the exact original native dispatch or opening. Verify current declared scope, exact issuing route, and any permitted case successor before adoption.
 
 ```filament
-self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.relayroute_established = true and self.exactrelayadoptionproof_established = true
+self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = true and self.exactrelayadoptionproof_established = true
 ```
 
 ### AdoptionNativeCurrent
 
-Require independently verified `native_binding` in the original protected issued Assignment, with the exact current M29 E333, native turn, generation, M27 seat and original Board scope. A delivery or consumption receipt is irrelevant to this route. Missing or stale Relay evidence cannot turn a Relay-routed assignment into a native binding. Re-read the same case and declaration continuity, exact issuing route and epoch.
+Require independently verified `native_binding` in the original protected issued Assignment. Requalify original M29 E333 using both the exact E067/M26 original ingress chain and the current M27 seat and generation checks under ExactNativeAcknowledgement. No Relay delivery or consumption receipt is required. Missing or stale Relay evidence cannot turn a Relay-routed assignment into a native binding. Re-read the same case and declaration continuity, exact issuing route and epoch.
 
 ```filament
-self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.relayroute_established = false
+self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true and self.issuancebasiscurrent_established = true and self.originaluptakechain_established = true and self.relayroute_established = false
 ```
 
 For both paths, verify any pre-issuance E105 solely as the immutable offered-transfer authority. A direct Coordinator issuance has no such receipt. For first Change adoption, original M06 E039 may qualify the Assigned successor of the pinned Ready revision. Verify the original move, both revisions and unchanged case, assignment, epoch, lane and declaration identities. Board commits the active receipt and E075 once, with no further claim or M05 spend.
