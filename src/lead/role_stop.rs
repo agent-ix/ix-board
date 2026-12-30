@@ -161,7 +161,7 @@ mod tests {
         .unwrap();
         let job = fixture["C5"]["job"].as_str().unwrap();
         let message = format!(
-            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\",\"next_move\":null}}\nHALT {{\"ticket\":\"SWM-1458\",\"state\":\"waiting\",\"job\":\"{job}\",\"wake\":\"redacted-wake\"}}"
+            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"blocked\",\"result\":\"waiting\",\"next_move\":null}}\nHALT {{\"ticket\":\"SWM-1458\",\"state\":\"waiting\",\"job\":\"{job}\",\"wake\":\"redacted-wake\"}}"
         );
         let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
             "session_id":"redacted-session", "last_assistant_message":message,
