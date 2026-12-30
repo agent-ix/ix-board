@@ -53,7 +53,7 @@ pub(super) fn response(
     event: &Event,
     context: &Context<'_>,
     role_refusal: Option<&str>,
-    scoped_work: Option<&Snapshot>,
+    scoped_work: Option<(bool, &Snapshot)>,
     deadline: Instant,
 ) -> Option<Value> {
     let policy = declared_policy::embedded().ok()?;
@@ -65,9 +65,9 @@ pub(super) fn response(
         DeclarationProblem::Role,
     );
     if matches!(problem, DeclarationProblem::MissingHalt(_))
-        && policy.verified_merge_trigger_facts().is_none()
         && scoped_work
-            .and_then(|work| verify_scoped_work(target, work).ok())
+            .filter(|(declared, _)| !declared || policy.verified_merge_trigger_facts().is_none())
+            .and_then(|(_, work)| verify_scoped_work(target, work).ok())
             .is_some_and(|scope| {
                 !scope.is_empty() && scope.iter().all(|ticket| problem.covers(ticket))
             })
@@ -194,7 +194,7 @@ fn record_verified_refusal(
 ) -> Result<Option<String>, &'static str> {
     let work = super::read_work_with_timeout(target, Some(event), READ_TIMEOUT)?;
     let scope = verify_scoped_work(target, &work)?;
-    let (callback, _) = lead_eval::lead_stop_caller(&target.program, &work.binding)?;
+    let (callback, declared) = lead_eval::lead_stop_caller(&target.program, &work.binding)?;
     let origin = awaiting_assignment::scoped_native_stop(target, &work, event, &callback)?;
     *scoped_intake = true;
 
@@ -277,8 +277,9 @@ fn record_verified_refusal(
         if !projection.missing_tickets.is_empty() {
             return Err("protected case revision is unavailable for the current scope");
         }
-        let due = declared_lane::due_stop_tickets(policy, &projection, |ticket| problem.covers(ticket))
-            .map_err(|_| "protected case obligation cannot be evaluated")?;
+        let due = declared_lane::due_stop_tickets(policy, &projection, declared, |ticket| {
+            problem.covers(ticket)
+        }).map_err(|_| "protected case obligation cannot be evaluated")?;
         if due.is_empty() && matches!(problem, DeclarationProblem::MissingHalt(_)) {
             return Ok(None);
         }

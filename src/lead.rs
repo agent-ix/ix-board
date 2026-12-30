@@ -2222,7 +2222,10 @@ impl ScopedStop<'_> {
                 event,
                 &self.halt_context(Some(event)),
                 check.scoped_refusal().as_deref(),
-                role_mode.as_ref().ok().and_then(|(_, work)| work.as_ref()),
+                role_mode
+                    .as_ref()
+                    .ok()
+                    .and_then(|(declared, work)| work.as_ref().map(|work| (*declared, work))),
                 deadline,
             )
         {

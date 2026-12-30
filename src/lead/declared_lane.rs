@@ -403,6 +403,7 @@ fn disposition_valid(decision: &Decision) -> bool {
 pub(crate) fn due_stop_tickets(
     policy: &Policy,
     projection: &Projection,
+    declared: bool,
     halt_covers: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, PolicyError> {
     let records = &projection.cases;
@@ -411,7 +412,7 @@ pub(crate) fn due_stop_tickets(
         .map(|record| evaluate_case(policy, record, None))
         .collect::<Result<Vec<_>, _>>()?;
     let (actionable, _) = move_evidence(policy, records, &cases);
-    let protected_closure = policy.verified_merge_trigger_facts().is_some();
+    let protected_closure = declared && policy.verified_merge_trigger_facts().is_some();
     Ok(records
         .iter()
         .zip(cases)

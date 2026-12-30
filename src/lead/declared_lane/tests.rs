@@ -91,6 +91,7 @@ fn recorded_case_facts_without_the_protected_merge_do_not_authorize_close() {
                 cases: vec![unverified],
                 missing_tickets: vec![],
             },
+            true,
             |_| true,
         )
         .unwrap(),

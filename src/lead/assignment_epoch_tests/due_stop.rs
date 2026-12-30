@@ -53,84 +53,103 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
             let answer = stop.worker(Instant::now() + Duration::from_secs(7));
             println!("{MARKER}{answer}");
         }
-        Ok("native-parent") => native_parent_fixture(),
+        Ok("native-parent") => native_parent_fixture(false),
+        Ok("declared-parent") => native_parent_fixture(true),
         _ => {
-            let root = tempfile::Builder::new()
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir()
-                .unwrap();
-            let server = PrivateRedis::start(root.path());
-            let path = root.path();
-            let role = path.join("role");
-            fs::create_dir_all(path.join(".codex/sessions")).unwrap();
-            for directory in [
-                role.clone(),
-                role.join("sessions"),
-                role.join(".role-bin"),
-                path.join("bin"),
-            ] {
-                fs::create_dir(&directory).unwrap();
-                fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+            run_native_fixture(false);
+            if policy.verified_merge_trigger_facts().is_some() {
+                run_native_fixture(true);
             }
-            let socket = path.join("private-herdr.sock");
-            protected_file(
-                &role.join(".codex-role-lane.json"),
-                &json!({
-                    "program":PROGRAM, "lane":LANE, "role":"code_lead", "socket":socket,
-                    "hooks":["board_stop","herdr_session","relay"],
-                })
-                .to_string(),
-            );
-            let board = std::env::current_exe().unwrap();
-            symlink(&board, role.join(".role-bin/ix-board")).unwrap();
-            protected_file(&role.join("hooks.json"), &json!({"hooks":{"Stop":[{"hooks":[{
+        }
+    }
+}
+
+fn run_native_fixture(declared: bool) {
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let server = PrivateRedis::start(root.path());
+    let path = root.path();
+    let role = path.join("role");
+    fs::create_dir_all(path.join(".codex/sessions")).unwrap();
+    for directory in [
+        role.clone(),
+        role.join("sessions"),
+        role.join(".role-bin"),
+        path.join("bin"),
+    ] {
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let socket = path.join("private-herdr.sock");
+    let mut hooks = vec!["board_stop", "herdr_session", "relay"];
+    if declared {
+        hooks.push("child_dispatch");
+    }
+    protected_file(
+        &role.join(".codex-role-lane.json"),
+        &json!({
+            "program":PROGRAM, "lane":LANE, "role":"code_lead", "socket":socket,
+            "hooks":hooks,
+        })
+        .to_string(),
+    );
+    let board = std::env::current_exe().unwrap();
+    symlink(&board, role.join(".role-bin/ix-board")).unwrap();
+    protected_file(&role.join("hooks.json"), &json!({"hooks":{"Stop":[{"hooks":[{
                 "command":format!("'{}' lead stop --program {PROGRAM} --lane '{LANE}' --enforce --require-halt --role-state code_lead", board.display()),
                 "timeout":8, "type":"command"
             }]}]}}).to_string());
-            protected_file(&path.join("board.toml"), "");
-            // Supply external reads. The registered binding, assignment,
-            // native ancestry, rollout and adopted case are checked normally.
-            install_provider_fixture(path);
-            let cache = path.join("tracker-tripwire.sqlite3");
-            protected_file(&cache, "a tracker read must not enter this path");
-            let cache_file = File::open(&cache).unwrap();
-            cache_file
-                .set_times(FileTimes::new().set_accessed(UNIX_EPOCH))
-                .unwrap();
-            let untouched = cache_file.metadata().unwrap().accessed().unwrap();
-            let result = Command::new(board)
-                .args(["--exact", FILTER, "--nocapture"])
-                .current_dir(path)
-                .env(RUN, "native-parent")
-                .env("HOME", path)
-                .env("PATH", path.join("bin"))
-                .env("CODEX_HOME", role)
-                .env_remove("CODEX_THREAD_ID")
-                .env("HERDR_SOCKET_PATH", socket)
-                .env("HERDR_PANE_ID", "w1:p1")
-                .env("IX_RELAY_URL", &server.url)
-                .env("IX_RELAY_PREFIX", PREFIX)
-                .env("IX_RELAY_MACHINE", "host-c")
-                .env("IX_RELAY_CONFIG", path.join("absent-relay.toml"))
-                .env("IX_BOARD_CONFIG_PATH", path.join("board.toml"))
-                .env("IX_BOARD_LEDGER_PATH", path.join("fleet.sqlite3"))
-                .env("IX_BOARD_CACHE_PATH", &cache)
-                .env_remove("LINEAR_API_KEY")
-                .env_remove("LINEAR_API_TOKEN")
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert_eq!(
-                cache_file.metadata().unwrap().accessed().unwrap(),
-                untouched
-            );
-        }
-    }
+    protected_file(&path.join("board.toml"), "");
+    // Supply external reads. The registered binding, assignment,
+    // native ancestry, rollout and adopted case are checked normally.
+    install_provider_fixture(path);
+    let cache = path.join("tracker-tripwire.sqlite3");
+    protected_file(&cache, "a tracker read must not enter this path");
+    let cache_file = File::open(&cache).unwrap();
+    cache_file
+        .set_times(FileTimes::new().set_accessed(UNIX_EPOCH))
+        .unwrap();
+    let untouched = cache_file.metadata().unwrap().accessed().unwrap();
+    let result = Command::new(board)
+        .args(["--exact", FILTER, "--nocapture"])
+        .current_dir(path)
+        .env(
+            RUN,
+            if declared {
+                "declared-parent"
+            } else {
+                "native-parent"
+            },
+        )
+        .env("HOME", path)
+        .env("PATH", path.join("bin"))
+        .env("CODEX_HOME", role)
+        .env_remove("CODEX_THREAD_ID")
+        .env("HERDR_SOCKET_PATH", socket)
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("IX_RELAY_URL", &server.url)
+        .env("IX_RELAY_PREFIX", PREFIX)
+        .env("IX_RELAY_MACHINE", "host-c")
+        .env("IX_RELAY_CONFIG", path.join("absent-relay.toml"))
+        .env("IX_BOARD_CONFIG_PATH", path.join("board.toml"))
+        .env("IX_BOARD_LEDGER_PATH", path.join("fleet.sqlite3"))
+        .env("IX_BOARD_CACHE_PATH", &cache)
+        .env_remove("LINEAR_API_KEY")
+        .env_remove("LINEAR_API_TOKEN")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        cache_file.metadata().unwrap().accessed().unwrap(),
+        untouched
+    );
 }
 
 fn protected_file(path: &Path, text: &str) {
@@ -181,14 +200,14 @@ fn install_provider_fixture(root: &Path) {
     symlink("agent-msg", root.join("bin/gh")).unwrap();
 }
 
-fn native_parent_fixture() {
+fn native_parent_fixture(declared: bool) {
     let url = std::env::var("IX_RELAY_URL").unwrap();
     let mut relay = Relay::connect(&url, Duration::from_secs(2))
         .unwrap()
         .with_prefix(PREFIX);
     let binding = registered_binding(&mut relay, SESSION);
     let policy = crate::lead::declared_policy::embedded().unwrap();
-    let has_close = policy.verified_merge_trigger_facts().is_some();
+    let has_close = declared && policy.verified_merge_trigger_facts().is_some();
     let mut ordered_tickets = vec![EARLIER_TICKET, TICKET];
     if has_close {
         ordered_tickets.insert(0, CLOSED_TICKET);
@@ -254,6 +273,21 @@ fn native_parent_fixture() {
     let now_ms = relay.relay_now_ms().unwrap();
     let work = relay.work_snapshot(&binding, now_ms).unwrap();
     assert_eq!(work.scope.as_ref().unwrap().refs[0].id, ordered_tickets[0]);
+    let work_path = std::env::current_dir().unwrap().join("work");
+    protected_file(&work_path, &serde_json::to_string(&work).unwrap());
+    assert_eq!(
+        crate::agents::lead_eval::child_dispatch_enabled(PROGRAM, &work.binding).unwrap(),
+        declared
+    );
+    if !declared {
+        let answer = invoke_stop(&done_declarations(&ordered_tickets));
+        let reason = answer["reason"].as_str().unwrap();
+        assert!(reason.contains("tracker cache unavailable"), "{reason}");
+        assert!(
+            !reason.contains("Protected due-ticket authority"),
+            "{reason}"
+        );
+    }
     let assignment = epochs::read_assignment_revision(&work).unwrap();
     let evidence = vec!["relay:protected-assignment".into()];
     let mut cases = CaseStore::for_fleet(&fleet).unwrap();
@@ -282,9 +316,6 @@ fn native_parent_fixture() {
     };
     adopt(EARLIER_TICKET, "Building");
     let case = adopt(TICKET, "Assigned");
-    let work_path = std::env::current_dir().unwrap().join("work");
-    protected_file(&work_path, &serde_json::to_string(&work).unwrap());
-    assert!(!crate::agents::lead_eval::child_dispatch_enabled(PROGRAM, &work.binding).unwrap());
     if has_close {
         settle_first_case(&mut cases, policy, &program, &target);
     }
@@ -411,13 +442,7 @@ fn settle_first_case(
     target: &adopt::VerifiedTarget<'_>,
 ) {
     let first_due_stop = || {
-        let premature = [CLOSED_TICKET, EARLIER_TICKET, TICKET].map(|ticket| {
-            format!(r#"HALT {{"ticket":"{ticket}","state":"done","evidence":"premature"}}"#)
-        });
-        let premature = format!(
-            "ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"closed\",\"result\":\"terminal\",\"next_move\":null}}\n{}",
-            premature.join("\n")
-        );
+        let premature = done_declarations(&[CLOSED_TICKET, EARLIER_TICKET, TICKET]);
         for (message, failure) in [
             (
                 "The lead has an unresolved case.",
@@ -497,6 +522,18 @@ fn settle_first_case(
         )
         .unwrap();
     assert!(adopt::verified_close_for_case(&closed));
+}
+
+fn done_declarations(tickets: &[&str]) -> String {
+    let role =
+        r#"ROLE_STATE {"role":"code_lead","state":"closed","result":"terminal","next_move":null}"#;
+    let declarations = tickets.iter().map(|ticket| {
+        format!(r#"HALT {{"ticket":"{ticket}","state":"done","evidence":"unverified"}}"#)
+    });
+    std::iter::once(role.to_owned())
+        .chain(declarations)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn latest_stop(connection: &mut redis::Connection) -> Value {
