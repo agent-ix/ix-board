@@ -64,7 +64,7 @@ When a claimant requests dispatch, the claimant shall re-read the exact live cla
 | 8 RestoreDeadLane | Session owner uses M25 | E113 replacement and exact adoption |
 | 9 InvestigateUnreadLane | Session owner reads current source and order | Attributable current lane/order reading |
 | 10 InvestigateSource | Source operator obtains independent source readback | E239 or verified current reading |
-| 11 RepairWake | Runtime owner uses M24 register/rebind | E122 on exact case and current generation |
+| 11 RepairWake | Runtime owner uses M24 register/rebind | E122 for a new registration on the exact case and current generation. For rebind, original E377 and verified current live M24 coverage for the same wait, case and assignment epoch. |
 | 12 ReconcileOwnership | Board assignment authority uses M32 | Exact single current epoch and reconciled custody |
 | 13 ReconcileProviderEffect | Effect owner uses M31 lookup | E009 for original provider operation |
 | 14 RequestReadyWork | Coordinator routes scoped inventory to planner | E038 or revised plan |
@@ -89,7 +89,11 @@ On exhausted budget, D-046 provisionally routes lead-owned obligations to the co
 
 E084 names exact obligation, scoped subject, qualified rule, action and cited observation. E085 binds deadline, cause and proposed action. E086 identifies obligation, transition, claim and persisted ordinal/reservation. E087 binds original claim and exact delivery or operation reference. E088 identifies independent proof of qualified uptake. E089 binds cooldown deadline, original obligation and eligible ordinal. E090 binds budget and verified destination. E091 binds authorized retry and prior budget reference. E092 binds disposition, original obligation and independent evidence. Candidate E344 binds original claim, disposition and verified spent status. Retain receipt identity across replay, and preserve issuing actor independently of the consumer.
 
-External E094/E095/E098/E101/E105 and E108–E111 require exact message/escalation and attribution. E342 is accepted solely as an already verified assignment-delivery failure if it explicitly carries the same immutable message and attempt or a qualifying linked Relay receipt. A terminal generic delivery fallback needs approved source mapping. X-012 proposes E393 as an exact M32 Board reconciliation route receipt. M14 projects it into the matching durable obligation with the same evidence, without minting another remediation or claim. E393 does not independently authorize execution. Unknown condition expiry uses E002/E003 under owning evidence domain.
+External E094/E095/E098/E101/E105 and E108–E111 require exact message/escalation and attribution. E342 is accepted solely as an already verified assignment-delivery failure if it explicitly carries the same immutable message and attempt or a qualifying linked Relay receipt. A terminal generic delivery fallback needs approved source mapping. Unknown condition expiry uses E002/E003 under owning evidence domain.
+
+For E393, read the original Board commit for the exact M32 occurrence, independently authorized owner and original obligation. Project the route onto that durable obligation under X-012. For E394 administrative closure, read the same occurrence's authorized closure disposition and verify the exact live M14 obligation retained at the protected case revision. Both receipts record evidence only. They provide no claim, release of original custody, terminal accounting or cancellation of a live M14 deadline. Unreadable readback leaves the original custody and deadlines pending.
+
+For RepairWake, verify M24's original registration or rebound receipt through the existing qualified evidence path. New registration E122 requires current live coverage for the named case and generation. Rebound E377 requires the same wait, case and assignment epoch, verified predecessor and successor generations, and current live coverage of the original duty. Preserve the original claim, delivery key, accepted receipt where present and applicable deadlines. Missing, expired, partial or foreign evidence leaves the original duty and custody unresolved. E126 is the separately verified native resume. The RepairWake readback adds no direct E377 subscription or authority for another attempt.
 
 | Clock | Value and owner | Produced evidence |
 |---|---|---|
@@ -128,7 +132,7 @@ The m14-claims.run.json request checks one live claim and one debit per ordinal 
 
 ## Proposed decisions
 
-M14-P1 keeps the claim separate from the attempt. D-044's provisional executor deadline bounds new permission and cannot prove unused action. `recovery_window` remains unset. D-045 supplies the provisional reminder defaults above. M14-P2 applies D-046's provisional escalation routes and retains scoped authority for decision filing. M14-P3 defines identical terminal accounting across resolution, withdrawal and supersession, including durable M31 acceptance and late original receipt settlement. M14-P4 aligns exact E393 reconciliation and E344 lookup evidence with the draft cross-check, pending catalogue approval.
+M14-P1 keeps the claim separate from the attempt. D-044's provisional executor deadline bounds new permission and cannot prove unused action. `recovery_window` remains unset. D-045 supplies the provisional reminder defaults above. M14-P2 applies D-046's provisional escalation routes and retains scoped authority for decision filing. M14-P3 defines identical terminal accounting across resolution, withdrawal and supersession, including durable M31 acceptance and late original receipt settlement. M14-P4 uses exact E393 and E394 readback as described above. E344 lookup evidence remains pending catalogue approval.
 
 ## Acceptance Criteria
 
