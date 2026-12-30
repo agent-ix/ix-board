@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use std::{
+    cell::Cell,
     fs::{self, File, FileTimes},
     io::Write,
     os::unix::fs::symlink,
@@ -19,11 +20,14 @@ const FILTER: &str =
     "lead::assignment_epoch_tests::due_stop::scoped_stop_refusals_name_the_actual_due_ticket";
 const SESSION: &str = "01a2c772-538f-7051-acab-f289829675b0";
 const TURN: &str = "01a2c773-fd81-7fb1-ae9d-ac63b1ea3f44";
+const CLOSED_TICKET: &str = "SWM-1391";
 const EARLIER_TICKET: &str = "SWM-1390";
+const MERGE_COMMIT: &str = "489aab3934df97088a55bea2eee58f288b7ddf6a";
+const MERGE_REPO: &str = "agent-ix/qualification";
 const MARKER: &str = "B1_NATIVE_WORKER ";
 
 #[test]
-#[trace("FR-057-AC-26")]
+#[trace("FR-057-AC-26", "FR-057-AC-27")]
 fn scoped_stop_refusals_name_the_actual_due_ticket() {
     let policy = crate::lead::declared_policy::embedded().unwrap();
     if !policy
@@ -84,9 +88,9 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
                 "timeout":8, "type":"command"
             }]}]}}).to_string());
             protected_file(&path.join("board.toml"), "");
-            // Supply only the external agent-msg work response. The registered binding,
-            // scope/epoch, native ancestry, rollout and adopted case are checked normally.
-            install_work_fixture(path);
+            // Supply external reads. The registered binding, assignment,
+            // native ancestry, rollout and adopted case are checked normally.
+            install_provider_fixture(path);
             let cache = path.join("tracker-tripwire.sqlite3");
             protected_file(&cache, "a tracker read must not enter this path");
             let cache_file = File::open(&cache).unwrap();
@@ -134,15 +138,29 @@ fn protected_file(path: &Path, text: &str) {
     fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-fn install_work_fixture(root: &Path) {
+fn install_provider_fixture(root: &Path) {
     let source = root.join("work_fixture.rs");
     protected_file(
         &source,
         r#"
         fn main() -> std::io::Result<()> {
-            let args = std::env::args().skip(1).collect::<Vec<_>>();
-            assert_eq!(args, ["work", "snapshot"]);
-            std::io::copy(&mut std::fs::File::open("work")?, &mut std::io::stdout())?;
+            let mut args = std::env::args();
+            let command = args.next().unwrap();
+            let args = args.collect::<Vec<_>>();
+            let response = match std::path::Path::new(&command).file_name().unwrap().to_str() {
+                Some("agent-msg") => {
+                    assert_eq!(args, ["work", "snapshot"]);
+                    "work"
+                }
+                Some("gh") => {
+                    assert_eq!(args, ["api", "--hostname", "github.com",
+                        "repos/agent-ix/qualification/pulls/8", "--jq",
+                        "{repository:.base.repo.full_name,number,merged,merged_at,merge_commit_sha}"]);
+                    "merge"
+                }
+                _ => unreachable!("unexpected provider command"),
+            };
+            std::io::copy(&mut std::fs::File::open(response)?, &mut std::io::stdout())?;
             Ok(())
         }
     "#,
@@ -160,6 +178,7 @@ fn install_work_fixture(root: &Path) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    symlink("agent-msg", root.join("bin/gh")).unwrap();
 }
 
 fn native_parent_fixture() {
@@ -168,11 +187,25 @@ fn native_parent_fixture() {
         .unwrap()
         .with_prefix(PREFIX);
     let binding = registered_binding(&mut relay, SESSION);
+    let policy = crate::lead::declared_policy::embedded().unwrap();
+    let has_close = policy.verified_merge_trigger_facts().is_some();
+    let mut ordered_tickets = vec![EARLIER_TICKET, TICKET];
+    if has_close {
+        ordered_tickets.insert(0, CLOSED_TICKET);
+    }
+    let refs = ordered_tickets
+        .iter()
+        .map(|ticket| ScopeRef {
+            kind: ScopeRefKind::Ticket,
+            id: (*ticket).into(),
+            label: None,
+        })
+        .collect::<Vec<_>>();
     let program: crate::program_review::ProgramScope = serde_json::from_value(json!({
         "version":1,"program":PROGRAM,"coordinator":COORDINATOR,
         "lanes":[{"address":LANE,"slots":1}],
-        "scope":{"refs":[{"kind":"ticket","id":EARLIER_TICKET},{"kind":"ticket","id":TICKET}],
-            "set_by":COORDINATOR,"set_at_ms":42}
+        "repos":[{"name":MERGE_REPO,"purpose":"exact fixture merge source"}],
+        "scope":{"refs":refs,"set_by":COORDINATOR,"set_at_ms":42}
     }))
     .unwrap();
     relay
@@ -197,21 +230,20 @@ fn native_parent_fixture() {
     let mut earlier = issue.clone();
     earlier.id = crate::IssueId("earlier-building-case".into());
     earlier.identifier = EARLIER_TICKET.into();
-    let batch = crate::IssueBatch {
+    let mut batch = crate::IssueBatch {
         issues: vec![earlier, issue],
         missing: vec![],
         complete: true,
     };
+    if has_close {
+        let mut closed = batch.issues[0].clone();
+        closed.id = crate::IssueId("10000000-0000-4000-8000-000000000008".into());
+        closed.identifier = CLOSED_TICKET.into();
+        batch.issues.insert(0, closed);
+    }
     let request = AssignRequest::new(
         LANE.into(),
-        [EARLIER_TICKET, TICKET]
-            .into_iter()
-            .map(|ticket| ScopeRef {
-                kind: ScopeRefKind::Ticket,
-                id: ticket.into(),
-                label: None,
-            })
-            .collect(),
+        refs,
         None,
         COORDINATOR,
         Some(COORDINATOR.into()),
@@ -221,7 +253,7 @@ fn native_parent_fixture() {
     assert!(assigned.succeeded(), "{assigned:?}");
     let now_ms = relay.relay_now_ms().unwrap();
     let work = relay.work_snapshot(&binding, now_ms).unwrap();
-    assert_eq!(work.scope.as_ref().unwrap().refs[0].id, EARLIER_TICKET);
+    assert_eq!(work.scope.as_ref().unwrap().refs[0].id, ordered_tickets[0]);
     let assignment = epochs::read_assignment_revision(&work).unwrap();
     let evidence = vec!["relay:protected-assignment".into()];
     let mut cases = CaseStore::for_fleet(&fleet).unwrap();
@@ -235,7 +267,7 @@ fn native_parent_fixture() {
     let mut adopt = |ticket, state| {
         cases
             .adopt_case(
-                crate::lead::declared_policy::embedded().unwrap(),
+                policy,
                 &program,
                 COORDINATOR,
                 &adopt::Request {
@@ -250,6 +282,9 @@ fn native_parent_fixture() {
     };
     adopt(EARLIER_TICKET, "Building");
     let case = adopt(TICKET, "Assigned");
+    if has_close {
+        settle_first_case(&mut cases, policy, &program, &target);
+    }
     let work_path = std::env::current_dir().unwrap().join("work");
     protected_file(&work_path, &serde_json::to_string(&work).unwrap());
     assert!(!crate::agents::lead_eval::child_dispatch_enabled(PROGRAM, &work.binding).unwrap());
@@ -276,6 +311,7 @@ fn native_parent_fixture() {
         assert!(reason.contains(expected), "{reason}");
         assert!(reason.contains(&format!("Due ticket {TICKET}.")), "{reason}");
         assert!(!reason.contains(&format!("Due ticket {EARLIER_TICKET}.")), "{reason}");
+        assert!(!reason.contains(&format!("Due ticket {CLOSED_TICKET}.")), "{reason}");
         assert!(reason.contains(r#"ROLE_STATE {"role":"code_lead","state":"<verified role state>""#), "{reason}");
         assert!(reason.contains(&format!(r#"HALT {{"ticket":"{TICKET}","state":"<verified Stop disposition>""#)), "{reason}");
         let audit = latest_stop(&mut connection);
@@ -288,6 +324,9 @@ fn native_parent_fixture() {
         assert_eq!(tickets[TICKET]["case_id"], case.case_id);
         assert_eq!(tickets[TICKET]["case_revision"], case.revision);
         assert_eq!(tickets[EARLIER_TICKET]["ticket_epoch_ms"], assignment.tickets[EARLIER_TICKET]);
+        if has_close {
+            assert_eq!(tickets[CLOSED_TICKET]["case_revision"], 3);
+        }
         assert!(tickets[TICKET].get("active_build").is_none());
         assert_eq!(audit["facts"]["decision_inputs"]["evidence_unavailable"], false);
         assert_eq!(audit["facts"]["scoped_declaration_decision"]["rule_id"], "LaneStopDeclarationRequired");
@@ -363,6 +402,63 @@ fn invoke_stop(message: &str) -> Value {
     );
     let (_, response) = text.split_once(MARKER).unwrap();
     serde_json::from_str(response.lines().next().unwrap()).unwrap()
+}
+
+fn settle_first_case(
+    cases: &mut CaseStore,
+    policy: &crate::lead::declared_policy::Policy,
+    program: &crate::program_registry::ProgramDefinition,
+    target: &adopt::VerifiedTarget<'_>,
+) {
+    let evidence = [format!("github:{MERGE_REPO}#8@{MERGE_COMMIT}")];
+    let adopted = cases
+        .adopt_case(
+            policy,
+            program,
+            COORDINATOR,
+            &adopt::Request {
+                lane: LANE,
+                ticket: CLOSED_TICKET,
+                state: "Merged",
+                evidence: &evidence,
+            },
+            target,
+        )
+        .unwrap();
+    protected_file(
+        Path::new("merge"),
+        &json!({"repository":MERGE_REPO, "number":8, "merged":true,
+            "merged_at":"1970-01-01T00:00:01Z", "merge_commit_sha":MERGE_COMMIT})
+        .to_string(),
+    );
+    let merged = cases
+        .corroborate_recorded_merge(program, &adopted, target.now_ms, || Ok(()))
+        .unwrap()
+        .unwrap();
+    let completed = Cell::new(None);
+    let closed = cases
+        .close_exact_case(
+            policy,
+            &merged,
+            LANE,
+            None,
+            adopt::CloseSources {
+                check_authority: || Ok(()),
+                read_tracker: || {
+                    Ok(crate::tracker::ExactCompletion {
+                        issue_id: "10000000-0000-4000-8000-000000000008".into(),
+                        completed_at_ms: completed.get(),
+                    })
+                },
+                complete_tracker: |_: &str, _| {
+                    completed.set(Some(target.now_ms));
+                    Ok(target.now_ms)
+                },
+                now_ms: || target.now_ms,
+            },
+        )
+        .unwrap();
+    assert!(adopt::verified_close_for_case(&closed));
 }
 
 fn latest_stop(connection: &mut redis::Connection) -> Value {
