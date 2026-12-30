@@ -1,9 +1,20 @@
 # Code lead checks
 
-Run the read-only build watcher check against saved `ix-board lead recover`
-watch captures. Each `--capture` pairs one exact `server:workspace:tab` lane with
-its unmodified JSONL file. The program defaults to `AIDLC` and may be selected
-explicitly for an isolated fixture program.
+## Build watcher
+
+Collect fresh samples from an existing `ix-board lead recover` watcher log.
+The evaluator reads the central queue before and after collection so it can
+check whether an empty watcher result agrees with the queue.
+
+```sh
+ix-board-lead-eval check --only C6 --program TEST \
+  --watcher-log test:workspace:lead /path/to/lead-watch.jsonl \
+  --samples 2 --timeout-ms 105000
+```
+
+For a saved capture, each `--capture` pairs one exact
+`server:workspace:tab` lane with its unmodified JSONL file. The program
+defaults to `AIDLC`.
 
 ```sh
 ix-board-lead-eval check --only C6 \
@@ -14,9 +25,10 @@ ix-board-lead-eval check --only C6 \
 The command prints one `PASS` or `FAIL` line per requested lane, including the
 number of scoped samples and that the full capture was read. It exits
 unsuccessfully if any supplied capture has no scoped sample or contains
-incomplete, malformed, unscoped, mismatched, or `UNKNOWN` watcher evidence. A
-scoped `SKIPPED` result is healthy only when its reason is `no attributed
-running build`; `WAIT_REGISTERED` must include Codex wake registration evidence.
+incomplete, malformed, unscoped, mismatched, or `UNKNOWN` watcher evidence.
+An empty `SKIPPED` result needs independent queue evidence bracketing the
+sample window. A saved watcher file alone cannot establish those bounds.
+`WAIT_REGISTERED` must include Codex wake registration evidence.
 Terminal `QUEUED`, `DUPLICATE`, `REFUSED`, and the corresponding delivery
 `SKIPPED` result must include a completion envelope whose program, lane, and
 ticket match the outer watcher row.
@@ -24,6 +36,26 @@ Blank lines and plain `ix-board:` diagnostics are ignored.
 
 Captures are read-only inputs. Keep one unmodified file per lane and include
 the real watcher output rather than manually authored results.
+
+## Wait and wake
+
+Replay C2, C3 and C5 together using one wait attempt and its terminal wake.
+Capture the Board journal, the parent rollout and any submitting child's
+rollout, independent build status, verified program and lane scope,
+watcher JSONL, and the receipt export scoped to that session. The evaluator
+also reads the original wake message from the configured relay.
+
+```sh
+ix-board-lead-eval check --only C2,C3,C5 --program TEST \
+  --lane test:workspace:lead --ticket TEST-123 --session "$session" \
+  --board-capture lead-events.json --rollout parent.jsonl \
+  --child-rollout child.jsonl --build-status-capture build-status.json \
+  --scope-capture scope.json --watcher-capture watcher.jsonl \
+  --receipt-capture scoped-receipts.json
+```
+
+Omit `--child-rollout` when the lead submitted the build in the parent
+session.
 
 ## Saved Stop checks
 
