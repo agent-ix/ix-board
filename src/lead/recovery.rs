@@ -1033,6 +1033,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let shared_path = directory.path().join("shared.sqlite3");
         let fallback_directory = tempfile::tempdir_in(directory.path()).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            fallback_directory.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let fallback_path = fallback_directory.path().join("linear.sqlite3");
         let mut shared = SnapshotCache::open(&shared_path, "fixture-default").unwrap();
         let mut fallback = SnapshotCache::open(&fallback_path, "fixture-default").unwrap();
