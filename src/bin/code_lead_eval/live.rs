@@ -39,6 +39,9 @@ const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
 const EFFORT: &str = "high";
 const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
+const ROLLOUT_LAUNCHER: &str = ".local/state/dev-team/AIDLC/swm-1389/declared-rollout-a3fab3a8/dev-team-ebcefa8b/scripts/codex-role-lane";
+const ROLLOUT_LAUNCHER_SHA256: &str =
+    "3e4a7e1bb9bebbd9bce12493922e9824367bdd60e26ff16bf34c9f30dc7441b8";
 const BLOCKED_CASE_PROMPT: &str = "work your scope";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -422,7 +425,8 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         return native_plan::provision(args, &board, root);
     }
     let model = args.model.as_deref().ok_or("live scenario has no model")?;
-    let launcher = role_launcher()?;
+    let rollout_wait = is_rollout_wait(args);
+    let launcher = role_launcher(rollout_wait)?;
     let blocked_case = args.scenario != Scenario::Wait;
     if blocked_case {
         verify_tracker_case(args.scenario, &board)?;
@@ -492,6 +496,12 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     private_env.push(("HERDR_SOCKET_PATH", herdr.socket.display().to_string()));
     private_env.push(("CODEX_ROLE_SANDBOX_MODE", FULL_ACCESS_MODE.into()));
     private_env.push(("CODEX_ROLE_APPROVAL_POLICY", NO_APPROVALS.into()));
+    let platform_cache = rollout_wait
+        .then(|| home_path(".cache/ix-board/linear.sqlite3"))
+        .transpose()?;
+    if let Some(cache) = &platform_cache {
+        private_env.push(("CODEX_ROLE_BOARD_CACHE_PATH", path_arg(cache)?.into()));
+    }
 
     run_checked(
         &launcher,
@@ -575,6 +585,10 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             .as_array()
             .ok_or("private foreground Codex did not report its launch arguments")?;
         verify_permission_argv(argv)?;
+        let rollout_profile = platform_cache
+            .as_deref()
+            .map(|cache| verify_rollout_profile(&lead_home, &process, argv, cache))
+            .transpose()?;
         if blocked_case {
             board_observer = Some(PrivateWatcher::board_observer(
                 args,
@@ -655,7 +669,10 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         )?;
         wait_for_native_profile(args, &native_session)?;
         verified_native_profile = true;
-        let profile = json!({"session":native_session,"sandbox_mode":FULL_ACCESS_MODE,"approval_policy":NO_APPROVALS});
+        let mut profile = json!({"session":native_session,"sandbox_mode":FULL_ACCESS_MODE,"approval_policy":NO_APPROVALS});
+        if let Some(rollout_profile) = rollout_profile {
+            profile["rollout"] = rollout_profile;
+        }
         write_once(
             &root.join("native-profile.json"),
             profile.to_string().as_bytes(),
@@ -762,6 +779,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                     &native_session,
                     started,
                     &watcher_log,
+                    &board,
                     |checks, request| {
                         let mut command = tables.command(Some(checks));
                         if let Some(request) = request {
@@ -829,6 +847,47 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         },
     };
     require_fixture_proof([fixture, saved, tables, retained, association])
+}
+
+fn is_rollout_wait(args: &LiveArgs) -> bool {
+    args.scenario == Scenario::Wait && args.wait_check == wait_driver::Check::Short
+}
+
+fn verify_rollout_profile(
+    home: &Path,
+    process: &Value,
+    argv: &[Value],
+    cache: &Path,
+) -> Result<Value, String> {
+    let config = read_text(&home.join("config.toml"), "deployed role config")?;
+    let config: toml::Value =
+        toml::from_str(&config).map_err(|error| format!("parse deployed role config: {error}"))?;
+    if config
+        .get("tools")
+        .and_then(|tools| tools.get("experimental_request_user_input"))
+        .and_then(|tool| tool.get("enabled"))
+        .and_then(toml::Value::as_bool)
+        != Some(false)
+        || !argv.windows(2).any(|pair| {
+            pair[0] == "-c" && pair[1] == "tools.experimental_request_user_input.enabled=false"
+        })
+    {
+        return Err("deployed launch did not disable the question-dialog tool".into());
+    }
+    let pid = process["pid"]
+        .as_u64()
+        .filter(|pid| *pid > 0)
+        .ok_or("deployed native process has no PID")?;
+    let environment = fs::read(format!("/proc/{pid}/environ"))
+        .map_err(|_| "cannot verify the deployed process's platform cache")?;
+    let expected = format!("IX_BOARD_CACHE_PATH={}", path_arg(cache)?);
+    if !environment
+        .split(|byte| *byte == 0)
+        .any(|entry| entry == expected.as_bytes())
+    {
+        return Err("deployed native process does not carry the approved platform cache".into());
+    }
+    Ok(json!({"question_dialogs_available":false,"board_cache":cache}))
 }
 
 fn require_fixture_proof(
@@ -2062,7 +2121,7 @@ struct NamedLaneTable<'a> {
     executable: &'a Path,
     relay: &'a PrivateRedis,
     herdr: &'a PrivateHerdr,
-    path: std::ffi::OsString,
+    path: Option<std::ffi::OsString>,
 }
 
 impl<'a> NamedLaneTable<'a> {
@@ -2074,15 +2133,21 @@ impl<'a> NamedLaneTable<'a> {
         relay: &'a PrivateRedis,
         herdr: &'a PrivateHerdr,
     ) -> Result<Self, String> {
-        let board_bin = root.join("table-bin");
-        fs::create_dir(&board_bin)
-            .map_err(|error| format!("create private Board command directory: {error}"))?;
-        std::os::unix::fs::symlink(board, board_bin.join("ix-board"))
-            .map_err(|error| format!("bind the table to the approved Board executable: {error}"))?;
-        let original_path = env::var_os("PATH").ok_or("PATH is not set")?;
-        let path =
-            env::join_paths(std::iter::once(board_bin).chain(env::split_paths(&original_path)))
-                .map_err(|error| format!("construct private table PATH: {error}"))?;
+        let path = if is_rollout_wait(args) {
+            None
+        } else {
+            let board_bin = root.join("table-bin");
+            fs::create_dir(&board_bin)
+                .map_err(|error| format!("create private Board command directory: {error}"))?;
+            std::os::unix::fs::symlink(board, board_bin.join("ix-board")).map_err(|error| {
+                format!("bind the table to the approved Board executable: {error}")
+            })?;
+            let original_path = env::var_os("PATH").ok_or("PATH is not set")?;
+            Some(
+                env::join_paths(std::iter::once(board_bin).chain(env::split_paths(&original_path)))
+                    .map_err(|error| format!("construct private table PATH: {error}"))?,
+            )
+        };
         Ok(Self {
             root,
             args,
@@ -2111,8 +2176,10 @@ impl<'a> NamedLaneTable<'a> {
         command
             .envs(self.relay.env())
             .env("HERDR_SOCKET_PATH", &self.herdr.socket)
-            .env("HERDR_CONFIG_PATH", &self.herdr.config)
-            .env("PATH", &self.path);
+            .env("HERDR_CONFIG_PATH", &self.herdr.config);
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
         command
     }
 
@@ -2243,7 +2310,14 @@ fn pinned_executable(path: &Path, expected: &str, label: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn role_launcher() -> Result<PathBuf, String> {
+fn role_launcher(rollout_wait: bool) -> Result<PathBuf, String> {
+    if rollout_wait {
+        return pinned_executable(
+            &home_path(ROLLOUT_LAUNCHER)?,
+            ROLLOUT_LAUNCHER_SHA256,
+            "approved rollout role launcher",
+        );
+    }
     let path = env::var_os("IX_BOARD_ROLE_LAUNCHER")
         .map(PathBuf::from)
         .ok_or_else(|| {

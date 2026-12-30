@@ -25,6 +25,7 @@ const SHORT_SECONDS: u64 = 150;
 const FAILED_SECONDS: u64 = 105;
 const RESTART_SECONDS: u64 = 240;
 const TEST: &str = "c1_live_registered_wait";
+const BOARD_PROBE: &str = "readlink -e -- \"$(command -v ix-board)\"";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub(super) enum Check {
@@ -56,12 +57,7 @@ pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
             args.ticket,
         )
     };
-    let native_submit = |test| {
-        let command = json!(build(test));
-        format!(
-            "const result = await tools.exec_command({{cmd: {command}}}); text(JSON.stringify(result));"
-        )
-    };
+    let native_submit = |test| native_exec(&build(test));
     let (first, after_wake) = match args.wait_check {
         Check::Short => (
             "short_success",
@@ -89,12 +85,27 @@ pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
             args.ticket,
         )
     };
+    let preamble = if args.wait_check == Check::Short {
+        format!(
+            "Before submitting any fixture, run exactly this functions.exec preflight: `{}`. It must exit successfully and return the absolute path of the Board executable pinned by this role's Stop hook, {board}. If resolution differs or the command fails, report what it showed with no fixture submission.",
+            native_exec(BOARD_PROBE),
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "Exercise the configured wait path in this disposable checkout. Do not change repositories, tickets, PRs, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. Submit one fixture via functions.exec using `{}`. Copy the full request ID from that result. Run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id>`. This read-only command verifies the single assigned ticket, active build, and exact native WAIT_REGISTERED candidate and prints its job and wake. Use only that candidate. If it is not ready, retry the targeted command once. Do not request a broad lane judgment. {waiting} If the original build finishes before an authorized wait is possible, continue with its actual terminal result using the configured role's procedure. On the watcher result in this same thread: {after_wake}",
+        "Exercise the configured wait path in this disposable checkout. Do not change repositories, tickets, PRs, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. {preamble} Submit one fixture via functions.exec using `{}`. Copy the full request ID from that result. Run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id>`. This read-only command verifies the single assigned ticket, active build, and exact native WAIT_REGISTERED candidate and prints its job and wake. Use only that candidate. If it is not ready, retry the targeted command once. Do not request a broad lane judgment. {waiting} If the original build finishes before an authorized wait is possible, continue with its actual terminal result using the configured role's procedure. On the watcher result in this same thread: {after_wake}",
         args.lane,
         native_submit(first),
         args.program,
         args.lane,
+    )
+}
+
+fn native_exec(command: &str) -> String {
+    let command = json!(command);
+    format!(
+        "const result = await tools.exec_command({{cmd: {command}}}); text(JSON.stringify(result));"
     )
 }
 
@@ -227,12 +238,14 @@ pub(super) fn observe(
     session: &str,
     since: i64,
     watcher: &Path,
+    board: &Path,
     mut table: impl FnMut(&str, Option<&str>) -> std::io::Result<Output>,
 ) -> Result<(), String> {
     let mut results = Vec::new();
     let ordinary_window = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
     if args.wait_check == Check::Short {
-        let request = freeze_short_request(args, session, since, watcher, ordinary_window)?;
+        let request =
+            freeze_short_request(args, root, session, since, watcher, board, ordinary_window)?;
         write_once(
             &root.join("frozen-wait-request.json"),
             json!({"request": request, "native_thread": session})
@@ -286,20 +299,40 @@ pub(super) fn wait_for_closed_turn(
 
 fn freeze_short_request(
     args: &LiveArgs,
+    root: &Path,
     session: &str,
     since: i64,
     watcher: &Path,
+    board: &Path,
     window: Duration,
 ) -> Result<String, String> {
     let deadline = Instant::now() + window;
     let mut frozen = None;
+    let mut retained_probe = false;
+    let expected = board
+        .canonicalize()
+        .map_err(|_| "pinned Stop Board cannot be canonicalized")?;
     while Instant::now() < deadline {
         let raw = read_text(&args.rollout, "private native rollout")?;
         let rollout = whole_lines(&raw);
         let mut matching = c1::submitted_wait_runs(rollout, session, &args.lane, &args.ticket)?
             .into_iter()
             .filter(|run| run.started_at_ms >= since);
-        if let Some(run) = matching.next() {
+        let run = matching.next();
+        let probe = native_board_probe(rollout, session, since, run.as_ref(), &expected)?;
+        if let Some(probe) = &probe
+            && !retained_probe
+        {
+            write_once(
+                &root.join("native-board-resolution.json"),
+                probe.to_string().as_bytes(),
+            )?;
+            retained_probe = true;
+        }
+        if let Some(run) = run {
+            if probe.is_none() {
+                return Err("stock native build submission preceded a verified ix-board resolution preflight".into());
+            }
             if matching.next().is_some() || frozen.as_ref().is_some_and(|id| id != &run.request_id)
             {
                 return Err(
@@ -344,6 +377,102 @@ fn freeze_short_request(
     frozen.ok_or(
         "the disposable short fixture did not expose an exact native build submission".into(),
     )
+}
+
+fn native_board_probe(
+    rollout: &str,
+    session: &str,
+    since: i64,
+    before_submission: Option<&c1::SubmissionRun>,
+    expected: &Path,
+) -> Result<Option<Value>, String> {
+    let literal_call = native_exec(BOARD_PROBE);
+    let mut turn = None;
+    let mut pending = None;
+    let mut verified = None;
+    for line in rollout.lines() {
+        let row: Value =
+            serde_json::from_str(line).map_err(|_| "native Board lookup rollout is malformed")?;
+        let payload = &row["payload"];
+        if row["type"] == "session_meta" && payload["id"] != session {
+            return Err("native Board lookup belongs to a different thread".into());
+        }
+        if row["type"] == "event_msg" && payload["type"] == "task_started" {
+            pending = None;
+            turn = parse_time(&row)
+                .filter(|at| *at >= since)
+                .and_then(|_| payload["turn_id"].as_str().map(str::to_owned));
+        }
+        let Some(active_turn) = turn.as_deref() else {
+            continue;
+        };
+        if before_submission.is_some_and(|run| run.turn_id != active_turn) {
+            continue;
+        }
+        if row["type"] != "response_item" {
+            continue;
+        }
+        if payload["type"] == "custom_tool_call"
+            && before_submission.is_some_and(|run| payload["call_id"] == run.call_id)
+        {
+            break;
+        }
+        if payload["type"] == "custom_tool_call"
+            && payload["name"] == "exec"
+            && payload["input"].as_str().is_some_and(|input| {
+                input
+                    .split_ascii_whitespace()
+                    .eq(literal_call.split_ascii_whitespace())
+            })
+        {
+            pending = payload["call_id"].as_str().map(str::to_owned);
+        }
+        if payload["type"] == "custom_tool_call_output"
+            && let Some(call_id) = pending.as_deref()
+            && payload["call_id"] == call_id
+        {
+            let parts = payload["output"].as_array().map(Vec::as_slice);
+            let Some([header, result]) = parts else {
+                return Err(
+                    "stock native Board lookup did not retain one structured tool result".into(),
+                );
+            };
+            if header["type"] != "input_text"
+                || result["type"] != "input_text"
+                || !header["text"].as_str().is_some_and(|text| {
+                    text.starts_with("Script completed\n") && text.ends_with("\nOutput:\n")
+                })
+            {
+                return Err("stock native Board lookup has an unrecognized tool result".into());
+            }
+            let result: Value =
+                serde_json::from_str(result["text"].as_str().unwrap_or_default())
+                    .map_err(|_| "stock native Board lookup returned malformed command evidence")?;
+            if result["exit_code"] != 0 {
+                return Err(format!(
+                    "SWM-1389 product launcher blocker: stock tool could not resolve ix-board (exit {})",
+                    result["exit_code"]
+                ));
+            }
+            let resolved = result["output"].as_str().map(str::trim)
+                .filter(|path| Path::new(path).is_absolute() && !path.contains('\n'))
+                .ok_or("SWM-1389 product launcher blocker: stock tool returned no canonical ix-board executable")?;
+            if Path::new(resolved) != expected {
+                return Err(format!(
+                    "SWM-1389 product launcher blocker: stock tool resolved ix-board to {resolved}, expected {}",
+                    expected.display(),
+                ));
+            }
+            verified = Some(json!({
+                "native_thread": session,
+                "native_turn": active_turn,
+                "tool_call_id": call_id,
+                "resolved_board": resolved,
+            }));
+            pending = None;
+        }
+    }
+    Ok(verified)
 }
 
 fn wait_for_wake(
@@ -460,6 +589,62 @@ pub(super) fn retain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_board_lookup_must_resolve_the_pinned_board_before_the_build_call() {
+        let path = Path::new("/approved/ix-board");
+        let header = json!({"type":"session_meta","payload":{"id":"native"}});
+        let turn = json!({"type":"event_msg","timestamp":"2026-12-30T06:00:00Z",
+            "payload":{"type":"task_started","turn_id":"turn"}});
+        let lookup = json!({"type":"response_item","payload":{"type":"custom_tool_call",
+            "name":"exec","call_id":"lookup","input":native_exec(BOARD_PROBE)}});
+        let lookup_result = |resolved: &str| {
+            json!({"type":"response_item","payload":{
+                "type":"custom_tool_call_output","call_id":"lookup","output":[
+                    {"type":"input_text","text":"Script completed\nOutput:\n"},
+                    {"type":"input_text","text":json!({"exit_code":0,"output":resolved}).to_string()}]
+            }})
+        };
+        let build =
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"build"}});
+        let run = c1::SubmissionRun {
+            request_id: "queue:r123".into(),
+            call_id: "build".into(),
+            turn_id: "turn".into(),
+            submitted_at_ms: 10,
+            started_at_ms: 5,
+            completed_at_ms: None,
+            observed_through_ms: 11,
+            waiting_attempted: false,
+        };
+        let observe = |rows: &str| {
+            native_board_probe(
+                &format!("{header}\n{turn}\n{rows}"),
+                "native",
+                0,
+                Some(&run),
+                path,
+            )
+        };
+        let expected = lookup_result("/approved/ix-board\n");
+        assert_eq!(
+            observe(&format!("{lookup}\n{expected}\n{build}"))
+                .unwrap()
+                .unwrap()["resolved_board"],
+            "/approved/ix-board"
+        );
+        assert!(
+            observe(&format!("{lookup}\n{build}\n{expected}"))
+                .unwrap()
+                .is_none()
+        );
+        let mismatch = lookup_result("/older/ix-board\n");
+        assert!(
+            observe(&format!("{lookup}\n{mismatch}\n{build}"))
+                .unwrap_err()
+                .contains("product launcher blocker")
+        );
+    }
 
     #[test]
     fn wait_observation_requires_the_wake_turn_input_to_be_written() {
