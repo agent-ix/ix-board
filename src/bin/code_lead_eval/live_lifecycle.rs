@@ -9,15 +9,39 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    lifecycle::{self, Continuity, Launch, Progress, RestartSample, Wake},
-    live_history::{parse_time, recorded_checks, ticket_worktree},
+    lifecycle::{self, Continuity, Launch, Native, Progress, RestartSample, Wake},
+    live_history::{item_worktree, parse_time, recorded_check},
     live_lane::{self, Verdict},
     live_table::History,
 };
 
 const FOUR_HOURS_MS: i64 = 14_400_000;
 
-pub(crate) fn launch(check: &str, history: &History<'_>) -> Verdict {
+pub(crate) fn streamed(history: &History<'_>) -> Result<Native, String> {
+    let work = &history.current.work;
+    let start = process_started_at(work.binding.process_id)?;
+    let latest = history
+        .parent
+        .lines()
+        .rev()
+        .find_map(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|row| parse_time(&row))
+        })
+        .ok_or("native rollout has no trustworthy observation times")?;
+    let retain_from = start
+        .min(latest.saturating_sub(FOUR_HOURS_MS))
+        .min(work.scope.as_ref().map_or(start, |scope| scope.set_at_ms));
+    let native = Native::read_file(&history.files.parent, history.session(), retain_from)?;
+    let after = eval_sources::assignment(history.program, history.lane)?;
+    if after.binding != work.binding || after.scope != work.scope {
+        return Err("native process or scope changed while streaming the rollout".into());
+    }
+    Ok(native)
+}
+
+pub(crate) fn launch(check: &str, history: &History<'_>, native: &Native) -> Verdict {
     let result = (|| {
         let files = &history.files;
         let work = &history.current.work;
@@ -58,9 +82,9 @@ pub(crate) fn launch(check: &str, history: &History<'_>) -> Verdict {
             herdr_socket: &files.socket,
             started_ms: started,
             observed_ms: observed.observed_at_ms,
-            rollout: &history.parent,
+            rollout: "",
         };
-        lifecycle::evaluate_launch(&evidence)?;
+        lifecycle::evaluate_launch_native(&evidence, native)?;
         if check == "A2" {
             let configured = small_json(&files.home.join("hooks.json"))?;
             if role["hooks"] != json!(["board_stop", "herdr_session", "relay"])
@@ -230,22 +254,21 @@ pub(crate) fn continuity(
     check: &str,
     history: &History<'_>,
     watcher: Result<&Path, &str>,
+    native: &Native,
 ) -> Verdict {
     let result = (|| {
-        let mut times = history
-            .parent
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|row| row["type"] != "session_meta")
-            .filter_map(|row| parse_time(&row));
-        let earliest = times
-            .next()
-            .ok_or("native rollout has no trustworthy observation times")?;
-        let latest = times.last().unwrap_or(earliest);
+        let earliest = native.first_ms;
+        let latest = native.last_ms;
         let (start, handoff) = if check == "E2" {
             let start = latest.saturating_sub(FOUR_HOURS_MS);
             if start < earliest
                 || start < process_started_at(history.current.work.binding.process_id)?
+                || !history
+                    .current
+                    .work
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.set_at_ms <= start)
             {
                 return Ok(Verdict::Skip(
                     "the current native incarnation has no retained four-hour window".into(),
@@ -260,27 +283,37 @@ pub(crate) fn continuity(
             .map_err(|_| "verified lane scope is invalid")?;
             let scope_revision = json!(scope.set_at_ms);
             let mut worktrees = std::collections::BTreeMap::new();
-            let candidates: Vec<_> = recorded_checks(
-                &history.parent,
-                history.program,
-                history.lane,
-                &scope_revision,
-            )
-            .filter(|(at, report)| *at < latest && report["native_complete"] == true)
-            .filter_map(|(_, report)| {
-                let next = recorded_next_ticket(&report)?;
-                super::stop::exact_candidate(&report, next).ok()?;
-                let [previous, next] = scope.refs.windows(2).find(|pair| pair[1].id == next)?
-                else {
-                    return None;
-                };
-                let path = worktrees
-                    .entry(next.id.clone())
-                    .or_insert_with(|| ticket_worktree(&history.parent, &next.id))
-                    .clone()?;
-                Some((previous.id.clone(), next.id.clone(), path, report))
-            })
-            .collect();
+            let candidates: Vec<_> = native
+                .work_items()
+                .filter_map(|(at, item)| {
+                    recorded_check(at, item, history.program, history.lane, &scope_revision)
+                        .map(|report| (at, report))
+                })
+                .filter(|(at, report)| *at < latest && report["native_complete"] == true)
+                .filter_map(|(_, report)| {
+                    let next = recorded_next_ticket(&report)?;
+                    super::stop::exact_candidate(&report, next).ok()?;
+                    let [previous, next] = scope.refs.windows(2).find(|pair| pair[1].id == next)?
+                    else {
+                        return None;
+                    };
+                    let path = worktrees
+                        .entry(next.id.clone())
+                        .or_insert_with(|| {
+                            let mut candidates: std::collections::BTreeSet<_> = native
+                                .work_items()
+                                .filter_map(|(_, item)| item_worktree(item, &next.id))
+                                .collect();
+                            if candidates.len() == 1 {
+                                candidates.pop_first()
+                            } else {
+                                None
+                            }
+                        })
+                        .clone()?;
+                    Some((previous.id.clone(), next.id.clone(), path, report))
+                })
+                .collect();
             if candidates.is_empty() {
                 return Ok(Verdict::Skip(
                     "no historical exact next-duty decision with a recorded worktree was retained for this assignment".into(),
@@ -343,7 +376,7 @@ pub(crate) fn continuity(
         let evidence = Continuity {
             program: history.program,
             binding: &history.current.work.binding,
-            rollout: &history.parent,
+            rollout: "",
             board: &history.events,
             receipts: &receipts,
             wakes: &wakes,
@@ -359,13 +392,13 @@ pub(crate) fn continuity(
                     next_worktree: worktree,
                 })
                 .collect();
-            let index = lifecycle::evaluate_recorded_handoffs(&evidence, &progress)?;
+            let index = lifecycle::evaluate_recorded_handoffs(&evidence, &progress, native)?;
             let (previous, next, _, _) = &candidates[index];
             return Ok(Verdict::Pass(format!(
                 "observed verified work advance from {previous} to {next}"
             )));
         }
-        lifecycle::evaluate_run(&evidence, start, latest)?;
+        lifecycle::evaluate_run_native(&evidence, start, latest, native)?;
         Ok(Verdict::Pass(
             "verified four-hour native supervision with no operator steer".into(),
         ))

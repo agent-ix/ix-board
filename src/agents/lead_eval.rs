@@ -13,7 +13,12 @@ use std::{
 use relay_work_wire::Binding;
 use serde_json::Value;
 
-use super::{RoleHomeScope, codex_recipient::CodexProcess, collect::evaluation_rollouts};
+use super::{
+    Probe, RoleHomeScope,
+    codex_recipient::CodexProcess,
+    collect::{evaluation_interval, evaluation_rollouts},
+};
+use crate::lead::eval_sources::BoardRead;
 
 pub(crate) fn role_files(
     binding: &Binding,
@@ -21,11 +26,22 @@ pub(crate) fn role_files(
     let (process, owner_home, home, socket) = configured_role(binding)?;
     let role =
         RoleHomeScope::verified_environment(home.clone(), socket.clone(), binding.address.clone());
-    let (parent, children) = evaluation_rollouts(&owner_home, &role, &binding.session)?;
+    let (parent, children) = evaluation_rollouts(&owner_home, &role, &binding.session, true)?;
     if !process.still_current() {
         return Err("verified Codex process changed during rollout discovery".into());
     }
     Ok((home, socket, parent, children))
+}
+
+pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
+    let (process, owner_home, home, socket) = configured_role(binding)?;
+    let role = RoleHomeScope::verified_environment(home, socket, binding.address.clone());
+    let (parent, _) = evaluation_rollouts(&owner_home, &role, &binding.session, false)?;
+    let probe = evaluation_interval(&parent, &binding.session)?;
+    if !process.still_current() {
+        return Err("verified Codex process changed during native interval collection".into());
+    }
+    Ok(probe)
 }
 
 fn configured_role(binding: &Binding) -> Result<(CodexProcess, PathBuf, PathBuf, PathBuf), String> {
@@ -52,7 +68,11 @@ fn configured_role(binding: &Binding) -> Result<(CodexProcess, PathBuf, PathBuf,
     Ok((process, owner_home, home, socket))
 }
 
-pub(crate) fn check_deployed_board(program: &str, binding: &Binding) -> Result<Value, String> {
+pub(crate) fn read_deployed_board(
+    program: &str,
+    binding: &Binding,
+    read: BoardRead<'_>,
+) -> Result<Value, String> {
     let (process, owner_home, home, socket) = configured_role(binding)?;
     let role = read_role_json(&home.join(".codex-role-lane.json"), 4096)?;
     if role["program"] != program
@@ -71,22 +91,66 @@ pub(crate) fn check_deployed_board(program: &str, binding: &Binding) -> Result<V
     let hooks = read_role_json(&home.join("hooks.json"), 64 * 1024)?;
     let configured = board_pin(&hooks, program, &binding.address)?;
     let (path, identity) = executable_identity(configured, &owner_home)?;
+    let cache = match read {
+        BoardRead::Check | BoardRead::Issues(_) | BoardRead::ProgramScope => {
+            let configured_cache = process.board_cache(&owner_home)?;
+            let (path, identity) = cache_identity(&configured_cache)?;
+            Some((configured_cache, path, identity))
+        }
+        BoardRead::Events | BoardRead::LaneScope | BoardRead::Program => None,
+    };
+    let check = matches!(read, BoardRead::Check);
     let mut command = Command::new(&path);
-    command.env("HERDR_SOCKET_PATH", &socket).args([
-        "lead",
-        "check",
-        "--program",
-        program,
-        "--lane",
-        &binding.address,
-        "--json",
-    ]);
+    command
+        .env("HERDR_SOCKET_PATH", &socket)
+        .env_remove("IX_BOARD_CACHE_PATH");
+    if let Some((_, path, _)) = &cache {
+        command.env("IX_BOARD_CACHE_PATH", path);
+    }
+    match read {
+        BoardRead::Check => command.args([
+            "lead",
+            "check",
+            "--program",
+            program,
+            "--lane",
+            &binding.address,
+            "--json",
+        ]),
+        BoardRead::Events => command.args([
+            "lead",
+            "events",
+            "--program",
+            program,
+            "--lane",
+            &binding.address,
+            "--limit",
+            "100",
+            "--json",
+        ]),
+        BoardRead::Issues(tickets)
+            if !tickets.is_empty()
+                && tickets
+                    .iter()
+                    .all(|ticket| crate::work_scope::is_ticket_identifier(ticket)) =>
+        {
+            command.args(["issues", "--json"]).args(tickets)
+        }
+        BoardRead::Issues(_) => return Err("tracker read needs verified ticket identifiers".into()),
+        BoardRead::LaneScope => {
+            command.args(["scope", "show", "--lane", &binding.address, "--json"])
+        }
+        BoardRead::Program => command.args(["program", "show", program, "--json"]),
+        BoardRead::ProgramScope => {
+            command.args(["scope", "expand", "--program", program, "--json"])
+        }
+    };
     let (stdout, exit) = super::probe::run_with_output_status(
         &mut command,
         None,
         Duration::from_secs(13),
         1024 * 1024,
-        |code| matches!(code.code(), Some(0 | 1)),
+        |code| code.success() || (check && code.code() == Some(1)),
     )
     .map_err(|error| match error {
         super::AgentsError::Timeout { .. } => "deployed Board lane check exceeded its deadline",
@@ -108,7 +172,26 @@ pub(crate) fn check_deployed_board(program: &str, binding: &Binding) -> Result<V
             "verified role process or deployed Board pin changed during the lane check".into(),
         );
     }
+    if let Some((configured, path, identity)) = cache
+        && cache_identity(&configured)? != (path, identity)
+    {
+        return Err("verified role tracker cache changed during the lane read".into());
+    }
     Ok(report)
+}
+
+fn cache_identity(configured: &Path) -> Result<(PathBuf, (u64, u64)), String> {
+    let path = configured
+        .canonicalize()
+        .map_err(|_| "verified role tracker cache cannot be resolved")?;
+    let metadata = fs::metadata(&path).map_err(|_| "verified role tracker cache is unavailable")?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err("verified role tracker cache is not an owner-controlled file".into());
+    }
+    Ok((path, (metadata.dev(), metadata.ino())))
 }
 
 fn read_role_json(path: &Path, limit: u64) -> Result<Value, String> {

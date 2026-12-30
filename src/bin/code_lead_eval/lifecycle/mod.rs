@@ -15,14 +15,9 @@ mod native;
 
 pub(crate) use continuity::{
     Continuity, Progress, Wake, evaluate_handoff, evaluate_recorded_handoffs, evaluate_run,
+    evaluate_run_native,
 };
-
-use native::Native;
-
-/// Check retained rows without treating the omitted prefix as evidence.
-pub(crate) fn validate_retained_suffix(rollout: &str, session: &str) -> Result<(), String> {
-    Native::validate_retained_suffix(rollout, session)
-}
+pub(crate) use native::Native;
 
 /// Actual process identity paired with the generated role binding.
 pub(crate) struct Launch<'a> {
@@ -59,6 +54,11 @@ pub(crate) struct HookInventory<'a> {
 /// A1 checks the foreground command and its effective native permission profile.
 #[implements("FR-053-AC-5", "FR-053-AC-6")]
 pub(crate) fn evaluate_launch(launch: &Launch<'_>) -> Result<(), String> {
+    let native = Native::read(launch.rollout, &launch.binding.session)?;
+    evaluate_launch_native(launch, &native)
+}
+
+pub(crate) fn evaluate_launch_native(launch: &Launch<'_>, native: &Native) -> Result<(), String> {
     let process = launch_identity(launch)?;
     let argv = process["argv"]
         .as_array()
@@ -83,7 +83,6 @@ pub(crate) fn evaluate_launch(launch: &Launch<'_>) -> Result<(), String> {
     {
         return Err("resume argv names a different native session".into());
     }
-    let native = Native::read(launch.rollout, &launch.binding.session)?;
     let applied = native
         .settings
         .iter()

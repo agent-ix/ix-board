@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use ix_board::{agents::Probe, lead::eval_sources};
-use relay_work_wire::Snapshot;
+use ix_board::{
+    agents::Probe,
+    lead::eval_sources::{self, BoardRead},
+};
+use relay_work_wire::{Binding, Snapshot};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -14,19 +17,10 @@ const HEADER_LIMIT: u64 = 4 * 1024 * 1024;
 pub(crate) const PARENT_WINDOW: u64 = 32 * 1024 * 1024;
 const CHILD_WINDOW: u64 = 4 * 1024 * 1024;
 
-pub(crate) struct RolloutWindow {
-    pub(crate) text: String,
-    pub(crate) prefix_omitted: bool,
-}
-
-pub(crate) fn rollout_window(path: &Path, limit: u64) -> Result<String, String> {
-    capture_rollout_window(path, limit).map(|window| window.text)
-}
-
 /// Read a bounded prefix of the newest native records from an existing rollout.
 /// Preserve each original row and the mandatory session header. Drop only a
 /// partial initial or final record at a capture boundary.
-pub(crate) fn capture_rollout_window(path: &Path, limit: u64) -> Result<RolloutWindow, String> {
+pub(crate) fn rollout_window(path: &Path, limit: u64) -> Result<String, String> {
     let mut file = File::open(path).map_err(|_| "native rollout could not be opened")?;
     let metadata = file
         .metadata()
@@ -79,11 +73,7 @@ pub(crate) fn capture_rollout_window(path: &Path, limit: u64) -> Result<RolloutW
         return Err("native rollout has no complete rows in the bounded window".into());
     }
     header.extend_from_slice(&bytes[start..end]);
-    let text = String::from_utf8(header).map_err(|_| "native rollout contains malformed UTF-8")?;
-    Ok(RolloutWindow {
-        text,
-        prefix_omitted: offset > 0,
-    })
+    String::from_utf8(header).map_err(|_| "native rollout contains malformed UTF-8".into())
 }
 
 pub(crate) fn child_windows(
@@ -123,17 +113,14 @@ pub(crate) fn observe(
     collect_interval: bool,
 ) -> Result<LaneObservation, String> {
     let work = eval_sources::assignment(program, lane)?;
-    let board = eval_sources::check(program, lane)
-        .map_err(str::to_owned)
-        .and_then(|(report, binding)| {
-            if binding != work.binding
-                || report["program"] != program
-                || report["lane"] != lane
-                || report["scope_set_at_ms"].as_i64()
-                    != work.scope.as_ref().map(|scope| scope.set_at_ms)
-            {
-                return Err("Board report disagrees with the verified lane and scope".into());
-            }
+    let board =
+        eval_sources::deployed_board(program, &work.binding, BoardRead::Check).and_then(|report| {
+            verify_source_identity(
+                &report,
+                program,
+                lane,
+                work.scope.as_ref().map(|scope| scope.set_at_ms),
+            )?;
             Ok(report)
         });
     // C5 alone needs a separate native interval. Read it after Board so the
@@ -159,21 +146,33 @@ pub(crate) fn observe(
     })
 }
 
-pub(crate) fn events(program: &str, lane: &str) -> Result<Value, String> {
-    let events = eval_sources::read_json(
-        "ix-board",
-        &[
-            "lead",
-            "events",
-            "--program",
-            program,
-            "--lane",
-            lane,
-            "--limit",
-            "100",
-            "--json",
-        ],
-    )?;
+pub(crate) fn verify_source_identity(
+    report: &Value,
+    program: &str,
+    lane: &str,
+    scope_set_at: Option<i64>,
+) -> Result<(), String> {
+    let unknown = report["status"] == "UNKNOWN";
+    if !unknown && scope_set_at.is_none() {
+        return Err("verified lane assignment is unavailable".into());
+    }
+    for (field, expected) in [("program", program), ("lane", lane), ("role", "code-lead")] {
+        if (report.get(field).is_some() || !unknown) && report[field] != expected {
+            return Err(format!(
+                "deployed Board report has a different or invalid {field}"
+            ));
+        }
+    }
+    if (report.get("scope_set_at_ms").is_some() || !unknown)
+        && report["scope_set_at_ms"].as_i64() != scope_set_at
+    {
+        return Err("deployed Board report has a different lane assignment timestamp".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn events(program: &str, binding: &Binding) -> Result<Value, String> {
+    let events = eval_sources::deployed_board(program, binding, BoardRead::Events)?;
     if events["program"] != program {
         return Err("Board events program did not match the requested program".into());
     }

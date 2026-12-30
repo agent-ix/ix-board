@@ -57,11 +57,11 @@ pub(crate) fn evaluate_handoff(
 pub(crate) fn evaluate_recorded_handoffs(
     evidence: &Continuity<'_>,
     candidates: &[Progress<'_>],
+    native: &Native,
 ) -> Result<usize, String> {
-    let native = Native::read(evidence.rollout, &evidence.binding.session)?;
     let mut last_error = "no historical next-duty decision is available".to_owned();
     for (index, progress) in candidates.iter().enumerate() {
-        match verify_handoff(evidence, progress, &native) {
+        match verify_handoff(evidence, progress, native) {
             Ok(()) => return Ok(index),
             Err(reason) => last_error = reason,
         }
@@ -289,10 +289,19 @@ pub(crate) fn evaluate_run(
     start: i64,
     through: i64,
 ) -> Result<(), String> {
+    let native = Native::read(evidence.rollout, &evidence.binding.session)?;
+    evaluate_run_native(evidence, start, through, &native)
+}
+
+pub(crate) fn evaluate_run_native(
+    evidence: &Continuity<'_>,
+    start: i64,
+    through: i64,
+    native: &Native,
+) -> Result<(), String> {
     if start <= 0 || through.saturating_sub(start) < FOUR_HOURS_MS {
         return Err("requested window is shorter than four hours".into());
     }
-    let native = Native::read(evidence.rollout, &evidence.binding.session)?;
     if native.first_ms > start || native.last_ms < through {
         return Err("native rollout does not cover the complete observation window".into());
     }
@@ -311,7 +320,7 @@ pub(crate) fn evaluate_run(
         return Err("native approval interrupted unattended operation".into());
     }
 
-    let inputs = verified_inputs(evidence, &native, start, through)?;
+    let inputs = verified_inputs(evidence, native, start, through)?;
     let mut coverage: Vec<_> = native
         .activity
         .iter()
@@ -320,7 +329,7 @@ pub(crate) fn evaluate_run(
     coverage.extend(
         inputs
             .iter()
-            .filter_map(|(input, wake)| verified_wait(evidence, &native, input, wake)),
+            .filter_map(|(input, wake)| verified_wait(evidence, native, input, wake)),
     );
     coverage.sort_unstable();
     let mut cursor = start;
