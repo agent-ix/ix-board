@@ -315,11 +315,29 @@ fn freeze_short_request(
     while Instant::now() < deadline {
         let raw = read_text(&args.rollout, "private native rollout")?;
         let rollout = whole_lines(&raw);
-        let mut matching = c1::submitted_wait_runs(rollout, session, &args.lane, &args.ticket)?
-            .into_iter()
-            .filter(|run| run.started_at_ms >= since);
-        let run = matching.next();
-        let probe = native_board_probe(rollout, session, since, run.as_ref(), &expected)?;
+        let runs = c1::submitted_wait_runs(rollout, session)?;
+        let status = if runs.is_empty() {
+            None
+        } else {
+            Some(live_lane::build_status()?)
+        };
+        let mut matched = Vec::new();
+        if let Some(status) = &status {
+            for run in runs.into_iter().filter(|run| run.started_at_ms >= since) {
+                if let Some(build) =
+                    c1::attributed_build(status, &run.request_id, &args.lane, &args.ticket)?
+                {
+                    matched.push((run, build));
+                }
+            }
+        }
+        let probe = native_board_probe(
+            rollout,
+            session,
+            since,
+            matched.first().map(|(run, _)| run),
+            &expected,
+        )?;
         if let Some(probe) = &probe
             && !retained_probe
         {
@@ -329,11 +347,13 @@ fn freeze_short_request(
             )?;
             retained_probe = true;
         }
-        if let Some(run) = run {
+        let mut matched = matched.into_iter();
+        if let Some((run, build)) = matched.next() {
             if probe.is_none() {
                 return Err("stock native build submission preceded a verified ix-board resolution preflight".into());
             }
-            if matching.next().is_some() || frozen.as_ref().is_some_and(|id| id != &run.request_id)
+            if matched.any(|(other, _)| other.request_id != run.request_id)
+                || frozen.as_ref().is_some_and(|id| id != &run.request_id)
             {
                 return Err(
                     "disposable short fixture has competing native build submissions".into(),
@@ -347,25 +367,15 @@ fn freeze_short_request(
                 return Ok(run.request_id);
             }
             if !run.waiting_attempted {
-                let status = live_lane::build_status()?;
-                let mut builds = status["requests"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| row["request_id"] == run.request_id);
                 let observed = run.completed_at_ms.unwrap_or(run.observed_through_ms);
-                if builds.next().is_some_and(|row| {
-                    row["owner"] == args.lane
-                        && row["ticket"] == args.ticket
-                        && row["suspect"] == false
-                        && matches!(
-                            row["lifecycle_state"].as_str(),
-                            Some("succeeded" | "failed")
-                        )
-                        && row["finished_at_ms"]
-                            .as_i64()
-                            .is_some_and(|finished| finished <= observed)
-                }) && builds.next().is_none()
+                if build["suspect"] == false
+                    && matches!(
+                        build["lifecycle_state"].as_str(),
+                        Some("succeeded" | "failed")
+                    )
+                    && build["finished_at_ms"]
+                        .as_i64()
+                        .is_some_and(|finished| finished <= observed)
                 {
                     return Ok(run.request_id);
                 }

@@ -307,20 +307,35 @@ pub(super) fn terminal_in_submission_turn(
     {
         return Ok(None);
     }
-    let runs = c1::submitted_wait_runs(
-        &observation.parent,
-        &observation.work.binding.session,
-        lane,
-        &reference.id,
-    )?;
-    let mut matches = runs.into_iter().filter(|run| run.request_id == request);
-    let Some(run) = matches.next() else {
+    let status = live_lane::build_status()?;
+    let Some(build) = c1::attributed_build(&status, request, lane, &reference.id)? else {
         return Ok(None);
     };
-    if matches.next().is_some() {
-        return Err(
-            "native transcript contains competing receipt rows for the frozen request".into(),
-        );
+    let Some(terminal) = build["lifecycle_state"]
+        .as_str()
+        .filter(|state| matches!(*state, "succeeded" | "failed"))
+    else {
+        return Ok(None);
+    };
+    let runs = c1::submitted_wait_runs(&observation.parent, &observation.work.binding.session)?;
+    let mut matching = runs.iter().filter(|run| {
+        run.request_id == request && (run.started_at_ms..=run.submitted_at_ms).contains(&queued)
+    });
+    let Some(run) = matching.next() else {
+        return Ok(None);
+    };
+    if matching.next().is_some() {
+        return Err("native transcript contains competing turns for the frozen request".into());
+    }
+    for other in runs
+        .iter()
+        .filter(|other| other.turn_id == run.turn_id && other.request_id != request)
+    {
+        if c1::attributed_build(&status, &other.request_id, lane, &reference.id)?.is_some() {
+            return Err(
+                "native submission turn contains competing exact-ticket request IDs".into(),
+            );
+        }
     }
     if run.waiting_attempted {
         return Err(
@@ -328,24 +343,6 @@ pub(super) fn terminal_in_submission_turn(
                 .into(),
         );
     }
-    let status = live_lane::build_status()?;
-    let mut rows = status["requests"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["request_id"] == request);
-    let Some(build) = rows.next() else {
-        return Ok(None);
-    };
-    if rows.next().is_some() {
-        return Err("host status contains competing rows for the exact request".into());
-    }
-    let Some(terminal) = build["lifecycle_state"]
-        .as_str()
-        .filter(|state| matches!(*state, "succeeded" | "failed"))
-    else {
-        return Ok(None);
-    };
     let Some((queued, running, finished)) = build["queued_at_ms"]
         .as_i64()
         .zip(build["running_at_ms"].as_i64())

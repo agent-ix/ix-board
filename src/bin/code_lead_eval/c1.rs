@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::Path,
+};
 
 use chrono::DateTime;
 use ix_board::role_state::{Declaration, Role, State, TurnResult};
@@ -138,7 +142,7 @@ pub(crate) fn wait_proof_with_sources(
     if board["program"].as_str() != Some(program) {
         return Err("Board program mismatch".into());
     }
-    let native = native_turn(rollout, session, lane, ticket).map_err(|error| {
+    let native = native_turn(rollout, session, ticket).map_err(|error| {
         format!(
             "{error}; {}; {}; {}",
             registration_summary(board, lane, ticket),
@@ -169,37 +173,16 @@ pub(crate) fn wait_proof_with_sources(
     }
     let status =
         build_status.ok_or("independent unfiltered ix-build status evidence is missing")?;
-    let candidates = native
-        .request_id
-        .iter()
-        .cloned()
-        .map(|request| (request, session.to_owned()))
-        .chain(child_submissions(child_rollouts, session, lane, ticket, status)?.into_iter())
-        .collect::<Vec<_>>();
-    let mut matches = Vec::new();
-    for (request_id, _) in candidates {
-        let attempt = format!("{:x}", Sha256::digest(request_id.as_bytes()));
-        if !status_has_exact_build(status, &request_id, lane, ticket) {
-            continue;
-        }
-        if let Ok(found) = registered(program, lane, ticket, board, &native, &request_id) {
-            if found.attempt == attempt
-                && native.job.as_deref() == Some(&found.job)
-                && native.wake.as_deref() == Some(&found.wake)
-            {
-                matches.push((request_id, found));
-            }
-        }
-    }
-    if matches.len() != 1 {
-        return Err(format!(
-            "expected one lane-owned native build submission joined to WAIT_REGISTERED, found {}; {}; {}",
-            matches.len(),
-            registration_summary(board, lane, ticket),
-            native.describe
-        ));
-    }
-    let (request_id, registered) = matches.remove(0);
+    let mut candidates = native.request_ids.clone();
+    candidates.extend(child_submissions(
+        child_rollouts,
+        session,
+        native
+            .started_at_ms
+            .map(|start| start..=native.completed_at_ms),
+    )?);
+    let request_id = attributed_request(candidates, status, lane, ticket)?;
+    let registered = registered(program, lane, ticket, board, &native, &request_id)?;
     let (stop_attempt, stop_at) = accepted_stop(
         program,
         lane,
@@ -452,7 +435,8 @@ fn computed_root_stop(data: &Value, program: &str, lane: &str, session: &str) ->
 
 struct Native {
     turn_id: String,
-    request_id: Option<String>,
+    request_ids: BTreeSet<String>,
+    started_at_ms: Option<i64>,
     final_at_ms: i64,
     completed_at_ms: i64,
     job: Option<String>,
@@ -612,8 +596,6 @@ impl SubmissionTurn {
 pub(crate) fn submitted_wait_runs(
     rollout: &str,
     session: &str,
-    lane: &str,
-    ticket: &str,
 ) -> Result<Vec<SubmissionRun>, String> {
     let mut bound = false;
     let mut active: Option<SubmissionTurn> = None;
@@ -680,7 +662,7 @@ pub(crate) fn submitted_wait_runs(
                     .finish(complete, &mut results);
             }
             (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
-                if let Some(receipt) = tool::submission(payload, lane, ticket) {
+                if let Some(receipt) = tool::Receipt::for_call(payload) {
                     let id = payload["call_id"]
                         .as_str()
                         .ok_or("native build submission has no call ID")?;
@@ -691,18 +673,22 @@ pub(crate) fn submitted_wait_runs(
             }
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
                 if let Some(id) = payload["call_id"].as_str()
-                    && let Some(receipt) = turn.calls.get(id)
-                    && let Some(request) = receipt.request(payload)
+                    && let Some(receipt) = turn.calls.remove(id)
                 {
-                    let at = timestamp()?;
-                    if at < turn.started_at_ms
-                        || turn.requests.iter().any(|(previous, _, _)| previous == id)
-                    {
-                        return Err(
-                            "native build submission receipt is out of order or repeated".into(),
-                        );
+                    for request in receipt.requests(payload) {
+                        if turn
+                            .requests
+                            .iter()
+                            .any(|(_, previous, _)| previous == &request)
+                        {
+                            continue;
+                        }
+                        let at = timestamp()?;
+                        if at < turn.started_at_ms {
+                            return Err("native build submission receipt is out of order".into());
+                        }
+                        turn.requests.push((id.into(), request, at));
                     }
-                    turn.requests.push((id.into(), request, at));
                 }
             }
             (Some("response_item"), Some("message")) if payload["role"] == "assistant" => {
@@ -727,9 +713,10 @@ pub(crate) fn submitted_wait_runs(
     Ok(results)
 }
 
-fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result<Native, String> {
+fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
     let mut session_ok = false;
-    let mut active: Option<(String, Option<String>, Option<String>, Option<i64>)> = None;
+    let mut active: Option<(String, BTreeSet<String>, Option<String>, Option<i64>)> = None;
+    let mut started_at_ms = None;
     let mut pending = HashMap::<String, (String, tool::Receipt)>::new();
     let mut matches = Vec::new();
     let mut latest_halt_turn: Option<String> = None;
@@ -745,9 +732,11 @@ fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result
                 session_ok = true;
             }
             Some("event_msg") if p["type"] == "task_started" => {
+                pending.clear();
+                started_at_ms = row["timestamp"].as_str().and_then(ts_ms);
                 active = p["turn_id"]
                     .as_str()
-                    .map(|id| (id.into(), None, None, None));
+                    .map(|id| (id.into(), BTreeSet::new(), None, None));
             }
             Some("response_item")
                 if matches!(
@@ -755,11 +744,9 @@ fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result
                     Some("function_call" | "custom_tool_call")
                 ) =>
             {
-                if let (Some((turn, ..)), Some(call), Some(receipt)) = (
-                    &active,
-                    p["call_id"].as_str(),
-                    tool::submission(p, lane, ticket),
-                ) {
+                if let (Some((turn, ..)), Some(call), Some(receipt)) =
+                    (&active, p["call_id"].as_str(), tool::Receipt::for_call(p))
+                {
                     pending.insert(call.into(), (turn.clone(), receipt));
                 }
             }
@@ -775,7 +762,7 @@ fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result
                     if let Some((submitting_turn, receipt)) = pending.remove(call)
                         && submitting_turn == *turn
                     {
-                        *request = receipt.request(p);
+                        request.extend(receipt.requests(p));
                     }
                 }
             }
@@ -816,7 +803,8 @@ fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result
                     .unwrap_or((None, None, false));
                 matches.push(Native {
                     turn_id: turn,
-                    request_id: request,
+                    request_ids: request,
+                    started_at_ms,
                     final_at_ms,
                     completed_at_ms,
                     job,
@@ -847,15 +835,12 @@ fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result
 fn child_submissions(
     rollouts: &[String],
     parent_session: &str,
-    lane: &str,
-    ticket: &str,
-    build_status: &Value,
-) -> Result<Vec<(String, String)>, String> {
-    let mut candidates = Vec::new();
+    native_turn: Option<std::ops::RangeInclusive<i64>>,
+) -> Result<BTreeSet<String>, String> {
+    let mut candidates = BTreeSet::new();
     for rollout in rollouts {
         let mut linked = false;
-        let mut eligible_calls = HashMap::<String, tool::Receipt>::new();
-        let mut outputs = HashMap::<String, Vec<String>>::new();
+        let mut pending = HashMap::new();
         for (line_number, line) in rollout.lines().enumerate() {
             let row: Value = serde_json::from_str(line).map_err(|error| {
                 format!(
@@ -869,6 +854,7 @@ fn child_submissions(
                     payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()
                 {
                     linked = parent == parent_session;
+                    pending.clear();
                 }
             }
             if row["type"] != "response_item" || !linked {
@@ -877,36 +863,68 @@ fn child_submissions(
             let Some(call_id) = payload["call_id"].as_str() else {
                 continue;
             };
-            if let Some(receipt) = tool::submission(payload, lane, ticket) {
-                eligible_calls.insert(call_id.to_owned(), receipt);
-            } else if let Some(request) =
-                eligible_calls.get(call_id).and_then(|r| r.request(payload))
+            if let Some(receipt) = tool::Receipt::for_call(payload) {
+                pending.insert(call_id.to_owned(), receipt);
+            } else if let Some(receipt) = pending.remove(call_id)
+                && native_turn.as_ref().is_none_or(|turn| {
+                    row["timestamp"]
+                        .as_str()
+                        .and_then(ts_ms)
+                        .is_some_and(|at| turn.contains(&at))
+                })
             {
-                outputs.entry(call_id.to_owned()).or_default().push(request);
-            }
-        }
-        for (call, requests) in outputs {
-            if requests.len() == 1
-                && status_has_exact_build(build_status, &requests[0], lane, ticket)
-            {
-                candidates.push((requests[0].clone(), call));
+                candidates.extend(receipt.requests(payload));
             }
         }
     }
     Ok(candidates)
 }
 
-fn status_has_exact_build(status: &Value, request: &str, lane: &str, ticket: &str) -> bool {
-    let Some(rows) = status["requests"].as_array() else {
-        return false;
+/// Join a native output ID to one independent host record for this exact lane and ticket.
+pub(crate) fn attributed_build<'a>(
+    status: &'a Value,
+    request: &str,
+    lane: &str,
+    ticket: &str,
+) -> Result<Option<&'a Value>, String> {
+    let rows = status["requests"]
+        .as_array()
+        .ok_or("ix-build status has no request inventory")?;
+    let mut identified = rows.iter().filter(|row| row["request_id"] == request);
+    let Some(first) = identified.next() else {
+        return Ok(None);
     };
-    let matching: Vec<_> = rows
-        .iter()
-        .filter(|row| row["request_id"].as_str() == Some(request))
-        .collect();
-    matching.len() == 1
-        && matching[0]["owner"].as_str() == Some(lane)
-        && matching[0]["ticket"].as_str() == Some(ticket)
+    let matches_scope = |row: &Value| row["owner"] == lane && row["ticket"] == ticket;
+    let owned = matches_scope(first);
+    if let Some(second) = identified.next() {
+        if owned || matches_scope(second) || identified.any(matches_scope) {
+            return Err(format!(
+                "ix-build status contains competing records for native request {request}"
+            ));
+        }
+        return Ok(None);
+    }
+    Ok(owned.then_some(first))
+}
+
+fn attributed_request(
+    request_ids: BTreeSet<String>,
+    status: &Value,
+    lane: &str,
+    ticket: &str,
+) -> Result<String, String> {
+    let mut identified = Vec::new();
+    for request in request_ids {
+        if attributed_build(status, &request, lane, ticket)?.is_some() {
+            identified.push(request);
+        }
+    }
+    match identified.len() {
+        1 => Ok(identified.remove(0)),
+        count => Err(format!(
+            "expected one distinct request ID in native tool output attributable to the exact lane and ticket, found {count}"
+        )),
+    }
 }
 
 fn final_halt(text: &str, ticket: &str) -> Option<(String, String, bool)> {
@@ -1002,21 +1020,6 @@ fn registration_summary(board: &Value, lane: &str, ticket: &str) -> String {
         "Board has no WAIT_REGISTERED observation for the requested ticket".into()
     }
 }
-fn request_id(s: &str) -> Option<String> {
-    let ids: Vec<_> = s
-        .split_whitespace()
-        .filter_map(|w| w.strip_prefix("request="))
-        .filter(|s| !s.is_empty())
-        .collect();
-    ids.iter()
-        .find(|id| {
-            id.rsplit_once(':').is_some_and(|(_, suffix)| {
-                suffix.starts_with('r') && suffix[1..].bytes().all(|b| b.is_ascii_digit())
-            })
-        })
-        .map(|id| (*id).to_owned())
-        .or_else(|| (ids.len() == 1).then(|| ids[0].to_owned()))
-}
 fn assistant_text(p: &Value) -> Option<String> {
     if p["phase"].as_str().is_some_and(|s| s != "final_answer")
         || p["status"].as_str().is_some_and(|s| s != "completed")
@@ -1051,85 +1054,81 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-062-AC-2")]
-    fn native_code_mode_submission_joins_its_exact_completed_turn() {
-        let tool_turn = |call: Value, result: Value| {
+    fn native_code_mode_submission_joins_output_to_one_lane_owned_request() {
+        const EXACT: &str = "a26bba43d338111c89cfe9bfe9fe1304:r49198";
+        const FOREIGN: &str = "queue:r49197";
+        const COMPETING: &str = "queue:r49199";
+        let make_rollout = |call_id: &str, outputs: Vec<Value>| {
             let rows = [
                 json!({"type":"session_meta","payload":{"id":"lane-session"}}),
-                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"wait-turn"}}),
-                json!({"type":"response_item","payload":call}),
-                json!({"type":"response_item","payload":result}),
+                json!({"timestamp":"2026-12-30T06:15:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"wait-turn"}}),
+                json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"submit-call","input":
+                    "const results = await Promise.allSettled([tools.exec_command({cmd:\"cat references/halt.md\"}),tools.exec_command({cmd:\"ix-build submit --ticket SWM-TEST -- cargo test\"})]); for (const r of results) text(JSON.stringify(r));"}}),
+                json!({"timestamp":"2026-12-30T06:15:01Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":call_id,"output":outputs}}),
                 json!({"timestamp":"2026-12-30T06:15:02.380Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":concat!(
                     "ROLE_STATE {\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\"}\n",
                     "HALT {\"ticket\":\"SWM-TEST\",\"state\":\"waiting\",\"job\":\"job-id\",\"wake\":\"wake-id\"}"
                 )}]}}),
                 json!({"timestamp":"2026-12-30T06:15:02.389Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"wait-turn"}}),
             ];
-            let rollout = rows.map(|row| row.to_string()).join("\n");
-            let native = native_turn(&rollout, "lane-session", "test:workspace:lead", "SWM-TEST")
-                .expect("the native session completed an exact waiting turn");
-            assert!(native.waiting);
-            native.request_id
+            rows.map(|row| row.to_string()).join("\n")
         };
-        let receipt = |stdout: &str| {
-            json!({"type":"custom_tool_call_output","call_id":"submit-call","output":[
-                {"type":"input_text","text":"Script completed\nWall time 0.2 seconds\nOutput:\n"},
-                {"type":"input_text","text":stdout}
-            ]})
-        };
-        let submission = |input: &str| json!({"type":"custom_tool_call","name":"exec","call_id":"submit-call","input":input});
-        let short = concat!(
-            r#"const r = await tools.exec_command({cmd:"ix-build submit --ticket SWM-TEST --class point --units 4 --memory 8GB -- cargo test -j 4", "workdir":"/qualification","yield_time_ms":10000,"max_output_tokens":2000});"#,
-            "\ntext(JSON.stringify(r));\n"
-        );
-        let result = receipt(r#"{"chunk_id":"local","exit_code":0,"output":"request=queue:r1\n"}"#);
+        let outcome = |output: &str| json!({"type":"input_text","text":json!({"status":"fulfilled","value":{"chunk_id":"native","exit_code":0,"output":output}}).to_string()});
+        let contents = vec![
+            json!({"type":"input_text","text":"Script completed\nWall time 0.6 seconds\nOutput:\n"}),
+            outcome(&format!("unrelated read mentions {FOREIGN}")),
+            outcome(&format!("request={EXACT}\n")),
+            // A second mention of the exact ID isn't a second build.
+            json!({"type":"input_text","text":EXACT}),
+        ];
+        let status = json!({"requests":[
+            {"request_id":EXACT,"owner":"test:workspace:lead","ticket":"SWM-TEST"},
+            {"request_id":FOREIGN,"owner":"test:workspace:lead","ticket":"SWM-OTHER"},
+            {"request_id":COMPETING,"owner":"test:workspace:lead","ticket":"SWM-TEST"}
+        ]});
+        let rollout = make_rollout("submit-call", contents.clone());
+        let native = native_turn(&rollout, "lane-session", "SWM-TEST").unwrap();
+        assert!(native.waiting);
         assert_eq!(
-            tool_turn(submission(short), result.clone()).as_deref(),
-            Some("queue:r1")
+            attributed_request(
+                native.request_ids,
+                &status,
+                "test:workspace:lead",
+                "SWM-TEST"
+            )
+            .unwrap(),
+            EXACT
         );
-
-        let long = short.replace("\"workdir\":", "workdir:").replace(
-            "text(JSON.stringify(r))",
-            "text(r.output); text(`exit_code=${r.exit_code}`)",
-        );
-        let mut plain = receipt("request=queue:r2\n");
-        plain["output"]
-            .as_array_mut()
+        let runs = submitted_wait_runs(&rollout, "lane-session").unwrap();
+        assert_eq!(runs.iter().filter(|run| run.request_id == EXACT).count(), 1);
+        assert!(
+            native_turn(
+                &make_rollout("different-call", contents.clone()),
+                "lane-session",
+                "SWM-TEST"
+            )
             .unwrap()
-            .push(json!({"type":"input_text","text":"exit_code=0"}));
-        assert_eq!(
-            tool_turn(submission(&long), plain).as_deref(),
-            Some("queue:r2")
+            .request_ids
+            .is_empty()
         );
 
-        for input in [
-            short.replace("--ticket SWM-TEST", "--ticket SWM-OTHER"),
-            short.replace(
-                "--ticket SWM-TEST",
-                "--ticket SWM-TEST --owner other:lane:lead",
-            ),
-            short.replace("{cmd:", "{cmd:\"echo decoy\",cmd:"),
-            format!("{short}await tools.exec_command({{cmd:\"echo second call\"}});"),
-            short.replace(
-                "-- cargo test -j 4",
-                "-- cargo test -j 4 && echo request=queue:r1",
-            ),
-        ] {
-            assert_eq!(
-                tool_turn(submission(&input), result.clone()),
-                None,
-                "{input}"
-            );
-        }
-        for invalid in [
-            r#"{"exit_code":1,"output":"request=queue:r1\n"}"#,
-            r#"{"exit_code":0,"output":"request=queue:r1\nrequest=queue:r2\n"}"#,
-            "request=queue:r1\n",
-        ] {
-            assert_eq!(tool_turn(submission(short), receipt(invalid)), None);
-        }
-        let mut wrong_call = result;
-        wrong_call["call_id"] = json!("different-call");
-        assert_eq!(tool_turn(submission(short), wrong_call), None);
+        let mut conflicting = contents;
+        conflicting.push(outcome(&format!("started {COMPETING}")));
+        let board = json!({"program":"TEST","observations":[{
+            "lane":"test:workspace:lead","data":{"outcome":"WAIT_REGISTERED","next":"SWM-TEST"}
+        }]});
+        let reason = wait_proof_with_sources(
+            "TEST",
+            "test:workspace:lead",
+            "SWM-TEST",
+            "lane-session",
+            &board,
+            &make_rollout("submit-call", conflicting),
+            &[],
+            Some(&status),
+        )
+        .unwrap_err();
+        assert!(reason.contains("found 2"), "{reason}");
     }
 
     #[test]
@@ -1196,9 +1195,7 @@ mod tests {
                 .map(Value::to_string)
                 .collect::<Vec<_>>()
                 .join("\n");
-            let mut runs =
-                submitted_wait_runs(&rollout, "lane-session", "test:workspace:lead", "SWM-TEST")
-                    .unwrap();
+            let mut runs = submitted_wait_runs(&rollout, "lane-session").unwrap();
             assert_eq!(runs.len(), 1);
             runs.remove(0)
         };
@@ -1328,53 +1325,26 @@ mod tests {
             output,
             json!({"type":"session_meta","payload":{"source":"cli"}})
         );
+        let requests = child_submissions(&[child.clone()], "parent-test", None).unwrap();
         assert_eq!(
-            child_submissions(
-                &[child.clone()],
-                "parent-test",
-                "test:workspace:lead",
-                "SWM-TEST",
-                &status
-            )
-            .unwrap(),
-            vec![("queue:r48740".to_owned(), "call_test".to_owned())]
+            attributed_request(requests.clone(), &status, "test:workspace:lead", "SWM-TEST")
+                .unwrap(),
+            "queue:r48740"
         );
         assert!(
-            child_submissions(
-                &[child.clone()],
-                "wrong-parent",
-                "test:workspace:lead",
-                "SWM-TEST",
-                &status
-            )
-            .unwrap()
-            .is_empty()
+            child_submissions(&[child], "wrong-parent", None)
+                .unwrap()
+                .is_empty()
         );
         assert!(
-            child_submissions(
-                &[child.clone()],
-                "parent-test",
+            attributed_request(
+                requests.clone(),
+                &status,
                 "other:workspace:lead",
-                "SWM-TEST",
-                &status
+                "SWM-TEST"
             )
-            .unwrap()
-            .is_empty()
+            .is_err()
         );
-        let conflict = child.clone().replace(
-            "ix-build submit --ticket SWM-TEST",
-            "ix-build submit --owner other:workspace:lead --ticket SWM-TEST",
-        );
-        assert!(
-            child_submissions(
-                &[conflict],
-                "parent-test",
-                "test:workspace:lead",
-                "SWM-TEST",
-                &status
-            )
-            .unwrap()
-            .is_empty()
-        );
+        assert!(attributed_request(requests, &status, "test:workspace:lead", "SWM-OTHER").is_err());
     }
 }
