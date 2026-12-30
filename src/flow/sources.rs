@@ -462,13 +462,19 @@ pub(super) fn live(
     // The workspace snapshot is cache-only for controllers, but review records are not part
     // of that snapshot. Read their bounded, chunked queries so review-gated moves keep the
     // same evidence they have in an interactive plan run.
-    let reviews = read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
-        if cached_tracker_only {
-            cached_review_records(linear, &prs, tracker_cache_path)
-        } else {
-            review_records(linear, &prs)
+    let reviews = match linear.as_ref().map_err(Clone::clone) {
+        Err(error) => read(Err(error.clone())),
+        Ok(linear) if cached_tracker_only => {
+            match cached_review_records(linear, &prs, tracker_cache_path) {
+                Ok((value, at)) => Read {
+                    at,
+                    value: Ok(value),
+                },
+                Err(error) => read(Err(error)),
+            }
         }
-    }));
+        Ok(linear) => read(review_records(linear, &prs)),
+    };
     Ok(of_changes(
         pull_requests,
         reviews,
@@ -483,11 +489,11 @@ pub(super) fn live(
 /// Review records share the workspace SQLite database and have a one-hour controller lifetime.
 /// The cache key includes the Linear source namespace, every observed PR identity/head, and the
 /// matched ticket update times. A new PR head or ticket update invalidates the cached evidence.
-fn cached_review_records(
+pub(crate) fn cached_review_records(
     linear: &crate::LinearGraphQlSource,
     prs: &[ChangePullRequest],
     cache_path: Option<&std::path::Path>,
-) -> Result<BTreeMap<String, Records>, String> {
+) -> Result<(BTreeMap<String, Records>, i64), String> {
     use sha2::{Digest, Sha256};
     let path = cache_path
         .map(std::path::Path::to_owned)
@@ -496,6 +502,8 @@ fn cached_review_records(
         .map_err(|error| error.to_string())?;
     let service =
         crate::ReadService::open(linear.clone(), &path).map_err(|error| error.to_string())?;
+    let _lock =
+        crate::cache::RefreshLock::acquire(&path, None).map_err(|error| error.to_string())?;
     let snapshot = cached_current_snapshot(&service)?;
     let mut identity = linear.cache_namespace();
     let issues = snapshot.issues.iter().collect::<Vec<_>>();
@@ -541,7 +549,7 @@ fn cached_review_records(
     {
         let comments: Comments =
             serde_json::from_slice(&payload).map_err(|error| error.to_string())?;
-        return Ok(records(&comments));
+        return Ok((records(&comments), fetched_at));
     }
     let comments = review_comments(linear, prs)?;
     let payload = serde_json::to_vec(&comments).map_err(|error| error.to_string())?;
@@ -551,7 +559,42 @@ fn cached_review_records(
             rusqlite::params![linear.cache_namespace(), review_key, now, payload],
         )
         .map_err(|error| error.to_string())?;
-    Ok(records(&comments))
+    Ok((records(&comments), now))
+}
+
+/// Invalidates controller review evidence after a structured review or disposition is posted.
+/// This revision is independent of workspace issue enumeration, including tickets absent from
+/// the cached workspace snapshot.
+pub(crate) fn invalidate_controller_review_cache(
+    path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let path = path
+        .map(std::path::Path::to_owned)
+        .map(Ok)
+        .unwrap_or_else(crate::default_cache_path)
+        .map_err(|error| error.to_string())?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let _lock =
+        crate::cache::RefreshLock::acquire(&path, None).map_err(|error| error.to_string())?;
+    let connection = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|error| error.to_string())?;
+    let exists: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_review_records')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if exists {
+        connection
+            .execute("DELETE FROM workspace_review_records", [])
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// GitHub with this process's credentials.

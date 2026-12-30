@@ -3955,6 +3955,11 @@ mod tests {
             first.facts["review_passed_at"].value
         );
         assert_eq!(
+            second.as_ref().unwrap().subjects[0].facts["review_recorded"].read_at,
+            first.facts["review_recorded"].read_at,
+            "a cache hit must keep the review read time"
+        );
+        assert_eq!(
             second.as_ref().unwrap().subjects[0].facts["findings_recorded_at"].value,
             first.facts["findings_recorded_at"].value
         );
@@ -3977,6 +3982,85 @@ mod tests {
         );
         assert_eq!(github_server.join().unwrap().len(), 2);
         assert_eq!(second_github_server.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    #[trace("FR-076-AC-29")]
+    fn concurrent_controller_review_cache_misses_share_one_tracker_burst() {
+        let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let empty_comments = serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let (endpoint, server) = mock_linear(vec![
+            project_page,
+            issue_page,
+            empty_comments.clone(),
+            empty_comments,
+        ]);
+        let source = LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(now)));
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("cache.sqlite3");
+        ReadService::with_clock(source.clone(), &cache_path, clock)
+            .unwrap()
+            .workspace_snapshot()
+            .unwrap();
+        let request_start = source.metrics_start();
+        let pr = crate::fleet::github::ChangePullRequest {
+            repository: "example-org/example-repo".to_owned(),
+            number: 1,
+            url: "https://github.com/example-org/example-repo/pull/1".to_owned(),
+            title: "EX-1 fixture pull request".to_owned(),
+            body: String::new(),
+            head_ref: "fixture".to_owned(),
+            head: "1".repeat(40),
+            head_repository: Some("example-org/example-repo".to_owned()),
+            draft: false,
+            conflicting: Some(false),
+            created_at: now,
+            merged_at: None,
+            draft_change: None,
+            updated_at: now,
+        };
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let spawn = |source: LinearGraphQlSource,
+                     path: std::path::PathBuf,
+                     gate: Arc<std::sync::Barrier>| {
+            let pr = pr.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                crate::flow::sources::cached_review_records(&source, &[pr], Some(&path)).unwrap()
+            })
+        };
+        let first = spawn(source.clone(), cache_path.clone(), gate.clone());
+        let second = spawn(source.clone(), cache_path.clone(), gate);
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            source
+                .metrics
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .saturating_sub(request_start.0),
+            2,
+            "one ticket search plus one record request serves both concurrent misses"
+        );
+        assert_eq!(server.join().unwrap().len(), 4);
+        crate::flow::sources::invalidate_controller_review_cache(Some(&cache_path)).unwrap();
+        let cached_rows: i64 = rusqlite::Connection::open(cache_path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM workspace_review_records", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            cached_rows, 0,
+            "a new review round invalidates every cached approval"
+        );
     }
 
     /// Trace: FR-008-AC-14, FR-008-AC-15

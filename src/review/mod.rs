@@ -580,6 +580,12 @@ fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
     };
     let tracker = (env.tracker)()?;
     let mut posted = post::post(&request, &sr, tracker.as_ref())?;
+    crate::flow::sources::invalidate_controller_review_cache(None).map_err(|error| {
+        ReviewError::new(
+            Code::Tracker,
+            format!("review was posted, but controller cache invalidation failed: {error}"),
+        )
+    })?;
     post::write_sr_file(&mut posted, |text| {
         std::fs::write(&args.file, text)
             .map_err(|e| format!("cannot write {}: {e}", args.file.display()))
