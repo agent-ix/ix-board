@@ -81,6 +81,8 @@ pub(super) enum Selection {
     ChildId(String),
     MissingFact(String),
     BuildRefused(Option<&'static str>),
+    LaneAuthority(&'static str),
+    LaneFallback,
 }
 
 pub(super) struct ScenarioRecipe {
@@ -159,9 +161,13 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
             Ok(rule.id.clone())
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let awaiting_assignment = policy
+        .lane_rules
+        .iter()
+        .any(|rule| rule.id == guardrail_scenarios::AWAITING_ASSIGNMENT_RULE);
     let registry: Vec<_> = case_ids
         .into_iter()
-        .chain(guardrail_scenarios::rule_ids(format).map(str::to_owned))
+        .chain(guardrail_scenarios::rule_ids(format, awaiting_assignment).map(str::to_owned))
         .collect();
     let groups = policy.groups();
     let declared = groups
@@ -216,7 +222,17 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
                     ));
                 }
             }
-            let expect = expectation(rule, &policy.child_rule, &policy.lane_fallback, &recipe)?;
+            let authority = policy
+                .lane_rules
+                .iter()
+                .find(|rule| rule.id == "LaneAuthorityRequired");
+            let expect = expectation(
+                rule,
+                &policy.child_rule,
+                &policy.lane_fallback,
+                authority,
+                &recipe,
+            )?;
             scenarios.push(Scenario {
                 id: recipe.id,
                 input: recipe.input,
@@ -294,13 +310,22 @@ fn expectation(
     rule: &Rule,
     child: &Rule,
     lane_fallback: &Value,
+    lane_authority: Option<&Rule>,
     recipe: &ScenarioRecipe,
 ) -> Result<Map<String, Value>, String> {
     let branch = branch_at(rule, recipe.branch)?;
-    let effect = if matches!(recipe.selection, Selection::BuildRefused(_)) {
-        lane_fallback
-    } else {
-        &branch.effect
+    let (rule_id, effect) = match recipe.selection {
+        Selection::BuildRefused(_) => (Some(rule.id.as_str()), lane_fallback),
+        Selection::LaneFallback => (None, lane_fallback),
+        Selection::LaneAuthority(_) => {
+            let authority =
+                lane_authority.ok_or("empty lane negative fixture has no lane authority rule")?;
+            (
+                Some(authority.id.as_str()),
+                &branch_at(authority, 0)?.effect,
+            )
+        }
+        _ => (Some(rule.id.as_str()), &branch.effect),
     };
     let referenced = if let Some(reference) = effect["rule"].as_str() {
         if reference != child.id || child.branches.len() != 1 {
@@ -318,9 +343,13 @@ fn expectation(
         return Err(format!("{} has no declared result", rule.id));
     }
     let mut expect = Map::new();
-    expect.insert("rule_id".into(), json!(rule.id));
+    if let Some(rule_id) = rule_id {
+        expect.insert("rule_id".into(), json!(rule_id));
+    }
     let resolution = if matches!(recipe.selection, Selection::BuildRefused(_)) {
         "build_refused"
+    } else if matches!(recipe.selection, Selection::LaneFallback) {
+        "lane_fallback"
     } else if recipe.input["kind"] == "case"
         && effect["result"] == "hold"
         && branch.requires.is_empty()
@@ -349,7 +378,7 @@ fn expectation(
         }
     }
     let selected = match &recipe.selection {
-        Selection::None => None,
+        Selection::None | Selection::LaneFallback => None,
         Selection::Ticket(ticket) => {
             match effect["instruction"].as_str() {
                 Some("selected_case_move") => {
@@ -377,6 +406,10 @@ fn expectation(
         }
         Selection::ChildId(child) => Some(("child_id", child)),
         Selection::MissingFact(fact) => Some(("missing_fact", fact)),
+        Selection::LaneAuthority(fact) => {
+            expect.insert("missing_fact".into(), json!(fact));
+            None
+        }
         Selection::BuildRefused(gap) => {
             if let Some(gap) = gap {
                 expect.insert("missing_fact".into(), json!(gap));
@@ -438,13 +471,13 @@ mod tests {
             cases[2].input["triggers"],
             json!({"advance":false,"request_changes":false})
         );
-        let expected = expectation(&rule, &rule, &Value::Null, &cases[0]).unwrap();
+        let expected = expectation(&rule, &rule, &Value::Null, None, &cases[0]).unwrap();
         assert_eq!(
             json!(expected),
             json!({"rule_id":"case-review","operation":"advance","owner":"reviewer","result":"move","resolution":"matched"})
         );
         assert_eq!(
-            expectation(&rule, &rule, &Value::Null, &cases[2]).unwrap()["resolution"],
+            expectation(&rule, &rule, &Value::Null, None, &cases[2]).unwrap()["resolution"],
             "case_fallback"
         );
     }
@@ -464,9 +497,11 @@ mod tests {
         };
         let move_rule = rule("selected_case_move");
         let evidence_rule = rule("verify_case_evidence");
-        let selected_move = expectation(&move_rule, &move_rule, &Value::Null, &fixture).unwrap();
+        let selected_move =
+            expectation(&move_rule, &move_rule, &Value::Null, None, &fixture).unwrap();
         assert_eq!(selected_move["operation"], "resume");
-        let evidence = expectation(&evidence_rule, &evidence_rule, &Value::Null, &fixture).unwrap();
+        let evidence =
+            expectation(&evidence_rule, &evidence_rule, &Value::Null, None, &fixture).unwrap();
         assert_eq!(evidence["ticket"], "TASK-10");
         assert_eq!(evidence["missing_fact"], "recorded_case_triggers");
     }

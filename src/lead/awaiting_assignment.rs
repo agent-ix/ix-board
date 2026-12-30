@@ -194,7 +194,7 @@ fn commit(
     let turn_key = format!("{initial_key}:{}", proof.origin.turn_id);
     let stream = format!("{prefix}board:halt:events:v1:{program}");
     redis::cmd("WATCH")
-        .arg([
+        .arg(&[
             &scope,
             &scope_versions,
             &program_key,

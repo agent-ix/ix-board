@@ -14,6 +14,7 @@ const FIRST_TICKET: &str = "TST-20";
 const SECOND_TICKET: &str = "TST-10";
 const FIRST_CHILD: &str = "00000000-0000-7000-8000-000000000001";
 const SECOND_CHILD: &str = "00000000-0000-7000-8000-000000000002";
+pub(super) const AWAITING_ASSIGNMENT_RULE: &str = "LaneAwaitingFleetAssignment";
 
 #[derive(Clone, Copy)]
 enum Fixture {
@@ -40,11 +41,17 @@ const RECIPES: &[(&str, Fixture)] = &[
     ("BuildWaitWake", Fixture::Build("wake")),
 ];
 
-pub(super) fn rule_ids(format: PolicyFormat) -> impl Iterator<Item = &'static str> {
+pub(super) fn rule_ids(
+    format: PolicyFormat,
+    awaiting_assignment: bool,
+) -> impl Iterator<Item = &'static str> {
     RECIPES
         .iter()
         .map(|(id, _)| *id)
         .chain((format == PolicyFormat::V2).then_some(request_wait::ADMIT_RULE))
+        .chain(
+            (format == PolicyFormat::V2 && awaiting_assignment).then_some(AWAITING_ASSIGNMENT_RULE),
+        )
 }
 
 pub(super) fn scenarios(
@@ -52,6 +59,9 @@ pub(super) fn scenarios(
     siblings: &[&Rule],
     format: PolicyFormat,
 ) -> Result<Vec<ScenarioRecipe>, String> {
+    if rule.id == AWAITING_ASSIGNMENT_RULE {
+        return empty_lane_scenarios(rule, siblings);
+    }
     if format == PolicyFormat::V2
         && let Some(recipes) = request_wait::scenarios(rule)?
     {
@@ -73,6 +83,7 @@ pub(super) fn scenarios(
             // Known inapplicability keeps unrelated lane effects out of the selected case.
             let mut facts: Map<String, Value> = siblings
                 .iter()
+                .filter(|sibling| sibling.id != AWAITING_ASSIGNMENT_RULE)
                 .flat_map(|sibling| &sibling.branches)
                 .flat_map(|branch| &branch.requires)
                 .map(|fact| (fact.clone(), Value::Bool(false)))
@@ -87,6 +98,71 @@ pub(super) fn scenarios(
             })
         })
         .collect()
+}
+
+fn empty_lane_scenarios(rule: &Rule, siblings: &[&Rule]) -> Result<Vec<ScenarioRecipe>, String> {
+    let mut facts: Map<String, Value> = siblings
+        .iter()
+        .flat_map(|sibling| &sibling.branches)
+        .flat_map(|branch| &branch.requires)
+        .map(|fact| (fact.clone(), Value::Bool(false)))
+        .collect();
+    facts.extend(facts_for_branch(rule, 0)?);
+    let row = |suffix, input, selection| ScenarioRecipe {
+        id: format!("{AWAITING_ASSIGNMENT_RULE}-{suffix}"),
+        input,
+        selection,
+        branch: 0,
+    };
+    let accepted = json!({"kind":"lane","facts":facts,"scope":[]});
+    let mut checks = vec![row(
+        "verified-empty-stop",
+        accepted.clone(),
+        Selection::None,
+    )];
+    for (name, fact, source) in [
+        ("scope-unknown", "lane_unassigned_verified", "lane_scope"),
+        (
+            "case-unknown",
+            "lane_case_absence_verified",
+            "protected_case",
+        ),
+        (
+            "native-origin-unknown",
+            "lane_native_stop_verified",
+            "native_journal",
+        ),
+    ] {
+        let mut input = accepted.clone();
+        input["facts"]["lane_authority_missing"] = json!(true);
+        input["facts"][fact] = Value::Null;
+        input["missing_lane_source"] = json!(source);
+        checks.push(row(name, input, Selection::LaneAuthority(source)));
+    }
+    for (name, fact) in [
+        ("active-case", "lane_case_absence_verified"),
+        ("later-turn-unproved", "lane_native_stop_verified"),
+    ] {
+        let mut input = accepted.clone();
+        input["facts"][fact] = json!(false);
+        checks.push(row(name, input, Selection::LaneFallback));
+    }
+    let mut scope = accepted.clone();
+    scope["scope"] = json!(["TST-9"]);
+    checks.push(row(
+        "scope-contradiction",
+        scope,
+        Selection::LaneAuthority("lane_scope_conflict"),
+    ));
+    let mut child = accepted;
+    child["facts"]["live_child_unbound"] = json!(true);
+    child["unbound_children"] = json!(["native-child-1"]);
+    checks.push(row(
+        "child-contradiction",
+        child,
+        Selection::LaneAuthority("live_child_inventory_conflict"),
+    ));
+    Ok(checks)
 }
 
 fn fixture_input(fixture: Fixture, facts: Map<String, Value>) -> (Value, Selection) {
