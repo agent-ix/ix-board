@@ -9,7 +9,7 @@ relationships:
 ---
 # [M69-CheckDutySettled] Original feature-check duty clock disposition
 
-An independent M68 authoritative readback records the exact same duty and its durable accepted, waived or otherwise qualified terminal disposition. The local record carries the current request and delivered revision that owned the duty, the original M68 decision and its exact matching prior clock record. An actual earlier eligible timer may be retired once. The authoritative disposition also applies to duties with no timer. A provider receipt, including original E276 alone, cannot substitute for M68's qualified result.
+An independent M68 authoritative readback records the exact same duty and its durable accepted, waived or otherwise qualified terminal disposition. The local record carries the current request and delivered revision that owned the duty, the original M68 decision and its exact matching prior clock record. An actual earlier eligible timer may be retired once, including after feature closure. Only duties with a matching configured timer have this readback. A provider receipt, including original E276 alone, cannot substitute for M68's qualified result.
 
 This is a machine-local readback through the exact owning schedule authority. Its occurrence projects the original scoped event or committed readback time. It does not allocate a numbered event or provider operation.
 

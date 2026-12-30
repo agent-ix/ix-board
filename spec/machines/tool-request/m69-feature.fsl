@@ -7,6 +7,7 @@ enum Phase { Planned, Implemented, Ready, Checking, Confirmed, Returned, Decline
 enum DeliveryProof { Unknown, Verified, CancelledBeforeDelivery, Conflicting }
 enum Criterion { Passed, Failed, Missing }
 enum Disposition { NoDisposition, FeatureConfirmed, OwnerWaiver, FeatureRejected }
+enum WaiverSource { MissingCommit, Refused, MatchingWaived, ForeignWaived }
 
 record Snapshot {
   phase: Phase;
@@ -69,6 +70,33 @@ function enterRework using v(before: Snapshot, intakePlanned: Boolean, exactPlan
   else before
 }
 
+function readWaiver using v(before: Snapshot, originalWaiver: Boolean, source: WaiverSource): Snapshot pure {
+  closeFeature(before, Disposition::OwnerWaiver, true, originalWaiver, source = WaiverSource::MatchingWaived)
+}
+
+function retireClock using v(armed: Boolean, sameClock: Boolean, durableSettlement: Boolean): Boolean pure {
+  armed and sameClock and durableSettlement
+}
+
+function checkLateWaiver using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let openPhases: Sequence<Phase>[2, 2] = sequence[Phase::Ready, Phase::Checking] in
+  forall(phase in openPhases: forall(clockArmed in flags:
+    let before: Snapshot = featureSnapshot(phase, true, phase = Phase::Checking, Disposition::NoDisposition) in
+    let early: Snapshot = readWaiver(before, true, WaiverSource::MissingCommit) in
+    let late: Snapshot = readWaiver(early, true, WaiverSource::MatchingWaived) in
+    early = before and late.phase = Phase::Closed and late.disposition = Disposition::OwnerWaiver
+      and late = readWaiver(before, true, WaiverSource::MatchingWaived)
+      and late = readWaiver(late, true, WaiverSource::MatchingWaived)
+      and readWaiver(before, false, WaiverSource::MatchingWaived) = before
+      and readWaiver(before, true, WaiverSource::Refused) = before
+      and readWaiver(before, true, WaiverSource::ForeignWaived) = before
+      and retireClock(clockArmed, true, false) = false
+      and retireClock(clockArmed, false, true) = false
+      and retireClock(clockArmed, true, true) = clockArmed
+  ))
+}
+
 function checkEvidence using v(proof: DeliveryProof, currentScope: Boolean, partA: Criterion, partB: Criterion,
                                exactChecker: Boolean, originalCloseEvidence: Boolean, committedWaiver: Boolean): Boolean pure {
   let unverified: Snapshot = featureSnapshot(Phase::Planned, false, false, Disposition::NoDisposition) in
@@ -100,7 +128,7 @@ function RequiresOriginalFeatureOutcome using v(): Boolean pure {
     DeliveryProof::CancelledBeforeDelivery, DeliveryProof::Conflicting] in
   let criteria: Sequence<Criterion>[3, 3] = sequence[Criterion::Passed, Criterion::Failed, Criterion::Missing] in
   let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
-  forall(proof in proofs: forall(currentScope in flags: forall(partA in criteria: forall(partB in criteria:
+  checkLateWaiver() and forall(proof in proofs: forall(currentScope in flags: forall(partA in criteria: forall(partB in criteria:
     forall(checker in flags: forall(evidenceRef in flags: forall(waived in flags:
       checkEvidence(proof, currentScope, partA, partB, checker, evidenceRef, waived)
     )))

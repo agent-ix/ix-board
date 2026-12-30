@@ -21,6 +21,8 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/E276
   - type: consumes
+    target: ix://agent-ix/ix-board/M69-CheckWaiverReadback
+  - type: consumes
     target: ix://agent-ix/ix-board/M69-CheckDutySettled
   - type: consumes
     target: ix://agent-ix/ix-board/E012
@@ -167,14 +169,14 @@ operating_contract:
       emitted_events: [ix://agent-ix/ix-board/E279]
     - id: M69-T20-Waived-Read-1
       operation: m69_t20_waived_read_1
-      event: ix://agent-ix/ix-board/M69-CheckDutySettled
+      event: ix://agent-ix/ix-board/M69-CheckWaiverReadback
       actor: duty_owner
       guard_mode: clause
       permitted_effects: []
       emitted_events: [ix://agent-ix/ix-board/E279]
     - id: M69-T20-Waived-Read-2
       operation: m69_t20_waived_read_2
-      event: ix://agent-ix/ix-board/M69-CheckDutySettled
+      event: ix://agent-ix/ix-board/M69-CheckWaiverReadback
       actor: duty_owner
       guard_mode: clause
       permitted_effects: []
@@ -309,7 +311,7 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: WaiverReadback
       evidence:
-        - fact: ix://agent-ix/ix-board/M69-CheckDutySettled
+        - fact: ix://agent-ix/ix-board/M69-CheckWaiverReadback
           authority: ix://agent-ix/ix-board/M68
       on_unknown: wait-for-evidence
     - clause: ReworkPlanned
@@ -515,7 +517,7 @@ self.dutyarmed_established = true
 
 ### WaiverReadback
 
-An original exact E276 and subsequent durable corresponding M68 Waived disposition now match this still-current feature, request, delivery and duty. No current equivalent feature close was already committed. Neither missing timer configuration nor late delivery of an earlier receipt substitutes for the authorized waiver.
+An original exact E276 and subsequent durable corresponding M68 Waived disposition now match this still-current feature, request, delivery and duty revision. No equivalent feature close was already committed. This readback is available with or without a configured clock. It cannot retire a clock.
 
 ```filament
 self.waiverreadback_established = true
@@ -629,13 +631,13 @@ Pre: WaiverMatches
 
 ### m69_t20_waived_read_1
 
-M69-T20-Waived-Read-1 applies M69-CheckDutySettled from ReadyForCheck. Close once after exact independent M68 Waived readback; preserve original E276 and the separately owned clock disposition.
+M69-T20-Waived-Read-1 applies M69-CheckWaiverReadback from ReadyForCheck. Close once after exact independent M68 Waived readback and preserve original E276.
 
 Pre: WaiverReadback
 
 ### m69_t20_waived_read_2
 
-M69-T20-Waived-Read-2 applies M69-CheckDutySettled from Checking. Close once after exact independent M68 Waived readback; preserve original E276 and the separately owned clock disposition.
+M69-T20-Waived-Read-2 applies M69-CheckWaiverReadback from Checking. Close once after exact independent M68 Waived readback and preserve original E276.
 
 Pre: WaiverReadback
 
@@ -762,4 +764,4 @@ A duration missing its declared policy still leaves the readiness or assessment 
 
 ### Verification
 
-The normalized graph contains eight reachable states, six nonterminal states with exits, and 24 transition bindings. T12, T14, T15, T17 and T21 give the ordinary closure path. T13 reaches Declined, T18 reaches Returned with T22/T22-Read or T23 exits, and T20 records a durable M68 waiver. The [bounded feature acceptance model](m69-feature.fsl) checks 576 combinations of verified delivery, exact scope, two representative criterion results, checker authority and original closure evidence. A foreign delivery, incomplete criterion set or expired check deadline cannot close a feature through an unqualified route. Five seeded controls return false, including an E276 without its durable waiver and rework without a current plan item. [Run manifest](m69-feature.run.json)
+The normalized graph contains eight reachable states, six nonterminal states with exits, and 24 transition bindings. T12, T14, T15, T17 and T21 give the ordinary closure path. T13 reaches Declined, T18 reaches Returned with T22/T22-Read or T23 exits, and T20 records a durable M68 waiver. The [bounded feature acceptance model](m69-feature.fsl) checks 576 combinations of verified delivery, exact scope, two representative criterion results, checker authority and original closure evidence. It separately checks both waiver arrival orders from ReadyForCheck and Checking with and without an armed clock, including missing and foreign M68 commits and independent clock retirement. A foreign delivery, incomplete criterion set or expired check deadline cannot close a feature through an unqualified route. [Run manifest](m69-feature.run.json)
