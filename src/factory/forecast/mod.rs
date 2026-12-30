@@ -6,6 +6,7 @@
 pub(crate) mod archive;
 pub(crate) mod archive_store;
 mod compare;
+mod correct;
 mod durations;
 mod goals;
 mod issue;
@@ -17,9 +18,10 @@ mod score;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use compare::{Column, Comparison, Question, compare};
+pub use correct::Track;
 pub use goals::{DeliveryForecast, GoalForecast, GoalKind, TargetForecast};
 pub(super) use issue::issue;
 use ix_trace_rs::implements;
@@ -30,13 +32,13 @@ pub use score::{
 };
 use serde::{Deserialize, Serialize};
 
-use self::archive::Span;
+use self::{archive::Span, correct::Outcome};
 use super::{
     error::{FactoryError, FactoryErrorCode},
-    event::Event,
+    event::{Event, Payload},
     fold::{Cut, FoldKind, Replay, project_at, sort_key},
     model::{
-        Coverage, EnvironmentId, ForecastId, ItemId, ProgramId, Resource, Timestamp,
+        Coverage, EnvironmentId, ForecastId, ItemId, ProgramId, Resource, Subject, Timestamp,
         handoff::{Operation, Reservation},
     },
 };
@@ -168,6 +170,12 @@ pub struct Issued {
     pub order: Vec<ItemId>,
     /// Open changes and batches.
     pub items: BTreeMap<ItemId, Finish>,
+    /// The ranges of the items before the correction, when there is one (FR-103).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub uncorrected: BTreeMap<ItemId, Span>,
+    /// How earlier forecasts held for each lead time, and the correction that follows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track: Vec<Track>,
     /// When the remaining work of each item with a range can begin, after its queues. A batch begins
     /// with the first of its open members.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -282,7 +290,7 @@ fn invalid(message: impl Into<String>) -> FactoryError {
     FactoryError::new(FactoryErrorCode::Payload, message)
 }
 
-#[implements("FR-091-AC-6", "FR-091-AC-12", "FR-091-AC-13")]
+#[cfg(test)]
 pub(super) fn forecast(
     input: &Replay<'_>,
     lanes: &[LaneRef],
@@ -305,6 +313,7 @@ pub(super) fn forecast(
             operations: false,
             added: None,
         },
+        &[],
     )
 }
 
@@ -317,6 +326,7 @@ pub(super) struct ForecastModel<'a> {
     pub added: Option<&'a compare::Added>,
 }
 
+#[implements("FR-091-AC-6", "FR-091-AC-12", "FR-091-AC-13")]
 pub(super) fn forecast_for_model(
     input: &Replay<'_>,
     lanes: &[LaneRef],
@@ -325,8 +335,9 @@ pub(super) fn forecast_for_model(
     seed: u64,
     runs: u32,
     model: ForecastModel<'_>,
+    earlier: &[Issued],
 ) -> Result<Issued, FactoryError> {
-    Base::new(input, lanes, events, as_of)
+    Base::new(input, lanes, events, as_of, earlier)
         .run(seed, runs, model)
         .map(|(record, _)| record)
 }
@@ -339,6 +350,8 @@ struct Base<'a> {
     observations: Vec<Event>,
     report: super::fold::ReplayReport,
     remaining: crate::plan::document::Plan,
+    earlier: &'a [Issued],
+    voided: BTreeSet<(ForecastId, ItemId)>,
 }
 
 impl<'a> Base<'a> {
@@ -347,6 +360,7 @@ impl<'a> Base<'a> {
         lanes: &'a [LaneRef],
         events: &[Event],
         as_of: Timestamp,
+        earlier: &'a [Issued],
     ) -> Self {
         // The read model and capacity evidence must see precisely the same prefix.
         // Factory annotations are outputs and cannot change the observation identity.
@@ -388,6 +402,14 @@ impl<'a> Base<'a> {
                 }
             }
         }
+        let voided = events
+            .iter()
+            .filter_map(|event| match (&event.subject, &event.payload) {
+                (Subject::Forecast(id), Payload::FactoryForecastVoided(voided)) => {
+                    Some((id.clone(), voided.item.clone()))
+                }
+                _ => None,
+            });
         Self {
             input,
             lanes,
@@ -395,7 +417,44 @@ impl<'a> Base<'a> {
             observations,
             report,
             remaining,
+            earlier,
+            voided: voided.collect(),
         }
+    }
+
+    /// What the error of the earlier forecasts of the same kind says.
+    #[implements("FR-103-AC-4")]
+    fn correction(&self, operations: bool) -> correct::Correction {
+        let format = ArchiveVersion::requested(operations).format();
+        let same: Vec<_> = self
+            .earlier
+            .iter()
+            .filter(|forecast| {
+                forecast.program.as_str() == self.input.program
+                    && forecast.format == format
+                    && forecast.model_version == model_version(operations)
+            })
+            .collect();
+        correct::Correction::learn(&same, self.as_of, |forecast, item| {
+            if self.voided.contains(&(forecast.id.clone(), item.clone())) {
+                return Outcome::Untold;
+            }
+            let known = self.report.items.iter().find_map(|known| {
+                let kinds = matches!(known.kind, FoldKind::Change | FoldKind::Batch);
+                let rules = self.input.rules.of(known.kind);
+                rules
+                    .filter(|_| kinds && known.id == item.as_str())
+                    .map(|rules| (known, rules))
+            });
+            match known {
+                None => Outcome::Untold,
+                Some((known, rules)) if !rules.lifecycle.is_final(&known.state) => Outcome::Open,
+                Some((known, rules)) if goals::cancelled(&self.report, rules, known) => {
+                    Outcome::Untold
+                }
+                Some((known, _)) => known.entered().map_or(Outcome::Untold, Outcome::Finished),
+            }
+        })
     }
 
     fn target(&self, name: &str) -> Option<&crate::plan::delivery::Target> {
@@ -472,6 +531,7 @@ impl<'a> Base<'a> {
             schedule::Draws::InTurn
         };
         let unlimited = added.is_some_and(|added| added.unlimited);
+        let correction = self.correction(operation_model);
         let jobs = schedule::jobs(remaining, &history, &mut resources, order, as_of.millis())?;
         let change = input.rules.of(FoldKind::Change);
         let projection = Graph::new(
@@ -491,8 +551,15 @@ impl<'a> Base<'a> {
             } else {
                 jobs
             };
-            let simulated =
-                schedule::simulate_reserved(&jobs, &[], as_of.millis(), seed, runs, draws);
+            let simulated = schedule::simulate_reserved(
+                &jobs,
+                &[],
+                as_of.millis(),
+                seed,
+                runs,
+                draws,
+                correction,
+            );
             (simulated, Vec::new(), order)
         } else {
             let evidence = super::view::dispatch_evidence(remaining, events, input.plan_revision)
@@ -516,6 +583,7 @@ impl<'a> Base<'a> {
                 seed,
                 runs,
                 draws,
+                correction,
             );
             let operations = operations::results(
                 planned.operations,
@@ -556,7 +624,7 @@ impl<'a> Base<'a> {
                 .max()
                 .unwrap_or(Timestamp::EPOCH),
             as_of,
-            model_version: if operation_model { 4 } else { 3 },
+            model_version: model_version(operation_model),
             seed,
             runs,
             resources: resources.report,
@@ -564,6 +632,8 @@ impl<'a> Base<'a> {
             build_times: history.builds.told(remaining),
             order,
             items: simulated.items,
+            uncorrected: simulated.uncorrected,
+            track: simulated.replays.correction.track.clone(),
             starts: simulated.begins,
             chain: simulated.chain,
             operations,
@@ -582,6 +652,10 @@ impl<'a> Base<'a> {
         record.id = ForecastId::new(format!("{:x}", Sha256::digest(bytes)))?;
         Ok((record, simulated.replays))
     }
+}
+
+fn model_version(operations: bool) -> u32 {
+    if operations { 4 } else { 3 }
 }
 
 fn remaining_has_legacy_model(plan: &crate::plan::document::Plan) -> bool {

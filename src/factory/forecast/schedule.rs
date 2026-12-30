@@ -15,6 +15,7 @@ use ix_trace_rs::implements;
 use super::{
     Binding, Constraint, Finish,
     archive::Span,
+    correct::Correction,
     durations::{History, Stage, missing},
     invalid,
     measured::Measures,
@@ -473,6 +474,7 @@ impl Chain {
 /// What every replay gave, before it is summarized.
 pub(super) struct Replays {
     pub runs: usize,
+    pub correction: Correction,
     ends: BTreeMap<ItemId, Result<Row, Finish>>,
 }
 
@@ -899,13 +901,13 @@ pub(super) fn span<'a>(ends: &[&'a End]) -> Option<(Span, &'a End)> {
     Some((range, middle))
 }
 
-fn summary(ends: &[End], samples: usize) -> Finish {
+fn summary(ends: &[End], samples: usize, correction: &Correction) -> Finish {
     span(&ends.iter().collect::<Vec<_>>()).map_or_else(
         || missing("no runs", 0, 1),
         |(range, middle)| Finish::Range {
             range,
             samples,
-            chain: middle.chain.list(),
+            chain: correction.told(middle.chain.list()),
         },
     )
 }
@@ -921,9 +923,54 @@ fn times(all: impl Iterator<Item = i64>) -> Option<Span> {
     })
 }
 
+/// Move the replays of each item by what earlier forecasts got wrong. No item then ends before one
+/// that it waits for in the same replay. An operation keeps its booked times.
+#[implements("FR-103-AC-1", "FR-103-AC-5", "FR-103-AC-6")]
+fn correct(
+    jobs: &[Job],
+    finishes: &mut BTreeMap<ItemId, Vec<End>>,
+    correction: &Correction,
+) -> BTreeMap<ItemId, Span> {
+    let (mut before, mut done) = (BTreeMap::new(), BTreeMap::<&str, Vec<End>>::new());
+    if !correction.corrects() {
+        return before;
+    }
+    for job in jobs {
+        let Some(mut ends) = finishes.remove(&job.id) else {
+            continue;
+        };
+        if let Some(range) = times(ends.iter().map(|end| end.at))
+            && job.window.is_none()
+        {
+            before.insert(job.id.clone(), range);
+            let moved = correction.around(range.median_ms);
+            for end in &mut ends {
+                end.at = moved(end.at);
+                end.placed = end.placed.map(&moved);
+                end.begun = end.begun.map(&moved);
+            }
+            let after = job.after.iter().map(|(on, _)| on).chain(&job.landing_after);
+            for prior in after.filter_map(|on| done.get(on.as_str())) {
+                for (end, prior) in ends.iter_mut().zip(prior) {
+                    end.at = end.at.max(prior.at);
+                }
+            }
+        }
+        done.insert(job.id.as_str(), ends);
+    }
+    for job in jobs {
+        if let Some(ends) = done.remove(job.id.as_str()) {
+            finishes.insert(job.id.clone(), ends);
+        }
+    }
+    before
+}
+
 /// The result of all replays.
 pub(super) struct Simulated {
     pub items: BTreeMap<ItemId, Finish>,
+    /// The ranges before the correction, when there is one.
+    pub uncorrected: BTreeMap<ItemId, Span>,
     /// The placement of the first stage of each item.
     pub starts: BTreeMap<ItemId, Span>,
     /// When the work on each item begins, after its queues.
@@ -939,7 +986,15 @@ pub(super) fn simulate(
     seed: u64,
     runs: u32,
 ) -> (BTreeMap<ItemId, Finish>, Vec<Binding>) {
-    let simulated = simulate_reserved(jobs, &[], now, seed, runs, Draws::InTurn);
+    let simulated = simulate_reserved(
+        jobs,
+        &[],
+        now,
+        seed,
+        runs,
+        Draws::InTurn,
+        Correction::default(),
+    );
     (simulated.items, simulated.chain)
 }
 
@@ -951,10 +1006,10 @@ pub(super) fn simulate_reserved(
     mut seed: u64,
     runs: u32,
     draws: Draws,
+    correction: Correction,
 ) -> Simulated {
     let mut finishes = BTreeMap::<ItemId, Vec<End>>::new();
     let mut failures = BTreeMap::new();
-    let mut last = Vec::new();
     let first = seed;
     for run in 0..runs {
         let mut calendar = Calendar::new();
@@ -1006,14 +1061,15 @@ pub(super) fn simulate_reserved(
             }
             done.insert(job.id.as_str(), result);
         }
-        if let Some(end) = done
-            .values()
-            .filter_map(|r| r.as_ref().ok())
-            .max_by_key(|e| e.at)
-        {
-            last.push(end.clone());
-        }
     }
+    finishes.retain(|id, _| !failures.contains_key(id));
+    let uncorrected = correct(jobs, &mut finishes, &correction);
+    let mut last: Vec<_> = (0..runs as usize)
+        .filter_map(|run| {
+            let ends = finishes.values().filter_map(|ends| ends.get(run));
+            ends.max_by_key(|end| end.at).cloned()
+        })
+        .collect();
     let mut starts = BTreeMap::new();
     let mut begins = BTreeMap::new();
     let mut items = BTreeMap::new();
@@ -1033,7 +1089,7 @@ pub(super) fn simulate_reserved(
         if let Some(span) = times(results.iter().map(|end| end.begun.unwrap_or(end.at))) {
             begins.insert(job.id.clone(), span);
         }
-        items.insert(job.id.clone(), summary(&results, samples));
+        items.insert(job.id.clone(), summary(&results, samples, &correction));
         ends.insert(
             job.id.clone(),
             Ok(Row {
@@ -1045,15 +1101,17 @@ pub(super) fn simulate_reserved(
     last.sort_by_key(|e| e.at);
     let chain = last
         .get(last.len().saturating_sub(1) / 2)
-        .map(|e| e.chain.list())
+        .map(|e| correction.told(e.chain.list()))
         .unwrap_or_default();
     Simulated {
         items,
+        uncorrected,
         starts,
         begins,
         chain,
         replays: Replays {
             runs: runs as usize,
+            correction,
             ends,
         },
     }

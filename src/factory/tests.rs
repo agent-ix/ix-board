@@ -451,6 +451,172 @@ fn a_goal_counts_a_ticket_the_log_saw_cancelled_as_not_delivered() {
         })
         .collect();
     assert_eq!(goals, [("lost", true), ("both", true), ("both", true)]);
+
+    // An earlier forecast of both is compared with the one that is done.
+    let earlier = earlier_forecast("e", 0, ["T-1", "T-2"], [1, 1, 1]);
+    let next = forecast_after(&input, &facts, secs(3), &[earlier]);
+    assert_eq!((next.track[0].items, next.track[0].inside), (1, 0));
+}
+
+/// A forecast of the past with one range for these items, in seconds.
+fn earlier_forecast<'a>(
+    id: &str,
+    as_of: i64,
+    items: impl IntoIterator<Item = &'a str>,
+    [low, median, high]: [i64; 3],
+) -> super::forecast::Issued {
+    let range = json!({"low_ms":low * 1000, "median_ms":median * 1000, "high_ms":high * 1000});
+    let finish = json!({"kind":"range", "range":range, "samples":3, "chain":[]});
+    let items: std::collections::BTreeMap<_, _> =
+        items.into_iter().map(|item| (item, &finish)).collect();
+    serde_json::from_value(json!({
+        "format":"forecast-issued/1", "id":id, "program":"P", "plan_revision":1,
+        "cutoff":secs(as_of), "as_of":secs(as_of), "model_version":3, "seed":1, "runs":1000,
+        "resources":[], "order":[], "items":items, "chain":[]
+    }))
+    .unwrap()
+}
+
+fn forecast_after(
+    input: &Replay<'_>,
+    facts: &[Event],
+    as_of: Timestamp,
+    earlier: &[super::forecast::Issued],
+) -> super::forecast::Issued {
+    let model = super::forecast::ForecastModel {
+        order: &[],
+        scenario: None,
+        operations: false,
+        added: None,
+    };
+    super::forecast::forecast_for_model(input, &[], facts, as_of, 17, 1000, model, earlier).unwrap()
+}
+
+/// Ten tickets took twice the time that they were given.
+#[test]
+#[trace("FR-103-AC-1", "FR-103-AC-4", "FR-103-AC-6")]
+fn a_forecast_and_what_follows_from_it_move_by_the_error_of_earlier_ones() {
+    use super::forecast::{Finish, Issued};
+
+    let (mut fixture, mut facts) = open_tickets(3, None);
+    let done: Vec<_> = (1..=11).map(|n| format!("D-{n}")).collect();
+    for ticket in &done {
+        let mut change = fixture.plan.changes[0].clone();
+        change.ticket.clone_from(ticket);
+        fixture.plan.changes.push(change);
+        for (n, (op, from, to)) in [
+            ("approve_queue", "Planned", "Ready"),
+            ("start_build", "Ready", "Building"),
+            ("freeze_for_review", "Building", "InReview"),
+            ("merge", "InReview", "Merged"),
+            ("close", "Merged", "Closed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 1 + 4 * i64::try_from(n).unwrap();
+            facts.push(plan_move(
+                &format!("plan:P:{ticket}:{n}"),
+                at,
+                ticket,
+                op,
+                from,
+                to,
+            ));
+        }
+    }
+    fixture.plan.delivery = serde_json::from_value(json!({
+        "deliverables":[{"name":"base", "title":"Base", "done_when":"it is there"}],
+        "delivers":[{"ticket":"W-1", "deliverable":"base"}, {"ticket":"W-2", "deliverable":"base"}],
+        "targets":[
+            {"name":"near", "title":"Near", "on":{"deliverable":"base"}, "by":"1970-01-01T00:00:29Z"},
+            {"name":"twice", "title":"Twice", "on":{"deliverable":"base"}, "by":"1970-01-01T00:00:38Z"}
+        ]
+    }))
+    .unwrap();
+    // Closed at 17 seconds, sixteen after a forecast that gave them eight. One is still open.
+    let names = || done.iter().map(String::as_str).chain(["W-3"]);
+    let voided = super::event::ForecastVoided {
+        item: ItemId::new("D-11").unwrap(),
+    };
+    let first = earlier_forecast("first", 1, names(), [8, 9, 11]);
+    let voided = Payload::FactoryForecastVoided(voided);
+    facts.push(event(
+        "void",
+        18,
+        Subject::Forecast(first.id.clone()),
+        voided,
+    ));
+    let mut other = earlier_forecast("other", 0, names(), [1, 1, 1]);
+    other.model_version = 2;
+    let earlier = [
+        other,
+        earlier_forecast("again", 2, names(), [17, 17, 17]),
+        first,
+    ];
+
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let before = forecast_after(&input, &facts, secs(20), &[]);
+    let after = forecast_after(&input, &facts, secs(20), &earlier);
+    assert!(before.uncorrected.is_empty());
+    assert_eq!((before.track[0].items, before.track[0].needed), (0, 10));
+    let track = after.track[0];
+    assert_eq!((track.items, track.inside), (11, 0));
+    assert_eq!(
+        (track.shift_basis_points, track.widen_basis_points),
+        (20_000, 10_000)
+    );
+    assert_eq!(after.track[1].items, 0);
+
+    let twice = |ms: i64| 20_000 + 2 * (ms - 20_000);
+    let median = |finish: &Finish| match finish {
+        Finish::Range { range, .. } => range.median_ms,
+        other @ Finish::NoEstimate { .. } => panic!("{other:?}"),
+    };
+    for (item, finish) in &before.items {
+        assert!(median(finish) > 20_000, "{item}");
+        assert_eq!(median(&after.items[item]), twice(median(finish)), "{item}");
+        assert_eq!(after.uncorrected[item].median_ms, median(finish), "{item}");
+        let start = |of: &Issued| of.starts[item].high_ms;
+        assert_eq!(start(&after), twice(start(&before)), "{item}");
+    }
+    let goal = |of: &Issued| median(&of.goals[0].finish);
+    assert_eq!(goal(&after), twice(goal(&before)));
+    let chance = |of: &Issued, target: usize| of.targets[target].chance_basis_points.unwrap();
+    assert!(
+        chance(&before, 0) > 0 && chance(&before, 0) < 10_000,
+        "{:?}",
+        before.targets
+    );
+    assert_eq!(chance(&after, 1), chance(&before, 0));
+
+    // A comparison moves the plan as it is, and every other, in the same way.
+    let question =
+        serde_json::from_value(json!({"about":{"deliverable":"base"}, "plans":[{"name":"Same"}]}))
+            .unwrap();
+    let ask = |earlier: &[Issued]| {
+        super::forecast::compare(
+            &input,
+            &[],
+            &facts,
+            secs(20),
+            (17, 1000),
+            &question,
+            false,
+            earlier,
+        )
+        .unwrap()
+    };
+    let (plain, moved) = (ask(&[]), ask(&earlier));
+    for (plain, moved) in plain.plans.iter().zip(&moved.plans) {
+        assert_eq!(median_of(moved), twice(median_of(plain)));
+    }
 }
 
 #[test]
@@ -572,6 +738,7 @@ fn asked(
         (17, 1000),
         &question,
         false,
+        &[],
     )
 }
 

@@ -171,8 +171,15 @@ fn handoff_capacity_scenario_retains_the_booked_calendar() {
             from: 0,
             until: 30,
         }];
-        let simulated =
-            simulate_reserved(&jobs, &reserved, 0, 1, 4, super::schedule::Draws::InTurn);
+        let simulated = simulate_reserved(
+            &jobs,
+            &reserved,
+            0,
+            1,
+            4,
+            super::schedule::Draws::InTurn,
+            Default::default(),
+        );
         let (results, starts) = (simulated.items, simulated.starts);
         assert_eq!(
             median(&results[&id("independent")]),
@@ -368,6 +375,7 @@ fn handoff_forecast_places_real_member_admissions_without_releasing_holds() {
                 operations: true,
                 added: None,
             },
+            &[],
         )
         .unwrap();
         let row = |ticket| {
@@ -688,8 +696,15 @@ fn goals_of(
     let plan: Plan =
         serde_json::from_value(json!({"changes":changes, "delivery":delivery})).unwrap();
     let left = crate::plan::delivery::report(&plan, None, Some(0));
-    let simulated =
-        super::schedule::simulate_reserved(jobs, &[], 0, 3, 1000, super::schedule::Draws::InTurn);
+    let simulated = super::schedule::simulate_reserved(
+        jobs,
+        &[],
+        0,
+        3,
+        1000,
+        super::schedule::Draws::InTurn,
+        Default::default(),
+    );
     super::goals::forecast(&left, &simulated.replays, &[("A-build", "A")].into())
 }
 
@@ -894,9 +909,9 @@ fn a_ticket_keeps_its_durations_in_another_order() {
     use super::schedule::{Draws, simulate_reserved};
     let mut jobs = uncertain();
     jobs[3].after.clear();
-    let given = simulate_reserved(&jobs, &[], 0, 3, 1000, Draws::ByItem);
+    let given = simulate_reserved(&jobs, &[], 0, 3, 1000, Draws::ByItem, Default::default());
     jobs.reverse();
-    let turned = simulate_reserved(&jobs, &[], 0, 3, 1000, Draws::ByItem);
+    let turned = simulate_reserved(&jobs, &[], 0, 3, 1000, Draws::ByItem, Default::default());
     for ticket in ["A", "B", "R"] {
         let ends = |of: &super::schedule::Simulated| -> Vec<i64> {
             let row = of.replays.of(ticket).unwrap();
@@ -997,6 +1012,7 @@ fn a_batch_begins_with_the_first_of_its_members() {
         1,
         10,
         super::schedule::Draws::InTurn,
+        Default::default(),
     );
     assert_eq!(simulated.starts[&id("first")].median_ms, 0);
     let start = |name| simulated.begins[&id(name)].median_ms;
@@ -1005,4 +1021,43 @@ fn a_batch_begins_with_the_first_of_its_members() {
     assert_eq!((start("batch"), start("brief")), (10, 10));
     assert_eq!(median(&simulated.items[&id("brief")]), 30);
     assert_eq!(median(&simulated.items[&id("batch")]), 40);
+}
+
+/// B follows A at once, and C has a booking.
+#[test]
+#[trace("FR-103-AC-5", "FR-103-AC-6")]
+fn a_corrected_item_never_ends_before_one_that_it_waits_for() {
+    let first = varied("A", &[10, 100, 400], &[vec![]]);
+    let mut second = varied("B", &[1], &[vec![]]);
+    second.after = vec![("A".into(), Constraint::Dependency)];
+    let mut booked = varied("C", &[10], &[vec![]]);
+    booked.window = Some((50, 90));
+    let jobs = [first, second, booked];
+    let correction = super::correct::Correction::of_all(0, 10_000, 50_000);
+    let run = |correction| {
+        super::schedule::simulate_reserved(
+            &jobs,
+            &[],
+            0,
+            3,
+            1000,
+            super::schedule::Draws::InTurn,
+            correction,
+        )
+    };
+    let (plain, wide) = (run(Default::default()), run(correction));
+    assert!(plain.uncorrected.is_empty());
+    let range = |name: &str| match &wide.items[&id(name)] {
+        Finish::Range { range, .. } => range,
+        other @ Finish::NoEstimate { .. } => panic!("{other:?}"),
+    };
+    let (a, b) = (range("A"), range("B"));
+    assert_eq!((a.low_ms, a.median_ms, a.high_ms), (0, 100, 1600));
+    assert_eq!((b.low_ms, b.median_ms, b.high_ms), (0, 101, 1601));
+    for run in 0..1000 {
+        let end = |name| wide.replays.of(name).unwrap().ends[run].at;
+        assert!(end("A") <= end("B"));
+    }
+    assert_eq!(wide.items[&id("C")], plain.items[&id("C")]);
+    assert!(!wide.uncorrected.contains_key(&id("C")));
 }

@@ -791,7 +791,7 @@ fn json_file<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
 fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
     use super::{
-        forecast::{ForecastModel, forecast, forecast_for_model, issue},
+        forecast::{ForecastModel, archive_store, forecast_for_model, issue},
         model::ItemId,
     };
     let rules = rules_of(&args.packs, &args.more, true)?;
@@ -820,6 +820,14 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
         .max()
         .unwrap_or(Timestamp::EPOCH);
     let now = Timestamp::from_millis(now_ms())?;
+    let archive = if args.operation_model {
+        archive_store::operation_path()
+    } else {
+        archive_store::default_path()
+    };
+    let store_error = |err: archive_store::ForecastError| FactoryError::store(err.to_string());
+    let archive = archive.map_err(store_error)?;
+    let earlier = archive_store::issued(&archive).map_err(store_error)?;
     if let Some(path) = &args.compare {
         let comparison = super::forecast::compare(
             &input,
@@ -829,6 +837,7 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
             (args.seed, args.runs),
             &json_file(path)?,
             args.operation_model,
+            &earlier,
         )?;
         if json {
             let text = serde_json::to_string_pretty(&comparison);
@@ -855,40 +864,23 @@ fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
     }
     let mut records = Vec::new();
     for order in orders {
-        let record = if args.operation_model {
-            forecast_for_model(
-                &input,
-                &program.scope().lanes,
-                &events,
-                as_of,
-                args.seed,
-                args.runs,
-                ForecastModel {
-                    order: &order,
-                    scenario: scenario.as_ref(),
-                    operations: true,
-                    added: None,
-                },
-            )?
-        } else {
-            forecast(
-                &input,
-                &program.scope().lanes,
-                &events,
-                as_of,
-                args.seed,
-                args.runs,
-                (&order, None),
-            )?
-        };
+        let record = forecast_for_model(
+            &input,
+            &program.scope().lanes,
+            &events,
+            as_of,
+            args.seed,
+            args.runs,
+            ForecastModel {
+                order: &order,
+                scenario: scenario.as_ref().filter(|_| args.operation_model),
+                operations: args.operation_model,
+                added: None,
+            },
+            &earlier,
+        )?;
         if args.issue {
-            let path = if args.operation_model {
-                crate::factory::forecast::archive_store::operation_path()
-            } else {
-                crate::factory::forecast::archive_store::default_path()
-            }
-            .map_err(|err| FactoryError::store(err.to_string()))?;
-            issue(&mut log, &path, &record, now)?;
+            issue(&mut log, &archive, &record, now)?;
         }
         records.push(record);
     }
@@ -940,7 +932,7 @@ fn view_history(
     operations: impl FnOnce() -> Result<PathBuf, super::forecast::archive_store::ForecastError>,
 ) -> Result<Vec<super::forecast::Issued>, String> {
     use super::forecast::ArchiveVersion;
-    use super::forecast::archive_store::{Entry, read};
+    use super::forecast::archive_store::issued;
     use super::view::Section;
     let version = ArchiveVersion::requested(args.operation_model);
     if !events.iter().any(|event| {
@@ -970,16 +962,9 @@ fn view_history(
         ArchiveVersion::Legacy => legacy(),
         ArchiveVersion::Operations => operations(),
     };
-    let records = archive
-        .and_then(|path| read(&path))
-        .map_err(|error| error.to_string())?;
-    Ok(records
-        .into_iter()
-        .filter_map(|entry| match entry {
-            Entry::Issued { forecast } => Some(*forecast),
-            Entry::Forecast { .. } | Entry::Score { .. } => None,
-        })
-        .collect())
+    archive
+        .and_then(|path| issued(&path))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1041,6 +1026,8 @@ mod operation_view_tests {
             .into(),
             chain: vec![],
             operations: vec![],
+            uncorrected: Default::default(),
+            track: Vec::new(),
             starts: Default::default(),
             workers: None,
             build_times: Vec::new(),
@@ -1262,6 +1249,8 @@ mod operation_view_tests {
             order: vec![],
             items: Default::default(),
             chain: vec![],
+            uncorrected: Default::default(),
+            track: Vec::new(),
             starts: Default::default(),
             workers: None,
             build_times: Vec::new(),
