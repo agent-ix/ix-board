@@ -789,7 +789,9 @@ operating_contract:
 
 This draft binds catalogue events through the merged SWM-1545 operating contract at `e8dc67c2fc852e5a40e6972e90e30474cb48d043`. The owning specification FR-1584 retains complete transition semantics, excluded branches, clocks, actor verification and outstanding effect permissions. Each guard field denotes verified evidence of the described source condition. This design still requires the owned evidence adapters and provider effect binding.
 
-The P20 clock bindings are alternative origins for one instance, keyed by durable handoff ID and offer revision. The accepted T01 offer commit for E073, E074 or E076 starts it once. A cancellation kind applies only after its exact offer join and disposition verifies. A replay or generation rebind cannot start or extend P20.
+The P20 clock bindings are alternative origins for one instance, keyed by durable handoff ID and offer revision. When configured, only the exact accepted T01 offer commit starts it. Its origin is an applicable E073 or E074 ticket order or an authorized E076 transfer. A cancellation kind applies only after its exact offer join and disposition verifies. A replay or generation rebind cannot start or extend P20.
+
+The initial standalone non-ticket assignment stays in M12. The exact protected Assignment lookup supports the first commit. The existing assignment and case references bind dispatch and delivery without E073, E074, an M21 offer or P20. M12 holds adoption in Delivered against the original attempt until the owners qualify the exact Relay E105 handoff identity and producer binding for offer-free standalone acceptance. E075 requires that qualified E105. Delivery alone supplies no M21 entry or substitute handoff. A later transfer for the same case may enter T01 through the exact original Coordinator-authorized E076 recorded by M12 and its matching offer.
 
 The scope evidence attributes for affected rows are projected from one authenticated, current, revision-fenced snapshot. The recipient generation verdict is a single discriminator. An unrelated or unknown result is neither `matching` nor `stale`. Thus the matching and stale rows for an event cannot select together. Each other named Boolean denotes the exact joined predicate in the FR, with unknown preserved as unavailable evidence.
 
@@ -1272,19 +1274,19 @@ Pre: m21_guard_025
 
 ### m21_step_026
 
-Source `M21-T01`. Actor Board assignment controller. Trigger E073 `assignment.committed`. Verified guard: Verify the recorded offer's authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
+Source `M21-T01`. Actor Board assignment controller. Trigger: exact E073 `assignment.committed` ticket-order projection of the protected M12 commit. Verify its recorded offer, authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
 
 Pre: m21_guard_026
 
 ### m21_step_027
 
-Source `M21-T01`. Actor Board assignment controller. Trigger E074 `assignment.appended`. Verified guard: Verify the recorded offer's authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
+Source `M21-T01`. Actor Board assignment controller. Trigger: exact E074 `assignment.appended` ticket-order projection. Verify its recorded offer, authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
 
 Pre: m21_guard_027
 
 ### m21_step_028
 
-Source `M21-T01`. Actor Board assignment controller. Trigger E076 `assignment.transfer_requested`. Verified guard: Verify the recorded offer's authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
+Source `M21-T01`. Actor Board assignment controller. Trigger: the original Coordinator-authorized E076 `assignment.transfer_requested`, recorded and emitted by M12, for the exact authorized offer, including a transfer of a standalone case. Verify the original request authority, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. M21 reads the original transfer request and records the matching offer without a provider effect.
 
 Pre: m21_guard_028
 
