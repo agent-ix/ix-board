@@ -1,0 +1,124 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Control { Enabled, Paused, Draining, Retiring, Retired }
+enum Input { Pause, Resume, Timer, Drain, Completion, Retire, DrainDeadline, ProgramPause }
+enum Reason { Capacity, Retirement }
+enum Fact { Yes, No, Unknown }
+enum ProgramAuthority { Draft, UnpublishedSuccessor, PublishedActive, Other }
+enum Creation { Unqualified, EnabledRecorded, Existing }
+
+function createControl using v(program: ProgramAuthority, authenticated: Boolean, exactRevision: Boolean,
+  rosterMember: Boolean, alreadyExists: Boolean): Creation pure {
+  if not (authenticated and program = ProgramAuthority::PublishedActive and exactRevision and rosterMember)
+    then Creation::Unqualified
+  else if alreadyExists then Creation::Existing
+  else Creation::EnabledRecorded
+}
+
+function creationCases using v(): Boolean pure {
+  let authorities: Sequence<ProgramAuthority>[4, 4] = sequence[ProgramAuthority::Draft,
+    ProgramAuthority::UnpublishedSuccessor, ProgramAuthority::PublishedActive, ProgramAuthority::Other] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(program in authorities: forall(authenticated in flags: forall(revision in flags:
+    forall(roster in flags: forall(existing in flags:
+      let chosen: Creation = createControl(program, authenticated, revision, roster, existing) in
+      let qualified: Boolean = authenticated and program = ProgramAuthority::PublishedActive and revision and roster in
+      ((chosen = Creation::Existing) = (qualified and existing))
+      and ((chosen = Creation::EnabledRecorded) = (qualified and not existing))
+    )))))
+  and createControl(ProgramAuthority::Draft, true, true, true, false) = Creation::Unqualified
+  and createControl(ProgramAuthority::UnpublishedSuccessor, true, true, true, false) = Creation::Unqualified
+  and createControl(ProgramAuthority::PublishedActive, true, true, true, false) = Creation::EnabledRecorded
+}
+
+// Actor, revision and exact intent are validated before receipt application.
+record Proof {
+  authorized: Boolean;
+  currentRevision: Boolean;
+  exactDeadline: Boolean;
+  pendingDrain: Fact;
+  drained: Fact;
+  noCustody: Fact;
+  reason: Reason;
+}
+
+function apply using v(state: Control, input: Input, p: Proof): Control pure {
+  if not p.authorized or not p.currentRevision or state = Control::Retired then state
+  else if (state = Control::Enabled or state = Control::Draining) and input = Input::Pause then Control::Paused
+  else if state = Control::Paused and (input = Input::Resume or
+    (input = Input::Timer and p.exactDeadline)) and p.pendingDrain = Fact::Yes then Control::Draining
+  else if state = Control::Paused and (input = Input::Resume or
+    (input = Input::Timer and p.exactDeadline)) and p.pendingDrain = Fact::No then Control::Enabled
+  else if (state = Control::Draining or state = Control::Retiring) and input = Input::Resume
+    then Control::Enabled
+  else if state = Control::Enabled and input = Input::Drain then Control::Draining
+  else if state = Control::Draining and input = Input::Completion and p.drained = Fact::Yes
+    and p.reason = Reason::Capacity then Control::Paused
+  else if state = Control::Draining and input = Input::Completion and p.drained = Fact::Yes
+    and p.reason = Reason::Retirement then Control::Retiring
+  else if state = Control::Retiring and input = Input::Retire and p.drained = Fact::Yes
+    and p.noCustody = Fact::Yes then Control::Retired
+  else state
+}
+
+function assignmentsAllowed using v(state: Control, pauseKnown: Boolean, programPaused: Boolean): Boolean pure {
+  state = Control::Enabled and pauseKnown and not programPaused
+}
+
+function safety using v(): Boolean pure {
+  let states: Sequence<Control>[5, 5] =
+    sequence[Control::Enabled, Control::Paused, Control::Draining, Control::Retiring, Control::Retired] in
+  let inputs: Sequence<Input>[8, 8] =
+    sequence[Input::Pause, Input::Resume, Input::Timer, Input::Drain, Input::Completion,
+             Input::Retire, Input::DrainDeadline, Input::ProgramPause] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let facts: Sequence<Fact>[3, 3] = sequence[Fact::Yes, Fact::No, Fact::Unknown] in
+  let reasons: Sequence<Reason>[2, 2] = sequence[Reason::Capacity, Reason::Retirement] in
+  forall(state in states: forall(input in inputs:
+    forall(authorized in flags: forall(revision in flags: forall(deadline in flags:
+      forall(pending in facts: forall(drain in facts: forall(empty in facts: forall(reason in reasons:
+        let p: Proof = Proof {
+          authorized: authorized, currentRevision: revision, exactDeadline: deadline,
+          pendingDrain: pending, drained: drain, noCustody: empty, reason: reason
+        } in
+        let target: Control = apply(state, input, p) in
+        (state = Control::Retired or target != Control::Retired or
+          (state = Control::Retiring and input = Input::Retire and authorized and revision
+           and drain = Fact::Yes and empty = Fact::Yes))
+        and (input != Input::DrainDeadline or target = state)
+        and (input != Input::Timer or deadline or target = state)
+        and (input != Input::ProgramPause or target = state)
+        and (state != Control::Paused or input != Input::Timer or target != Control::Enabled
+          or (authorized and revision and deadline and pending = Fact::No))
+        and (state != Control::Draining or input != Input::Completion or target != Control::Paused
+          or (authorized and revision and drain = Fact::Yes and reason = Reason::Capacity))
+        and (authorized and revision or target = state)
+        and (target = Control::Enabled or not assignmentsAllowed(target, true, false))
+        and not assignmentsAllowed(target, false, false)
+        and not assignmentsAllowed(target, true, true)
+      )))))))))
+}
+
+function reach using v(): Boolean pure {
+  let verified: Proof = Proof {
+    authorized: true, currentRevision: true, exactDeadline: true,
+    pendingDrain: Fact::No, drained: Fact::Yes, noCustody: Fact::Yes, reason: Reason::Retirement
+  } in
+  let capacityProof: Proof = Proof {
+    authorized: true, currentRevision: true, exactDeadline: true,
+    pendingDrain: Fact::No, drained: Fact::Yes, noCustody: Fact::Yes, reason: Reason::Capacity
+  } in
+  let paused: Control = apply(Control::Enabled, Input::Pause, verified) in
+  let draining: Control = apply(Control::Enabled, Input::Drain, verified) in
+  let retiring: Control = apply(draining, Input::Completion, verified) in
+  let retired: Control = apply(retiring, Input::Retire, verified) in
+  paused = Control::Paused and draining = Control::Draining
+  and retiring = Control::Retiring and retired = Control::Retired
+  and apply(draining, Input::Completion, capacityProof) = Control::Paused
+  and apply(paused, Input::Timer, verified) = Control::Enabled
+  and apply(retiring, Input::Resume, verified) = Control::Enabled
+  and apply(retired, Input::Resume, verified) = Control::Retired
+}
+
+function checkLaneControl using v(): Boolean pure { creationCases() and safety() and reach() }

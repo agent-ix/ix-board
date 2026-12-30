@@ -1,0 +1,16 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m14-claims.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/FR-1574/finite",
+        "document": "m14-claims",
+        "formal_revision": 1
+      }
+    },
+    "call": { "function": "checkModel", "arguments": [] }
+  }
+}

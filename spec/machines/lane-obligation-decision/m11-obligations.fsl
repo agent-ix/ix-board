@@ -1,0 +1,73 @@
+// M11 finite witness. Sealed authority and evidence booleans stand for
+// independently verified records. A Candidate refers only to an action.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Guard { TrueGuard, FalseGuard, UnknownGuard, Inapplicable }
+enum Control { Enabled, Paused, Unverified }
+enum Choice { Paused, Continue, Unknown, Unassigned, InFlight, Blocked, Available, Complete }
+
+record Result {
+  verdict: Choice;
+  offersFirst: Boolean;
+  offersIndependent: Boolean;
+}
+
+function qualified using v(a: Guard, b: Guard): Boolean pure {
+  a != Guard::UnknownGuard and b != Guard::UnknownGuard
+    and ((a = Guard::TrueGuard and b != Guard::TrueGuard)
+      or (b = Guard::TrueGuard and a != Guard::TrueGuard))
+}
+
+function admitted using v(a: Guard, b: Guard, due: Boolean, control: Control, pauseExempt: Boolean): Boolean pure {
+  qualified(a, b) and due
+    and (control = Control::Enabled or (control = Control::Paused and pauseExempt))
+}
+
+function decide using v(control: Control, firstDue: Boolean, independent: Boolean, gap: Boolean,
+                          empty: Boolean, running: Boolean, external: Boolean, specialist: Boolean,
+                          discharged: Boolean): Result pure {
+  let verdict: Choice = if control = Control::Paused and not (firstDue or independent) then Choice::Paused
+    else if firstDue or independent then Choice::Continue
+    else if gap or control = Control::Unverified then Choice::Unknown
+    else if empty then Choice::Unassigned
+    else if running then Choice::InFlight
+    else if external then Choice::Blocked
+    else if specialist then Choice::Available
+    else if discharged then Choice::Complete
+    else Choice::Unknown in
+  Result { verdict: verdict, offersFirst: firstDue, offersIndependent: independent }
+}
+
+function guardCases using v(): Boolean pure {
+  let guards: Sequence<Guard>[4, 4] = sequence[Guard::TrueGuard, Guard::FalseGuard,
+    Guard::UnknownGuard, Guard::Inapplicable] in
+  let controls: Sequence<Control>[3, 3] = sequence[Control::Enabled, Control::Paused, Control::Unverified] in
+  let bools: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(a in guards: forall(b in guards: forall(control in controls:
+    forall(due in bools: forall(pauseExempt in bools:
+      let isVisible: Boolean = admitted(a, b, due, control, pauseExempt) in
+      (not isVisible or (due and a != Guard::UnknownGuard and b != Guard::UnknownGuard
+        and ((a = Guard::TrueGuard) != (b = Guard::TrueGuard))
+        and control != Control::Unverified and (control != Control::Paused or pauseExempt)))
+      and (not (due and control = Control::Enabled and a = Guard::TrueGuard
+        and b = Guard::FalseGuard) or isVisible)
+    )))))
+}
+
+function checkModel using v(): Boolean pure {
+  let blockedCase: Boolean = admitted(Guard::UnknownGuard, Guard::TrueGuard, true, Control::Enabled, false) in
+  let nextCase: Boolean = admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Enabled, false) in
+  let noSharedControl: Boolean = admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Unverified, true) in
+  let independent: Result = decide(Control::Enabled, blockedCase, nextCase, true, false, false, false, false, false) in
+  guardCases()
+    and (independent.verdict = Choice::Continue and not independent.offersFirst and independent.offersIndependent)
+    and decide(Control::Unverified, false, noSharedControl, true, true, true, true, true, true).verdict = Choice::Unknown
+    and decide(Control::Paused, false, false, true, false, false, false, false, false).verdict = Choice::Paused
+    and decide(Control::Enabled, false, false, false, true, false, false, false, false).verdict = Choice::Unassigned
+    and decide(Control::Enabled, false, false, false, false, true, false, false, false).verdict = Choice::InFlight
+    and decide(Control::Enabled, false, false, false, false, false, true, false, false).verdict = Choice::Blocked
+    and decide(Control::Enabled, false, false, false, false, false, false, true, false).verdict = Choice::Available
+    and decide(Control::Enabled, false, false, false, false, false, false, false, true).verdict = Choice::Complete
+    and decide(Control::Enabled, false, false, false, false, false, false, false, false).verdict = Choice::Unknown
+}

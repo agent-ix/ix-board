@@ -1,0 +1,83 @@
+// M13 finite status/campaign model. Exact current credentials, resource
+// readings and atomic host leases enter as independently established facts.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Status { Unmeasured, Available, Full, Overloaded, Draining, Unavailable }
+enum LaneControl { Enabled, Draining, Paused, Retired, Unverified }
+enum Measurement { HasRoom, IsFull, IsOverloaded, Unknown }
+enum Campaign { Absent, Discovering, Ended }
+enum CampaignInput { Start, Sample, Step, Finish, Deadline }
+
+function evaluateCapacity using v(old: Status, control: LaneControl, measurement: Measurement,
+                         fresh: Boolean, complete: Boolean, measuredRecovery: Boolean): Status pure {
+  if control = LaneControl::Paused or control = LaneControl::Retired then Status::Unavailable
+  else if control = LaneControl::Draining then Status::Draining
+  else if old = Status::Draining or old = Status::Unavailable then Status::Unmeasured
+  else if old = Status::Overloaded then
+    if control = LaneControl::Enabled and measuredRecovery and fresh
+      and (measurement = Measurement::HasRoom or measurement = Measurement::IsFull)
+    then Status::Unmeasured
+    else Status::Overloaded
+  else if control = LaneControl::Unverified or measurement = Measurement::Unknown or not fresh or not complete
+    then Status::Unmeasured
+  else if measurement = Measurement::IsOverloaded then Status::Overloaded
+  else if measurement = Measurement::HasRoom then Status::Available
+  else Status::Full
+}
+
+record CampaignMove {
+  target: Campaign;
+  acceptedSample: Boolean;
+  stepAdvanced: Boolean;
+  deadlineDisposition: Boolean;
+}
+
+function campaignMove using v(before: Campaign, input: CampaignInput, authorized: Boolean,
+                               conflict: Boolean, scopedComplete: Boolean): CampaignMove pure {
+  if before = Campaign::Absent and input = CampaignInput::Start and authorized and not conflict then
+    CampaignMove { target: Campaign::Discovering, acceptedSample: false, stepAdvanced: false, deadlineDisposition: false }
+  else if before = Campaign::Discovering and authorized
+    and (input = CampaignInput::Finish or input = CampaignInput::Deadline) then
+    CampaignMove { target: Campaign::Ended, acceptedSample: false, stepAdvanced: false,
+      deadlineDisposition: input = CampaignInput::Deadline }
+  else CampaignMove { target: before, acceptedSample: before = Campaign::Discovering
+        and input = CampaignInput::Sample and scopedComplete,
+      stepAdvanced: before = Campaign::Discovering and input = CampaignInput::Step and authorized and scopedComplete,
+      deadlineDisposition: false }
+}
+
+function checkModel using v(): Boolean pure {
+  let values: Sequence<Measurement>[4, 4] = sequence[Measurement::HasRoom, Measurement::IsFull,
+    Measurement::IsOverloaded, Measurement::Unknown] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let ready: Status = evaluateCapacity(Status::Unmeasured, LaneControl::Enabled, Measurement::HasRoom, true, true, false) in
+  let full: Status = evaluateCapacity(ready, LaneControl::Enabled, Measurement::IsFull, true, true, false) in
+  let overload: Status = evaluateCapacity(full, LaneControl::Enabled, Measurement::IsOverloaded, true, true, false) in
+  let cleared: Status = evaluateCapacity(overload, LaneControl::Enabled, Measurement::HasRoom, true, false, true) in
+  let draining: Status = evaluateCapacity(overload, LaneControl::Draining, Measurement::HasRoom, true, true, true) in
+  let unavailable: Status = evaluateCapacity(draining, LaneControl::Retired, Measurement::HasRoom, true, true, true) in
+  let started: CampaignMove = campaignMove(Campaign::Absent, CampaignInput::Start, true, false, true) in
+  let ended: CampaignMove = campaignMove(started.target, CampaignInput::Deadline, true, false, false) in
+  forall(measurement in values: forall(fresh in flags: forall(complete in flags:
+    let derived: Status = evaluateCapacity(Status::Available, LaneControl::Enabled, measurement, fresh, complete, false) in
+    ((derived = Status::Available) = (measurement = Measurement::HasRoom and fresh and complete))
+    and ((derived = Status::Full) = (measurement = Measurement::IsFull and fresh and complete))
+    and evaluateCapacity(Status::Unavailable, LaneControl::Retired, measurement, fresh, complete, true) = Status::Unavailable
+  )))
+    and ready = Status::Available and full = Status::Full and overload = Status::Overloaded
+    and draining = Status::Draining and unavailable = Status::Unavailable
+    and cleared = Status::Unmeasured
+    and evaluateCapacity(overload, LaneControl::Enabled, Measurement::HasRoom, true, true, true) = Status::Unmeasured
+    and evaluateCapacity(overload, LaneControl::Enabled, Measurement::HasRoom, false, true, true) = Status::Overloaded
+    and evaluateCapacity(overload, LaneControl::Enabled, Measurement::IsOverloaded, true, true, true) = Status::Overloaded
+    and evaluateCapacity(cleared, LaneControl::Enabled, Measurement::HasRoom, true, false, false) = Status::Unmeasured
+    and evaluateCapacity(cleared, LaneControl::Enabled, Measurement::HasRoom, true, true, false) = Status::Available
+    and evaluateCapacity(cleared, LaneControl::Enabled, Measurement::IsFull, true, true, false) = Status::Full
+    and evaluateCapacity(unavailable, LaneControl::Enabled, Measurement::Unknown, false, false, false) = Status::Unmeasured
+    and started.target = Campaign::Discovering and ended.target = Campaign::Ended and ended.deadlineDisposition
+    and campaignMove(Campaign::Absent, CampaignInput::Start, true, true, true).target = Campaign::Absent
+    and not campaignMove(started.target, CampaignInput::Step, true, false, false).stepAdvanced
+    and campaignMove(started.target, CampaignInput::Step, true, false, true).stepAdvanced
+    and campaignMove(ended.target, CampaignInput::Start, true, false, true).target = Campaign::Ended
+}

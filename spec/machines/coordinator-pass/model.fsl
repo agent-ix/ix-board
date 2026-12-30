@@ -1,0 +1,117 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum PassState { Opened, Working, Waiting, Settled }
+enum PassPresence { NoPass, ExistingPass }
+enum PassEvent {
+  Begin, Progress, RegisterWait, Resume, Withdraw, LoseWait, Rebind,
+  RequestSettlement, ObserveRetirement, RequestRetiredSettlement, CadenceDue
+}
+enum Fact { Proved, Disproved, Unknown }
+
+record Evidence {
+  binding: Fact;
+  inventory: Fact;
+  completeCoverage: Fact;
+  staffing: Fact;
+  firstObligation: Fact;
+  secondObligation: Fact;
+  noLiveResume: Fact;
+  waitProof: Fact;
+  retirement: Fact;
+}
+
+// Proof acquisition, generation verification, CAS and evidence creation are out of scope.
+// Proved obligation evidence already includes preserved successor identities and readback.
+function canSettle using v(e: Evidence): Boolean pure {
+  e.binding = Fact::Proved and e.completeCoverage = Fact::Proved
+  and e.staffing = Fact::Proved and e.firstObligation = Fact::Proved
+  and e.secondObligation = Fact::Proved and e.noLiveResume = Fact::Proved
+}
+
+function next using v(state: PassState, input: PassEvent, e: Evidence): PassState pure {
+  if state = PassState::Opened and input = PassEvent::Begin
+    and e.binding = Fact::Proved and e.inventory = Fact::Proved then PassState::Working
+  else if state = PassState::Opened and input = PassEvent::ObserveRetirement
+    and e.retirement = Fact::Proved then PassState::Working
+  else if state = PassState::Working and input = PassEvent::RegisterWait
+    and e.waitProof = Fact::Proved then PassState::Waiting
+  else if state = PassState::Waiting and e.waitProof = Fact::Proved
+    and (input = PassEvent::Resume or input = PassEvent::Withdraw or input = PassEvent::LoseWait)
+    then PassState::Working
+  else if state = PassState::Working and canSettle(e)
+    and (input = PassEvent::RequestSettlement or
+      (input = PassEvent::RequestRetiredSettlement and e.retirement = Fact::Proved))
+    then PassState::Settled
+  else state
+}
+
+function proofCases using v(): Boolean pure {
+  let facts: Sequence<Fact>[3, 3] = sequence[Fact::Proved, Fact::Disproved, Fact::Unknown] in
+  forall(binding in facts: forall(coverage in facts: forall(staffing in facts:
+    forall(proofA in facts: forall(proofB in facts: forall(noResume in facts:
+      forall(retirement in facts:
+        let e: Evidence = Evidence {
+          binding: binding, inventory: Fact::Unknown, completeCoverage: coverage,
+          staffing: staffing, firstObligation: proofA, secondObligation: proofB,
+          noLiveResume: noResume, waitProof: Fact::Unknown, retirement: retirement
+        } in
+        let completeProof: Boolean = binding = Fact::Proved and coverage = Fact::Proved
+          and staffing = Fact::Proved and proofA = Fact::Proved and proofB = Fact::Proved
+          and noResume = Fact::Proved in
+        ((next(PassState::Working, PassEvent::RequestSettlement, e) = PassState::Settled) = completeProof)
+        and ((next(PassState::Working, PassEvent::RequestRetiredSettlement, e) = PassState::Settled)
+          = (completeProof and retirement = Fact::Proved))
+        and next(PassState::Opened, PassEvent::ObserveRetirement, e) != PassState::Settled
+        and next(PassState::Waiting, PassEvent::RequestSettlement, e) = PassState::Waiting
+      )))))))
+}
+
+function reached using v(): Boolean pure {
+  let yes: Evidence = Evidence {
+    binding: Fact::Proved, inventory: Fact::Proved, completeCoverage: Fact::Proved,
+    staffing: Fact::Proved, firstObligation: Fact::Proved, secondObligation: Fact::Proved,
+    noLiveResume: Fact::Proved, waitProof: Fact::Proved, retirement: Fact::Proved
+  } in
+  let noWait: Evidence = Evidence {
+    binding: Fact::Proved, inventory: Fact::Proved, completeCoverage: Fact::Proved,
+    staffing: Fact::Proved, firstObligation: Fact::Proved, secondObligation: Fact::Proved,
+    noLiveResume: Fact::Unknown, waitProof: Fact::Unknown, retirement: Fact::Proved
+  } in
+  let working: PassState = next(PassState::Opened, PassEvent::Begin, yes) in
+  let waiting: PassState = next(working, PassEvent::RegisterWait, yes) in
+  let resumed: PassState = next(waiting, PassEvent::Resume, yes) in
+  let settled: PassState = next(resumed, PassEvent::RequestSettlement, yes) in
+  working = PassState::Working and waiting = PassState::Waiting
+  and resumed = PassState::Working and settled = PassState::Settled
+  and next(waiting, PassEvent::Withdraw, yes) = PassState::Working
+  and next(waiting, PassEvent::LoseWait, yes) = PassState::Working
+  and next(waiting, PassEvent::Rebind, yes) = PassState::Waiting
+  and next(working, PassEvent::RegisterWait, noWait) = PassState::Working
+  and next(waiting, PassEvent::Resume, noWait) = PassState::Waiting
+  and next(working, PassEvent::RequestSettlement, noWait) = PassState::Working
+  and next(PassState::Opened, PassEvent::ObserveRetirement, yes) = PassState::Working
+  and next(settled, PassEvent::Begin, yes) = PassState::Settled
+  and next(PassState::Opened, PassEvent::CadenceDue, yes) = PassState::Opened
+  and next(working, PassEvent::CadenceDue, yes) = working
+  and next(waiting, PassEvent::CadenceDue, yes) = waiting
+  and next(settled, PassEvent::CadenceDue, yes) = settled
+}
+
+record CadenceRoute { checkRequested: Boolean; passPresence: PassPresence; }
+
+// M57 supplies verifiedDue for the configured program check job. The route
+// does not verify the scheduler itself and cannot stand in for E050.
+function routeCadenceCheck using v(verifiedDue: Boolean, presence: PassPresence): CadenceRoute pure {
+  CadenceRoute { checkRequested: verifiedDue, passPresence: presence }
+}
+
+function cadenceCases using v(): Boolean pure {
+  let presences: Sequence<PassPresence>[2, 2] = sequence[PassPresence::NoPass, PassPresence::ExistingPass] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(presence in presences: forall(verifiedDue in flags:
+    let routed: CadenceRoute = routeCadenceCheck(verifiedDue, presence) in
+    routed.checkRequested = verifiedDue and routed.passPresence = presence))
+}
+
+function checkCoordinatorPass using v(): Boolean pure { proofCases() and reached() and cadenceCases() }

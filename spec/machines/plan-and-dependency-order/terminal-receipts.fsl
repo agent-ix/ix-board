@@ -1,0 +1,66 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum TerminalDecision { Committed, Refused, Unknown }
+enum Evidence { Proved, Refuted, Missing }
+enum Projection { Recorded, Unavailable }
+
+record Disposition {
+  decision: TerminalDecision;
+  terminalFact: Boolean;
+}
+
+function recordDisposition using v(authorized: Boolean, eligible: Evidence): Disposition pure {
+  if not authorized or eligible = Evidence::Refuted then
+    Disposition { decision: TerminalDecision::Refused, terminalFact: false }
+  else if eligible = Evidence::Missing then
+    Disposition { decision: TerminalDecision::Unknown, terminalFact: false }
+  else Disposition { decision: TerminalDecision::Committed, terminalFact: true }
+}
+
+function projectDisposition using v(authenticatedFact: Boolean, originalReceipt: Boolean): Projection pure {
+  if authenticatedFact and originalReceipt then Projection::Recorded
+  else Projection::Unavailable
+}
+
+function mayRequestSatisfaction using v(verifiedMemberOutcome: Boolean): Boolean pure {
+  verifiedMemberOutcome
+}
+
+function commitSatisfaction using v(currentCommittedRevision: Boolean, allMembersTerminal: Evidence): Disposition pure {
+  recordDisposition(currentCommittedRevision, allMembersTerminal)
+}
+
+function commitRetirement using v(exactAuthorizedRequest: Boolean, openChangeDispositions: Evidence,
+                                 custodySettled: Evidence): Disposition pure {
+  let eligible: Evidence =
+    if openChangeDispositions = Evidence::Refuted or custodySettled = Evidence::Refuted then Evidence::Refuted
+    else if openChangeDispositions = Evidence::Missing or custodySettled = Evidence::Missing then Evidence::Missing
+    else Evidence::Proved in
+  recordDisposition(exactAuthorizedRequest, eligible)
+}
+
+function checkTerminalReceipts using v(): Boolean pure {
+  let plan: Disposition = commitSatisfaction(true, Evidence::Proved) in
+  let changedPlan: Disposition = commitSatisfaction(false, Evidence::Proved) in
+  let incompletePlan: Disposition = commitSatisfaction(true, Evidence::Missing) in
+  let retired: Disposition = commitRetirement(true, Evidence::Proved, Evidence::Proved) in
+  let retirementRefusal: Disposition = commitRetirement(true, Evidence::Refuted, Evidence::Proved) in
+  let retirementUnknown: Disposition = commitRetirement(true, Evidence::Missing, Evidence::Proved) in
+  let unresolvedCustody: Disposition = commitRetirement(true, Evidence::Proved, Evidence::Missing) in
+  let wrongRequest: Disposition = commitRetirement(false, Evidence::Proved, Evidence::Proved) in
+  mayRequestSatisfaction(true) and not mayRequestSatisfaction(false)
+  and plan.decision = TerminalDecision::Committed and plan.terminalFact
+  and changedPlan.decision = TerminalDecision::Refused and not changedPlan.terminalFact
+  and incompletePlan.decision = TerminalDecision::Unknown and not incompletePlan.terminalFact
+  and projectDisposition(plan.terminalFact, true) = Projection::Recorded
+  and projectDisposition(plan.terminalFact, false) = Projection::Unavailable
+  and retired.decision = TerminalDecision::Committed and retired.terminalFact
+  and retirementRefusal.decision = TerminalDecision::Refused and not retirementRefusal.terminalFact
+  and retirementUnknown.decision = TerminalDecision::Unknown and not retirementUnknown.terminalFact
+  and unresolvedCustody.decision = TerminalDecision::Unknown and not unresolvedCustody.terminalFact
+  and wrongRequest.decision = TerminalDecision::Refused and not wrongRequest.terminalFact
+  and projectDisposition(retired.terminalFact, true) = Projection::Recorded
+  and projectDisposition(retired.terminalFact, false) = Projection::Unavailable
+  and projectDisposition(false, true) = Projection::Unavailable
+}

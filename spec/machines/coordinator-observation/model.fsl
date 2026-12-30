@@ -1,0 +1,94 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Verdict { UNKNOWN, ACTION_REQUIRED, WAITING, NO_READY_WORK, CLEAR }
+enum Stage { Opened, Observing, Sealed, Completed }
+enum Signal { Begin, Seal, Deadline, LoseCollector, Evaluate }
+enum GuardResult { Proved, Refused, Missing }
+
+record Cut {
+  roster: Boolean;
+  plan: Boolean;
+  readableLane: Boolean;
+  verifiedDue: Boolean;
+  pending: Boolean;
+  complete: Boolean;
+  readyQueue: Boolean;
+  readyExhausted: Boolean;
+}
+
+function classify using v(c: Cut): Verdict pure {
+  if not (c.roster and c.plan and c.readableLane) then Verdict::UNKNOWN
+  else if c.verifiedDue then Verdict::ACTION_REQUIRED
+  else if c.pending or not c.complete then Verdict::WAITING
+  else if c.readyQueue and c.readyExhausted then Verdict::NO_READY_WORK
+  else Verdict::CLEAR
+}
+
+function advance using v(stage: Stage, signal: Signal, accepted: Boolean): Stage pure {
+  if not accepted then stage
+  else if stage = Stage::Opened and signal = Signal::Begin then Stage::Observing
+  else if stage = Stage::Opened and signal = Signal::Deadline then Stage::Completed
+  else if stage = Stage::Observing and (signal = Signal::Seal or signal = Signal::Deadline) then Stage::Sealed
+  else if stage = Stage::Observing and signal = Signal::LoseCollector then Stage::Completed
+  else if stage = Stage::Sealed and signal = Signal::Evaluate then Stage::Completed
+  else stage
+}
+
+function verdictGuard using v(qualified: Boolean, chosen: Verdict, candidate: Verdict): GuardResult pure {
+  if not qualified then GuardResult::Missing
+  else if chosen = candidate then GuardResult::Proved
+  else GuardResult::Refused
+}
+
+function discriminatorCases using v(): Boolean pure {
+  let verdicts: Sequence<Verdict>[5, 5] = sequence[Verdict::UNKNOWN, Verdict::ACTION_REQUIRED,
+    Verdict::WAITING, Verdict::NO_READY_WORK, Verdict::CLEAR] in
+  let globalGap: Cut = Cut { roster: true, plan: true, readableLane: false, verifiedDue: false,
+    pending: false, complete: false, readyQueue: false, readyExhausted: false } in
+  let gapResult: Verdict = classify(globalGap) in
+  forall(chosen in verdicts: forall(candidate in verdicts:
+    verdictGuard(false, chosen, candidate) = GuardResult::Missing
+    and ((verdictGuard(true, chosen, candidate) = GuardResult::Proved) = (chosen = candidate))
+    and ((verdictGuard(true, chosen, candidate) = GuardResult::Refused) = (chosen != candidate))
+  ))
+  and verdictGuard(true, gapResult, Verdict::UNKNOWN) = GuardResult::Proved
+  and advance(Stage::Sealed, Signal::Evaluate,
+    verdictGuard(true, gapResult, Verdict::UNKNOWN) = GuardResult::Proved) = Stage::Completed
+  and advance(Stage::Sealed, Signal::Evaluate,
+    verdictGuard(false, gapResult, Verdict::UNKNOWN) = GuardResult::Proved) = Stage::Sealed
+}
+
+function partition using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(roster in flags: forall(plan in flags: forall(lane in flags: forall(due in flags:
+    forall(pending in flags: forall(complete in flags: forall(queue in flags: forall(queueEmpty in flags:
+      let c: Cut = Cut {
+        roster: roster, plan: plan, readableLane: lane, verifiedDue: due,
+        pending: pending, complete: complete, readyQueue: queue, readyExhausted: queueEmpty
+      } in
+      let qualified: Boolean = roster and plan and lane in
+      let vout: Verdict = classify(c) in
+      ((vout = Verdict::UNKNOWN) = not qualified)
+      and ((vout = Verdict::ACTION_REQUIRED) = (qualified and due))
+      and ((vout = Verdict::WAITING) = (qualified and not due and (pending or not complete)))
+      and ((vout = Verdict::NO_READY_WORK) = (qualified and not due and not pending and complete and queue and queueEmpty))
+      and ((vout = Verdict::CLEAR) = (qualified and not due and not pending and complete and not (queue and queueEmpty)))
+    ))))))))
+}
+
+function reach using v(): Boolean pure {
+  let observing: Stage = advance(Stage::Opened, Signal::Begin, true) in
+  let sealed: Stage = advance(observing, Signal::Seal, true) in
+  observing = Stage::Observing and sealed = Stage::Sealed
+  and advance(sealed, Signal::Evaluate, true) = Stage::Completed
+  and advance(Stage::Opened, Signal::Deadline, true) = Stage::Completed
+  and advance(observing, Signal::Deadline, true) = Stage::Sealed
+  and advance(observing, Signal::LoseCollector, true) = Stage::Completed
+  and advance(sealed, Signal::LoseCollector, true) = Stage::Sealed
+  and advance(Stage::Completed, Signal::Evaluate, true) = Stage::Completed
+  and advance(observing, Signal::Evaluate, true) = Stage::Observing
+  and advance(observing, Signal::Seal, false) = Stage::Observing
+}
+
+function checkCoordinatorObservation using v(): Boolean pure { partition() and discriminatorCases() and reach() }
