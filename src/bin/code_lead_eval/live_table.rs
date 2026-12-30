@@ -26,6 +26,7 @@ pub(crate) struct WatcherOptions<'a> {
     pub(crate) interval_ms: u64,
     pub(crate) timeout_ms: u64,
     pub(crate) wait_request: Option<&'a str>,
+    pub(crate) queued_wait: bool,
     pub(crate) wake_original: Option<&'a str>,
 }
 
@@ -104,6 +105,7 @@ pub(crate) fn run(
             selected("C2") || selected("C3"),
             options.wait_request,
             options.wake_original,
+            options.queued_wait,
         );
         if let Some(Ok(source)) = &source
             && let Err(reason) = source.verify()

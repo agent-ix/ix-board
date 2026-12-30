@@ -21,12 +21,16 @@ use super::lifecycle::{
     FULL_ACCESS_MODE, NO_APPROVALS, recorded_permission_profile, verify_permission_argv,
 };
 
+#[path = "live_delayed_admission.rs"]
+mod delayed_admission;
 #[path = "native_plan.rs"]
 mod native_plan;
 #[path = "live_restart_driver.rs"]
 mod restart_driver;
 #[path = "live_wait_driver.rs"]
 mod wait_driver;
+pub(super) use delayed_admission::verify_private_build_queue;
+pub(crate) use delayed_admission::{fixture_queue_check, hold_slot};
 pub(crate) use wait_driver::fixture_wait;
 
 const FIXTURE_TICKET: &str = "SWM-1500";
@@ -202,7 +206,12 @@ struct PrivateHerdr {
 }
 
 impl PrivateHerdr {
-    fn start(root: &Path, session: &str, relay: &PrivateRedis) -> Result<Self, String> {
+    fn start(
+        root: &Path,
+        session: &str,
+        relay: &PrivateRedis,
+        build_env: &[(&str, String)],
+    ) -> Result<Self, String> {
         let config = root.join("herdr.toml");
         write_once(
             &config,
@@ -229,6 +238,7 @@ impl PrivateHerdr {
             .env("HERDR_CONFIG_PATH", &config)
             .env_remove("HERDR_SOCKET_PATH")
             .envs(relay.env())
+            .envs(build_env.iter().map(|(key, value)| (*key, value)))
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let child = command
@@ -452,8 +462,15 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         wait_driver::add_wait_tests(&checkout)?;
     }
 
+    let mut build_queue = (args.wait_check == wait_driver::Check::DelayedAdmission)
+        .then(|| delayed_admission::PrivateQueue::new(root, &args.lane))
+        .transpose()?;
+    let build_env = build_queue
+        .as_ref()
+        .map(delayed_admission::PrivateQueue::env);
+    let build_env = build_env.as_ref().map_or(&[][..], |env| &env[..]);
     let redis = PrivateRedis::start(root, &args.session)?;
-    let herdr = PrivateHerdr::start(root, &args.session, &redis)?;
+    let herdr = PrivateHerdr::start(root, &args.session, &redis, build_env)?;
     let _relay_watcher = PrivateWatcher::relay(root, &herdr, &redis)?;
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
@@ -492,6 +509,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     let lead_home = root.join("lead-codex-home");
     let watcher_home = root.join("watcher-codex-home");
     let mut private_env = redis.env().to_vec();
+    private_env.extend_from_slice(build_env);
     private_env.push(("HERDR_CONFIG_PATH", herdr.config.display().to_string()));
     private_env.push(("HERDR_SOCKET_PATH", herdr.socket.display().to_string()));
     private_env.push(("CODEX_ROLE_SANDBOX_MODE", FULL_ACCESS_MODE.into()));
@@ -598,6 +616,9 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             .as_deref()
             .map(|cache| verify_rollout_profile(&lead_home, &process, argv, cache))
             .transpose()?;
+        if let Some(queue) = build_queue.as_ref() {
+            queue.verify_native_environment(&process)?;
+        }
         if blocked_case {
             board_observer = Some(PrivateWatcher::board_observer(
                 args,
@@ -618,6 +639,11 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 &private_env,
                 None,
             )?;
+            if let Some(queue) = build_queue.as_ref() {
+                let observer =
+                    verify_foreground_checkout(&herdr, &redis, &watcher_layout.pane_id, &checkout)?;
+                queue.verify_native_environment(&observer)?;
+            }
             let watcher_prompt = format!(
                 "You are the native observer for private program {}. Start exactly this foreground command in your native tool session, with a one-second yield. It writes the scoped watcher evidence. Leave it running: `{board_command} lead recover --program {} --lane {} --watch --enforce --codex-wake --json > {} 2>&1`. Do not message, steer, or otherwise interact with the code lead.",
                 args.program,
@@ -642,6 +668,9 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             );
         }
 
+        if let Some(queue) = build_queue.as_mut() {
+            queue.occupy()?;
+        }
         let started = ix_board::work_scope::now_ms();
         let worker_prompt = if blocked_case {
             BLOCKED_CASE_PROMPT.to_owned()
@@ -690,7 +719,31 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             }
         } else {
             let tables = NamedLaneTable::new(root, args, &table, &board, &redis, &herdr)?;
-            if args.wait_check == wait_driver::Check::Restart {
+            if let Some(queue) = build_queue.as_ref() {
+                let binding = read_table_binding(
+                    args,
+                    &relay_tool,
+                    &private_env,
+                    &lead_layout.pane_id,
+                    &native_session,
+                )?;
+                delayed_admission::observe(
+                    queue,
+                    args,
+                    root,
+                    &binding,
+                    started,
+                    &watcher_log,
+                    &board,
+                    |request| {
+                        let mut command = tables.command(Some("C1,C2,C3"));
+                        command
+                            .envs(build_env.iter().map(|(key, value)| (*key, value)))
+                            .args(["--wait-request", request, "--queued-wait"]);
+                        command.output()
+                    },
+                )
+            } else if args.wait_check == wait_driver::Check::Restart {
                 restart_driver::observe(
                     args,
                     root,
@@ -848,11 +901,22 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             _ => Err("disposable lead's native association did not survive the table runs".into()),
         },
     };
-    require_fixture_proof([fixture, saved, tables, retained, association])
+    let result = require_fixture_proof([fixture, saved, tables, retained, association]);
+    if let Some(queue) = build_queue.as_mut() {
+        drop(_relay_watcher);
+        drop(herdr);
+        require_fixture_proof([result, queue.cleanup()])
+    } else {
+        result
+    }
 }
 
 fn is_rollout_wait(args: &LiveArgs) -> bool {
-    args.scenario == Scenario::Wait && args.wait_check == wait_driver::Check::Short
+    args.scenario == Scenario::Wait
+        && matches!(
+            args.wait_check,
+            wait_driver::Check::Short | wait_driver::Check::DelayedAdmission
+        )
 }
 
 fn verify_rollout_profile(

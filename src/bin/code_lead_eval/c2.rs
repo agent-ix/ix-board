@@ -12,6 +12,21 @@ use sha2::Digest;
 
 use super::c1::WaitProof;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegistrationPhase {
+    Running,
+    Queued,
+}
+
+pub(super) fn registration_start_matches(
+    request: &Value,
+    running: i64,
+    phase: RegistrationPhase,
+) -> bool {
+    let observed = &request["running_at_ms"];
+    observed.as_i64() == Some(running) || (phase == RegistrationPhase::Queued && observed.is_null())
+}
+
 /// Verify the delivery for an independently verified native wait.
 pub(crate) fn evaluate_with_wait(
     program: &str,
@@ -24,12 +39,13 @@ pub(crate) fn evaluate_with_wait(
     receipts: &Value,
     wake_record: &(String, Message),
     mut proof: WaitProof,
+    phase: RegistrationPhase,
 ) -> Result<WaitProof, String> {
     let request_digest = format!("{:x}", sha2::Sha256::digest(proof.request_id.as_bytes()));
     if request_digest.len() != 64 {
         return Err("native request digest is malformed".into());
     }
-    let terminal = exact_terminal(program, lane, ticket, &proof, watcher_jsonl)?;
+    let terminal = exact_terminal(program, lane, ticket, &proof, watcher_jsonl, phase)?;
     let request = &terminal["codex_wake"]["request"];
     let wake = &terminal["codex_wake"];
     let recipient = &wake["recipient"];
@@ -41,7 +57,7 @@ pub(crate) fn evaluate_with_wait(
     if request["program"] != program
         || request["lane"] != lane
         || request["ticket"] != ticket
-        || request["running_at_ms"].as_i64() != Some(proof.request_started_at_ms)
+        || !registration_start_matches(request, proof.request_started_at_ms, phase)
         || recipient["address"] != lane
         || recipient["session"] != session
         || recipient["kind"] != "codex"
@@ -155,6 +171,7 @@ pub(super) fn exact_terminal(
     ticket: &str,
     proof: &WaitProof,
     watcher_jsonl: &str,
+    phase: RegistrationPhase,
 ) -> Result<Value, String> {
     let attempt = format!("{:x}", sha2::Sha256::digest(proof.request_id.as_bytes()));
     let mut matches = Vec::new();
@@ -207,14 +224,19 @@ pub(super) fn exact_terminal(
                 && wake["completion"]["attempt_sha256"].as_str() == Some(&attempt)
                 && wake["completion"]["lease_id"].as_str()
                     == proof.wake.strip_prefix("codex-wake-v2:")
-                && wake["completion"]["finished_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| {
-                        at >= wake["request"]["running_at_ms"]
-                            .as_i64()
-                            .unwrap_or(i64::MAX)
-                    })
             {
+                if !registration_start_matches(&wake["request"], proof.request_started_at_ms, phase)
+                {
+                    return Err("terminal wake carries a contradictory registration start".into());
+                }
+                if !wake["completion"]["finished_at_ms"]
+                    .as_i64()
+                    .is_some_and(|at| at >= proof.request_started_at_ms)
+                {
+                    return Err(
+                        "terminal wake predates the independently verified command start".into(),
+                    );
+                }
                 matches.push(row.clone());
             }
         }

@@ -29,8 +29,18 @@ pub(crate) fn evaluate(
     verify_wake: bool,
     request: Option<&str>,
     original: Option<&str>,
+    queued_only: bool,
 ) -> [Verdict; 3] {
-    match evaluate_exact(program, lane, watcher_path, verify_wake, request, original) {
+    let result = if queued_only {
+        request
+            .ok_or_else(|| "queued-only verification requires the exact request ID".into())
+            .and_then(|request| {
+                evaluate_queued(program, lane, watcher_path, verify_wake, request, original)
+            })
+    } else {
+        evaluate_exact(program, lane, watcher_path, verify_wake, request, original)
+    };
+    match result {
         Ok(verdicts) => verdicts,
         Err(reason) => [
             Verdict::Fail(reason),
@@ -149,15 +159,44 @@ fn evaluate_exact(
             .unwrap_or_default(),
         wait.wake,
     ));
-    let verdicts = if verify_wake {
+    let verdicts = wake_verdicts(
+        run,
+        ticket,
+        &board,
+        &watcher[anchor.offset..],
+        wait,
+        frozen,
+        c1_pass,
+        verify_wake,
+        original,
+        c2::RegistrationPhase::Running,
+    );
+    observation.verify_current(program, lane)?;
+    Ok(verdicts)
+}
+
+fn wake_verdicts(
+    run: WaitRun<'_>,
+    ticket: &str,
+    board: &Value,
+    watcher: &str,
+    wait: c1::WaitProof,
+    frozen: &Value,
+    c1_pass: Verdict,
+    verify_wake: bool,
+    original: Option<&str>,
+    phase: c2::RegistrationPhase,
+) -> [Verdict; 3] {
+    if verify_wake {
         match verify_scoped_wake(
             &run,
-            &board,
+            board,
             ticket,
-            &watcher[anchor.offset..],
+            watcher,
             wait,
             frozen,
             WakeOriginal::Freeze(original),
+            phase,
         ) {
             Ok((proof, rendered, original)) => {
                 let quiet = proof
@@ -200,7 +239,149 @@ fn evaluate_exact(
             Verdict::Skip("wake check was not requested".into()),
             Verdict::Skip("wake check was not requested".into()),
         ]
+    }
+}
+
+fn evaluate_queued(
+    program: &str,
+    lane: &str,
+    watcher_path: Result<&Path, &str>,
+    verify_wake: bool,
+    request: &str,
+    original: Option<&str>,
+) -> Result<[Verdict; 3], String> {
+    if !program.starts_with("AIDLC_SW1500_") {
+        return Err("queued wait qualification requires a private SWM-1500 program".into());
+    }
+    let observation = exact::Observation::read(program, lane)?;
+    let scope = observation
+        .work
+        .scope
+        .as_ref()
+        .ok_or("verified queued wait has no assignment")?;
+    let status = super::live::verify_private_build_queue(lane)?;
+    let ticket = "SWM-1500";
+    if !matches!(scope.refs.as_slice(), [_]) || !exact::assigned(scope, ticket) {
+        return Err("queued wait qualification requires the exact single-ticket assignment".into());
+    }
+    let build = c1::attributed_build(&status, request, lane, ticket)?
+        .ok_or("private queue has no exact fixture request")?;
+    let queued = build["queued_at_ms"]
+        .as_i64()
+        .filter(|at| *at >= scope.set_at_ms)
+        .ok_or("queued wait has no applicable queue time")?;
+    let admitted = build["admitted_at_ms"]
+        .as_i64()
+        .filter(|at| at.saturating_sub(queued) >= 90_000)
+        .ok_or("the exact request did not remain queued for 90 seconds")?;
+    let running = build["running_at_ms"]
+        .as_i64()
+        .filter(|at| *at >= admitted)
+        .ok_or("exact delayed request has no post-admission command start")?;
+    if build["suspect"] != false
+        || build["units"] != 4
+        || !build["queued_seconds"]
+            .as_f64()
+            .is_some_and(|seconds| seconds >= 90.0)
+    {
+        return Err("exact delayed request has suspect or incomplete queue evidence".into());
+    }
+    let run = WaitRun {
+        program,
+        lane,
+        work: &observation.work,
+        parent: &observation.parent,
     };
+    let submissions = c1::submitted_wait_runs(run.parent, run.session())?;
+    let mut submissions = submissions.into_iter().filter(|receipt| {
+        receipt.request_id == request
+            && (scope.set_at_ms..admitted).contains(&receipt.started_at_ms)
+    });
+    let submission = submissions
+        .next()
+        .ok_or("no exact native receipt for the private queued request")?;
+    if submissions.next().is_some()
+        || !submission.waiting_attempted
+        || submission.submitted_at_ms < queued
+    {
+        return Err("the original private build receipt has ambiguous or incomplete native waiting evidence".into());
+    }
+    let closed = submission
+        .completed_at_ms
+        .filter(|at| (submission.submitted_at_ms..admitted).contains(at))
+        .ok_or("the submitting native turn did not close while the exact request was queued")?;
+    let digest = exact::request_digest(request)?;
+    let (completed, _) =
+        c1::completed_wait_for_job(run.parent, run.session(), scope.set_at_ms, &digest[..16])?;
+    let completed = completed
+        .filter(|wait| wait.ticket == ticket)
+        .ok_or("no exact native waiting declaration for the delayed build")?;
+    let children = live_lane::child_windows(&observation.files.children, queued)?;
+    c1::verify_queued_submission(
+        &completed,
+        &submission,
+        run.session(),
+        lane,
+        &children,
+        &status,
+    )?;
+    let watcher = live_lane::rollout_window(watcher_path?, 16 * 1024 * 1024)?;
+    let anchor = exact::queued_anchor(
+        &watcher,
+        program,
+        &run.work.binding,
+        scope.set_at_ms,
+        &completed,
+        &digest,
+        queued,
+        closed,
+    )?;
+    let stop_at = anchor.wake["accepted_stop"]["observed_at_ms"]
+        .as_i64()
+        .filter(|at| *at >= submission.submitted_at_ms)
+        .ok_or("queued Stop predates the exact native submit receipt")?;
+    let (board, attempt, board_closed) = journal::read_queued_stop(
+        program,
+        &run.work.binding,
+        scope.set_at_ms,
+        ticket,
+        &anchor.wake,
+        completed.prefix,
+    )?;
+    if board_closed != closed {
+        return Err(
+            "original queued Stop and native submission disagree on the closed turn".into(),
+        );
+    }
+    let pass = Verdict::Pass(format!(
+        "ticket={ticket} request={request} turn={} stop_attempt={attempt} stop_stream_id={} queued_at_ms={queued} admitted_at_ms={admitted}",
+        submission.turn_id, anchor.wake["accepted_stop"]["stream_id"]
+    ));
+    let wait = c1::WaitProof {
+        turn_id: submission.turn_id,
+        request_id: request.into(),
+        request_started_at_ms: running,
+        job: completed.job,
+        wake: completed.wake,
+        stop_attempt: attempt,
+        stop_at_ms: stop_at,
+        completed_at_ms: closed,
+        terminal_state: None,
+        delivered_at_ms: None,
+        finished_at_ms: None,
+    };
+    let verdicts = wake_verdicts(
+        run,
+        ticket,
+        &board,
+        &watcher[anchor.offset..],
+        wait,
+        build,
+        pass,
+        verify_wake,
+        original,
+        c2::RegistrationPhase::Queued,
+    );
     observation.verify_current(program, lane)?;
     Ok(verdicts)
 }
@@ -360,8 +541,10 @@ fn verify_scoped_wake(
     wait: c1::WaitProof,
     build: &Value,
     original: WakeOriginal<'_>,
+    phase: c2::RegistrationPhase,
 ) -> Result<(c1::WaitProof, String, String), String> {
-    let terminal = c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher)?;
+    let terminal =
+        c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher, phase)?;
     let wake = &terminal["codex_wake"];
     let request = &wake["request"];
     let recipient = &wake["recipient"];
@@ -375,18 +558,20 @@ fn verify_scoped_wake(
         || request["lane"] != history.lane
         || request["ticket"] != ticket
         || request["scope_set_at_ms"] != scope.set_at_ms
-        || request["running_at_ms"] != wait.request_started_at_ms
+        || !c2::registration_start_matches(request, wait.request_started_at_ms, phase)
         || recipient["address"] != binding.address
         || recipient["machine"] != binding.machine
         || recipient["session"] != binding.session
         || recipient["kind"] != "codex"
+        || (phase == c2::RegistrationPhase::Queued
+            && serde_json::to_value(binding).ok().as_ref() != Some(recipient))
     {
         return Err(
             "terminal watcher receipt is outside the verified native recipient and lane assignment"
                 .into(),
         );
     }
-    let finished = exact::verify_terminal_build(build, wake, wait.completed_at_ms)?;
+    let finished = exact::verify_terminal_build(build, wake, wait.completed_at_ms, phase)?;
     let target = c2::session_target(&binding.machine, &binding.session);
     let receipts = terminal_receipts(finished, now_ms(), &target)?;
     let through = receipts["covered_until_ms"]
@@ -433,6 +618,7 @@ fn verify_scoped_wake(
             &exact_receipts,
             &message,
             wait.clone(),
+            phase,
         ) {
             Ok(proof) => joined.push((
                 original.to_owned(),
@@ -602,6 +788,7 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 wait,
                 frozen,
                 WakeOriginal::HistoricalSearch,
+                c2::RegistrationPhase::Running,
             )?;
             let delivered_at = proof
                 .delivered_at_ms

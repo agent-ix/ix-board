@@ -453,6 +453,44 @@ pub(crate) struct CompletedWait<'a> {
     pub(crate) prefix: &'a str,
 }
 
+/// Reuse the exact C1 producer join for a queued wait before checking its different Stop authority.
+pub(crate) fn verify_queued_submission(
+    completed: &CompletedWait<'_>,
+    submission: &SubmissionRun,
+    session: &str,
+    lane: &str,
+    children: &[String],
+    status: &Value,
+) -> Result<(), String> {
+    let native = native_turn(completed.prefix, session, &completed.ticket)?;
+    if !native.waiting
+        || native.turn_id != submission.turn_id
+        || Some(native.completed_at_ms) != submission.completed_at_ms
+        || native.job.as_deref() != Some(&completed.job)
+        || native.wake.as_deref() != Some(&completed.wake)
+    {
+        return Err(
+            "queued wait does not match the exact original native role, HALT and closed turn"
+                .into(),
+        );
+    }
+    let mut candidates = native.request_ids;
+    candidates.extend(child_submissions(
+        children,
+        session,
+        native
+            .started_at_ms
+            .map(|start| start..=native.completed_at_ms),
+    )?);
+    let exact = attributed_request(candidates, status, lane, &completed.ticket)?;
+    if exact != submission.request_id {
+        return Err(
+            "frozen queued request is not the unique attributable native build receipt".into(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn latest_completed_wait<'a>(
     rollout: &'a str,
     session: &str,
