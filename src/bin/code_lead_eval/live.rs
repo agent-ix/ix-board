@@ -486,6 +486,8 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         ],
         &private_env,
     )?;
+    configure_private_checkout_trust(&lead_home, &checkout)?;
+    configure_private_checkout_trust(&watcher_home, &checkout)?;
     verify_generated_hooks(
         &lead_home,
         &board,
@@ -1192,6 +1194,56 @@ fn launch_role(
     )
 }
 
+fn configure_private_checkout_trust(home: &Path, checkout: &Path) -> Result<(), String> {
+    use std::io::Write;
+
+    let root = home
+        .parent()
+        .ok_or("the generated role home has no run directory")?
+        .canonicalize()
+        .map_err(|error| format!("resolve the private run directory: {error}"))?;
+    let role_directory = home
+        .file_name()
+        .ok_or("the generated role home has no directory name")?;
+    let resolved_home = home
+        .canonicalize()
+        .map_err(|error| format!("resolve the generated role home: {error}"))?;
+    let checkout = checkout
+        .canonicalize()
+        .map_err(|error| format!("resolve the approved private checkout: {error}"))?;
+    if resolved_home != root.join(role_directory) || checkout != root.join("qualification-checkout")
+    {
+        return Err("project trust requires the generated role home and exact clone in the same private run".into());
+    }
+    let config = resolved_home.join("config.toml");
+    if !fs::symlink_metadata(&config).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Err("project trust requires a regular generated role config".into());
+    }
+    let original = read_text(&config, "generated role config")?;
+    let existing: toml::Table = toml::from_str(&original)
+        .map_err(|error| format!("parse generated role config: {error}"))?;
+    if existing.contains_key("projects") {
+        return Err("fresh generated role config already contains project trust entries".into());
+    }
+    let trusted = toml::Table::from_iter([(
+        "trust_level".to_owned(),
+        toml::Value::String("trusted".into()),
+    )]);
+    let projects =
+        toml::Table::from_iter([(path_arg(&checkout)?.to_owned(), toml::Value::Table(trusted))]);
+    let section = toml::Table::from_iter([("projects".to_owned(), toml::Value::Table(projects))]);
+    let section = toml::to_string(&section)
+        .map_err(|error| format!("encode exact private project trust: {error}"))?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&config)
+        .and_then(|mut file| {
+            writeln!(file, "\n{section}")?;
+            file.sync_all()
+        })
+        .map_err(|error| format!("configure trust for the private checkout: {error}"))
+}
+
 fn trust_configured_role(
     herdr: &PrivateHerdr,
     relay: &PrivateRedis,
@@ -1250,15 +1302,17 @@ fn trust_configured_role(
             } else {
                 return Err("native hook trust prompt has an unexpected selected option".into());
             }
+        } else if terminal.contains("Trust this folder?") {
+            return Err("native Codex did not load the exact private checkout trust entry".into());
         } else {
-            folder_trust_key(&terminal)?
+            None
         };
         if let Some(key) = key {
             verify_foreground_checkout(herdr, relay, pane, &checkout)?;
             let mut send = herdr.command(relay);
             send.args(["pane", "send-keys", pane, key]);
             require_success(
-                "accept trust for the verified disposable checkout or generated hooks",
+                "accept trust for the verified generated hooks",
                 &send
                     .output()
                     .map_err(|e| format!("respond to disposable trust prompt: {e}"))?,
@@ -1282,26 +1336,7 @@ fn trust_configured_role(
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err("the disposable Codex pane did not complete folder and generated hook trust within 45 seconds".into())
-}
-
-fn folder_trust_key(terminal: &str) -> Result<Option<&'static str>, String> {
-    if !terminal.contains("Trust this folder?") {
-        return Ok(None);
-    }
-    let line = |expected: &str| {
-        terminal
-            .lines()
-            .any(|line| line.trim_matches(|ch: char| ch.is_whitespace() || ch == '│') == expected)
-    };
-    if terminal.contains("Codex can read, edit, and run files here")
-        && line("› 1. Trust and continue")
-        && line("2. Back to Agent Command Center")
-    {
-        Ok(Some("enter"))
-    } else {
-        Err("native folder trust did not present the approved Trust and continue selection".into())
-    }
+    Err("the disposable Codex pane did not complete the exact generated hook trust within 45 seconds".into())
 }
 
 fn verify_foreground_checkout(
@@ -2179,21 +2214,32 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-20", "FR-058-AC-2")]
-    fn stock_folder_trust_requires_the_exact_selected_option() {
-        let dialog = concat!(
-            "│ Trust this folder?                             │\n",
-            "│ Codex can read, edit, and run files here.       │\n",
-            "│ › 1. Trust and continue                        │\n",
-            "│   2. Back to Agent Command Center              │\n",
+    fn generated_role_trust_is_limited_to_the_exact_private_clone() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("private run");
+        let home = root.join("lead-codex-home");
+        let checkout = root.join("qualification-checkout");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir(&checkout).unwrap();
+        let config = home.join("config.toml");
+        let original = "cli_auth_credentials_store = \"file\"\n";
+        fs::write(&config, original).unwrap();
+
+        assert!(configure_private_checkout_trust(&home, scratch.path()).is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        configure_private_checkout_trust(&home, &checkout).unwrap();
+        let configured = fs::read_to_string(&config).unwrap();
+        let parsed: toml::Table = toml::from_str(&configured).unwrap();
+        let projects = parsed["projects"].as_table().unwrap();
+        let path = checkout.canonicalize().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(
+            projects[path.to_str().unwrap()]["trust_level"].as_str(),
+            Some("trusted")
         );
-        assert_eq!(folder_trust_key(dialog).unwrap(), Some("enter"));
-        let cancel = dialog.replace("› 1.", "  1.").replace("  2.", "› 2.");
-        assert!(folder_trust_key(&cancel).is_err());
-        assert!(
-            folder_trust_key(&dialog.replace("Trust and continue", "Approve this command"))
-                .is_err()
-        );
-        assert_eq!(folder_trust_key("Do you trust /tmp/other?").unwrap(), None);
+        assert!(parsed.get("hooks").is_none());
+        assert!(configure_private_checkout_trust(&home, &checkout).is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), configured);
     }
 
     #[test]

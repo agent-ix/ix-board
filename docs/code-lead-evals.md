@@ -27,7 +27,9 @@ retained native hook inventory is available. To inspect C5 alone, add
 
 Run each case in its own fresh private Herdr server and Redis program using
 the configured role launcher from dev-team #136. The lead receives only
-`work your scope`. The observer does not steer the lead.
+`work your scope`. The generated role home trusts the exact private clone
+before launch. Codex verifies the generated hook trust in its native prompt.
+The observer does not steer the lead.
 
 | Scenario | Exact ordered lane scope | Required tracker evidence |
 | --- | --- | --- |
