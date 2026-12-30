@@ -52,6 +52,7 @@ pub(super) struct Projection {
     pub block_workers: usize,
     /// Executing tickets marked only by Block-bound workers, which occupy no slot of their own.
     pub block_only: BTreeSet<String>,
+    declared_slots: Option<usize>,
 }
 
 impl Projection {
@@ -59,7 +60,9 @@ impl Projection {
     /// Block worker, and the extra workers on a ticket already counted.
     #[implements("FR-057-AC-17")]
     pub(super) fn occupied(&self) -> usize {
-        self.executing.len() - self.block_only.len() + self.block_workers + self.extra_slots
+        self.declared_slots.unwrap_or_else(|| {
+            self.executing.len() - self.block_only.len() + self.block_workers + self.extra_slots
+        })
     }
 }
 
@@ -123,7 +126,7 @@ fn carried_binding(worker: &WorkerObservation, ticket: &str) -> Option<CarriedBi
     })
 }
 
-#[implements("FR-057-AC-18")]
+#[implements("FR-057-AC-18", "FR-057-AC-22")]
 pub(super) fn halt_ticket<'a>(
     id: &str,
     work: &Snapshot,
@@ -134,6 +137,17 @@ pub(super) fn halt_ticket<'a>(
         return Err("native child evidence is incomplete");
     }
     let worker = child(id, &work.binding.session, native)?;
+    if let Some(declared) = &native.declared_children {
+        let binding = declared
+            .as_ref()
+            .map_err(|reason| *reason)?
+            .binding_for(id)
+            .ok_or("declare_child_binding: current native child has no declared ticket binding")?;
+        return match (binding.kind, binding.tickets.as_slice()) {
+            (super::declared_child::Kind::Delivery, [ticket]) => Ok(ticket),
+            _ => Err("native child has no single-ticket delivery declaration"),
+        };
+    }
     attributed(worker).ok_or("child has no verified ticket worktree")
 }
 
@@ -456,6 +470,30 @@ pub(super) fn reconcile_with_scope(
     ids: &BTreeSet<String>,
     tracker: Option<&WorkspaceSnapshot>,
 ) -> Projection {
+    if let Some(sample) = native
+        && let Some(declared) = &sample.declared_children
+    {
+        let mut projection = reconcile_declared(
+            work,
+            sample,
+            declared.as_ref().map_err(|reason| *reason),
+            now,
+        );
+        if let Some(snapshot) = tracker {
+            for ticket in projection.executing.intersection(ids) {
+                if !snapshot.issues.iter().any(|issue| {
+                    issue.identifier.eq_ignore_ascii_case(ticket)
+                        && crate::model::issue_is_open(issue)
+                }) {
+                    projection.uncertain = true;
+                    projection
+                        .gaps
+                        .push(format!("{ticket}: active worker on closed ticket"));
+                }
+            }
+        }
+        return projection;
+    }
     let requested = native.is_some();
     let native = native.filter(|evidence| evidence.matches(work, now));
     let mut projected = work.clone();
@@ -587,6 +625,7 @@ pub(super) fn reconcile_with_scope(
         extra_slots: 0,
         block_workers: 0,
         block_only: BTreeSet::new(),
+        declared_slots: None,
     };
     if let Some(sample) = native.filter(|_| !unavailable) {
         let open = tracker.map(|snapshot| {
@@ -613,6 +652,121 @@ pub(super) fn reconcile_with_scope(
             }
         }
     }
+    projection
+}
+
+#[implements("FR-057-AC-22")]
+fn reconcile_declared(
+    work: &Snapshot,
+    sample: &Evidence,
+    declared: Result<&super::declared_child::Projection, &'static str>,
+    now: i64,
+) -> Projection {
+    let mut projection = Projection {
+        work: work.clone(),
+        executing: BTreeSet::new(),
+        diagnostics: Vec::new(),
+        gaps: Vec::new(),
+        uncertain: false,
+        extra_slots: 0,
+        unbound: false,
+        block_workers: 0,
+        block_only: BTreeSet::new(),
+        declared_slots: Some(0),
+    };
+    // Ticket declarations and verified native state replace child relay reports.
+    projection
+        .work
+        .assignments
+        .retain(|row| row.pane.is_some() || row.session.is_some());
+    let declared = declared.and_then(|view| {
+        if sample.matches(work, now) && sample.unavailable().is_none() {
+            Ok(view)
+        } else {
+            Err("declared native child inventory is unavailable")
+        }
+    });
+    let declared = match declared {
+        Ok(declared) => declared,
+        Err(reason) => {
+            projection.uncertain = true;
+            projection.unbound = true;
+            projection.gaps.push(reason.into());
+            return projection;
+        }
+    };
+    let mut slots = 0;
+    for worker in sample
+        .workers
+        .iter()
+        .filter(|worker| worker.role == WorkerRole::Worker)
+    {
+        let active = worker.state.is_active();
+        if active {
+            slots += 1;
+        }
+        let Some(binding) = declared.binding_for(&worker.id.0) else {
+            if active {
+                projection.unbound = true;
+                projection.gaps.push(format!(
+                    "{}: declare_child_binding for active worker",
+                    digest(&worker.id.0)
+                ));
+            }
+            continue;
+        };
+        if active {
+            for ticket in &binding.tickets {
+                projection.executing.insert(ticket.clone());
+                projection.diagnostics.push(Reconciliation {
+                    ticket: ticket.clone(),
+                    worker: digest(&worker.id.0),
+                    outcome: if worker.state == WorkerState::Waiting {
+                        "waiting"
+                    } else {
+                        "running"
+                    }
+                    .into(),
+                    reason: "declared native child binding".into(),
+                    carried_binding: None,
+                });
+            }
+        } else if let (super::declared_child::Kind::Delivery, [ticket], Some(scope)) =
+            (binding.kind, binding.tickets.as_slice(), &work.scope)
+            && matches!(worker.state, WorkerState::Completed | WorkerState::Stopped)
+            && let Some(at) = transition(
+                worker,
+                work,
+                now,
+                sample.epochs.since(ticket, scope.set_at_ms),
+            )
+        {
+            projection.work.assignments.push(Assignment {
+                agent_id: format!("{}-{at}", digest(&worker.id.0)),
+                name: String::new(),
+                ticket: ticket.clone(),
+                role: if worker
+                    .provenance
+                    .iter()
+                    .any(|p| p == "native_role:reviewer")
+                {
+                    "reviewer"
+                } else {
+                    "worker"
+                }
+                .into(),
+                status: if worker.state == WorkerState::Completed {
+                    AssignmentStatus::Done
+                } else {
+                    AssignmentStatus::Canceled
+                },
+                reported_at_ms: at,
+                pane: None,
+                session: None,
+            });
+        }
+    }
+    projection.declared_slots = Some(slots);
     projection
 }
 
@@ -669,6 +823,55 @@ mod tests {
             descendants_complete: true,
             issues: vec![],
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-22")]
+    fn declared_worker_and_child_halt_use_the_pair_instead_of_worktree_attribution() {
+        let (_, work, data) = fixture();
+        let ids = BTreeSet::from(["QSL-1".to_owned(), "QSL-2".to_owned(), "QSL-3".to_owned()]);
+        let mut worker = observation();
+        worker.state = WorkerState::Running;
+        worker.provenance.push("worktree_ticket:QSL-3".into());
+        let binding = |kind, tickets: &[&str]| {
+            from_value(json!({
+            "schema":1,"child_id":"child-id","kind":kind,"tickets":tickets,
+            "parent":{"program":"QSL","binding":work.binding,
+                "assignment":{"revision":"generation","set_at_ms":42,"tickets":{"QSL-1":42,"QSL-2":42}}},
+            "source":"declared_repair","call":null,"envelope_sha256":"fixture","committed_at_ms":42
+        })).unwrap()
+        };
+        let mut sample = native::fixture(&work, vec![worker]);
+        sample.declared_children = Some(Ok(super::super::declared_child::Projection {
+            bindings: vec![binding("delivery", &["QSL-2"])],
+            ..Default::default()
+        }));
+        let projection = reconcile(&work, Some(&sample), NOW, &ids, &data);
+        assert_eq!(projection.executing, ["QSL-2".into()].into());
+        assert_eq!(projection.occupied(), 1);
+        assert_eq!(halt_ticket("child-id", &work, &sample, NOW), Ok("QSL-2"));
+
+        sample.declared_children = Some(Ok(super::super::declared_child::Projection {
+            bindings: vec![binding("audit", &["QSL-1", "QSL-2"])],
+            ..Default::default()
+        }));
+        let projection = reconcile(&work, Some(&sample), NOW, &ids, &data);
+        assert_eq!(
+            projection.executing,
+            ["QSL-1".into(), "QSL-2".into()].into()
+        );
+        assert_eq!(projection.occupied(), 1);
+        assert!(halt_ticket("child-id", &work, &sample, NOW).is_err());
+
+        sample.declared_children = Some(Ok(Default::default()));
+        let projection = reconcile(&work, Some(&sample), NOW, &ids, &data);
+        assert!(projection.unbound);
+        assert!(projection.executing.is_empty());
+        assert!(
+            halt_ticket("child-id", &work, &sample, NOW)
+                .unwrap_err()
+                .contains("declare_child_binding")
+        );
     }
 
     #[test]

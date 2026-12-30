@@ -2276,7 +2276,7 @@ fn run_fleet_assign(
         covered,
     } = assign_inputs(lane, refs, description, block, program)?;
     let prepared = record_in_plan(&program, &request, &writer.name, plan, covered);
-    let (mut recording, sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
+    let (mut recording, mut sent) = ix_board::plan::assign::dispatch_after_plan(prepared, || {
         let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
             .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
         if request.block.is_some() {
@@ -2290,6 +2290,7 @@ fn run_fleet_assign(
         }
     })?;
     // A send whose outcome is unknown keeps the plan as recorded: the lane may hold the work.
+    let mut declared_case_failure = None;
     if let Some((store, recorded)) = recording.as_mut() {
         let outcome = match &sent {
             Ok(report) => ix_board::plan::assign::Sent::Committed(report.sent_at_ms),
@@ -2309,10 +2310,36 @@ fn run_fleet_assign(
                 for note in &recorded.notes {
                     eprintln!("plan: {note}");
                 }
+                if let Ok(report) = sent.as_ref()
+                    && report.defects.is_empty()
+                    && let Err(reason) = ix_board::lead::record_declared_case_assignment(
+                        &fleet, &program, report, recorded,
+                    )
+                {
+                    declared_case_failure = Some(reason);
+                }
             }
             Ok(()) => {}
-            Err(error) => eprintln!("plan: the record of the assignment is left as it is: {error}"),
+            Err(error) => {
+                eprintln!("plan: the record of the assignment is left as it is: {error}");
+                if sent.is_ok() {
+                    declared_case_failure = Some(format!(
+                        "the committed assignment has no settled plan authority: {error}"
+                    ));
+                }
+            }
         }
+    }
+    if let Some(reason) = declared_case_failure
+        && let Ok(report) = sent.as_mut()
+    {
+        eprintln!(
+            "declared case: assignment committed but case authority is unavailable: {reason}"
+        );
+        report.defects.push(ix_board::fleet::assign::AssignDefect {
+            kind: "declared_case_unavailable".to_owned(),
+            detail: reason,
+        });
     }
     Ok(sent?)
 }
