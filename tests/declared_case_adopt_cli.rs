@@ -9,7 +9,7 @@ use ix_trace_rs::trace;
 
 #[test]
 #[trace("FR-057-AC-23")]
-fn case_adopt_cli_refuses_untraceable_evidence_before_an_adoption() {
+fn declared_case_adopt_cli_refuses_untraceable_evidence_before_an_adoption() {
     let output = Command::new(env!("CARGO_BIN_EXE_ix-board"))
         .args([
             "lead",

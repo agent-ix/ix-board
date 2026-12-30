@@ -219,6 +219,13 @@ pub(crate) fn child_dispatch_enabled(program: &str, binding: &Binding) -> Result
     if binding.kind != "codex" {
         return Ok(false);
     }
+    // A qualified runtime needs host-local authority for the declared mode.
+    if !cfg!(feature = "declared-lead-policy")
+        && relay_core::machine_name()
+            .is_ok_and(|machine| !machine.as_str().eq_ignore_ascii_case(&binding.machine))
+    {
+        return Ok(false);
+    }
     let Some((process, _owner_home, home, socket)) = optional_configured_role(binding)? else {
         return Ok(false);
     };
@@ -252,6 +259,12 @@ fn role_child_dispatch(
     let mut hooks = std::collections::BTreeSet::new();
     for entry in entries {
         let hook = entry.as_str().ok_or("native role hook grant is invalid")?;
+        if !matches!(
+            hook,
+            "board_stop" | "herdr_session" | "relay" | "child_dispatch"
+        ) {
+            return Err("native role hook grant is invalid");
+        }
         if !hooks.insert(hook) {
             return Err("native role hook grants are ambiguous");
         }

@@ -993,18 +993,13 @@ pub(super) fn inspect_with_native_mode(
         {
             sample.builds = sources::local_builds(&work.binding.address, mode.deadline);
         }
-        let mut sample = sample.with_epochs(&work);
-        if declared {
-            let stop_child = event.as_ref().and_then(|event| event.agent_id.as_deref());
-            sample.declared_children = Some(declared_child::project(
-                &target.program,
-                &work,
-                &sample,
-                crate::work_scope::now_ms(),
-                stop_child,
-            ));
-        }
-        sample
+        let stop_child = event.as_ref().and_then(|event| event.agent_id.as_deref());
+        sample.with_epochs(&work).with_declared_children(
+            &target.program,
+            &work,
+            declared,
+            stop_child,
+        )
     });
     let native = local.as_ref();
     if work.paused.is_none() && work.scope.is_some() && native.is_none() {

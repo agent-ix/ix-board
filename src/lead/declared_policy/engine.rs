@@ -21,6 +21,7 @@ pub(crate) use model::{
 /// Typed failure at the input, export, or availability boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PolicyError {
+    #[cfg_attr(feature = "declared-lead-policy", allow(dead_code))]
     Unavailable,
     Decode(&'static str, usize, usize),
     InvalidPolicy(&'static str),
@@ -89,19 +90,9 @@ impl Policy {
     ) -> Result<Self, PolicyError> {
         let mut policy: Self = decode(policy, "policy")?;
         let lifecycle: LifecycleAuthority = decode(lifecycle, "lifecycle authority")?;
-        let mut execution: ExecutionAuthority = decode(execution, "execution authority")?;
+        let execution: ExecutionAuthority = decode(execution, "execution authority")?;
         validation::validate(&policy, &lifecycle, &execution)?;
-        let selected =
-            execution
-                .lifecycles
-                .remove(&lifecycle.id)
-                .ok_or(PolicyError::InvalidPolicy(
-                    "canonical execution binding is unavailable",
-                ))?;
-        policy.authority = Some(ValidatedAuthority {
-            lifecycle,
-            execution: selected,
-        });
+        policy.authority = Some(ValidatedAuthority { lifecycle });
         Ok(policy)
     }
 
@@ -114,6 +105,7 @@ impl Policy {
     }
 
     /// Rule coverage is read from the export, including the child guard and overlays.
+    #[allow(dead_code, reason = "called by the shared build-time conformance gate")]
     pub(crate) fn rule_ids(&self) -> impl Iterator<Item = &str> {
         self.rules().map(|rule| rule.id.as_str())
     }
@@ -131,6 +123,7 @@ impl Policy {
     }
 
     /// The unique entry state identified by the validated transition graph.
+    #[cfg(test)]
     pub(crate) fn initial_state(&self) -> Result<&str, PolicyError> {
         let mut entries = self
             .case_states()
@@ -159,47 +152,9 @@ impl Policy {
             .find(|edge| edge.from == from && edge.operation == operation && edge.to == to)
     }
 
-    /// Declared canonical execution bindings for an operation.
-    pub(crate) fn execution_bindings(&self, operation: &str) -> &[ExecutionBinding] {
-        self.authority
-            .as_ref()
-            .and_then(|authority| authority.execution.operations.get(operation))
-            .map_or(&[], |operation| operation.bindings.as_slice())
-    }
-
-    /// Canonical state ownership and resume field for a declared role.
-    pub(crate) fn execution_role(&self, role: &str) -> Option<&ExecutionRole> {
-        self.authority.as_ref()?.execution.roles.get(role)
-    }
-
     /// Declared fact identifiers and their authenticated producer families.
     pub(crate) fn fact_sources(&self, fact: &str) -> Option<&[FactSource]> {
         self.facts.get(fact).map(|fact| fact.sources.as_slice())
-    }
-
-    /// Operations and owners referenced by one case row, including advisory ownership.
-    pub(crate) fn case_operations(
-        &self,
-        state: &str,
-    ) -> Result<Vec<(&str, Owner, Option<OperationMode>)>, PolicyError> {
-        Ok(self
-            .case_rule(state)?
-            .branches
-            .iter()
-            .filter_map(|branch| {
-                let effect = &branch.effect;
-                Some((
-                    effect.operation.as_deref()?,
-                    effect.owner?,
-                    effect.operation_mode,
-                ))
-            })
-            .collect())
-    }
-
-    /// Producer evidence for an operation outside the ordinary execution-role bindings.
-    pub(crate) fn operation_evidence(&self, operation: &str) -> Option<&OperationEvidence> {
-        self.operation_evidence.get(operation)
     }
 
     /// Evaluate one typed scenario without performing any I/O or provider action.

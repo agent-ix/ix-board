@@ -473,12 +473,26 @@ pub(super) fn reconcile_with_scope(
     if let Some(sample) = native
         && let Some(declared) = &sample.declared_children
     {
-        return reconcile_declared(
+        let mut projection = reconcile_declared(
             work,
             sample,
             declared.as_ref().map_err(|reason| *reason),
             now,
         );
+        if let Some(snapshot) = tracker {
+            for ticket in projection.executing.intersection(ids) {
+                if !snapshot.issues.iter().any(|issue| {
+                    issue.identifier.eq_ignore_ascii_case(ticket)
+                        && crate::model::issue_is_open(issue)
+                }) {
+                    projection.uncertain = true;
+                    projection
+                        .gaps
+                        .push(format!("{ticket}: active worker on closed ticket"));
+                }
+            }
+        }
+        return projection;
     }
     let requested = native.is_some();
     let native = native.filter(|evidence| evidence.matches(work, now));

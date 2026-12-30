@@ -264,6 +264,24 @@ pub(crate) fn direct_live_child<'a>(
 }
 
 impl Evidence {
+    /// Attach declared child evidence from the native sample used for decisions.
+    #[implements("FR-057-AC-22")]
+    pub(crate) fn with_declared_children(
+        mut self,
+        program: &str,
+        work: &Snapshot,
+        declared: bool,
+        stop_child: Option<&str>,
+    ) -> Self {
+        if declared {
+            let now = crate::work_scope::now_ms();
+            self.declared_children = Some(super::declared_child::project(
+                program, work, &self, now, stop_child,
+            ));
+        }
+        self
+    }
+
     /// Return only the complete relay assignment revision bound to this native sample.
     pub(crate) fn epochs_for_declared_child(
         &self,

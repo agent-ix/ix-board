@@ -10,7 +10,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{DeclareChildBindingArgs, Target, declared_child, epochs, native};
-use crate::lead::declared_policy::{Decision, Input, Policy, PolicyError, Resolution};
+#[cfg(all(test, feature = "declared-lead-policy"))]
+use crate::lead::declared_policy::{Decision, Input, Policy};
+use crate::lead::declared_policy::{PolicyError, Resolution};
 
 /// Persist exact plan/relay/native evidence after a fleet assignment commits.
 pub(crate) fn record_case_assignment(
@@ -76,8 +78,9 @@ mod wire_tests {
 }
 
 /// The model-derived answers for each declared case and the lane-wide Stop.
-#[derive(Debug, Serialize)]
-pub(crate) struct Evaluation {
+#[cfg(all(test, feature = "declared-lead-policy"))]
+#[derive(Debug)]
+struct Evaluation {
     pub(crate) cases: Vec<Decision>,
     pub(crate) lane: Decision,
     /// Number of model fallback outcomes observed in this evaluation.
@@ -114,11 +117,8 @@ pub(crate) fn read_fallback_metrics(program: &str, lane: &str) -> FallbackMetric
 
 /// Evaluate each ordered case before the lane table, preserving fallback outcomes even when an
 /// independent case move wins lane priority.
-pub(crate) fn evaluate(
-    policy: &Policy,
-    cases: &[Input],
-    lane: &Input,
-) -> Result<Evaluation, PolicyError> {
+#[cfg(all(test, feature = "declared-lead-policy"))]
+fn evaluate(policy: &Policy, cases: &[Input], lane: &Input) -> Result<Evaluation, PolicyError> {
     if !matches!(lane, Input::Lane { .. })
         || cases
             .iter()
@@ -158,20 +158,6 @@ pub(crate) fn evaluate(
         lane_fallback_events,
         fallback_events,
     })
-}
-
-/// Cumulative telemetry is deliberately independent of the policy decision.
-pub(crate) fn record_fallbacks(
-    program: &str,
-    lane: &str,
-    evaluation: &Evaluation,
-) -> Result<(), &'static str> {
-    record_fallback_increments(
-        program,
-        lane,
-        evaluation.on_unknown_events,
-        evaluation.lane_fallback_events,
-    )
 }
 
 pub(crate) fn record_resolution_counts(
@@ -459,6 +445,8 @@ mod tests {
         assert_eq!(evaluated.cases[0].resolution, Resolution::OnUnknown);
         assert_eq!(evaluated.lane.ticket.as_deref(), Some("SWM-1388"));
         assert_eq!(evaluated.lane.effect.operation.as_deref(), Some("close"));
+        assert_eq!(evaluated.on_unknown_events, 1);
+        assert_eq!(evaluated.lane_fallback_events, 0);
         assert_eq!(evaluated.fallback_events, 1);
     }
 

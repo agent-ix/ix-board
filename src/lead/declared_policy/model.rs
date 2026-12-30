@@ -337,7 +337,6 @@ pub(crate) struct Policy {
 #[derive(Debug)]
 pub(super) struct ValidatedAuthority {
     pub(super) lifecycle: LifecycleAuthority,
-    pub(super) execution: Execution,
 }
 
 #[derive(Debug, Deserialize)]

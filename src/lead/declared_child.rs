@@ -997,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn delivery_is_one_ticket_and_audit_is_a_unique_scope_subset() {
         let delivery = parse_envelope(&envelope("delivery", &["SWM-1389"]), &assigned())
             .unwrap()
@@ -1013,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn envelope_digest_is_normalized_but_keeps_the_separate_task_text() {
         let first = r#"{"format":"aidlc-child-dispatch/1","kind":"audit","tickets":["SWM-1308","SWM-1389"],"task":"Audit both assignments."}"#;
         let reordered = r#"{ "task":"Audit both assignments.","tickets":["SWM-1389","SWM-1308"],"kind":"audit","format":"aidlc-child-dispatch/1" }"#;
@@ -1026,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn malformed_overscoped_duplicate_and_wrong_kind_envelopes_refuse() {
         assert!(
             parse_envelope(
@@ -1050,7 +1050,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn native_response_requires_an_exact_json_agent_id() {
         assert_eq!(
             returned_agent_id(
@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn stock_spawn_inputs_with_and_without_optional_native_fields_are_accepted() {
         let message = envelope("delivery", &["SWM-1389"]);
         for input in [
@@ -1096,7 +1096,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn exact_native_pre_call_is_enough_when_post_output_is_not_in_rollout_yet() {
         let message = envelope("delivery", &["SWM-1389"]);
         let records = vec![
@@ -1116,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-12")]
+    #[trace("FR-057-AC-22")]
     fn hook_tuple_requires_exact_live_parent_session_and_call_fields() {
         let event: HookEvent = serde_json::from_value(json!({
             "hook_event_name":"PreToolUse","session_id":"parent","turn_id":"turn-1",
