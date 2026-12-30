@@ -699,8 +699,10 @@ impl Watch {
                         Some(stored)
                     }
                 } else {
-                    if !recovery::eligible_row(row, &report) {
-                        return Err("replacement Codex lease rebind requires a verified idle lane");
+                    if !replacement_may_rebind(row, &report, &expected, now) {
+                        return Err(
+                            "replacement Codex lease rebind requires verified native quiescence and only the awaited build",
+                        );
                     }
                     Some(rebind_from_stored(
                         &stored,
@@ -899,6 +901,55 @@ fn resumed_attempt_running(
             && attempt.queued_at_ms == request.queued_at_ms
             && attempt.running_at_ms == request.running_at_ms
     }) && running.next().is_none()
+}
+
+#[implements("FR-058-AC-5")]
+fn replacement_may_rebind(
+    row: &LaneRow,
+    report: &Report,
+    expected: &CodexWakeLease,
+    now: i64,
+) -> bool {
+    if work_binding(&report.binding).as_ref() != Some(&expected.recipient) {
+        return false;
+    }
+    if recovery::eligible_row(row, report) {
+        return true;
+    }
+    let Some(activity) = &row.activity else {
+        return false;
+    };
+    let input = &activity.sources;
+    if row.class != crate::fleet::ClassKind::Waiting
+        || row.pause.is_some()
+        || !row.evidence_complete
+        || !report.native_complete
+        || !activity.signals.ready_for_prompt()
+        || !input.pane_live
+        || input.host_probe.value != Some(true)
+        || input.host_probe.unknown.is_some()
+        || !recovery::observed_assignment_matches(row, report)
+        || input
+            .turn
+            .value
+            .as_ref()
+            .and_then(|turn| turn.session_id.value())
+            != Some(&report.binding.session)
+        || crate::fleet::activity::native_quiescence(input, now).is_none()
+    {
+        return false;
+    }
+    let Some(source_time) = input
+        .builds_observed_at_ms
+        .filter(|at| fresh_ms(now, *at, SOURCE_AGE_MS))
+    else {
+        return false;
+    };
+    input.builds.unknown.is_none()
+        && input.builds.value.as_ref().is_some_and(|builds| {
+            (builds.running, builds.queued, builds.processes) == (1, 0, 0)
+                && resumed_attempt_running(&builds.tickets, expected, source_time)
+        })
 }
 
 #[implements("FR-058-AC-5")]

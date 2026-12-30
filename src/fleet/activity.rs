@@ -371,10 +371,32 @@ pub(crate) fn closed_epoch(turn: &super::evidence::TurnFacts) -> Option<String> 
 /// Any unknown fact gives none.
 #[implements("FR-054-AC-3", "FR-054-AC-10", "FR-034-AC-48")]
 pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Option<IdleProof> {
-    if input.turn.unknown.is_some()
-        || input.workers.unknown.is_some()
-        || input.builds.unknown.is_some()
-    {
+    if input.builds.unknown.is_some() {
+        return None;
+    }
+    let builds = input.builds.value.as_ref()?;
+    if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
+        return None;
+    }
+    let (native, watermark) = native_quiescence(input, observed_ms)?;
+    // A recent finish without an exact timestamp cannot justify carrying an older idle boundary.
+    let window_ms = i64::try_from(recent_build_secs).ok()?.checked_mul(1000)?;
+    let proven_since_ms = (builds.finished_recent == 0 && window_ms >= IDLE_AFTER_MS)
+        .then_some(watermark.max(observed_ms.saturating_sub(window_ms)));
+    let epoch = digest(&(
+        native,
+        watermark,
+        proven_since_ms.is_none().then_some(observed_ms),
+    ))?;
+    Some(IdleProof {
+        epoch,
+        proven_since_ms,
+    })
+}
+
+/// Proof of a closed native turn and complete, inactive native worker history.
+pub(crate) fn native_quiescence(input: &Input, observed_ms: i64) -> Option<(String, i64)> {
+    if input.turn.unknown.is_some() || input.workers.unknown.is_some() {
         return None;
     }
     let turn = input.turn.value.as_ref()?;
@@ -422,27 +444,6 @@ pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Op
         };
         watermark = watermark.max(worker.last_activity_at?).max(changed);
     }
-    let builds = input.builds.value.as_ref()?;
-    if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
-        return None;
-    }
     let watermark = i64::try_from(watermark).ok()?.checked_mul(1000)?;
-    if watermark > observed_ms {
-        return None;
-    }
-    // The shared policy supplies the recent-build window. Its producer classifies finished
-    // requests over that complete window; a recent finish with no exact timestamp cannot
-    // justify carrying an older native idle boundary.
-    let window_ms = i64::try_from(recent_build_secs).ok()?.checked_mul(1000)?;
-    let proven_since_ms = (builds.finished_recent == 0 && window_ms >= IDLE_AFTER_MS)
-        .then_some(watermark.max(observed_ms.saturating_sub(window_ms)));
-    let epoch = digest(&(
-        native,
-        watermark,
-        proven_since_ms.is_none().then_some(observed_ms),
-    ))?;
-    Some(IdleProof {
-        epoch,
-        proven_since_ms,
-    })
+    (watermark <= observed_ms).then_some((native, watermark))
 }
