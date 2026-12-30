@@ -11,11 +11,11 @@ review_set: subset
 
 ## Summary
 
-Adoption compares the named recipient, assignment epoch, session generation, case revision, read receipt and acted proof in the Board commit. A decline or expiry keeps custody at the original owner and updates the proper M12 case.
+M12's Board adoption compares the named recipient, assignment epoch, session generation, case revision, original E101/E105 identities and live grant. M21 verifies committed E075 as a projection. The matching and stale guards share one authenticated generation verdict, and the three durable offer origins arm the same exact P20 instance. Decline, withdrawal, expiry and supersession retain existing assignment custody.
 
 ### Review selection
 
-- Scope: large, covering one cross-repository operating requirement, 18 source rows, 44 typed binding variants and 10 states.
+- Scope: large, covering one cross-repository operating requirement, 18 source rows, 47 typed binding variants and 10 states.
 - Methods: base, integrity, dependency, failure-domain and scope-boundary, with direct object and criterion-strength checks.
 - Reason: the draft defines a shared interface and its cross-repository evidence and custody responsibilities.
 - Skipped: other lenses are outside the selected boundaries. The module catalog contains a skeleton and no applicable active AssuranceProfile was found.

@@ -15,7 +15,7 @@ This candidate contains Board E372 and E373. Relay #150 supplies E105 from the a
 
 ### Review selection
 
-- Scope: large, covering one cross-repository operating requirement, 18 source rows, 44 typed binding variants and 10 states.
+- Scope: large, covering one cross-repository operating requirement, 18 source rows, 47 typed binding variants and 10 states.
 - Methods: base, integrity, dependency, failure-domain and scope-boundary, with direct object and criterion-strength checks.
 - Reason: the draft defines a shared interface and its cross-repository evidence and custody responsibilities.
 - Skipped: other lenses are outside the selected boundaries. The module catalog contains a skeleton and no applicable active AssuranceProfile was found.

@@ -11,11 +11,11 @@ review_set: subset
 
 ## Summary
 
-Quire semantic extraction against explicit corpus members found zero machine diagnostics. The FSL model explores 3,072 finite cases and named positive and negative witnesses. The normalized machine binds 17 source rows. The FR preserves all 18.
+Quire semantic extraction against explicit corpus members found zero machine diagnostics and extracted 47 transition bindings and three P20 origins. The FSL model checks 3,072 one-offer adoption cases and named custody sequences. The normalized machine binds 17 source rows. The FR preserves all 18.
 
 ### Review selection
 
-- Scope: large, covering one cross-repository operating requirement, 18 source rows, 44 typed binding variants and 10 states.
+- Scope: large, covering one cross-repository operating requirement, 18 source rows, 47 typed binding variants and 10 states.
 - Methods: base, integrity, dependency, failure-domain and scope-boundary, with direct object and criterion-strength checks.
 - Reason: the draft defines a shared interface and its cross-repository evidence and custody responsibilities.
 - Skipped: other lenses are outside the selected boundaries. The module catalog contains a skeleton and no applicable active AssuranceProfile was found.
