@@ -682,7 +682,7 @@ fn a_comparison_says_what_more_workers_bring_and_where_needs_hold_the_work() {
         ),
         (
             json!({"plans":[{"name":"X", "add":{"workers":4_000_000}}]}),
-            "at most 1000",
+            "at most 100",
         ),
     ] {
         let error = ask(question).unwrap_err();
@@ -715,6 +715,15 @@ fn a_resource_that_does_not_help_names_what_holds_the_work_instead() {
         text.contains("More workers bring little: reviewers hold it."),
         "{text}"
     );
+
+    // One worker and one reviewer hold the work together, and more of one leaves the other.
+    let both = json!([
+        {"address":"h:s:w", "slots":1},
+        {"address":"h:s:r", "slots":1, "binding":{"domain":"o/r", "role":"reviewer"}}
+    ]);
+    let told = asked(&open_tickets(8, None), &both, &json!({})).unwrap();
+    assert_eq!(told.adding[0].then, Some(Constraint::Reviewer));
+    assert_eq!(told.adding[2].then, Some(Constraint::Lane));
 
     // Every ticket is assigned to one worker, and no other may take it.
     let one = json!([{"address":"h:s:w", "slots":1}]);

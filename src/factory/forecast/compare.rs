@@ -27,7 +27,7 @@ const FORMAT: &str = "forecast-comparison/1";
 /// The most of one resource that the search adds.
 const MOST: u32 = 64;
 /// The most that a question may add of one resource.
-const LIMIT: u32 = 1000;
+const LIMIT: u32 = 100;
 /// Finishes this close, in parts of the time that is left, count as the same.
 const SAME: i64 = 50;
 
@@ -177,7 +177,7 @@ impl fmt::Display for Kind {
 pub struct Adding {
     /// The resource.
     pub kind: Kind,
-    /// The fewest to add after which more bring little; absent when none can be added.
+    /// How many to add, after which more bring little; absent when none can be added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enough: Option<u32>,
     /// How much sooner the median is with that many.
@@ -295,7 +295,7 @@ impl Asker<'_> {
         })
     }
 
-    /// The fewest more of one resource that come close to the most that is tried.
+    /// How many more of one resource come close to the most that is tried, when one fewer does not.
     #[implements("FR-101-AC-3")]
     fn adding(&self, kind: Kind, current: &Column, least: i64) -> Result<Adding, FactoryError> {
         let now = median(&current.finish).unwrap_or(least);
@@ -315,21 +315,21 @@ impl Asker<'_> {
             }
         };
         let best = median(&most.finish).unwrap_or(now);
-        let (mut few, mut enough, mut found) = (0, MOST, most);
+        let (mut few, mut enough) = (0, MOST);
+        let mut at = best;
         if same(now, best) {
-            (enough, found) = (0, current.clone());
+            (enough, at) = (0, now);
         }
         while enough - few > 1 {
             let count = few.midpoint(enough);
             let (column, _) = try_more(count)?;
-            if median(&column.finish).is_some_and(|at| same(at, best)) {
-                (enough, found) = (count, column);
-            } else {
-                few = count;
+            match median(&column.finish).filter(|at| same(*at, best)) {
+                Some(near) => (enough, at) = (count, near),
+                None => few = count,
             }
         }
-        let at = median(&found.finish).unwrap_or(now);
-        let other = found
+        // With fewer, work can still wait for what more of it would no longer bring sooner.
+        let other = most
             .waits
             .iter()
             .filter(|(wait, _)| **wait != Constraint::Dependency);

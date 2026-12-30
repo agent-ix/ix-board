@@ -78,9 +78,6 @@ struct ForecastArgs {
     /// Put other plans beside the plan as it is, for one finish, from a JSON question.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["order", "scenario"])]
     compare: Option<PathBuf>,
-    /// Print the comparison as JSON.
-    #[arg(long, requires = "compare")]
-    json: bool,
     /// Use the versioned operation forecast and its separate issue archive.
     #[arg(long)]
     operation_model: bool,
@@ -286,7 +283,7 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
             Ok(0)
         }
         Action::View(args) => view_command(args, json),
-        Action::Forecast(args) => forecast_command(args),
+        Action::Forecast(args) => forecast_command(args, json),
     }
 }
 
@@ -792,7 +789,7 @@ fn json_file<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T
 }
 
 #[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
-fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
+fn forecast_command(args: &ForecastArgs, json: bool) -> Result<u8, Failure> {
     use super::{
         forecast::{ForecastModel, forecast, forecast_for_model, issue},
         model::ItemId,
@@ -833,7 +830,7 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
             &json_file(path)?,
             args.operation_model,
         )?;
-        if args.json {
+        if json {
             let text = serde_json::to_string_pretty(&comparison);
             println!(
                 "{}",
