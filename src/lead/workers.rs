@@ -54,6 +54,15 @@ pub(super) struct Projection {
     pub block_only: BTreeSet<String>,
 }
 
+/// Resolve a child declaration only from a complete declared-child projection.
+/// This helper deliberately has no legacy worktree/CWD fallback.
+pub(crate) fn declared_binding_for<'a>(
+    declared: &'a super::declared_child::Projection,
+    child_id: &str,
+) -> Option<&'a super::declared_child::DeclaredBinding> {
+    declared.binding_for(child_id)
+}
+
 impl Projection {
     /// Slots in use: one per executing ticket not covered only by a Block worker, one per
     /// Block worker, and the extra workers on a ticket already counted.

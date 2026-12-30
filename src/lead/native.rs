@@ -226,7 +226,53 @@ pub(crate) struct Evidence {
     unavailable: Option<&'static str>,
 }
 
+/// Return one exact, current direct child from complete native lifecycle evidence.
+/// A missing child is distinct from an unavailable or conflicting inventory.
+pub(crate) fn direct_live_child<'a>(
+    sample: &'a Evidence,
+    work: &Snapshot,
+    child_id: &str,
+    now_ms: i64,
+) -> Result<&'a WorkerObservation, &'static str> {
+    if !sample.matches(work, now_ms) || sample.unavailable().is_some() || child_id.is_empty() {
+        return Err("native child inventory unavailable");
+    }
+    let mut found = sample
+        .workers
+        .iter()
+        .filter(|worker| worker.id.0 == child_id);
+    let worker = found.next().ok_or("native child is not present")?;
+    if found.next().is_some()
+        || worker.role != WorkerRole::Worker
+        || worker.parent_id.as_ref().map(|parent| parent.0.as_str())
+            != Some(work.binding.session.as_str())
+        || worker.declared_depth.is_some_and(|depth| depth != 1)
+        || !worker.descendants_complete
+        || !worker.issues.is_empty()
+        || !worker.state.is_active()
+        || worker.observed_at.checked_mul(1000).is_none_or(|observed| {
+            i64::try_from(observed)
+                .ok()
+                .is_none_or(|observed| !super::fresh_ms(now_ms, observed, super::REPORT_AGE_MS))
+        })
+    {
+        return Err("native child identity or state is incomplete or conflicting");
+    }
+    Ok(worker)
+}
+
 impl Evidence {
+    /// Return only the complete relay assignment revision bound to this native sample.
+    pub(crate) fn epochs_for_declared_child(
+        &self,
+        work: &Snapshot,
+    ) -> Result<super::epochs::Epochs, &'static str> {
+        if self.unavailable().is_some() || self.epochs.assignment_revision(work).is_none() {
+            return Err("verified native assignment revision unavailable");
+        }
+        Ok(self.epochs.clone())
+    }
+
     #[implements("FR-057-AC-13")]
     pub(crate) fn with_epochs(mut self, work: &Snapshot) -> Self {
         if self.unavailable.is_none() {
