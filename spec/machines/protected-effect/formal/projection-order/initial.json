@@ -1,0 +1,59 @@
+{
+  "format": "filament.state.snapshot/v1",
+  "identity": {
+    "authority": "agent-ix",
+    "identity": "ix://agent-ix/i53-m31-projection-order/initial"
+  },
+  "model": {
+    "identity": "agent-ix/i53-m31-projection-order"
+  },
+  "observation": "current",
+  "anchor": {
+    "kind": "initialization",
+    "name": "start"
+  },
+  "populations": [
+    {
+      "population": "ix://agent-ix/i53-m31-projection-order/boundaries",
+      "complete": true,
+      "objects": [
+        {
+          "key": "only",
+          "type": "ix://agent-ix/i53-m31-projection-order/Boundary",
+          "fields": {
+            "id": {
+              "integer": "1"
+            },
+            "stage": {
+              "integer": "0"
+            },
+            "reserveProjected": {
+              "boolean": false
+            },
+            "dispatchProjected": {
+              "boolean": false
+            },
+            "invoked": {
+              "integer": "0"
+            },
+            "claimUnknown": {
+              "boolean": false
+            },
+            "prematureProjection": {
+              "boolean": false
+            },
+            "readbackOwner": {
+              "boolean": false
+            },
+            "m14Accepted": {
+              "boolean": false
+            },
+            "scopeMatches": {
+              "boolean": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

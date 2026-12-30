@@ -6,7 +6,7 @@ profile v = "filament.value.complete/v1";
 
 enum Agent { Intended, Other, Unknown }
 enum Evidence { Missing, Delivered, Read, Acted }
-enum Phase { Offered, DeliveryPending, Read, Accepted, Adopted, Withdrawn, Expired, Ended }
+enum Phase { Unopened, Offered, DeliveryPending, Read, Accepted, Adopted, Withdrawn, Expired, Ended }
 
 function verifiedAcceptance using v(actor: Agent, proof: Evidence, exactHandoff: Boolean,
                                     exactGeneration: Boolean, readVerified: Boolean): Boolean pure {
@@ -15,8 +15,8 @@ function verifiedAcceptance using v(actor: Agent, proof: Evidence, exactHandoff:
 
 function adopt using v(phase: Phase, actor: Agent, proof: Evidence, exactHandoff: Boolean,
                         exactGeneration: Boolean, readVerified: Boolean, currentCase: Boolean,
-                        currentEpoch: Boolean, authorized: Boolean): Phase pure {
-  if phase = Phase::Accepted and currentCase and currentEpoch and authorized
+                        currentEpoch: Boolean, authorized: Boolean, issuedUptakeVerified: Boolean): Phase pure {
+  if phase = Phase::Accepted and currentCase and currentEpoch and authorized and issuedUptakeVerified
     and verifiedAcceptance(actor, proof, exactHandoff, exactGeneration, readVerified)
   then Phase::Adopted else phase
 }
@@ -25,12 +25,15 @@ enum OfferId { Selected, Competing }
 enum Generation { Original, Successor }
 enum ReadId { Missing, Original, Successor }
 enum ActedId { Missing, Original, Successor }
-enum Origin { Committed, Appended, Transfer }
+enum OpeningKind { DirectCommit, DirectAppend, TransferRequest }
+enum OccurrenceKind { None, E073, E074, E075, E076, E077, E101, E105, E106, E333 }
 enum DeadlineState { Armed, Cancelled, Fired, Unset }
 enum ClockProof { Due, Early, Stale }
 enum Commit { Write, Replay, Refuse }
 enum TransferRule { NoSeparateApproval, SeparateApproval, Unknown }
 enum SpendState { Unspent, SpentHere, SpentElsewhere }
+enum AdoptionRoute { NativeBinding, RelayBinding, Unverified }
+enum IssuanceStatus { VerifiedAbsent, Present, Unknown }
 
 record DefinitionRef {
   issuerKey: Integer;
@@ -63,17 +66,53 @@ record AdoptionEffect {
 }
 
 record OriginalOccurrence {
+  kind: OccurrenceKind;
   issuerKey: Integer;
   occurrenceId: Integer;
   contentValue: Integer;
 }
 
-function occurrenceRef using v(issuerKey: Integer, occurrenceId: Integer, contentValue: Integer): OriginalOccurrence pure {
-  OriginalOccurrence {issuerKey: issuerKey, occurrenceId: occurrenceId, contentValue: contentValue}
+record OpeningEvidence {
+  kind: OpeningKind;
+  original: OriginalOccurrence;
+  authorized: Boolean;
+  exactLaneHandoff: Boolean;
+}
+
+record IssuanceReadback {
+  transfer: OriginalOccurrence;
+  issuance: OriginalOccurrence;
+  acted: ActedId;
+  boardVerified: Boolean;
+  bindingMatches: Boolean;
+}
+
+record UptakeReadback {
+  kind: OccurrenceKind;
+  exactIssuedBinding: Boolean;
+  originalProtectedTurn: Boolean;
+  currentSeat: Boolean;
+  seatGeneration: Generation;
+  turnGeneration: Generation;
+  route: AdoptionRoute;
+  exactRouteConsumption: Boolean;
+}
+
+record IssuanceCut {
+  offer: OfferId;
+  transfer: OriginalOccurrence;
+  status: IssuanceStatus;
+  sameCut: Boolean;
+  commitFenced: Boolean;
+}
+
+function occurrenceRef using v(kind: OccurrenceKind, issuerKey: Integer, occurrenceId: Integer,
+                               contentValue: Integer): OriginalOccurrence pure {
+  OriginalOccurrence {kind: kind, issuerKey: issuerKey, occurrenceId: occurrenceId, contentValue: contentValue}
 }
 
 function sameOccurrence using v(a: OriginalOccurrence, b: OriginalOccurrence): Boolean pure {
-  a.issuerKey = b.issuerKey and a.occurrenceId = b.occurrenceId and a.contentValue = b.contentValue
+  a.kind = b.kind and a.issuerKey = b.issuerKey and a.occurrenceId = b.occurrenceId and a.contentValue = b.contentValue
 }
 
 function definitionRef using v(issuerKey: Integer, definitionId: Integer, definitionRevision: Integer): DefinitionRef pure {
@@ -86,7 +125,7 @@ function sameDefinition using v(a: DefinitionRef, b: DefinitionRef): Boolean pur
 
 record OfferState {
   offer: OfferId;
-  definingKind: Origin;
+  definingOccurrence: OriginalOccurrence;
   phase: Phase;
   generation: Generation;
   readReceipt: ReadId;
@@ -94,28 +133,44 @@ record OfferState {
   deadlineState: DeadlineState;
   roleDefinition: DefinitionRef;
   taskDefinition: DefinitionRef;
+  issuanceOccurrence: OriginalOccurrence;
   adoptionOccurrence: OriginalOccurrence;
 }
 
-function openWithDefinitions using v(offer: OfferId, definingKind: Origin, deadlineState: DeadlineState,
+function openWithDefinitions using v(offer: OfferId, evidence: OpeningEvidence, p20Configured: Boolean,
                                      roleDefinition: DefinitionRef, taskDefinition: DefinitionRef): OfferState pure {
+  let authorizedHandoff: Boolean = evidence.kind = OpeningKind::TransferRequest
+    and evidence.original.kind = OccurrenceKind::E076
+    and evidence.authorized and evidence.exactLaneHandoff in
   OfferState {
-    offer: offer, definingKind: definingKind, phase: Phase::Offered, generation: Generation::Original,
-    readReceipt: ReadId::Missing, actedReceipt: ActedId::Missing, deadlineState: deadlineState,
-    roleDefinition: roleDefinition, taskDefinition: taskDefinition, adoptionOccurrence: occurrenceRef(0, 0, 0)
+    offer: offer, definingOccurrence: evidence.original,
+    phase: if authorizedHandoff then Phase::Offered else Phase::Unopened, generation: Generation::Original,
+    readReceipt: ReadId::Missing, actedReceipt: ActedId::Missing,
+    deadlineState: if authorizedHandoff and p20Configured then DeadlineState::Armed else DeadlineState::Unset,
+    roleDefinition: roleDefinition, taskDefinition: taskDefinition,
+    issuanceOccurrence: occurrenceRef(OccurrenceKind::None, 0, 0, 0),
+    adoptionOccurrence: occurrenceRef(OccurrenceKind::None, 0, 0, 0)
   }
 }
 
-function openOffer using v(offer: OfferId, definingKind: Origin, deadlineState: DeadlineState): OfferState pure {
-  openWithDefinitions(offer, definingKind, deadlineState, definitionRef(7, 81, 3), definitionRef(14, 51, 5))
+function transferRequest using v(): OpeningEvidence pure {
+  OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: occurrenceRef(OccurrenceKind::E076, 7, 76, 1),
+    authorized: true, exactLaneHandoff: true
+  }
+}
+
+function openOffer using v(offer: OfferId, evidence: OpeningEvidence, p20Configured: Boolean): OfferState pure {
+  openWithDefinitions(offer, evidence, p20Configured, definitionRef(7, 81, 3), definitionRef(14, 51, 5))
 }
 
 function advanceOffer using v(offer: OfferState, phase: Phase, generation: Generation,
                               readReceipt: ReadId, actedReceipt: ActedId, deadlineState: DeadlineState): OfferState pure {
   OfferState {
-    offer: offer.offer, definingKind: offer.definingKind, phase: phase, generation: generation,
+    offer: offer.offer, definingOccurrence: offer.definingOccurrence, phase: phase, generation: generation,
     readReceipt: readReceipt, actedReceipt: actedReceipt, deadlineState: deadlineState,
-    roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition, adoptionOccurrence: offer.adoptionOccurrence
+    roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition,
+    issuanceOccurrence: offer.issuanceOccurrence, adoptionOccurrence: offer.adoptionOccurrence
   }
 }
 
@@ -136,14 +191,47 @@ function recordActed using v(offer: OfferState, id: OfferId, generation: Generat
   else offer
 }
 
-function tryCommit using v(offer: OfferState, id: OfferId, generation: Generation, readReceipt: ReadId,
+function recordIssuance using v(offer: OfferState, evidence: IssuanceReadback): OfferState pure {
+  if offer.phase = Phase::Accepted and offer.issuanceOccurrence.kind = OccurrenceKind::None
+    and evidence.issuance.kind = OccurrenceKind::E077 and evidence.boardVerified
+    and sameOccurrence(offer.definingOccurrence, evidence.transfer) and evidence.bindingMatches
+    and offer.actedReceipt = evidence.acted and evidence.acted != ActedId::Missing
+  then OfferState {
+    offer: offer.offer, definingOccurrence: offer.definingOccurrence, phase: offer.phase, generation: offer.generation,
+    readReceipt: offer.readReceipt, actedReceipt: offer.actedReceipt, deadlineState: DeadlineState::Cancelled,
+    roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition,
+    issuanceOccurrence: evidence.issuance, adoptionOccurrence: offer.adoptionOccurrence
+  }
+  else offer
+}
+
+function recordSupersession using v(offer: OfferState, kind: OccurrenceKind,
+                                    independentlyVerified: Boolean, displacesOffer: Boolean): OfferState pure {
+  if (offer.phase = Phase::Offered or offer.phase = Phase::DeliveryPending
+      or offer.phase = Phase::Read or offer.phase = Phase::Accepted)
+    and (kind = OccurrenceKind::E077 or kind = OccurrenceKind::E106)
+    and independentlyVerified and displacesOffer
+  then advanceOffer(offer, Phase::Ended, offer.generation, offer.readReceipt, offer.actedReceipt, DeadlineState::Cancelled)
+  else offer
+}
+
+function uptakeMatches using v(proof: UptakeReadback): Boolean pure {
+  proof.kind = OccurrenceKind::E333 and proof.exactIssuedBinding and proof.originalProtectedTurn
+    and proof.currentSeat and proof.turnGeneration = proof.seatGeneration
+    and (proof.route = AdoptionRoute::NativeBinding
+      or (proof.route = AdoptionRoute::RelayBinding and proof.exactRouteConsumption))
+}
+
+// The offer generation here is immutable issuance provenance. Uptake supplies the current seat separately.
+function tryCommit using v(offer: OfferState, id: OfferId, recordedGeneration: Generation, readReceipt: ReadId,
                            actedReceipt: ActedId, currentCase: Boolean, currentEpoch: Boolean,
                            verifiedAdmission: Boolean): Commit pure {
-  if offer.offer != id or offer.generation != generation or offer.readReceipt != readReceipt
+  if offer.offer != id or offer.generation != recordedGeneration or offer.readReceipt != readReceipt
     or offer.actedReceipt != actedReceipt or readReceipt = ReadId::Missing or actedReceipt = ActedId::Missing
   then Commit::Refuse
   else if offer.phase = Phase::Adopted then Commit::Replay
-  else if offer.phase = Phase::Accepted and currentCase and currentEpoch and verifiedAdmission then Commit::Write
+  else if offer.phase = Phase::Accepted and offer.issuanceOccurrence.kind = OccurrenceKind::E077
+    and currentCase and currentEpoch and verifiedAdmission then Commit::Write
   else Commit::Refuse
 }
 
@@ -154,29 +242,36 @@ function exactBindings using v(offer: OfferState, bindings: BindingReadback): Bo
     and sameDefinition(offer.taskDefinition, bindings.caseTask)
 }
 
-function transferAdmitted using v(proof: AuthorityReadback): Boolean pure {
+function exactTransferApproval using v(proof: AuthorityReadback): Boolean pure {
+  proof.rule = TransferRule::SeparateApproval and proof.approvalBindingCurrent
+    and proof.namedApprovalId = proof.presentedApprovalId and proof.namedApprovalId != proof.assignmentGrantId
+}
+
+function transferSettled using v(proof: AuthorityReadback): Boolean pure {
   proof.rule = TransferRule::NoSeparateApproval
-    or (proof.rule = TransferRule::SeparateApproval and proof.approvalBindingCurrent
-      and proof.namedApprovalId = proof.presentedApprovalId and proof.namedApprovalId != proof.assignmentGrantId
-      and proof.approvalSpendState = SpendState::Unspent)
+    or (exactTransferApproval(proof) and proof.approvalSpendState = SpendState::SpentHere)
+}
+
+// Board plans any distinct approval spend on issuance, before M21 sees E077.
+function spendApprovalAtIssue using v(proof: AuthorityReadback, newIssuance: Boolean): Boolean pure {
+  newIssuance and exactTransferApproval(proof) and proof.approvalSpendState = SpendState::Unspent
 }
 
 function planAdoption using v(offer: OfferState, id: OfferId, generation: Generation, readReceipt: ReadId,
                               actedReceipt: ActedId, currentCase: Boolean, currentEpoch: Boolean,
-                              bindings: BindingReadback, proof: AuthorityReadback,
+                              bindings: BindingReadback, proof: AuthorityReadback, uptake: UptakeReadback,
                               occurrence: OriginalOccurrence): AdoptionEffect pure {
   let replaying: Boolean = offer.phase = Phase::Adopted in
   let decision: Commit = if replaying then
     if sameOccurrence(offer.adoptionOccurrence, occurrence)
     then tryCommit(offer, id, generation, readReceipt, actedReceipt, false, false, false)
     else Commit::Refuse
-  else if exactBindings(offer, bindings)
+  else if occurrence.kind = OccurrenceKind::E075 and exactBindings(offer, bindings)
     then tryCommit(offer, id, generation, readReceipt, actedReceipt, currentCase, currentEpoch,
-                   proof.assignmentSettled and transferAdmitted(proof))
+                   proof.assignmentSettled and transferSettled(proof) and uptakeMatches(uptake))
     else Commit::Refuse in
   AdoptionEffect {
-    decision: decision, spendAssignment: false,
-    spendTransfer: decision = Commit::Write and proof.rule = TransferRule::SeparateApproval
+    decision: decision, spendAssignment: false, spendTransfer: false
   }
 }
 
@@ -184,15 +279,16 @@ function recordCommitWithOccurrence using v(offer: OfferState, decision: Commit,
                                             occurrence: OriginalOccurrence): OfferState pure {
   if decision = Commit::Write and offer.phase = Phase::Accepted
   then OfferState {
-    offer: offer.offer, definingKind: offer.definingKind, phase: Phase::Adopted, generation: offer.generation,
+    offer: offer.offer, definingOccurrence: offer.definingOccurrence, phase: Phase::Adopted, generation: offer.generation,
     readReceipt: offer.readReceipt, actedReceipt: offer.actedReceipt, deadlineState: DeadlineState::Cancelled,
-    roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition, adoptionOccurrence: occurrence
+    roleDefinition: offer.roleDefinition, taskDefinition: offer.taskDefinition,
+    issuanceOccurrence: offer.issuanceOccurrence, adoptionOccurrence: occurrence
   }
   else offer
 }
 
 function recordCommit using v(offer: OfferState, decision: Commit): OfferState pure {
-  recordCommitWithOccurrence(offer, decision, occurrenceRef(7, 45, 81))
+  recordCommitWithOccurrence(offer, decision, occurrenceRef(OccurrenceKind::E075, 7, 45, 81))
 }
 
 function withdrawAccepted using v(offer: OfferState, id: OfferId, exactEpoch: Boolean): OfferState pure {
@@ -201,36 +297,117 @@ function withdrawAccepted using v(offer: OfferState, id: OfferId, exactEpoch: Bo
   else offer
 }
 
+function issuanceAbsentOnCut using v(offer: OfferState, proof: IssuanceCut): Boolean pure {
+  proof.status = IssuanceStatus::VerifiedAbsent and proof.offer = offer.offer
+    and sameOccurrence(proof.transfer, offer.definingOccurrence) and proof.sameCut and proof.commitFenced
+}
+
 function rebindAccepted using v(offer: OfferState, id: OfferId, oldGeneration: Generation,
-                                successor: Generation, sameEpoch: Boolean): OfferState pure {
+                                successor: Generation, sameEpoch: Boolean, issuanceCut: IssuanceCut): OfferState pure {
   if offer.phase = Phase::Accepted and offer.offer = id and offer.generation = oldGeneration
-    and successor != oldGeneration and sameEpoch
+    and successor != oldGeneration and sameEpoch and issuanceAbsentOnCut(offer, issuanceCut)
   then advanceOffer(offer, Phase::DeliveryPending, successor, ReadId::Missing, ActedId::Missing, offer.deadlineState)
   else offer
 }
 
-function expireOffer using v(offer: OfferState, id: OfferId, definingKind: Origin, proof: ClockProof): OfferState pure {
-  if offer.offer = id and offer.definingKind = definingKind and offer.deadlineState = DeadlineState::Armed
-    and proof = ClockProof::Due
+function expireOffer using v(offer: OfferState, id: OfferId, definingOccurrence: OriginalOccurrence, proof: ClockProof,
+                             issuanceCut: IssuanceCut): OfferState pure {
+  if offer.offer = id and sameOccurrence(offer.definingOccurrence, definingOccurrence)
+    and offer.deadlineState = DeadlineState::Armed
+    and proof = ClockProof::Due and issuanceAbsentOnCut(offer, issuanceCut)
   then advanceOffer(offer, Phase::Expired, offer.generation, ReadId::Missing, ActedId::Missing, DeadlineState::Fired)
   else offer
 }
 
+function issuanceProof using v(transfer: OriginalOccurrence, issuance: OriginalOccurrence,
+                               acted: ActedId, verified: Boolean, exactBinding: Boolean): IssuanceReadback pure {
+  IssuanceReadback {transfer: transfer, issuance: issuance, acted: acted,
+                    boardVerified: verified, bindingMatches: exactBinding}
+}
+
+function issuedSuccessor using v(offer: OfferState): OfferState pure {
+  recordIssuance(offer, issuanceProof(offer.definingOccurrence, occurrenceRef(OccurrenceKind::E077, 7, 77, 1),
+                                      offer.actedReceipt, true, true))
+}
+
+function issuanceCutFor using v(offer: OfferState, status: IssuanceStatus, sameCut: Boolean,
+                                commitFenced: Boolean): IssuanceCut pure {
+  IssuanceCut {offer: offer.offer, transfer: offer.definingOccurrence, status: status,
+               sameCut: sameCut, commitFenced: commitFenced}
+}
+
+function verifiedUnissued using v(offer: OfferState): IssuanceCut pure {
+  issuanceCutFor(offer, IssuanceStatus::VerifiedAbsent, true, true)
+}
+
+function uptakeProof using v(kind: OccurrenceKind, exactBinding: Boolean, protectedTurn: Boolean,
+                             currentSeat: Boolean, route: AdoptionRoute, consumption: Boolean): UptakeReadback pure {
+  UptakeReadback {kind: kind, exactIssuedBinding: exactBinding, originalProtectedTurn: protectedTurn,
+                  currentSeat: currentSeat, seatGeneration: Generation::Successor,
+                  turnGeneration: Generation::Successor, route: route, exactRouteConsumption: consumption}
+}
+
+function openingTraces using v(): Boolean pure {
+  let transfer: OpeningEvidence = transferRequest() in
+  let opened: OfferState = openOffer(OfferId::Selected, transfer, true) in
+  let unconfigured: OfferState = openOffer(OfferId::Selected, transfer, false) in
+  let directCommit: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::DirectCommit, original: occurrenceRef(OccurrenceKind::E073, 7, 73, 1),
+    authorized: true, exactLaneHandoff: true
+  }, true) in
+  let directAppend: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::DirectAppend, original: occurrenceRef(OccurrenceKind::E074, 7, 74, 1),
+    authorized: true, exactLaneHandoff: true
+  }, true) in
+  let relabelledCommit: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: directCommit.definingOccurrence,
+    authorized: true, exactLaneHandoff: true
+  }, true) in
+  let relabelledAppend: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: directAppend.definingOccurrence,
+    authorized: true, exactLaneHandoff: true
+  }, true) in
+  let unauthorizedTransfer: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: transfer.original,
+    authorized: false, exactLaneHandoff: true
+  }, true) in
+  let noLaneTransfer: OfferState = openOffer(OfferId::Selected, OpeningEvidence {
+    kind: OpeningKind::TransferRequest, original: transfer.original,
+    authorized: true, exactLaneHandoff: false
+  }, true) in
+  opened.phase = Phase::Offered and opened.deadlineState = DeadlineState::Armed
+    and expireOffer(opened, OfferId::Selected, transfer.original, ClockProof::Due, verifiedUnissued(opened)).phase = Phase::Expired
+    and unconfigured.phase = Phase::Offered and unconfigured.deadlineState = DeadlineState::Unset
+    and expireOffer(unconfigured, OfferId::Selected, transfer.original, ClockProof::Due, verifiedUnissued(unconfigured)).phase = Phase::Offered
+    and directCommit.phase = Phase::Unopened and directCommit.deadlineState = DeadlineState::Unset
+    and expireOffer(directCommit, OfferId::Selected, directCommit.definingOccurrence, ClockProof::Due, verifiedUnissued(directCommit)).phase = Phase::Unopened
+    and directAppend.phase = Phase::Unopened and directAppend.deadlineState = DeadlineState::Unset
+    and expireOffer(directAppend, OfferId::Selected, directAppend.definingOccurrence, ClockProof::Due, verifiedUnissued(directAppend)).phase = Phase::Unopened
+    and recordActed(directCommit, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Unopened
+    and recordActed(directAppend, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Unopened
+    and relabelledCommit.phase = Phase::Unopened and relabelledCommit.deadlineState = DeadlineState::Unset
+    and relabelledAppend.phase = Phase::Unopened and relabelledAppend.deadlineState = DeadlineState::Unset
+    and unauthorizedTransfer.phase = Phase::Unopened and unauthorizedTransfer.deadlineState = DeadlineState::Unset
+    and noLaneTransfer.phase = Phase::Unopened and noLaneTransfer.deadlineState = DeadlineState::Unset
+}
+
 function custodyTraces using v(): Boolean pure {
-  let offered: OfferState = openOffer(OfferId::Selected, Origin::Committed, DeadlineState::Armed) in
+  let transfer: OpeningEvidence = transferRequest() in
+  let offered: OfferState = openOffer(OfferId::Selected, transfer, true) in
   let read: OfferState = recordRead(offered, OfferId::Selected, Generation::Original, ReadId::Original) in
   let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
-  let decision: Commit = tryCommit(accepted, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original, true, true, true) in
-  let adopted: OfferState = recordCommit(accepted, decision) in
+  let issued: OfferState = issuedSuccessor(accepted) in
+  let decision: Commit = tryCommit(issued, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original, true, true, true) in
+  let adopted: OfferState = recordCommit(issued, decision) in
   let replay: Commit = tryCommit(adopted, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original, true, true, false) in
   let withdrawn: OfferState = withdrawAccepted(accepted, OfferId::Selected, true) in
-  let rebound: OfferState = rebindAccepted(accepted, OfferId::Selected, Generation::Original, Generation::Successor, true) in
+  let rebound: OfferState = rebindAccepted(accepted, OfferId::Selected, Generation::Original, Generation::Successor, true, verifiedUnissued(accepted)) in
   let successorRead: OfferState = recordRead(rebound, OfferId::Selected, Generation::Successor, ReadId::Successor) in
   let successorAccepted: OfferState = recordActed(successorRead, OfferId::Selected, Generation::Successor, ReadId::Successor, ActedId::Successor) in
-  let origins: Sequence<Origin>[3, 3] = sequence[Origin::Committed, Origin::Appended, Origin::Transfer] in
   accepted.phase = Phase::Accepted
     and recordActed(accepted, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).actedReceipt = ActedId::Original
     and recordActed(read, OfferId::Competing, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Read
+    and tryCommit(accepted, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original, true, true, true) = Commit::Refuse
     and tryCommit(accepted, OfferId::Competing, Generation::Original, ReadId::Original, ActedId::Original, true, true, true) = Commit::Refuse
     and decision = Commit::Write and adopted.phase = Phase::Adopted and adopted.deadlineState = DeadlineState::Cancelled
     and replay = Commit::Replay and recordCommit(adopted, replay).phase = Phase::Adopted
@@ -239,20 +416,18 @@ function custodyTraces using v(): Boolean pure {
     and withdrawAccepted(accepted, OfferId::Selected, false).phase = Phase::Accepted
     and withdrawn.phase = Phase::Withdrawn and withdrawn.deadlineState = DeadlineState::Cancelled
     and tryCommit(withdrawn, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original, true, true, true) = Commit::Refuse
-    and rebindAccepted(accepted, OfferId::Selected, Generation::Original, Generation::Successor, false).phase = Phase::Accepted
+    and rebindAccepted(accepted, OfferId::Selected, Generation::Original, Generation::Successor, false, verifiedUnissued(accepted)).phase = Phase::Accepted
     and rebound.phase = Phase::DeliveryPending and rebound.actedReceipt = ActedId::Missing and rebound.deadlineState = DeadlineState::Armed
     and recordActed(successorRead, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original).phase = Phase::Read
-    and tryCommit(successorAccepted, OfferId::Selected, Generation::Successor, ReadId::Successor, ActedId::Successor, true, true, true) = Commit::Write
-    and expireOffer(accepted, OfferId::Selected, Origin::Committed, ClockProof::Early).phase = Phase::Accepted
-    and expireOffer(accepted, OfferId::Selected, Origin::Committed, ClockProof::Stale).phase = Phase::Accepted
-    and expireOffer(accepted, OfferId::Selected, Origin::Transfer, ClockProof::Due).phase = Phase::Accepted
-    and expireOffer(withdrawn, OfferId::Selected, Origin::Committed, ClockProof::Due).phase = Phase::Withdrawn
-    and expireOffer(adopted, OfferId::Selected, Origin::Committed, ClockProof::Due).phase = Phase::Adopted
-    and expireOffer(openOffer(OfferId::Selected, Origin::Committed, DeadlineState::Unset), OfferId::Selected,
-                    Origin::Committed, ClockProof::Due).phase = Phase::Offered
-    and (forall(definingKind in origins:
-      expireOffer(openOffer(OfferId::Selected, definingKind, DeadlineState::Armed), OfferId::Selected, definingKind, ClockProof::Due).phase = Phase::Expired
-    ))
+    and tryCommit(issuedSuccessor(successorAccepted), OfferId::Selected, Generation::Successor, ReadId::Successor, ActedId::Successor, true, true, true) = Commit::Write
+    and expireOffer(accepted, OfferId::Selected, transfer.original, ClockProof::Early, verifiedUnissued(accepted)).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, transfer.original, ClockProof::Stale, verifiedUnissued(accepted)).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, occurrenceRef(OccurrenceKind::E076, 7, 76, 2), ClockProof::Due, verifiedUnissued(accepted)).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, occurrenceRef(OccurrenceKind::E077, 7, 77, 1), ClockProof::Due, verifiedUnissued(accepted)).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Selected, occurrenceRef(OccurrenceKind::E076, 8, 76, 1), ClockProof::Due, verifiedUnissued(accepted)).phase = Phase::Accepted
+    and expireOffer(accepted, OfferId::Competing, transfer.original, ClockProof::Due, verifiedUnissued(accepted)).phase = Phase::Accepted
+    and expireOffer(withdrawn, OfferId::Selected, transfer.original, ClockProof::Due, verifiedUnissued(withdrawn)).phase = Phase::Withdrawn
+    and expireOffer(adopted, OfferId::Selected, transfer.original, ClockProof::Due, issuanceCutFor(adopted, IssuanceStatus::Present, true, true)).phase = Phase::Adopted
 }
 
 function matchingReadback using v(roleDefinition: DefinitionRef, taskDefinition: DefinitionRef): BindingReadback pure {
@@ -272,13 +447,15 @@ function authorityReadback using v(assignmentSettled: Boolean, rule: TransferRul
 
 function selectedAdoption using v(offer: OfferState, bindings: BindingReadback, proof: AuthorityReadback): AdoptionEffect pure {
   planAdoption(offer, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
-               true, true, bindings, proof, occurrenceRef(7, 45, 81))
+               true, true, bindings, proof, uptakeProof(OccurrenceKind::E333, true, true, true, AdoptionRoute::RelayBinding, true),
+               occurrenceRef(OccurrenceKind::E075, 7, 45, 81))
 }
 
 function recordedAdoption using v(offer: OfferState, bindings: BindingReadback, proof: AuthorityReadback,
                                   occurrence: OriginalOccurrence): AdoptionEffect pure {
   planAdoption(offer, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
-               false, false, bindings, proof, occurrence)
+               false, false, bindings, proof, uptakeProof(OccurrenceKind::None, false, false, false, AdoptionRoute::Unverified, false),
+               occurrence)
 }
 
 function noSpend using v(plannedResult: AdoptionEffect): Boolean pure {
@@ -291,32 +468,37 @@ function definitionAndGrantTraces using v(): Boolean pure {
   let spent: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentHere) in
   let roleDefinition: DefinitionRef = definitionRef(9, 61, 3) in
   let taskDefinition: DefinitionRef = definitionRef(6, 91, 8) in
-  let offer: OfferState = openWithDefinitions(OfferId::Selected, Origin::Committed, DeadlineState::Armed,
+  let offer: OfferState = openWithDefinitions(OfferId::Selected, transferRequest(), true,
                                                 roleDefinition, taskDefinition) in
   let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
   let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
+  let issued: OfferState = issuedSuccessor(accepted) in
   let matchingBindings: BindingReadback = matchingReadback(roleDefinition, taskDefinition) in
-  let ordinaryPlan: AdoptionEffect = selectedAdoption(accepted, matchingBindings, ordinary) in
-  let transferPlan: AdoptionEffect = selectedAdoption(accepted, matchingBindings, required) in
-  let adopted: OfferState = recordCommit(accepted, transferPlan.decision) in
+  let ordinaryPlan: AdoptionEffect = selectedAdoption(issued, matchingBindings, ordinary) in
+  let transferPlan: AdoptionEffect = selectedAdoption(issued, matchingBindings, spent) in
+  let adopted: OfferState = recordCommit(issued, transferPlan.decision) in
   let replay: AdoptionEffect = selectedAdoption(adopted, matchingBindings, spent) in
-  let previouslySpent: AdoptionEffect = selectedAdoption(accepted, matchingBindings, spent) in
-  let spentByOther: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentElsewhere)) in
-  let assignmentAsTransfer: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(true, TransferRule::SeparateApproval, 11, true, SpendState::Unspent)) in
-  let unsettled: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(false, TransferRule::NoSeparateApproval, 0, true, SpendState::Unspent)) in
-  let unverifiedPolicy: AdoptionEffect = selectedAdoption(accepted, matchingBindings, authorityReadback(true, TransferRule::Unknown, 0, true, SpendState::Unspent)) in
-  let wrongRoleIssuer: AdoptionEffect = selectedAdoption(accepted, matchingReadback(definitionRef(2, 61, 3), taskDefinition), ordinary) in
-  let staleRole: AdoptionEffect = selectedAdoption(accepted, matchingReadback(definitionRef(9, 61, 2), taskDefinition), ordinary) in
-  let staleTask: AdoptionEffect = selectedAdoption(accepted, matchingReadback(roleDefinition, definitionRef(6, 91, 7)), required) in
+  let stillUnspent: AdoptionEffect = selectedAdoption(issued, matchingBindings, required) in
+  let spentByOther: AdoptionEffect = selectedAdoption(issued, matchingBindings, authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentElsewhere)) in
+  let reusedGrant: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 11, true, SpendState::SpentHere) in
+  let assignmentAsTransfer: AdoptionEffect = selectedAdoption(issued, matchingBindings, reusedGrant) in
+  let unsettled: AdoptionEffect = selectedAdoption(issued, matchingBindings, authorityReadback(false, TransferRule::NoSeparateApproval, 0, true, SpendState::Unspent)) in
+  let unverifiedPolicy: AdoptionEffect = selectedAdoption(issued, matchingBindings, authorityReadback(true, TransferRule::Unknown, 0, true, SpendState::Unspent)) in
+  let wrongRoleIssuer: AdoptionEffect = selectedAdoption(issued, matchingReadback(definitionRef(2, 61, 3), taskDefinition), ordinary) in
+  let staleRole: AdoptionEffect = selectedAdoption(issued, matchingReadback(definitionRef(9, 61, 2), taskDefinition), ordinary) in
+  let staleTask: AdoptionEffect = selectedAdoption(issued, matchingReadback(roleDefinition, definitionRef(6, 91, 7)), spent) in
   let wrongCaseBinding: BindingReadback = BindingReadback {
     assignmentRole: roleDefinition, assignmentTask: taskDefinition, recipientRole: roleDefinition,
     caseTask: definitionRef(6, 12, 8), verified: true
   } in
-  let wrongCase: AdoptionEffect = selectedAdoption(accepted, wrongCaseBinding, required) in
+  let wrongCase: AdoptionEffect = selectedAdoption(issued, wrongCaseBinding, spent) in
   ordinaryPlan.decision = Commit::Write and not ordinaryPlan.spendAssignment and not ordinaryPlan.spendTransfer
-    and transferPlan.decision = Commit::Write and not transferPlan.spendAssignment and transferPlan.spendTransfer
+    and transferPlan.decision = Commit::Write and noSpend(transferPlan)
     and replay.decision = Commit::Replay and not replay.spendAssignment and not replay.spendTransfer
-    and previouslySpent.decision = Commit::Refuse and spentByOther.decision = Commit::Refuse
+    and spendApprovalAtIssue(required, true)
+    and not spendApprovalAtIssue(required, false) and not spendApprovalAtIssue(spent, true)
+    and not spendApprovalAtIssue(reusedGrant, true)
+    and stillUnspent.decision = Commit::Refuse and spentByOther.decision = Commit::Refuse
     and assignmentAsTransfer.decision = Commit::Refuse and unsettled.decision = Commit::Refuse
     and unverifiedPolicy.decision = Commit::Refuse and wrongRoleIssuer.decision = Commit::Refuse
     and staleRole.decision = Commit::Refuse and staleTask.decision = Commit::Refuse
@@ -324,17 +506,18 @@ function definitionAndGrantTraces using v(): Boolean pure {
 }
 
 function exactReplayTraces using v(): Boolean pure {
-  let original: OriginalOccurrence = occurrenceRef(7, 45, 81) in
+  let original: OriginalOccurrence = occurrenceRef(OccurrenceKind::E075, 7, 45, 81) in
   let roleDefinition: DefinitionRef = definitionRef(9, 61, 3) in
   let taskDefinition: DefinitionRef = definitionRef(6, 91, 8) in
-  let offer: OfferState = openWithDefinitions(OfferId::Selected, Origin::Committed, DeadlineState::Armed,
+  let offer: OfferState = openWithDefinitions(OfferId::Selected, transferRequest(), true,
                                              roleDefinition, taskDefinition) in
   let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
   let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
+  let issued: OfferState = issuedSuccessor(accepted) in
   let liveBindings: BindingReadback = matchingReadback(roleDefinition, taskDefinition) in
-  let liveProof: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::Unspent) in
-  let livePlan: AdoptionEffect = selectedAdoption(accepted, liveBindings, liveProof) in
-  let adopted: OfferState = recordCommitWithOccurrence(accepted, livePlan.decision, original) in
+  let liveProof: AuthorityReadback = authorityReadback(true, TransferRule::SeparateApproval, 29, true, SpendState::SpentHere) in
+  let livePlan: AdoptionEffect = selectedAdoption(issued, liveBindings, liveProof) in
+  let adopted: OfferState = recordCommitWithOccurrence(issued, livePlan.decision, original) in
   let missingProof: AuthorityReadback = authorityReadback(false, TransferRule::Unknown, 0, false, SpendState::SpentElsewhere) in
   let stale: BindingReadback = matchingReadback(definitionRef(9, 61, 4), definitionRef(6, 91, 9)) in
   let unavailable: BindingReadback = BindingReadback {
@@ -343,17 +526,119 @@ function exactReplayTraces using v(): Boolean pure {
   } in
   let replayStale: AdoptionEffect = recordedAdoption(adopted, stale, missingProof, original) in
   let replayUnavailable: AdoptionEffect = recordedAdoption(adopted, unavailable, missingProof, original) in
-  let changedContent: AdoptionEffect = recordedAdoption(adopted, liveBindings, liveProof, occurrenceRef(7, 45, 82)) in
-  let changedIssuer: AdoptionEffect = recordedAdoption(adopted, liveBindings, liveProof, occurrenceRef(8, 45, 81)) in
-  let changedIdentity: AdoptionEffect = recordedAdoption(adopted, liveBindings, liveProof, occurrenceRef(7, 46, 81)) in
-  let freshUnavailable: AdoptionEffect = selectedAdoption(accepted, unavailable, liveProof) in
-  livePlan.decision = Commit::Write and livePlan.spendTransfer
+  let changedContent: AdoptionEffect = recordedAdoption(adopted, liveBindings, liveProof, occurrenceRef(OccurrenceKind::E075, 7, 45, 82)) in
+  let changedIssuer: AdoptionEffect = recordedAdoption(adopted, liveBindings, liveProof, occurrenceRef(OccurrenceKind::E075, 8, 45, 81)) in
+  let changedIdentity: AdoptionEffect = recordedAdoption(adopted, liveBindings, liveProof, occurrenceRef(OccurrenceKind::E075, 7, 46, 81)) in
+  let freshUnavailable: AdoptionEffect = selectedAdoption(issued, unavailable, liveProof) in
+  livePlan.decision = Commit::Write and noSpend(livePlan)
     and replayStale.decision = Commit::Replay and noSpend(replayStale)
     and replayUnavailable.decision = Commit::Replay and noSpend(replayUnavailable)
     and changedContent.decision = Commit::Refuse and noSpend(changedContent)
     and changedIssuer.decision = Commit::Refuse and noSpend(changedIssuer)
     and changedIdentity.decision = Commit::Refuse and noSpend(changedIdentity)
     and freshUnavailable.decision = Commit::Refuse and noSpend(freshUnavailable)
+}
+
+function ownIssuanceTraces using v(): Boolean pure {
+  let transfer: OpeningEvidence = transferRequest() in
+  let offer: OfferState = openOffer(OfferId::Selected, transfer, true) in
+  let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
+  let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
+  let original: OriginalOccurrence = occurrenceRef(OccurrenceKind::E077, 7, 77, 1) in
+  let unrelated: OriginalOccurrence = occurrenceRef(OccurrenceKind::E076, 7, 76, 2) in
+  let replacement: OriginalOccurrence = occurrenceRef(OccurrenceKind::E077, 7, 78, 3) in
+  let proof: IssuanceReadback = issuanceProof(transfer.original, original, ActedId::Original, true, true) in
+  let issued: OfferState = recordIssuance(accepted, proof) in
+  issued.phase = Phase::Accepted and issued.deadlineState = DeadlineState::Cancelled
+    and sameOccurrence(issued.issuanceOccurrence, original)
+    and sameOccurrence(recordIssuance(issued, proof).issuanceOccurrence, original)
+    and sameOccurrence(recordIssuance(issued, issuanceProof(transfer.original, replacement, ActedId::Original, true, true)).issuanceOccurrence, original)
+    and recordIssuance(read, proof).issuanceOccurrence.kind = OccurrenceKind::None
+    and recordIssuance(accepted, issuanceProof(unrelated, original, ActedId::Original, true, true)).issuanceOccurrence.kind = OccurrenceKind::None
+    and recordIssuance(accepted, issuanceProof(transfer.original, original, ActedId::Successor, true, true)).issuanceOccurrence.kind = OccurrenceKind::None
+    and recordIssuance(accepted, issuanceProof(transfer.original, original, ActedId::Original, false, true)).issuanceOccurrence.kind = OccurrenceKind::None
+    and recordIssuance(accepted, issuanceProof(transfer.original, original, ActedId::Original, true, false)).issuanceOccurrence.kind = OccurrenceKind::None
+    and recordSupersession(issued, OccurrenceKind::E077, true, false).phase = Phase::Accepted
+    and recordSupersession(issued, OccurrenceKind::E106, true, false).phase = Phase::Accepted
+    and recordSupersession(issued, OccurrenceKind::E106, false, true).phase = Phase::Accepted
+    and recordSupersession(issued, OccurrenceKind::E106, true, true).phase = Phase::Ended
+    and expireOffer(issued, OfferId::Selected, transfer.original, ClockProof::Due, issuanceCutFor(issued, IssuanceStatus::Present, true, true)).phase = Phase::Accepted
+    and rebindAccepted(issued, OfferId::Selected, Generation::Original, Generation::Successor, true, issuanceCutFor(issued, IssuanceStatus::Present, true, true)).phase = Phase::Accepted
+}
+
+function preservesPreIssuanceOffer using v(offer: OfferState, proof: IssuanceCut): Boolean pure {
+  let expiry: OfferState = expireOffer(offer, OfferId::Selected, offer.definingOccurrence, ClockProof::Due, proof) in
+  let rebound: OfferState = rebindAccepted(offer, OfferId::Selected, Generation::Original, Generation::Successor, true, proof) in
+  expiry.phase = Phase::Accepted and expiry.deadlineState = DeadlineState::Armed
+    and rebound.phase = Phase::Accepted and rebound.generation = Generation::Original
+    and rebound.readReceipt = ReadId::Original and rebound.actedReceipt = ActedId::Original
+}
+
+function issuanceRaceTraces using v(): Boolean pure {
+  let offer: OfferState = openOffer(OfferId::Selected, transferRequest(), true) in
+  let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
+  let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
+  let absenceProof: IssuanceCut = verifiedUnissued(accepted) in
+  let delayedE077: IssuanceCut = issuanceCutFor(accepted, IssuanceStatus::Present, true, true) in
+  let unavailable: IssuanceCut = issuanceCutFor(accepted, IssuanceStatus::Unknown, true, true) in
+  let competing: OfferState = openOffer(OfferId::Competing, transferRequest(), true) in
+  let wrongTransfer: IssuanceCut = IssuanceCut {
+    offer: OfferId::Selected, transfer: occurrenceRef(OccurrenceKind::E076, 7, 76, 2),
+    status: IssuanceStatus::VerifiedAbsent, sameCut: true, commitFenced: true
+  } in
+  let held: OfferState = expireOffer(accepted, OfferId::Selected, accepted.definingOccurrence, ClockProof::Due, delayedE077) in
+  let resumed: OfferState = issuedSuccessor(held) in
+  accepted.issuanceOccurrence.kind = OccurrenceKind::None
+    and expireOffer(accepted, OfferId::Selected, accepted.definingOccurrence, ClockProof::Due, absenceProof).phase = Phase::Expired
+    and rebindAccepted(accepted, OfferId::Selected, Generation::Original, Generation::Successor, true, absenceProof).phase = Phase::DeliveryPending
+    and preservesPreIssuanceOffer(accepted, delayedE077)
+    and preservesPreIssuanceOffer(accepted, unavailable)
+    and preservesPreIssuanceOffer(accepted, verifiedUnissued(competing))
+    and preservesPreIssuanceOffer(accepted, wrongTransfer)
+    and preservesPreIssuanceOffer(accepted, issuanceCutFor(accepted, IssuanceStatus::VerifiedAbsent, false, true))
+    and preservesPreIssuanceOffer(accepted, issuanceCutFor(accepted, IssuanceStatus::VerifiedAbsent, true, false))
+    and resumed.phase = Phase::Accepted and resumed.issuanceOccurrence.kind = OccurrenceKind::E077
+    and resumed.deadlineState = DeadlineState::Cancelled
+    and sameOccurrence(issuedSuccessor(resumed).issuanceOccurrence, resumed.issuanceOccurrence)
+}
+
+function uptakeTraces using v(): Boolean pure {
+  let route: AdoptionRoute = AdoptionRoute::RelayBinding in
+  let nativeRoute: AdoptionRoute = AdoptionRoute::NativeBinding in
+  let roleDefinition: DefinitionRef = definitionRef(7, 81, 3) in
+  let taskDefinition: DefinitionRef = definitionRef(14, 51, 5) in
+  let offer: OfferState = openOffer(OfferId::Selected, transferRequest(), true) in
+  let read: OfferState = recordRead(offer, OfferId::Selected, Generation::Original, ReadId::Original) in
+  let accepted: OfferState = recordActed(read, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original) in
+  let issued: OfferState = issuedSuccessor(accepted) in
+  let bindings: BindingReadback = matchingReadback(roleDefinition, taskDefinition) in
+  let authority: AuthorityReadback = authorityReadback(true, TransferRule::NoSeparateApproval, 0, true, SpendState::Unspent) in
+  let adoptionEvent: OriginalOccurrence = occurrenceRef(OccurrenceKind::E075, 7, 45, 81) in
+  let missingConsumption: UptakeReadback = uptakeProof(OccurrenceKind::E333, true, true, true, route, false) in
+  let earlierActed: UptakeReadback = uptakeProof(OccurrenceKind::E105, true, true, true, route, true) in
+  let issuedNative: UptakeReadback = uptakeProof(OccurrenceKind::E333, true, true, true, nativeRoute, false) in
+  let staleTurn: UptakeReadback = UptakeReadback {
+    kind: OccurrenceKind::E333, exactIssuedBinding: true, originalProtectedTurn: true,
+    currentSeat: true, seatGeneration: Generation::Successor, turnGeneration: Generation::Original,
+    route: AdoptionRoute::NativeBinding, exactRouteConsumption: false
+  } in
+  issued.generation = Generation::Original and issuedNative.seatGeneration = Generation::Successor
+    and uptakeMatches(issuedNative) and not uptakeMatches(staleTurn)
+    and not uptakeMatches(earlierActed)
+    and not uptakeMatches(missingConsumption)
+    and not uptakeMatches(uptakeProof(OccurrenceKind::E101, true, true, true, route, true))
+    and not uptakeMatches(uptakeProof(OccurrenceKind::E333, false, true, true, route, true))
+    and not uptakeMatches(uptakeProof(OccurrenceKind::E333, true, false, true, route, true))
+    and not uptakeMatches(uptakeProof(OccurrenceKind::E333, true, true, false, route, true))
+    and not uptakeMatches(uptakeProof(OccurrenceKind::E333, true, true, true, AdoptionRoute::Unverified, true))
+    and planAdoption(issued, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
+      true, true, bindings, authority, issuedNative, adoptionEvent).decision = Commit::Write
+    and planAdoption(issued, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
+      true, true, bindings, authority, missingConsumption, adoptionEvent).decision = Commit::Refuse
+    and planAdoption(issued, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
+      true, true, bindings, authority, earlierActed, adoptionEvent).decision = Commit::Refuse
+    and planAdoption(issued, OfferId::Selected, Generation::Original, ReadId::Original, ActedId::Original,
+      true, true, bindings, authority, staleTurn, adoptionEvent).decision = Commit::Refuse
 }
 
 function checkHandoff using v(): Boolean pure {
@@ -363,16 +648,21 @@ function checkHandoff using v(): Boolean pure {
   let values: Sequence<Boolean>[2, 2] = sequence[true, false] in
   (forall(phase in phases: forall(actor in actors: forall(proof in proofs:
     forall(handoff in values: forall(generation in values: forall(readback in values:
-      forall(currentCase in values: forall(epoch in values: forall(auth in values:
-        let adoptionOutcome: Phase = adopt(phase, actor, proof, handoff, generation, readback, currentCase, epoch, auth) in
+      forall(currentCase in values: forall(epoch in values: forall(auth in values: forall(uptake in values:
+        let adoptionOutcome: Phase = adopt(phase, actor, proof, handoff, generation, readback, currentCase, epoch, auth, uptake) in
         (phase = Phase::Adopted or adoptionOutcome != Phase::Adopted
          or (phase = Phase::Accepted and actor = Agent::Intended and proof = Evidence::Acted
-          and handoff and generation and readback and currentCase and epoch and auth))
+          and handoff and generation and readback and currentCase and epoch and auth and uptake))
         and (phase != Phase::Ended or adoptionOutcome = Phase::Ended)
-      ))))))))))
-  and adopt(Phase::Accepted, Agent::Intended, Evidence::Acted, true, true, true, true, true, true) = Phase::Adopted
-  and adopt(Phase::Accepted, Agent::Other, Evidence::Acted, true, true, true, true, true, true) = Phase::Accepted
+      )))))))))))
+  and adopt(Phase::Accepted, Agent::Intended, Evidence::Acted, true, true, true, true, true, true, true) = Phase::Adopted
+  and adopt(Phase::Accepted, Agent::Other, Evidence::Acted, true, true, true, true, true, true, true) = Phase::Accepted
+  and adopt(Phase::Accepted, Agent::Intended, Evidence::Acted, true, true, true, true, true, true, false) = Phase::Accepted
+  and openingTraces()
   and custodyTraces()
   and definitionAndGrantTraces()
   and exactReplayTraces()
+  and ownIssuanceTraces()
+  and issuanceRaceTraces()
+  and uptakeTraces()
 }

@@ -1,0 +1,54 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "agent-ix/i53-m32-closure-boundary",
+          "document": "domain",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "program": {
+      "source": {
+        "file": "rules.fsl",
+        "authority": "agent-ix",
+        "identity": "ix://agent-ix/i53-m32-closure-boundary/rules",
+        "document": "rules",
+        "formal_revision": 1
+      }
+    },
+    "documents": [
+      {
+        "file": "initial.json"
+      }
+    ],
+    "items": [
+      {
+        "claim": "UnreadableAtDeadlineRetainsDuty"
+      },
+      {
+        "claim": "StopSeesClosedInquiryBeforeDeadline"
+      },
+      {
+        "claim": "LaterDeadlineRoutesOriginalClosedInquiryDuty"
+      },
+      {
+        "claim": "UnknownClosureStillHoldsStop"
+      },
+      {
+        "claim": "VerifiedNegativeCanClose"
+      },
+      {
+        "claim": "UnknownNeverLiftsStopHold"
+      },
+      {
+        "claim": "NoAdministrativeClosureWithoutAuthority"
+      }
+    ]
+  }
+}

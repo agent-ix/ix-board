@@ -1,0 +1,74 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum MemberDisposition { Incomplete, CaseCancelled, Unaffected, RetainedReady }
+enum GoverningCoverage { Unknown, SuccessorCovers, VerifiedLost }
+enum Publication { Pending, NoneApplicable, Unready }
+record MemberAssessment {
+  exactReadback: Boolean;
+  disposition: MemberDisposition;
+  coverage: GoverningCoverage;
+}
+record Cancellation {
+  cancelled: Boolean;
+  journalOne: Integer;
+  journalTwo: Integer;
+}
+
+function qualify using v(m: MemberAssessment): Publication pure {
+  if m.exactReadback = false or m.disposition = MemberDisposition::Incomplete then Publication::Pending
+  else if m.disposition != MemberDisposition::RetainedReady then Publication::NoneApplicable
+  else if m.coverage = GoverningCoverage::Unknown then Publication::Pending
+  else if m.coverage = GoverningCoverage::SuccessorCovers then Publication::NoneApplicable
+  else Publication::Unready
+}
+
+function pendingCancellation using v(): Cancellation pure {
+  Cancellation { cancelled: false, journalOne: 0, journalTwo: 0 }
+}
+
+function commitCancellation using v(prior: Cancellation, lookupMatches: Boolean,
+  plannerAuthorized: Boolean, governingCompare: Boolean, firstMember: MemberAssessment, secondMember: MemberAssessment,
+  firstJournal: Integer, secondJournal: Integer): Cancellation pure {
+  if lookupMatches = false then pendingCancellation()
+  else if prior.cancelled then prior
+  else if plannerAuthorized and governingCompare then
+    let left: Publication = qualify(firstMember) in
+    let right: Publication = qualify(secondMember) in
+    if left = Publication::Pending or right = Publication::Pending then prior
+    else Cancellation { cancelled: true,
+      journalOne: if left = Publication::Unready then firstJournal else 0,
+      journalTwo: if right = Publication::Unready then secondJournal else 0 }
+  else prior
+}
+
+function checkCancellation using v(): Boolean pure {
+  let dispositions: Sequence<MemberDisposition>[4, 4] = sequence[MemberDisposition::Incomplete,
+    MemberDisposition::CaseCancelled,MemberDisposition::Unaffected,MemberDisposition::RetainedReady] in
+  let coverages: Sequence<GoverningCoverage>[3, 3] = sequence[GoverningCoverage::Unknown,
+    GoverningCoverage::SuccessorCovers,GoverningCoverage::VerifiedLost] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let retained: MemberAssessment = MemberAssessment { exactReadback: true, disposition: MemberDisposition::RetainedReady,
+    coverage: GoverningCoverage::VerifiedLost } in
+  let settled: Cancellation = commitCancellation(pendingCancellation(),true,true,true,retained,retained,7,8) in
+  settled.cancelled and settled.journalOne = 7 and settled.journalTwo = 8
+    and forall(disposition in dispositions: forall(coverage in coverages:
+      forall(exactReadback in flags: forall(plannerAuthorized in flags: forall(governingCompare in flags:
+        let other: MemberAssessment = MemberAssessment { exactReadback: exactReadback, disposition: disposition, coverage: coverage } in
+        let canCommit: Boolean = plannerAuthorized and governingCompare and exactReadback
+          and disposition != MemberDisposition::Incomplete
+          and (disposition != MemberDisposition::RetainedReady or coverage != GoverningCoverage::Unknown) in
+        let canPublish: Boolean = canCommit and disposition = MemberDisposition::RetainedReady
+          and coverage = GoverningCoverage::VerifiedLost in
+        let got: Cancellation = commitCancellation(pendingCancellation(),true,plannerAuthorized,governingCompare,retained,other,7,8) in
+        got.cancelled = canCommit
+          and got.journalOne = (if canCommit then 7 else 0)
+          and got.journalTwo = (if canPublish then 8 else 0)
+          and commitCancellation(settled,true,plannerAuthorized,governingCompare,other,other,9,10) = settled
+          and commitCancellation(settled,false,plannerAuthorized,governingCompare,other,other,9,10) = pendingCancellation()
+      )))))
+    and commitCancellation(pendingCancellation(),true,true,true,
+      MemberAssessment { exactReadback: true, disposition: MemberDisposition::CaseCancelled, coverage: GoverningCoverage::VerifiedLost },
+      MemberAssessment { exactReadback: true, disposition: MemberDisposition::RetainedReady, coverage: GoverningCoverage::SuccessorCovers },
+      7,8) = Cancellation { cancelled: true, journalOne: 0, journalTwo: 0 }
+}

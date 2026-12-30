@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m69-feature.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/M69/finite",
+        "document": "m69-feature",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "RequiresOriginalFeatureOutcome",
+      "arguments": []
+    }
+  }
+}

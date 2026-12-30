@@ -1,0 +1,32 @@
+language "ix:native" edition "1-draft";
+domain "agent-ix/i53-m31-projection-order";
+
+// 0 proposal; 1 reserved; 2 admitted without call; 3 durable claim; 4 invoked;
+// 5 outstanding reconciliation; 7 sealed with proof of no claim; 8 M14 settlement.
+object Boundary identity (id) {
+  id: Int[1, 1];
+  stage: Int[0, 8];
+  reserveProjected: Boolean;
+  dispatchProjected: Boolean;
+  invoked: Int[0, 2];
+  claimUnknown: Boolean;
+  prematureProjection: Boolean;
+  readbackOwner: Boolean;
+  m14Accepted: Boolean;
+  scopeMatches: Boolean;
+  operation ReserveOriginal() modifies self.stage, self.scopeMatches;
+  operation RefusePrematureE391() modifies self.prematureProjection;
+  operation ProjectCommittedE391() modifies self.reserveProjected;
+  operation AcceptExactAdapterAdmission() modifies self.stage;
+  operation SpendClaimBeforeInvocation() modifies self.stage;
+  operation InvokeOnce() modifies self.stage, self.invoked;
+  operation ProjectOwningE005() modifies self.dispatchProjected;
+  operation RefusePrematureE005() modifies self.prematureProjection;
+  operation UnknownClaimStore() modifies self.claimUnknown;
+  operation SealProvablyUnclaimedAtExpiry() modifies self.stage;
+  operation KeepCustodyAtExpiry() modifies self.stage;
+  operation ReadOriginalM14ClaimAndAcceptCustody() modifies self.readbackOwner;
+  operation ReadUnknownE009() modifies self.stage;
+  operation ReadM14Settlement() modifies self.stage, self.m14Accepted;
+}
+population boundaries: Boundary;

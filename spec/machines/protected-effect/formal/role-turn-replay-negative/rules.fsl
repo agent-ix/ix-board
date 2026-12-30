@@ -1,0 +1,35 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+profile inf = "filament.temporal.infinite-trace/v1";
+model D = "agent-ix/i53-m29-m31-replay-negative";
+
+pre FromM29T13M31T01OriginalE160 using v on D::Boundary::M29T13M31T01OriginalE160 { self.phase = 0 }
+post ToM29T13M31T01OriginalE160 using v on D::Boundary::M29T13M31T01OriginalE160 { self.phase = 1 }
+pre FromM31T04ReserveE391 using v on D::Boundary::M31T04ReserveE391 { self.phase = 1 }
+post ToM31T04ReserveE391 using v on D::Boundary::M31T04ReserveE391 { self.phase = 2 }
+pre FromM31T27ReplayE160 using v on D::Boundary::M31T27ReplayE160 { self.phase = 2 }
+post ToM31T27ReplayE160 using v on D::Boundary::M31T27ReplayE160 { self.roleReplay }
+pre FromM31RejectForeignAdmission using v on D::Boundary::M31RejectForeignAdmission { self.phase = 2 }
+post ToM31RejectForeignAdmission using v on D::Boundary::M31RejectForeignAdmission { self.wrongAdmission }
+pre FromM31T07AdmitExactAdapter using v on D::Boundary::M31T07AdmitExactAdapter { self.phase = 2 }
+post ToM31T07AdmitExactAdapter using v on D::Boundary::M31T07AdmitExactAdapter { self.phase = 3 }
+pre FromM31T27ReplayAdmission using v on D::Boundary::M31T27ReplayAdmission { self.phase = 3 }
+post ToM31T27ReplayAdmission using v on D::Boundary::M31T27ReplayAdmission { self.admissionReplay }
+pre FromM31T10ClaimAndInvokeOnce using v on D::Boundary::M31T10ClaimAndInvokeOnce { self.phase = 3 and self.calls = 0 }
+post ToM31T10ClaimAndInvokeOnce using v on D::Boundary::M31T10ClaimAndInvokeOnce { self.phase = 4 and self.calls = 1 }
+pre FromM31T27ReplayClaim using v on D::Boundary::M31T27ReplayClaim { self.phase = 4 }
+post ToM31T27ReplayClaim using v on D::Boundary::M31T27ReplayClaim { self.claimReplay }
+pre FromM31T17RejectForeignE201 using v on D::Boundary::M31T17RejectForeignE201 { self.phase = 4 }
+post ToM31T17RejectForeignE201 using v on D::Boundary::M31T17RejectForeignE201 { self.wrongReceipt }
+pre FromM31T17VerifyOriginalE201 using v on D::Boundary::M31T17VerifyOriginalE201 { self.phase = 4 }
+post ToM31T17VerifyOriginalE201 using v on D::Boundary::M31T17VerifyOriginalE201 { self.phase = 5 and self.exactProviderReceipt }
+pre FromM31T19M29T20CommitAndPublishE161 using v on D::Boundary::M31T19M29T20CommitAndPublishE161 { self.phase = 5 and self.exactProviderReceipt }
+post ToM31T19M29T20CommitAndPublishE161 using v on D::Boundary::M31T19M29T20CommitAndPublishE161 { self.phase = 6 }
+pre FromM31T03LocalDecision using v on D::Boundary::M31T03LocalDecision { self.phase = 1 or self.phase = 2 }
+post ToM31T03LocalDecision using v on D::Boundary::M31T03LocalDecision { self.phase = 7 and self.localRefusal }
+pre FromM29T17RecheckProtectedDecision using v on D::Boundary::M29T17RecheckProtectedDecision { self.phase = 7 and self.localRefusal }
+post ToM29T17RecheckProtectedDecision using v on D::Boundary::M29T17RecheckProtectedDecision { self.phase = 8 and self.turnRechecked }
+pre FromInvalidReplayDispatches using v on D::Boundary::InvalidReplayDispatches { self.phase = 2 and self.roleReplay }
+post ToInvalidReplayDispatches using v on D::Boundary::InvalidReplayDispatches { self.calls = 1 }
+
+temporal NoDispatchBeforeAdapterClaim using inf over (b: D::Boundary) clock "model-steps" on origin { always holds(b.phase <= 3 implies b.calls = 0) }

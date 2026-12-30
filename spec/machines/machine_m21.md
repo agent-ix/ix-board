@@ -6,8 +6,8 @@ object: state_machine
 relationships:
   - type: references
     target: ix://agent-ix/ix-board/subject_m21
-  - type: consumes
-    target: ix://agent-ix/ix-board/E073
+  - type: references
+    target: ix://agent-ix/ix-board/Assignment
   - type: consumes
     target: ix://agent-ix/ix-board/E075
   - type: consumes
@@ -35,8 +35,6 @@ relationships:
   - type: raises
     target: ix://agent-ix/ix-board/E373
   - type: consumes
-    target: ix://agent-ix/ix-board/E074
-  - type: consumes
     target: ix://agent-ix/ix-board/E076
   - type: consumes
     target: ix://agent-ix/ix-relay/E106
@@ -49,7 +47,7 @@ operating_contract:
   subject: ix://agent-ix/ix-board/subject_m21
   common_contract: ix://agent-ix/dev-team/FR-020
   common_revision: "aba3ce767b18eb268c1bbbb18876d9297d0da7a9"
-  initial_state: Offered
+  initial_state: Unopened
   terminal_states: ["Adopted","Declined","Withdrawn","Expired","Superseded"]
   actors:
     - id: actor_01
@@ -73,7 +71,7 @@ operating_contract:
     - id: actor_10
       authority: ix://agent-ix/ix-board/FR-1584
     - id: actor_11
-      authority: ix://agent-ix/ix-board/FR-1584
+      authority: ix://agent-ix/ix-board/FR-1572
     - id: actor_12
       authority: ix://agent-ix/ix-board/FR-1584
     - id: actor_13
@@ -254,20 +252,6 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
-    - id: m21_step_026
-      operation: m21_step_026
-      event: ix://agent-ix/ix-board/E073
-      actor: actor_11
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: []
-    - id: m21_step_027
-      operation: m21_step_027
-      event: ix://agent-ix/ix-board/E074
-      actor: actor_11
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: []
     - id: m21_step_028
       operation: m21_step_028
       event: ix://agent-ix/ix-board/E076
@@ -422,6 +406,13 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
+    - id: m21_step_050
+      operation: m21_step_050
+      event: ix://agent-ix/ix-board/E077
+      actor: actor_11
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
   guards:
     - clause: m21_guard_001
       evidence:
@@ -530,24 +521,36 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E373
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_016
       evidence:
         - fact: ix://agent-ix/ix-board/E373
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_017
       evidence:
         - fact: ix://agent-ix/ix-board/E373
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_018
       evidence:
         - fact: ix://agent-ix/ix-board/E373
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_019
       evidence:
@@ -557,6 +560,9 @@ operating_contract:
         - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_020
       evidence:
@@ -566,6 +572,9 @@ operating_contract:
         - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_021
       evidence:
@@ -597,29 +606,11 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
       on_unknown: wait-for-evidence
-    - clause: m21_guard_026
-      evidence:
-        - fact: ix://agent-ix/ix-board/E073
-          authority: ix://agent-ix/ix-board/FR-1584
-          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
-        - fact: ix://agent-ix/dev-team/E001
-          authority: ix://agent-ix/ix-board/FR-1584
-          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
-      on_unknown: wait-for-evidence
-    - clause: m21_guard_027
-      evidence:
-        - fact: ix://agent-ix/ix-board/E074
-          authority: ix://agent-ix/ix-board/FR-1584
-          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
-        - fact: ix://agent-ix/dev-team/E001
-          authority: ix://agent-ix/ix-board/FR-1584
-          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
-      on_unknown: wait-for-evidence
     - clause: m21_guard_028
       evidence:
         - fact: ix://agent-ix/ix-board/E076
-          authority: ix://agent-ix/ix-board/FR-1584
-          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-7
         - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
@@ -737,6 +728,9 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E373
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-2
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_046
       evidence:
@@ -752,6 +746,9 @@ operating_contract:
         - fact: ix://agent-ix/dev-team/E001
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-5
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-9
       on_unknown: wait-for-evidence
     - clause: m21_guard_048
       evidence:
@@ -765,19 +762,13 @@ operating_contract:
           authority: ix://agent-ix/ix-board/FR-1584
           freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-6
       on_unknown: wait-for-evidence
+    - clause: m21_guard_050
+      evidence:
+        - fact: ix://agent-ix/ix-board/E077
+          authority: ix://agent-ix/ix-board/FR-1572
+          freshness_rule: ix://agent-ix/ix-board/FR-1584-AC-8
+      on_unknown: wait-for-evidence
   clocks:
-    - id: offer_deadline_committed
-      authority: ix://agent-ix/ix-board/FR-1584
-      starts_on: ix://agent-ix/ix-board/E073
-      expires_as: ix://agent-ix/ix-board/E373
-      duration_rule: ix://agent-ix/ix-board/FR-1584-AC-2
-      cancel_on: ["ix://agent-ix/ix-board/E075","ix://agent-ix/ix-board/E078","ix://agent-ix/ix-board/E372","ix://agent-ix/ix-board/E077","ix://agent-ix/ix-relay/E095","ix://agent-ix/ix-relay/E106"]
-    - id: offer_deadline_appended
-      authority: ix://agent-ix/ix-board/FR-1584
-      starts_on: ix://agent-ix/ix-board/E074
-      expires_as: ix://agent-ix/ix-board/E373
-      duration_rule: ix://agent-ix/ix-board/FR-1584-AC-2
-      cancel_on: ["ix://agent-ix/ix-board/E075","ix://agent-ix/ix-board/E078","ix://agent-ix/ix-board/E372","ix://agent-ix/ix-board/E077","ix://agent-ix/ix-relay/E095","ix://agent-ix/ix-relay/E106"]
     - id: offer_deadline_transfer
       authority: ix://agent-ix/ix-board/FR-1584
       starts_on: ix://agent-ix/ix-board/E076
@@ -789,13 +780,19 @@ operating_contract:
 
 This draft binds catalogue events through the merged SWM-1545 operating contract at `e8dc67c2fc852e5a40e6972e90e30474cb48d043`. The owning specification FR-1584 retains complete transition semantics, excluded branches, clocks, actor verification and outstanding effect permissions. Each guard field denotes verified evidence of the described source condition. This design still requires the owned evidence adapters and provider effect binding.
 
-The P20 clock bindings are alternative origins for one instance, keyed by durable handoff ID and offer revision. When configured, only the exact accepted T01 offer commit starts it. Its origin is an applicable E073 or E074 ticket order or an authorized E076 transfer. A cancellation kind applies only after its exact offer join and disposition verifies. A replay or generation rebind cannot start or extend P20.
+P20 is one clock keyed by the durable handoff ID and offer revision. When configured, the successful T01 offer commit starts it and retains the original authorized E076 occurrence. One qualified E077 settlement for this offer cancels it. The expiry guard verifies original M12 settlement evidence before expiry, including when event delivery is out of order. Replay or generation rebind cannot extend the deadline.
 
-The initial standalone non-ticket assignment stays in M12. The exact protected Assignment lookup supports the first commit. The existing assignment and case references bind dispatch and delivery without E073, E074, an M21 offer or P20. M12 holds adoption in Delivered against the original attempt until the owners qualify the exact Relay E105 handoff identity and producer binding for offer-free standalone acceptance. E075 requires that qualified E105. Delivery alone supplies no M21 entry or substitute handoff. A later transfer for the same case may enter T01 through the exact original Coordinator-authorized E076 recorded by M12 and its matching offer.
+Coordinator-issued direct orders bind at issue and follow M12 dispatch and seat-authenticated Runtime E333 `assignment.taken_up` v1, including ticket-order projections E073 or E074. They create no M21 offer, P20 or acceptance choice. M14 owns the reconciliation obligation only once the declared acknowledgement clock is overdue and an authoritative read proves absence of E333 on the exact current binding. A later real transfer enters M21 through its own authorized E076.
 
-The scope evidence attributes for affected rows are projected from one authenticated, current, revision-fenced snapshot. The recipient generation verdict is a single discriminator. An unrelated or unknown result is neither `matching` nor `stale`. Thus the matching and stale rows for an event cannot select together. Each other named Boolean denotes the exact joined predicate in the FR, with unknown preserved as unavailable evidence.
+The scope evidence attributes come from one authenticated revision-fenced snapshot. `recipient_generation_verdict` classifies the live recipient only for a genuine pre-issuance offer's read, acted or rebind proof. Unrelated and unknown inputs supply neither `matching` nor `stale`. Once issued, the original offer generation is historical issuance provenance. It supplies no live adoption guard. M12 independently verifies current E333, M27 seat and any route-required E101 before E075.
 
-`offer_definition_binding_verified` compares the named assignment's issuer, identity and immutable revision for both definitions against the declaring sources and the case's task kind. `role_task_binding_matches_offer` compares the same immutable references at readback, including the recipient's granted role and the current case's task kind. `adoption_receipt_verdict` is derived before live admission evidence from the exact authenticated E075 and its immutable original Board record. An exact commit can be projected or replayed when current evidence is stale or unavailable. Conflicting content is rejected. The grant disposition comes from the original commit and the projection never writes grant ledgers.
+`issuance_cut_verdict` is derived from the authoritative M12 Assignment and original issuance operation for the exact handoff, offer revision, original E076 and transferred member. `verified_absent_fenced` requires verified absence on the same cut as the move and an owning atomic compare or equivalent fence protecting that result through commit. `present` includes a committed own E077 still queued for projection. `unknown` includes unavailable, conflicting or non-matching evidence. Both hold expiry and rebind. Local missing projection cannot yield `verified_absent_fenced`.
+
+`transfer_origin_verified` joins the original issuer-qualified E076 and exact Coordinator authorization to the M12 record for this handoff, case, current owning lane and distinct recipient lane. `offer_definition_binding_verified` compares the named assignment's issuer, identity and immutable revision for both definitions against the declaring sources and the case's task kind. `role_task_binding_matches_offer` compares the same immutable references at readback, including the recipient's granted role and the current case's task kind.
+
+`successor_verdict` is a disjoint readback of the exact M12 record. `own_issuance` requires the original E077 from this offer's E076/E105 and the one immutable issued successor. It settles P20 and keeps Accepted. `competing_supersession` needs independent proof that another committed successor displaced this exact offer. Unknown or unrelated evidence permits neither. A received E106 cannot establish either merely by referring to a later assignment.
+
+`adoption_receipt_verdict` is derived from the exact authenticated E075 and its immutable M12 record. The record joins this offer's E076/E105, exact assigned successor issued by E077, original Runtime E333 and any separately required route E101. Runtime v1 authority is `ix://agent-ix/ix-runtime/E333` at `cf4a3ec1b6244c8d1566f34bebe943d60d36c7f5`, bound by catalogue revision `2eecbff6db976150f3b9d2fe41516497de99a4c3`. M21 reads that proof through M12. The committed result, including prior grant settlement, remains readable when live evidence is stale or unavailable. Conflicting content is rejected.
 
 ## Properties
 
@@ -817,12 +814,14 @@ The scope evidence attributes for affected rows are projected from one authentic
 | acceptance_matches_read | Boolean | 0..1 | |
 | decline_matches_offer | Boolean | 0..1 | |
 | adoption_receipt_verdict | String | 0..1 | |
+| transfer_origin_verified | Boolean | 0..1 | |
 | offer_definition_binding_verified | Boolean | 0..1 | |
 | role_task_binding_matches_offer | Boolean | 0..1 | |
 | withdrawal_matches_offer | Boolean | 0..1 | |
+| issuance_cut_verdict | String | 0..1 | |
 | expiry_matches_open_offer | Boolean | 0..1 | |
 | forward_matches_bound_generation | Boolean | 0..1 | |
-| supersession_matches_offer | Boolean | 0..1 | |
+| successor_verdict | String | 0..1 | |
 
 ## Invariants
 
@@ -913,37 +912,37 @@ self.withdrawal_matches_offer = true
 ### m21_guard_015
 
 ```filament
-self.expiry_matches_open_offer = true
+self.expiry_matches_open_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_016
 
 ```filament
-self.expiry_matches_open_offer = true
+self.expiry_matches_open_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_017
 
 ```filament
-self.expiry_matches_open_offer = true
+self.expiry_matches_open_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_018
 
 ```filament
-self.expiry_matches_open_offer = true
+self.expiry_matches_open_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_019
 
 ```filament
-self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true
+self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_020
 
 ```filament
-self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true
+self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_021
@@ -976,82 +975,70 @@ self.evidence_024 = true
 self.evidence_025 = true
 ```
 
-### m21_guard_026
-
-```filament
-self.offer_definition_binding_verified = true
-```
-
-### m21_guard_027
-
-```filament
-self.offer_definition_binding_verified = true
-```
-
 ### m21_guard_028
 
 ```filament
-self.offer_definition_binding_verified = true
+self.transfer_origin_verified = true and self.offer_definition_binding_verified = true
 ```
 
 ### m21_guard_029
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_030
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_031
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_032
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_033
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_034
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_035
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_036
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_037
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_038
 
 ```filament
-self.supersession_matches_offer = true
+self.successor_verdict = "competing_supersession"
 ```
 
 ### m21_guard_039
@@ -1093,7 +1080,7 @@ self.adoption_receipt_verdict = "conflict"
 ### m21_guard_045
 
 ```filament
-self.expiry_matches_open_offer = true
+self.expiry_matches_open_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_046
@@ -1105,7 +1092,7 @@ self.withdrawal_matches_offer = true
 ### m21_guard_047
 
 ```filament
-self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true
+self.forward_matches_bound_generation = true and self.role_task_binding_matches_offer = true and self.issuance_cut_verdict = "verified_absent_fenced"
 ```
 
 ### m21_guard_048
@@ -1118,6 +1105,12 @@ self.adoption_receipt_verdict = "exact_commit"
 
 ```filament
 self.adoption_receipt_verdict = "conflict"
+```
+
+### m21_guard_050
+
+```filament
+self.successor_verdict = "own_issuance"
 ```
 
 ## Operations
@@ -1178,7 +1171,7 @@ Pre: m21_guard_009
 
 ### m21_step_010
 
-Source `M21-T09`. Match E075 to M12's authenticated immutable adoption record by issuer-qualified original identity and content. The recorded facts include the original offer, case and assignment revisions, E101/E105 IDs, then-current recipient generation and role/task-kind definitions, and exact grant disposition. Project the recorded result. Live admission sources are consulted only by the Board before a new commit.
+Source `M21-T09`. Match E075 to the authenticated immutable M12 adoption of the exact issued successor. Read the original offer E076/E105 and E077, the exact authenticated Runtime E333, independent consumption where required by the issued route, and the committed recipient, case, role/task and grant readbacks. Project the recorded result.
 
 Pre: m21_guard_010
 
@@ -1208,37 +1201,37 @@ Pre: m21_guard_014
 
 ### m21_step_015
 
-Source `M21-T13`. Read the Board clock's committed E373 for the exact open handoff, offer revision, P20 instance and original defining event. Verify its due-time and current-instance check. An unfenced, stale or early tick cannot change this projection.
+Source `M21-T13`. Read the exact original E373 and the owning M12 operation for this offer and cut. Project expiry only from its committed due-time, P20 instance and same-cut issuance-absence compare or fence. Present issuance and unknown proof leave the offer unchanged even while E077 is queued.
 
 Pre: m21_guard_015
 
 ### m21_step_016
 
-Source `M21-T13`. Read the Board clock's committed E373 for the exact open handoff, offer revision, P20 instance and original defining event. Verify its due-time and current-instance check. An unfenced, stale or early tick cannot change this projection.
+Source `M21-T13`. Read the exact original E373 and the owning M12 operation for this offer and cut. Project expiry only from its committed due-time, P20 instance and same-cut issuance-absence compare or fence. Present issuance and unknown proof leave the offer unchanged even while E077 is queued.
 
 Pre: m21_guard_016
 
 ### m21_step_017
 
-Source `M21-T13`. Read the Board clock's committed E373 for the exact open handoff, offer revision, P20 instance and original defining event. Verify its due-time and current-instance check. An unfenced, stale or early tick cannot change this projection.
+Source `M21-T13`. Read the exact original E373 and the owning M12 operation for this offer and cut. Project expiry only from its committed due-time, P20 instance and same-cut issuance-absence compare or fence. Present issuance and unknown proof leave the offer unchanged even while E077 is queued.
 
 Pre: m21_guard_017
 
 ### m21_step_018
 
-Source `M21-T13`. Read the Board clock's committed E373 for the exact open handoff, offer revision, P20 instance and original defining event. Verify its due-time and current-instance check. An unfenced, stale or early tick cannot change this projection.
+Source `M21-T13`. Read the exact original E373 and the owning M12 operation for this offer and cut. Project expiry only from its committed due-time, P20 instance and same-cut issuance-absence compare or fence. Present issuance and unknown proof leave the offer unchanged even while E077 is queued.
 
 Pre: m21_guard_018
 
 ### m21_step_019
 
-Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient, unchanged epoch and exact same role and task-kind definitions. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
+Source `M21-T14`. Match authenticated E107 to the exact original order, intended recipient, prior and successor generations, epoch and declared definitions. On the same cut, verify the owning M12 operation proves absence and the atomic rebind compare or fence preserves that result. Present and unknown issuance hold. Retain the original P20 and invalidate only the previous pre-issuance admission proof.
 
 Pre: m21_guard_019
 
 ### m21_step_020
 
-Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient, unchanged epoch and exact same role and task-kind definitions. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
+Source `M21-T14`. Match authenticated E107 to the exact original order, intended recipient, prior and successor generations, epoch and declared definitions. On the same cut, verify the owning M12 operation proves absence and the atomic rebind compare or fence preserves that result. Present and unknown issuance hold. Retain the original P20 and invalidate only the previous pre-issuance admission proof.
 
 Pre: m21_guard_020
 
@@ -1272,81 +1265,69 @@ Source `M21-T18`. Actor Verified recipient. Trigger E105 `handoff.acted`. The ap
 
 Pre: m21_guard_025
 
-### m21_step_026
-
-Source `M21-T01`. Actor Board assignment controller. Trigger: exact E073 `assignment.committed` ticket-order projection of the protected M12 commit. Verify its recorded offer, authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
-
-Pre: m21_guard_026
-
-### m21_step_027
-
-Source `M21-T01`. Actor Board assignment controller. Trigger: exact E074 `assignment.appended` ticket-order projection. Verify its recorded offer, authorized sender, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. This projection records an existing offer without a provider effect.
-
-Pre: m21_guard_027
-
 ### m21_step_028
 
-Source `M21-T01`. Actor Board assignment controller. Trigger: the original Coordinator-authorized E076 `assignment.transfer_requested`, recorded and emitted by M12, for the exact authorized offer, including a transfer of a standalone case. Verify the original request authority, exact assignment and recipient, issuer-qualified immutable role and task-kind definitions, current case of that same task kind and grant provenance. M21 reads the original transfer request and records the matching offer without a provider effect.
+Source `M21-T01`. The Board assignment controller admits only the original Coordinator-authorized E076 `assignment.transfer_requested` recorded by M12 for this exact real handoff. Match the case, assignment, current owning lane, distinct intended recipient lane, immutable role and task-kind definitions and grant provenance. Record the matching offer once. The successful offer commit alone may start the configured P20. The projection authorizes no provider call.
 
 Pre: m21_guard_028
 
 ### m21_step_029
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_029
 
 ### m21_step_030
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_030
 
 ### m21_step_031
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_031
 
 ### m21_step_032
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_032
 
 ### m21_step_033
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_033
 
 ### m21_step_034
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_034
 
 ### m21_step_035
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_035
 
 ### m21_step_036
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_036
 
 ### m21_step_037
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_037
 
 ### m21_step_038
 
-Source `M21-T11`. Verify the exact original order or predecessor epoch and a committed M12 successor for this case. Cancel only the superseded offer's P20.
+Source `M21-T11b`. Verify an independently committed competing successor for the exact original order or predecessor epoch that displaces this offer. Preserve other custody and cancel this offer's P20.
 
 Pre: m21_guard_038
 
@@ -1364,7 +1345,7 @@ Pre: m21_guard_040
 
 ### m21_step_041
 
-Source `M21-T17`. Record divergence for a verified stale generation on the exact offer using the same snapshot as the matching guard. Unrelated and unknown evidence supplies neither branch. Never change custody or issue an adoption.
+Source `M21-T17`. On a genuine pre-issuance offer, record divergence for a verified stale generation using the same snapshot as the matching guard. Unrelated and unknown evidence supplies neither branch. Never change custody or issue an adoption.
 
 Pre: m21_guard_041
 
@@ -1376,7 +1357,7 @@ Pre: m21_guard_042
 
 ### m21_step_043
 
-Source `M21-T17`. Record divergence for a verified stale generation on the exact offer using the same snapshot as the matching guard. Unrelated and unknown evidence supplies neither branch. Never change custody or issue an adoption.
+Source `M21-T17`. On a genuine pre-issuance offer, record divergence for a verified stale generation using the same snapshot as the matching guard. Unrelated and unknown evidence supplies neither branch. Never change custody or issue an adoption.
 
 Pre: m21_guard_043
 
@@ -1388,7 +1369,7 @@ Pre: m21_guard_044
 
 ### m21_step_045
 
-Source `M21-T13`. Read the Board clock's committed E373 for the exact open handoff, offer revision, P20 instance and original defining event. Verify its due-time and current-instance check. An unfenced, stale or early tick cannot change this projection.
+Source `M21-T13`. Read the exact original E373 and the owning M12 operation for this offer and cut. Project expiry only from its committed due-time, P20 instance and same-cut issuance-absence compare or fence. Present issuance and unknown proof leave the offer unchanged even while E077 is queued.
 
 Pre: m21_guard_045
 
@@ -1400,7 +1381,7 @@ Pre: m21_guard_046
 
 ### m21_step_047
 
-Source `M21-T14`. Bind only authenticated E107 for the original order, current prior generation, verified successor generation of the intended recipient, unchanged epoch and exact same role and task-kind definitions. Retain previous read and acted receipts for audit but invalidate them as current admission proof. Keep the original offer clock.
+Source `M21-T14`. Match authenticated E107 to the exact original order, intended recipient, prior and successor generations, epoch and declared definitions. On the same cut, verify the owning M12 operation proves absence and the atomic rebind compare or fence preserves that result. Present and unknown issuance hold. Retain the original P20 and invalidate only the previous pre-issuance admission proof.
 
 Pre: m21_guard_047
 
@@ -1416,10 +1397,17 @@ Source `M21-T17`. Reject E075 with the same original identity and conflicting im
 
 Pre: m21_guard_049
 
+### m21_step_050
+
+Source `M21-T11a`. Verify M12's exact E077 readback from the original E076/E105 and the one immutable issued successor. Settle this offer's P20 and keep Accepted pending the original E075. An exact replay retains the same successor binding.
+
+Pre: m21_guard_050
+
 ## States
 
 | State | Description |
 |---|---|
+| Unopened | Initial projection before a durable offer. An authorized E076 for the exact real handoff is the only opening event. |
 | Offered | Declared draft projection state. |
 | Adopted | Declared terminal outcome. |
 | Declined | Declared terminal outcome. |
@@ -1445,6 +1433,7 @@ Pre: m21_guard_049
 | Read | Accepted | m21_step_008 | m21_guard_008 | |
 | Read | Declined | m21_step_009 | m21_guard_009 | |
 | Accepted | Adopted | m21_step_010 | m21_guard_010 | |
+| Accepted | Accepted | m21_step_050 | m21_guard_050 | |
 | Offered | Withdrawn | m21_step_011 | m21_guard_011 | |
 | DeliveryPending | Withdrawn | m21_step_012 | m21_guard_012 | |
 | Delivered | Withdrawn | m21_step_013 | m21_guard_013 | |
@@ -1460,9 +1449,7 @@ Pre: m21_guard_049
 | Withdrawn | Withdrawn | m21_step_023 | m21_guard_023 | |
 | Expired | Expired | m21_step_024 | m21_guard_024 | |
 | Superseded | Superseded | m21_step_025 | m21_guard_025 | |
-| Offered | Offered | m21_step_026 | m21_guard_026 | |
-| Offered | Offered | m21_step_027 | m21_guard_027 | |
-| Offered | Offered | m21_step_028 | m21_guard_028 | |
+| Unopened | Offered | m21_step_028 | m21_guard_028 | |
 | Offered | Superseded | m21_step_029 | m21_guard_029 | |
 | Offered | Superseded | m21_step_030 | m21_guard_030 | |
 | DeliveryPending | Superseded | m21_step_031 | m21_guard_031 | |

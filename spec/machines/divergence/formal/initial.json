@@ -1,0 +1,35 @@
+{
+  "format": "filament.state.snapshot/v1",
+  "identity": {
+    "authority": "agent-ix",
+    "identity": "ix://agent-ix/i53-m32/initial"
+  },
+  "model": {
+    "identity": "agent-ix/i53-m32"
+  },
+  "observation": "current",
+  "anchor": {
+    "kind": "initialization",
+    "name": "start"
+  },
+  "populations": [
+    {
+      "population": "ix://agent-ix/i53-m32/machines",
+      "complete": true,
+      "objects": [
+        {
+          "key": "only",
+          "type": "ix://agent-ix/i53-m32/Machine",
+          "fields": {
+            "id": {
+              "integer": "1"
+            },
+            "phase": {
+              "integer": "0"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
