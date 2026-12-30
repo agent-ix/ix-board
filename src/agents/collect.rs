@@ -4,8 +4,39 @@
 //! Read-only bounded Rust collection, shared by local and remote probes.
 
 use super::AgentsError;
+#[cfg(unix)]
+mod codex_cache;
 #[cfg(all(test, unix))]
 mod role_home_tests;
+#[cfg(not(unix))]
+mod codex_cache {
+    use super::{Budget, Lifecycle};
+    use std::path::{Path, PathBuf};
+
+    pub(super) struct CodexTerminalCache;
+    pub(super) struct FileStamp;
+
+    impl CodexTerminalCache {
+        pub(super) fn open(
+            _: &Path,
+            _: &str,
+            _: Vec<PathBuf>,
+            _: &Path,
+            _: &mut Budget,
+        ) -> Option<Self> {
+            None
+        }
+        pub(super) fn get(&self, _: &Path) -> Option<Lifecycle> {
+            None
+        }
+        pub(super) fn snapshot(&self, _: &Path) -> Option<FileStamp> {
+            None
+        }
+        pub(super) fn retain_current(&mut self, _: &[PathBuf]) {}
+        pub(super) fn insert(&mut self, _: &Path, _: &FileStamp, _: &Lifecycle) {}
+        pub(super) fn save(&mut self) {}
+    }
+}
 mod role_homes;
 mod worktree;
 use super::harness::{Harness, HarnessKind, adapter_for};
@@ -194,6 +225,7 @@ fn codex_paths(
     role_home: Option<&RoleHomeScope>,
     availability: &mut Availability,
     budget: &mut Budget,
+    verified_roots: &mut Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let host_root = home.join(".codex/sessions");
     let mut remaining = MAX_FILES;
@@ -203,7 +235,28 @@ fn codex_paths(
     };
     let host_files = files.len();
     let canonical_host_root = host_root.canonicalize().ok();
-    for root in role_homes::session_roots(home, scope, availability, budget) {
+    let roots = role_homes::session_roots(home, scope, availability, budget);
+    verified_roots.extend(roots.iter().cloned());
+    #[cfg(unix)]
+    if !roots.is_empty()
+        && fs::symlink_metadata(&home.join(".codex"))
+            .ok()
+            .zip(fs::symlink_metadata(&host_root).ok())
+            .zip(fs::metadata(home).ok())
+            .is_some_and(|((codex, sessions), owner)| {
+                use std::os::unix::fs::MetadataExt;
+                codex.is_dir()
+                    && sessions.is_dir()
+                    && codex.uid() == owner.uid()
+                    && sessions.uid() == owner.uid()
+                    && codex.mode() & 0o002 == 0
+                    && sessions.mode() & 0o002 == 0
+            })
+        && let Some(root) = canonical_host_root.clone()
+    {
+        verified_roots.push(root);
+    }
+    for root in roots {
         let known_alias = |path: &Path| {
             let Ok(relative) = path.strip_prefix(&root) else {
                 return false;
@@ -637,6 +690,7 @@ pub(crate) fn collect_probe_for(
     };
     let mut claude_scan = Availability::available();
     let mut codex_scan = Availability::available();
+    let mut verified_role_roots = Vec::new();
     let claude = if request
         .sessions
         .iter()
@@ -651,10 +705,30 @@ pub(crate) fn collect_probe_for(
         .iter()
         .any(|q| q.kind == HarnessKind::Codex)
     {
-        codex_paths(home, role_home, &mut codex_scan, &mut budget)
+        codex_paths(
+            home,
+            role_home,
+            &mut codex_scan,
+            &mut budget,
+            &mut verified_role_roots,
+        )
     } else {
         Vec::new()
     };
+    let mut terminal_cache = role_home
+        .filter(|_| !verified_role_roots.is_empty())
+        .and_then(|scope| {
+            codex_cache::CodexTerminalCache::open(
+                &scope.role_home,
+                &scope.lane,
+                verified_role_roots,
+                home,
+                &mut budget,
+            )
+        });
+    if let Some(cache) = &mut terminal_cache {
+        cache.retain_current(&codex);
+    }
     let mut headers = BTreeMap::new();
     let mut retained_workers = 0usize;
     if let Some(adapter) = adapter_for("codex") {
@@ -663,7 +737,11 @@ pub(crate) fn collect_probe_for(
                 codex_scan.missing(reason);
                 break;
             }
-            match read_header(&path, adapter, &mut budget) {
+            let cached = terminal_cache.as_ref().and_then(|cache| cache.get(&path));
+            match cached
+                .map(Ok)
+                .unwrap_or_else(|| read_header(&path, adapter, &mut budget))
+            {
                 Ok(header) => {
                     headers.insert(path, header);
                 }
@@ -743,6 +821,7 @@ pub(crate) fn collect_probe_for(
                     adapter,
                     &mut files,
                     &mut budget,
+                    terminal_cache.as_mut(),
                 ),
             }
             reconcile(&mut files, start, adapter.evidence_source());
@@ -762,6 +841,9 @@ pub(crate) fn collect_probe_for(
         files.parent_lifecycle.child_states.clear();
         files.parent_lifecycle.child_owners.clear();
         probe.sessions.insert(query.session_id.clone(), files);
+    }
+    if let Some(cache) = &mut terminal_cache {
+        cache.save();
     }
     collect_processes(&mut probe, &mut budget);
     for cwd in &request.cwds {
@@ -1082,6 +1164,7 @@ fn collect_codex(
     adapter: &dyn Harness,
     files: &mut SessionFiles,
     budget: &mut Budget,
+    mut terminal_cache: Option<&mut codex_cache::CodexTerminalCache>,
 ) {
     let mut descendants = BTreeSet::from([AgentId(root.into())]);
     loop {
@@ -1121,17 +1204,30 @@ fn collect_codex(
             break;
         }
         let mut transcript_complete = true;
-        let mut life = match read_transcript(path, adapter, budget) {
-            Ok(life) => life,
-            Err(reason) => {
-                transcript_complete = false;
-                let mut life = header.clone();
-                life.issue(reason);
-                life
-            }
+        let cached = terminal_cache.as_ref().and_then(|cache| cache.get(path));
+        let stamp = terminal_cache
+            .as_ref()
+            .and_then(|cache| cache.snapshot(path));
+        let cache_miss = cached.is_none();
+        let mut life = match cached {
+            Some(life) => life,
+            None => match read_transcript(path, adapter, budget) {
+                Ok(life) => life,
+                Err(reason) => {
+                    transcript_complete = false;
+                    let mut life = header.clone();
+                    life.issue(reason);
+                    life
+                }
+            },
         };
         if life.identity != header.identity {
             life.issue("header_changed_during_collection");
+        }
+        if cache_miss
+            && let (Some(cache), Some(stamp)) = (terminal_cache.as_deref_mut(), stamp.as_ref())
+        {
+            cache.insert(path, stamp, &life);
         }
         merge_parent_facts(files, &life);
         if let Some(time) = mtime(path) {
