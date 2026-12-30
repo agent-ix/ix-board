@@ -362,8 +362,14 @@ fn run(cli: Cli) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let result =
-            code_lead_eval::c1::evaluate_file(&program, &lane, &ticket, &session, &board, &rollout);
+        let result = code_lead_eval::c1::evaluate_file(
+            &program,
+            &lane,
+            &ticket,
+            &session,
+            &board,
+            &rollout_path,
+        );
         match result {
             Ok(()) => {
                 println!("PASS C1 program={program} lane={lane} ticket={ticket} session={session}")

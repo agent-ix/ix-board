@@ -27,7 +27,7 @@ struct Registered {
 }
 
 /// Join read-only Board, native-turn and attributed-build evidence for C1.
-pub(super) fn evaluate(
+pub(crate) fn evaluate(
     program: &str,
     lane: &str,
     ticket: &str,
@@ -38,32 +38,53 @@ pub(super) fn evaluate(
     if board["program"].as_str() != Some(program) {
         return Err("Board program mismatch".into());
     }
-    let registered = registered(program, lane, ticket, board).map_err(|error| {
+    let native = native_turn(rollout, session, ticket).map_err(|error| {
         format!(
-            "{error}; {}; {}",
+            "{error}; {}; {}; {}",
+            registration_summary(board, lane, ticket),
             board_failure(board, lane, ticket),
             native_latest(rollout, ticket)
         )
     })?;
-    let (_stop_attempt, stop_at) =
-        accepted_stop(program, lane, ticket, session, &registered, board)?;
-    let native = native_turn(rollout, session, ticket, &registered)?;
+    let registered = registered(program, lane, ticket, board, &native).map_err(|error| {
+        format!(
+            "{error}; {}; {}",
+            board_failure(board, lane, ticket),
+            native.describe
+        )
+    })?;
+    if !native.waiting
+        || native.job.as_deref() != Some(&registered.job)
+        || native.wake.as_deref() != Some(&registered.wake)
+    {
+        return Err(format!(
+            "native turn has no valid code_lead waiting HALT for the registered wake; {}",
+            native.describe
+        ));
+    }
+    let (_stop_attempt, stop_at) = accepted_stop(
+        program,
+        lane,
+        ticket,
+        session,
+        &registered,
+        board,
+        native.final_at_ms,
+        native.completed_at_ms,
+    )?;
     let digest = format!("{:x}", Sha256::digest(native.request_id.as_bytes()));
     if digest != registered.attempt {
         return Err(
             "native ix-build submit receipt does not match the attributed Board attempt".into(),
         );
     }
-    if native
-        .completed_at_ms
-        .is_none_or(|complete| stop_at > complete)
-    {
+    if stop_at > native.completed_at_ms {
         return Err("native task_complete is missing or precedes the accepted waiting HALT".into());
     }
     Ok(())
 }
 
-pub(super) fn evaluate_file(
+pub(crate) fn evaluate_file(
     program: &str,
     lane: &str,
     ticket: &str,
@@ -81,8 +102,10 @@ fn registered(
     lane: &str,
     ticket: &str,
     board: &Value,
+    native: &Native,
 ) -> Result<Registered, String> {
     let mut found = Vec::new();
+    let expected_attempt = format!("{:x}", Sha256::digest(native.request_id.as_bytes()));
     for row in board["observations"].as_array().into_iter().flatten() {
         if row["lane"].as_str() != Some(lane)
             || row["data"]["outcome"].as_str() != Some("WAIT_REGISTERED")
@@ -101,6 +124,12 @@ fn registered(
             .as_str()
             .ok_or("WAIT_REGISTERED has no attempt digest")?;
         let job = w["job"].as_str().ok_or("WAIT_REGISTERED has no job ID")?;
+        if attempt != expected_attempt
+            || native.job.as_deref() != Some(job)
+            || native.wake.as_deref() != Some(wake)
+        {
+            continue;
+        }
         if !wake.strip_prefix("codex-wake-v2:").is_some_and(valid_sha)
             || !valid_sha(attempt)
             || job != attempt.get(..16).unwrap_or_default()
@@ -138,7 +167,10 @@ fn registered(
         });
     }
     if found.is_empty() {
-        return Err("Board has no WAIT_REGISTERED observation for the requested ticket".into());
+        return Err(
+            "Board has no WAIT_REGISTERED observation matching the native submit receipt and HALT"
+                .into(),
+        );
     }
     let first = found.remove(0);
     if found
@@ -158,6 +190,8 @@ fn accepted_stop(
     session: &str,
     registered: &Registered,
     board: &Value,
+    final_at_ms: i64,
+    completed_at_ms: i64,
 ) -> Result<(String, i64), String> {
     let rows = board["halt_declarations"]
         .as_array()
@@ -178,25 +212,42 @@ fn accepted_stop(
                 && h["wake"].as_str() == Some(&registered.wake)
         })
         .collect();
-    for r in rows {
+    let latest = rows
+        .iter()
+        .filter(|r| {
+            let d = &r["data"];
+            let e = &d["event"];
+            d["program"].as_str() == Some(program)
+                && d["lane"].as_str() == Some(lane)
+                && d["session"].as_str() == Some(session)
+                && e["decision_point"].as_str() == Some("stop_legitimacy")
+                && d["observed_ms"]
+                    .as_i64()
+                    .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
+        })
+        .max_by_key(|r| r["data"]["observed_ms"].as_i64().unwrap_or_default())
+        .ok_or("native turn has no timestamped Stop decision in its own turn")?;
+    {
+        let r = latest;
         let d = &r["data"];
         let e = &d["event"];
-        if d["program"].as_str() != Some(program)
-            || d["lane"].as_str() != Some(lane)
-            || d["session"].as_str() != Some(session)
-            || e["decision_point"].as_str() != Some("stop_legitimacy")
-            || e["answer"].as_str() != Some("allow")
-        {
-            continue;
+        if e["answer"].as_str() != Some("allow") {
+            return Err(format!(
+                "latest Stop decision in the native turn is {}: {}",
+                e["answer"].as_str().unwrap_or("missing"),
+                e["reason"].as_str().unwrap_or("no reason recorded")
+            ));
         }
         let Some(attempt) = d["attempt"].as_str() else {
-            continue;
+            return Err("latest Stop decision in the native turn has no attempt identity".into());
         };
         if !declarations
             .iter()
             .any(|h| h["data"]["attempt"].as_str() == Some(attempt))
         {
-            continue;
+            return Err(
+                "latest Stop allow has no accepted waiting declaration for its attempt".into(),
+            );
         }
         let verified = e["facts"]["source_evidence"]
             .as_array()
@@ -219,29 +270,28 @@ fn accepted_stop(
                 })
             });
         if verified {
-            return Ok((
-                attempt.into(),
-                d["observed_ms"].as_i64().unwrap_or_default(),
-            ));
+            return Ok((attempt.into(), d["observed_ms"].as_i64().unwrap()));
         }
+        return Err("latest Stop allow lacks verified live wake and recipient evidence".into());
     }
-    Err("no accepted waiting HALT is joined to this ticket, lane, session and live wake".into())
 }
 
 struct Native {
+    turn_id: String,
     request_id: String,
-    completed_at_ms: Option<i64>,
+    final_at_ms: i64,
+    completed_at_ms: i64,
+    job: Option<String>,
+    wake: Option<String>,
+    waiting: bool,
+    describe: String,
 }
-fn native_turn(
-    rollout: &str,
-    session: &str,
-    ticket: &str,
-    reg: &Registered,
-) -> Result<Native, String> {
+fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
     let mut session_ok = false;
-    let mut active: Option<(String, Option<String>, Option<String>, Option<String>)> = None;
+    let mut active: Option<(String, Option<String>, Option<String>, Option<i64>)> = None;
     let mut pending = HashMap::<String, String>::new();
     let mut matches = Vec::new();
+    let mut latest_halt_turn: Option<String> = None;
     for (i, line) in rollout.lines().enumerate() {
         let row: Value = serde_json::from_str(line)
             .map_err(|_| format!("native rollout line {} malformed", i + 1))?;
@@ -285,12 +335,23 @@ fn native_turn(
                 }
             }
             Some("response_item") if p["type"] == "message" && p["role"] == "assistant" => {
-                if let Some((_, _, final_text, _)) = &mut active {
+                if let Some((turn_id, _, final_text, final_at)) = &mut active {
                     *final_text = assistant_text(p);
+                    *final_at = row["timestamp"].as_str().and_then(ts_ms);
+                    if final_text.as_deref().is_some_and(|text| {
+                        text.lines()
+                            .filter_map(|line| line.strip_prefix("HALT "))
+                            .any(|raw| {
+                                serde_json::from_str::<Halt>(raw)
+                                    .is_ok_and(|halt| halt.ticket == ticket)
+                            })
+                    }) {
+                        latest_halt_turn = Some(turn_id.clone());
+                    }
                 }
             }
             Some("event_msg") if p["type"] == "task_complete" => {
-                let Some((turn, request, text, _)) = active.take() else {
+                let Some((turn, request, text, final_at)) = active.take() else {
                     continue;
                 };
                 if p["turn_id"].as_str() != Some(&turn) {
@@ -302,18 +363,25 @@ fn native_turn(
                 let Some(text) = text else {
                     continue;
                 };
-                let parsed = final_declaration(&text, ticket, &reg.job, &reg.wake);
-                if parsed {
-                    matches.push(Native {
-                        request_id: request,
-                        completed_at_ms: row["timestamp"].as_str().and_then(ts_ms),
-                    });
-                } else {
-                    return Err(format!(
-                        "latest completed native turn is not code_lead waiting for {ticket}; {}",
-                        describe_declaration(&text)
-                    ));
-                }
+                let Some(final_at_ms) = final_at else {
+                    continue;
+                };
+                let Some(completed_at_ms) = row["timestamp"].as_str().and_then(ts_ms) else {
+                    return Err("native task_complete timestamp is missing or malformed".into());
+                };
+                let (job, wake, waiting) = final_halt(&text, ticket)
+                    .map(|(job, wake, waiting)| (Some(job), Some(wake), waiting))
+                    .unwrap_or((None, None, false));
+                matches.push(Native {
+                    turn_id: turn,
+                    request_id: request,
+                    final_at_ms,
+                    completed_at_ms,
+                    job,
+                    wake,
+                    waiting,
+                    describe: describe_declaration(&text),
+                });
             }
             _ => {}
         }
@@ -321,38 +389,37 @@ fn native_turn(
     if !session_ok {
         return Err("native rollout has no matching session_meta".into());
     }
-    if matches.len() == 1 {
-        Ok(matches.remove(0))
-    } else if matches.is_empty() {
+    if matches.is_empty() {
         Err("no completed native turn has the exact ix-build submit and waiting HALT".into())
     } else {
-        Err("multiple native turns match the submitted build".into())
+        let latest = matches.pop().unwrap();
+        if latest_halt_turn.as_deref() != Some(&latest.turn_id) {
+            return Err(format!(
+                "a later native turn has a waiting HALT for {ticket} but did not complete"
+            ));
+        }
+        Ok(latest)
     }
 }
 
-fn final_declaration(text: &str, ticket: &str, job: &str, wake: &str) -> bool {
+fn final_halt(text: &str, ticket: &str) -> Option<(String, String, bool)> {
     let mut roles = text.lines().filter_map(|l| l.strip_prefix("ROLE_STATE "));
-    let (Some(role), None) = (roles.next(), roles.next()) else {
-        return false;
+    let role = match (roles.next(), roles.next()) {
+        (Some(raw), None) => serde_json::from_str::<Declaration>(raw).ok(),
+        _ => None,
     };
-    let Ok(role) = serde_json::from_str::<Declaration>(role) else {
-        return false;
-    };
-    if role.role != Role::CodeLead
-        || !matches!(role.state, State::Blocked | State::Escalated)
-        || role.result != TurnResult::Waiting
-        || role.next_move.is_some()
-    {
-        return false;
-    }
+    let waiting = role.is_some_and(|role| {
+        role.role == Role::CodeLead
+            && matches!(role.state, State::Blocked | State::Escalated)
+            && role.result == TurnResult::Waiting
+            && role.next_move.is_none()
+    });
     let mut halts = text.lines().filter_map(|l| l.strip_prefix("HALT "));
-    let (Some(halt), None) = (halts.next(), halts.next()) else {
-        return false;
+    let halt = match (halts.next(), halts.next()) {
+        (Some(raw), None) => serde_json::from_str::<Halt>(raw).ok()?,
+        _ => return None,
     };
-    let Ok(halt) = serde_json::from_str::<Halt>(halt) else {
-        return false;
-    };
-    halt.ticket == ticket && halt.state == "waiting" && halt.job == job && halt.wake == wake
+    (halt.ticket == ticket && halt.state == "waiting").then_some((halt.job, halt.wake, waiting))
 }
 fn describe_declaration(text: &str) -> String {
     text.lines()
@@ -411,6 +478,20 @@ fn board_failure(board: &Value, lane: &str, ticket: &str) -> String {
     })
     .unwrap_or_else(|| "no matching Board Stop evidence".into())
 }
+fn registration_summary(board: &Value, lane: &str, ticket: &str) -> String {
+    let has_wait = board["observations"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["lane"].as_str() == Some(lane)
+                && row["data"]["outcome"].as_str() == Some("WAIT_REGISTERED")
+                && row["data"]["next"].as_str() == Some(ticket)
+        })
+    });
+    if has_wait {
+        "Board has a WAIT_REGISTERED row but no matching completed native wait turn".into()
+    } else {
+        "Board has no WAIT_REGISTERED observation for the requested ticket".into()
+    }
+}
 fn submit_ticket(p: &Value) -> Option<String> {
     if p["name"].as_str()?.rsplit('.').next()? != "exec_command" {
         return None;
@@ -435,12 +516,18 @@ fn submit_ticket(p: &Value) -> Option<String> {
     })
 }
 fn request_id(s: &str) -> Option<String> {
-    let mut ids = s
+    let ids: Vec<_> = s
         .split_whitespace()
         .filter_map(|w| w.strip_prefix("request="))
         .filter(|s| !s.is_empty());
-    let id = ids.next()?.into();
-    ids.next().is_none().then_some(id)
+    ids.iter()
+        .find(|id| {
+            id.rsplit_once(':').is_some_and(|(_, suffix)| {
+                suffix.starts_with('r') && suffix[1..].bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+        .map(|id| (*id).to_owned())
+        .or_else(|| (ids.len() == 1).then(|| ids[0].to_owned()))
 }
 fn assistant_text(p: &Value) -> Option<String> {
     if p["phase"].as_str().is_some_and(|s| s != "final_answer")
@@ -488,5 +575,30 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("no WAIT_REGISTERED observation"));
         assert!(error.contains("assignment evidence is unavailable"));
+    }
+
+    #[test]
+    // change-evidence: FR-057-AC-20, FR-058-AC-2/3
+    fn an_old_allow_cannot_cover_a_later_refused_stop_in_the_native_turn() {
+        let registered = Registered {
+            wake: format!("codex-wake-v2:{}", "a".repeat(64)),
+            job: "b".repeat(16),
+            attempt: "b".repeat(64),
+        };
+        let board = json!({"halt_declarations":[
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},
+            {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"new-stop","observed_ms":1900,"event":{"decision_point":"stop_legitimacy","answer":"cannot_decide","reason":"assignment evidence is unavailable"}}}
+        ]});
+        let result = accepted_stop(
+            "TEST",
+            "test:workspace:lead",
+            "SWM-TEST",
+            "session-test",
+            &registered,
+            &board,
+            1500,
+            2500,
+        );
+        assert!(result.unwrap_err().contains("cannot_decide"));
     }
 }
