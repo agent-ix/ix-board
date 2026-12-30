@@ -705,7 +705,7 @@ fn replay(
             .lane
             .as_deref()
             .ok_or("Codex wake requires one exact lane")?;
-        vec![watcher.reconcile(&program, &config, &fleet, lane)]
+        vec![watcher.reconcile(&program, &fleet, lane)]
     } else {
         recover_rows(
             &fleet,

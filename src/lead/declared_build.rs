@@ -34,6 +34,15 @@ pub(super) struct CaseLease {
 }
 
 impl CaseLease {
+    /// The current protected case must still describe the registered lease.
+    pub(super) fn matches_case(&self, case: &CaseRecord) -> bool {
+        self.identity.case_id == case.case_id
+            && self.state == case.state
+            && self.identity.ticket == case.ticket
+            && self.identity.parent_session == case.binding.session
+            && self.identity.assignment_generation == case.scope_revision
+    }
+
     pub(super) fn admit(
         case: &CaseRecord,
         request: &CodexWakeRequest,

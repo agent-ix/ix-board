@@ -170,6 +170,51 @@ fn cached_observer_rejects_stale_tracker_evidence_without_refreshing() {
 }
 
 #[test]
+#[trace("FR-057-AC-16", "FR-058-AC-2")]
+fn declared_build_wait_and_wake_use_native_scope_without_tracker_facts() {
+    let (program, mut work, mut snapshot) = fixture();
+    work.scope.as_mut().unwrap().set_at_ms = NOW - 3000;
+    let mut native = native::fixture(&work, Vec::new());
+    native.builds = Some(sources::tests::status_for(
+        LANE,
+        "QSL-3",
+        "running",
+        NOW - 2000,
+        "exact-attempt",
+    ));
+    let pulls = evidence::Pulls::new();
+    let records = reviews::Records::default();
+    let inspect = |work: &Snapshot, tracker, mode| {
+        decide_with_source(
+            LANE,
+            &program,
+            work,
+            tracker,
+            NOW,
+            (&pulls, &records),
+            Some(&native),
+            mode,
+        )
+    };
+    for mode in [EvaluationMode::BuildWait, EvaluationMode::BuildWake] {
+        let cold = inspect(&work, None, mode).unwrap();
+        let warm = inspect(&work, Some(&snapshot), mode).unwrap();
+        assert_eq!(cold.status, "IN_FLIGHT");
+        assert_eq!(cold.wake_tickets, ["QSL-3".into()].into());
+        assert_eq!(cold.wake_tickets, warm.wake_tickets);
+        assert!(cold.pending.is_empty());
+        let mut replacement = work.clone();
+        replacement.binding.process_id += 1;
+        let foreign = inspect(&replacement, None, mode).unwrap();
+        assert!(!foreign.codex_delivery_known);
+        assert!(foreign.wake_tickets.is_empty());
+    }
+    assert!(inspect(&work, None, EvaluationMode::Fresh).is_err());
+    snapshot.fetched_at = 0;
+    assert!(inspect(&work, Some(&snapshot), EvaluationMode::BuildWake).is_err());
+}
+
+#[test]
 #[trace("FR-057-AC-16", "FR-057-AC-18", "FR-058-AC-2")]
 fn expired_cache_produces_only_exact_build_wait_facts() {
     let (program, mut work, mut data) = fixture();

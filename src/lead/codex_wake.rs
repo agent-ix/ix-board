@@ -25,11 +25,7 @@ use super::{
     sources::RunningAttempt,
 };
 use crate::{
-    fleet::{
-        FleetConfig, FleetReport, LaneRow,
-        ledger::declared_cases::{CaseRecord, CaseStore},
-        live::caller_lane,
-    },
+    fleet::{FleetReport, LaneRow, ledger::declared_cases::CaseRecord, live::caller_lane},
     halt::{Context as StopContext, StopRecord, saved_stop},
     program_registry::ProgramDefinition,
 };
@@ -365,7 +361,6 @@ impl Watch {
     pub(super) fn reconcile(
         &mut self,
         program: &ProgramDefinition,
-        config: &FleetConfig,
         fleet: &FleetReport,
         lane: &str,
     ) -> recovery::RecoveryRow {
@@ -441,32 +436,55 @@ impl Watch {
                 );
             }
         }
-        let Some(snapshot) = recovery::codex_cached_tracker_snapshot(&[row]) else {
-            return recovery::RecoveryRow::state(
-                lane,
-                "UNKNOWN",
-                Some("complete tracker cache unavailable"),
-            );
+        let target = Target {
+            program: program.name().into(),
+            lane: row.lane.clone(),
+        };
+        let declared = super::read_work_with_timeout(&target, None, Duration::from_secs(2))
+            .and_then(|work| {
+                crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
+                    .map_err(
+                        |_| "verified native role configuration is unavailable or inconsistent",
+                    )
+            });
+        let declared = match declared {
+            Ok(declared) => declared,
+            Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
+        };
+        let snapshot = if declared {
+            None
+        } else {
+            let Some(snapshot) = recovery::codex_cached_tracker_snapshot(&[row]) else {
+                return recovery::RecoveryRow::state(
+                    lane,
+                    "UNKNOWN",
+                    Some("complete tracker cache unavailable"),
+                );
+            };
+            Some(snapshot)
         };
         let result = self
-            .observe(program, config, row, &snapshot, &mut relay, &watcher)
+            .observe(program, row, snapshot.as_ref(), &mut relay, &watcher)
             .unwrap_or_else(|reason| recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)));
-        super::sources::record(
-            program.name(),
-            &[row],
-            &snapshot,
-            std::slice::from_ref(&result),
-            fleet.run_ms,
-        );
+        if let Some(snapshot) = &snapshot {
+            super::sources::record(
+                program.name(),
+                &[row],
+                snapshot,
+                std::slice::from_ref(&result),
+                fleet.run_ms,
+            );
+        } else {
+            super::sources::record_declared_build(program.name(), row, &result, fleet.run_ms);
+        }
         result
     }
 
     fn observe(
         &mut self,
         program: &ProgramDefinition,
-        config: &FleetConfig,
         row: &LaneRow,
-        snapshot: &crate::WorkspaceSnapshot,
+        snapshot: Option<&crate::WorkspaceSnapshot>,
         relay: &mut relay_core::Relay,
         watcher: &WorkBinding,
     ) -> Result<recovery::RecoveryRow, &'static str> {
@@ -478,7 +496,7 @@ impl Watch {
             &target,
             false,
             Some(row),
-            Some(snapshot),
+            snapshot,
             &mut None,
             None,
             &mut None,
@@ -487,6 +505,9 @@ impl Watch {
         let now = crate::work_scope::now_ms();
         if report.program_revision != program.revision() {
             return Err("Codex wake program revision changed");
+        }
+        if report.declared_build_route != snapshot.is_none() {
+            return Err("Codex build authority changed during the watch observation");
         }
         if !report.native_complete || report.binding.kind != "codex" {
             return Err("verified Codex native lifecycle unavailable");
@@ -505,12 +526,14 @@ impl Watch {
             .as_deref()
             .ok_or("attributed build inventory unavailable")?;
         let accepted = saved_wait(&report)?;
-        let declared =
-            crate::agents::lead_eval::child_dispatch_granted(&report.program, &report.binding)
-                .is_ok()
-                || accepted
-                    .as_ref()
-                    .is_some_and(|wait| wait.evidence.declared_case.is_some());
+        let declared = report.declared_build_route;
+        if !declared
+            && accepted
+                .as_ref()
+                .is_some_and(|wait| wait.evidence.declared_case.is_some())
+        {
+            return Err("accepted declared wait requires current declared role authority");
+        }
         let prior = self.lease.as_ref().filter(|lease| {
             lease.expires_at_ms > now && same_assignment(lease, &report, watcher, &recipient)
         });
@@ -533,8 +556,11 @@ impl Watch {
                     .as_ref()
                     .filter(|wait| accepted_terminal(wait, lease, &completion))
             {
-                let (_, assignment) = declared_work(&report)?;
+                let (current, assignment) = current_declared_case(&report, &lease.request.ticket)?;
                 let case = matching_declared_case(wait, lease)?;
+                if !case.matches_case(current) {
+                    return Err("declared build wake case changed");
+                }
                 let task = terminal_duty(lease, &completion);
                 let request =
                     recovery::wake_request(&report, &task.ticket, task.action, &task.subject)?;
@@ -599,9 +625,10 @@ impl Watch {
             ));
         };
         let declared_case = if declared {
+            if report.declared_build_pending_move {
+                return Err("declared build registration has a pending independent case move");
+            }
             Some(registration_case(
-                config,
-                row,
                 &report,
                 &request,
                 &recipient,
@@ -654,18 +681,41 @@ fn declared_work(
     Ok((work, assignment))
 }
 
+fn current_declared_case<'a>(
+    report: &'a Report,
+    ticket: &str,
+) -> Result<(&'a CaseRecord, super::epochs::AssignmentRevision), &'static str> {
+    let view = report
+        .declared_build_cases
+        .as_ref()
+        .filter(|view| view.missing_tickets.is_empty() && view.cases.len() == report.assigned.len())
+        .ok_or("complete protected case projection unavailable for declared build")?;
+    let (work, assignment) = declared_work(report)?;
+    if view.cases.iter().any(|case| {
+        case.binding != work.binding
+            || case.scope_revision != assignment.revision
+            || Some(&case.assignment_epoch_ms) != assignment.tickets.get(&case.ticket)
+    }) {
+        return Err("declared build case projection changed with the assignment");
+    }
+    let case = view
+        .cases
+        .iter()
+        .find(|case| case.ticket == ticket)
+        .ok_or("running build has no exact declared case")?;
+    Ok((case, assignment))
+}
+
 fn registration_case(
-    config: &FleetConfig,
-    row: &LaneRow,
     report: &Report,
     request: &CodexWakeRequest,
     recipient: &WorkBinding,
     accepted_declared_wait: bool,
 ) -> Result<declared_build::CaseLease, &'static str> {
-    let (work, assignment) = declared_work(report)?;
+    let (current, assignment) = current_declared_case(report, &request.ticket)?;
     if let Some(case) = declared_build::read(request, recipient)? {
         let observed = case.observe(request, recipient, &assignment.revision)?;
-        if case.agrees(&observed) {
+        if case.agrees(&observed) && case.matches_case(current) {
             return Ok(case);
         }
         return Err("declared build registration changed its case binding");
@@ -673,28 +723,7 @@ fn registration_case(
     if accepted_declared_wait {
         return Err("accepted declared wait has no exact case lease");
     }
-    let sample =
-        super::native::from_row(row, &work).ok_or("declared build native evidence unavailable")?;
-    let store = CaseStore::reader_for_fleet(config)
-        .map_err(|_| "declared case ledger unavailable")?
-        .ok_or("declared case ledger unavailable")?;
-    let policy =
-        super::declared_policy::embedded().map_err(|_| "declared build policy unavailable")?;
-    let view = store.project(
-        policy,
-        &report.program,
-        &report.lane,
-        &work,
-        &sample,
-        &assignment,
-        crate::work_scope::now_ms(),
-    )?;
-    let case = view
-        .cases
-        .iter()
-        .find(|case| case.ticket == request.ticket)
-        .ok_or("running build has no exact declared case")?;
-    declared_build::CaseLease::admit(case, request, recipient, &assignment.revision)
+    declared_build::CaseLease::admit(current, request, recipient, &assignment.revision)
 }
 
 fn matching_declared_case(
@@ -876,13 +905,13 @@ pub(super) fn read_recipient(report: &Report, eligible: impl FnOnce(&str) -> boo
     if caller != lease.recipient || !accepted.matches(&lease) {
         return None;
     }
-    if accepted.evidence.declared_case.is_some() {
-        let (_, assignment) = declared_work(report).ok()?;
+    if report.declared_build_route || accepted.evidence.declared_case.is_some() {
+        let (current, assignment) = current_declared_case(report, &accepted.ticket).ok()?;
         let case = matching_declared_case(&accepted, &lease).ok()?;
         let observed = case
             .observe(&lease.request, &lease.recipient, &assignment.revision)
             .ok()?;
-        if !case.agrees(&observed) {
+        if !case.agrees(&observed) || !case.matches_case(current) {
             return None;
         }
     }
