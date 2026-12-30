@@ -726,6 +726,7 @@ pub(super) fn inspect_with_native(
     target: &Target,
     stop: bool,
     row: Option<&crate::fleet::LaneRow>,
+    snapshot_override: Option<&WorkspaceSnapshot>,
     snapshot_age_secs: &mut Option<i64>,
     halt_mode: Option<HaltMode<'_>>,
     event: &mut Option<Event>,
@@ -764,24 +765,33 @@ pub(super) fn inspect_with_native(
     let mut service = LinearGraphQlSource::from_env()
         .and_then(ReadService::open_default)
         .map_err(|_| "tracker cache unavailable")?;
-    let snapshot = if row.is_some() {
-        // Fleet recovery refreshes and journals its selected database separately.
-        service
-            .cached_workspace_snapshot()
-            .map_err(|_| "tracker cache unavailable")?
-    } else {
-        service.cache.lead_snapshot(
-            std::env::var_os("IX_BOARD_CACHE_PATH").is_some(),
-            &crate::temporary_cache_path(),
-        )?
-    }
-    .ok_or("empty tracker cache");
     let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         });
-    let snapshot = fresh_snapshot(&mut service, snapshot, stop || row.is_some(), clock)?;
+    let snapshot = if let Some(snapshot) = snapshot_override {
+        std::borrow::Cow::Borrowed(snapshot)
+    } else {
+        let snapshot = if row.is_some() {
+            // Fleet recovery refreshes and journals its selected database separately.
+            service
+                .cached_workspace_snapshot()
+                .map_err(|_| "tracker cache unavailable")?
+        } else {
+            service.cache.lead_snapshot(
+                std::env::var_os("IX_BOARD_CACHE_PATH").is_some(),
+                &crate::temporary_cache_path(),
+            )?
+        }
+        .ok_or("empty tracker cache");
+        std::borrow::Cow::Owned(fresh_snapshot(
+            &mut service,
+            snapshot,
+            stop || row.is_some(),
+            clock,
+        )?)
+    };
     *snapshot_age_secs = Some(clock.saturating_sub(snapshot.fetched_at));
     let work = read_work(target, event.as_ref())?;
     let local = if native::needs_observation(&work) {
@@ -1169,7 +1179,8 @@ impl ScopedStop<'_> {
             deadline,
             raw_event,
         };
-        let result = inspect_with_native(self.target, true, None, &mut None, Some(mode), event);
+        let result =
+            inspect_with_native(self.target, true, None, None, &mut None, Some(mode), event);
         if matches!(result, Err("ineligible event")) {
             return json!({});
         }
@@ -1306,7 +1317,7 @@ pub fn run(command: Command) -> ExitCode {
     std::thread::spawn(move || {
         let mut age = None;
         let mut event = None;
-        let result = inspect_with_native(&target, stop, None, &mut age, None, &mut event);
+        let result = inspect_with_native(&target, stop, None, None, &mut age, None, &mut event);
         let _ = age_sender.send(age);
         let result = result.map(|mut report| {
             if !enforce {

@@ -290,7 +290,7 @@ impl Watch {
             Ok(authority) => authority,
             Err(reason) => return recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)),
         };
-        let Some(snapshot) = recovery::refresh_tracker(&[row]) else {
+        let Some(snapshot) = recovery::codex_tracker_snapshot(&[row]) else {
             return recovery::RecoveryRow::state(
                 lane,
                 "UNKNOWN",
@@ -298,7 +298,7 @@ impl Watch {
             );
         };
         let result = self
-            .observe(program, row, &mut relay, &watcher)
+            .observe(program, row, &snapshot, &mut relay, &watcher)
             .unwrap_or_else(|reason| recovery::RecoveryRow::state(lane, "UNKNOWN", Some(reason)));
         super::sources::record(
             program.name(),
@@ -314,6 +314,7 @@ impl Watch {
         &mut self,
         program: &ProgramDefinition,
         row: &LaneRow,
+        snapshot: &crate::WorkspaceSnapshot,
         relay: &mut relay_core::Relay,
         watcher: &WorkBinding,
     ) -> Result<recovery::RecoveryRow, &'static str> {
@@ -321,7 +322,15 @@ impl Watch {
             program: program.name().into(),
             lane: row.lane.clone(),
         };
-        let report = inspect_with_native(&target, false, Some(row), &mut None, None, &mut None)?;
+        let report = inspect_with_native(
+            &target,
+            false,
+            Some(row),
+            Some(snapshot),
+            &mut None,
+            None,
+            &mut None,
+        )?;
         let now = crate::work_scope::now_ms();
         if report.program_revision != program.revision() {
             return Err("Codex wake program revision changed");
