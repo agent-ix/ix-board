@@ -637,6 +637,7 @@ fn replay(
             .as_deref()
             .ok_or("Codex wake requires one exact lane")?;
         narrow(&mut config, &BTreeSet::from([lane.to_ascii_lowercase()]))?;
+        omit_tracker_comments_for_codex_build_watch(&mut config);
     }
     let interval = config.tick_interval.max(Duration::from_secs(1));
     let subscription = Subscription {
@@ -709,6 +710,10 @@ fn replay(
         "automation":automation.unwrap_or_else(|reason|serde_json::json!({"error":reason}))})
     );
     Ok(subscription)
+}
+
+fn omit_tracker_comments_for_codex_build_watch(config: &mut FleetConfig) {
+    config.activity.linear_users.clear();
 }
 
 /// Only addresses from the verified roster can enter the bounded pending set.
@@ -935,7 +940,7 @@ mod tests {
     fn codex_build_wake_uses_stale_complete_cache_without_refresh_and_rejects_future() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("linear.sqlite3");
-        let cache = SnapshotCache::open(&path, "fixture-default").unwrap();
+        let mut cache = SnapshotCache::open(&path, "fixture-default").unwrap();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1242,6 +1247,18 @@ mod tests {
         assert!(config.activity.hosts.contains_key("draco"));
         assert!(config.activity.linear_users.is_empty());
         assert!(!narrow(&mut config, &BTreeSet::new()).unwrap());
+    }
+
+    #[test]
+    #[trace("FR-058-AC-3", "FR-062-AC-3")]
+    fn codex_build_watch_disables_incidental_linear_comment_reads() {
+        let mut config = FleetConfig::default();
+        config
+            .activity
+            .linear_users
+            .insert(LANE.into(), "author-id".into());
+        omit_tracker_comments_for_codex_build_watch(&mut config);
+        assert!(config.activity.linear_users.is_empty());
     }
 
     #[test]

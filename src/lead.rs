@@ -950,8 +950,15 @@ pub(super) fn inspect_with_native_mode(
                     duty::build_wake_ticket_current(&report, entry, ticket)
                 })
             {
-                report.recipient_wake = Some(task);
-                return Ok(report);
+                return Ok(with_recipient_wake(
+                    report,
+                    task,
+                    program.scope(),
+                    &work,
+                    &snapshot,
+                    now,
+                    native,
+                ));
             }
         }
         // No verified build receipt. Any ordinary ticket decision still
@@ -1106,6 +1113,29 @@ pub(super) fn inspect_with_native_mode(
         ));
     }
     Ok(report)
+}
+
+#[implements("FR-057-AC-8", "FR-058-AC-2")]
+fn with_recipient_wake(
+    mut report: Report,
+    task: duty::Task,
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    native: Option<&native::Evidence>,
+) -> Report {
+    // The receipt is already authenticated. A fresh local snapshot may also
+    // establish independent duties, without refreshing tracker or PR data.
+    if tracker_is_fresh(snapshot, now / 1000)
+        && let Ok(mut current) =
+            evaluate_with_workers(&report.lane, program, work, snapshot, now, native)
+    {
+        current.program_revision = report.program_revision;
+        report = current;
+    }
+    report.recipient_wake = Some(task);
+    report
 }
 
 #[implements("FR-057-AC-18", "FR-058-AC-2")]

@@ -135,6 +135,76 @@ fn expired_cache_produces_only_exact_build_wait_facts() {
 }
 
 #[test]
+#[trace("FR-057-AC-8", "FR-058-AC-2")]
+fn verified_wake_preserves_only_current_independent_duties() {
+    let (program, work, mut data) = fixture();
+    data.issues
+        .iter_mut()
+        .find(|issue| issue.identifier == "QSL-3")
+        .unwrap()
+        .state_type = crate::WorkflowStateType::Started;
+    let sample = native::fixture(&work, vec![]);
+    let readback = |snapshot: &WorkspaceSnapshot| {
+        let mut build_only = decide_with_workers_mode(
+            LANE,
+            &program,
+            &work,
+            snapshot,
+            NOW,
+            (&evidence::Pulls::new(), &reviews::Records::default()),
+            Some(&sample),
+            EvaluationMode::BuildWake,
+        )
+        .unwrap();
+        build_only.program_revision = 17;
+        let receipt = duty::Task {
+            ticket: "QSL-3".into(),
+            action: "CHECK_WORK",
+            subject: "build-1234567890abcdef-succeeded".into(),
+        };
+        let mut report = with_recipient_wake(
+            build_only,
+            receipt,
+            &program,
+            &work,
+            snapshot,
+            NOW,
+            Some(&sample),
+        );
+        assert_eq!(report.program_revision, 17);
+        if report.next.is_some() {
+            recovery::project(&mut report, Some(Vec::new()));
+        }
+        recovery::present_recipient_wake(&mut report);
+        let candidates = serde_json::to_value(&report.candidates).unwrap();
+        assert_eq!(
+            candidates[0],
+            json!({"ticket":"QSL-3","action":"CHECK_WORK",
+                "subject":"build-1234567890abcdef-succeeded","already_prompted":true})
+        );
+        (report, candidates.as_array().unwrap().len())
+    };
+
+    let (fresh, duties) = readback(&data);
+    assert_eq!(fresh.status, "CONTINUE");
+    assert_eq!(fresh.next.as_deref(), Some("QSL-2"));
+    assert_eq!(fresh.action, Some("START"));
+    assert_eq!(duties, 2);
+
+    let mut expired = data.clone();
+    expired.fetched_at = 1;
+    // The cache remains fresh in `data`, but its missing projection cannot
+    // be used to judge any independent ticket decision.
+    data.issues.retain(|issue| issue.identifier != "QSL-2");
+    for snapshot in [&expired, &data] {
+        let (report, duties) = readback(snapshot);
+        assert_eq!(report.status, "ALREADY_PROMPTED");
+        assert!(report.next.is_none() && report.pending.is_empty());
+        assert_eq!(duties, 1);
+    }
+}
+
+#[test]
 #[trace("FR-057-AC-16", "FR-057-AC-2", "FR-004-AC-5")]
 fn lead_cache_selects_newest_matching_snapshot_without_weakening_age_limits() {
     let (program, work, data) = fixture();
