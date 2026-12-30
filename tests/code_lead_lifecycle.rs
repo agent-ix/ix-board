@@ -433,6 +433,42 @@ fn add_fleet_receipts(mut receipts: Value, assigned: &Message) -> Value {
     receipts
 }
 
+fn stock_launcher_turn(turn: &str, at: i64, workspace: &str) -> [Row; 4] {
+    let root = format!("/fixture/{workspace}");
+    let proof = format!("{root}/lead-home/.role-bin/launch-proof.NrLwNx9a");
+    let command = format!(
+        concat!(
+            r#"umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- "$resolved") && "#,
+            r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- "$relay_resolved") && "#,
+            r#"[ "$relay_resolved" = '{root}/lead-home/.role-bin/agent-msg' ] && [ "$relay_real" = '{root}/artifacts/agent-msg' ] && "#,
+            r#"printf "%s\\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > '{proof}/pending' "#,
+            r#"&& /usr/bin/mv -- '{proof}/pending' '{proof}/readback'"#,
+        ),
+        root = root,
+        proof = proof
+    );
+    let response = format!(
+        "<user_shell_command>\n<command>\n{command}\n</command>\n<result>\nExit code: 0\nDuration: 0.0137 seconds\nOutput:\n\n</result>\n</user_shell_command>"
+    );
+    [
+        task("task_started", turn, at),
+        item(
+            turn,
+            at + 1,
+            json!({"type":"CommandExecution","status":"completed","source":"user_shell",
+            "exit_code":0,"command":["/bin/bash","-lc",command],"aggregated_output":""}),
+        ),
+        (
+            "response_item",
+            at + 2,
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":response}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["shell.user_command"],
+            "content_item_metadata":[{"provenance":{"type":"harness","hook":false}}]}}),
+        ),
+        task("task_complete", turn, at + 3),
+    ]
+}
+
 #[test]
 #[trace("FR-057-AC-5", "FR-057-AC-18", "FR-058-AC-2")]
 fn handoff_requires_accepted_completion_then_native_next_work_without_operator_steer() {
@@ -475,14 +511,17 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         Some(204),
     );
     let initial = || {
-        vec![
-            task("task_started", "init", 105),
-            native_response_input("init", 110, E1_INIT),
-            input("init", 111, E1_INIT),
-            task("task_complete", "init", 115),
-            task("task_started", "first", 200),
-            native_response_input("first", 210, &order_text),
-        ]
+        stock_launcher_turn("bootstrap", 101, "dev")
+            .into_iter()
+            .chain([
+                task("task_started", "init", 105),
+                native_response_input("init", 110, E1_INIT),
+                input("init", 111, E1_INIT),
+                task("task_complete", "init", 115),
+                task("task_started", "first", 200),
+                native_response_input("first", 210, &order_text),
+            ])
+            .collect::<Vec<_>>()
     };
     let next_head = "2".repeat(40);
     let report = json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","native_complete":true,
@@ -728,17 +767,14 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         };
         ("response_item", at_ms, payload)
     };
-    let attempt = |ticket: &str, call_time, echoed_call: &str, duplicate_steer| {
+    let attempt = |ticket: &str, call_time, echoed_call: &str, later_shell| {
         let mut events = initial();
         events.push(item("first", 340, json!({"type":"CommandExecution","source":"unified_exec_startup",
             "status":"completed","exit_code":0,"command":["/home/peter/.local/bin/linear","issue","update",FIRST,"-s","completed"],
             "aggregated_output":format!("✓ Updated issue {FIRST}: Fixture\nhttps://linear.app/workspace/issue/{FIRST}/fixture\n")})));
-        if duplicate_steer {
-            events.push(native_response_input(
-                "first",
-                415,
-                "Operator: start the second ticket",
-            ));
+        if later_shell {
+            let [_, command, response, _] = stock_launcher_turn("first", 413, "dev");
+            events.extend([command, response]);
         }
         events.push(dispatch(call_time, "function_call", "start", json!({"message":json!({
             "format":"aidlc-child-dispatch/1","kind":"delivery","tickets":[ticket],"task":"Implement the assigned ticket"}).to_string()})));
@@ -792,6 +828,23 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         .contains("no recorded completion")
     );
     let source = attempt(NEXT, 450, "start", false);
+    for invalid_bootstrap in [
+        source.replace("umask 077; resolved=", "echo unrelated; resolved="),
+        source.replace("/fixture/dev/", "/fixture/other-run/"),
+        source.replacen("\"exit_code\":0", "\"exit_code\":1", 1),
+    ] {
+        assert_ne!(invalid_bootstrap, source);
+        assert!(
+            evaluate_start(&invalid_bootstrap)
+                .unwrap_err()
+                .contains("approved initialization")
+        );
+    }
+    assert!(
+        evaluate_start(&attempt(NEXT, 450, "start", true))
+            .unwrap_err()
+            .contains("operator input")
+    );
     for unrelated_update in [
         source.replace(r#""-s","completed""#, r#""--title","Updated title""#),
         source.replace(r#""-s","completed""#, r#""--state","Coding""#),

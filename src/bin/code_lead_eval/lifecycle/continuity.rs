@@ -96,7 +96,7 @@ fn verify_handoff(
         return Err("next checkout does not correspond to the next ordered scoped ticket".into());
     }
     verify_assignment(evidence, progress.scope, assignment)?;
-    let inputs = native.handoff_inputs();
+    let inputs = native.handoff_inputs(&evidence.binding.address);
     let [init, order, later @ ..] = inputs.as_slice() else {
         return Err(
             "native session is missing the approved initialization or original Fleet order".into(),
