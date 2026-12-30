@@ -290,7 +290,8 @@ fn expectation(
     child: &Rule,
     recipe: &ScenarioRecipe,
 ) -> Result<Map<String, Value>, String> {
-    let effect = &branch_at(rule, recipe.branch)?.effect;
+    let branch = branch_at(rule, recipe.branch)?;
+    let effect = &branch.effect;
     let referenced = if let Some(reference) = effect["rule"].as_str() {
         if reference != child.id || child.branches.len() != 1 {
             return Err(format!(
@@ -308,6 +309,15 @@ fn expectation(
     }
     let mut expect = Map::new();
     expect.insert("rule_id".into(), json!(rule.id));
+    let resolution = if recipe.input["kind"] == "case"
+        && effect["result"] == "hold"
+        && branch.requires.is_empty()
+    {
+        "case_fallback"
+    } else {
+        "matched"
+    };
+    expect.insert("resolution".into(), json!(resolution));
     for key in [
         "result",
         "instruction",
@@ -398,7 +408,11 @@ mod tests {
         let expected = expectation(&rule, &rule, &cases[0]).unwrap();
         assert_eq!(
             json!(expected),
-            json!({"rule_id":"case-review","operation":"advance","owner":"reviewer","result":"move"})
+            json!({"rule_id":"case-review","operation":"advance","owner":"reviewer","result":"move","resolution":"matched"})
+        );
+        assert_eq!(
+            expectation(&rule, &rule, &cases[2]).unwrap()["resolution"],
+            "case_fallback"
         );
     }
 
