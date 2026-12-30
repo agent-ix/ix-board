@@ -43,7 +43,7 @@ operating_contract:
     - id: host_metrics
       authority: ix://agent-ix/ix-board/FR-1573
     - id: local_inventory
-      authority: ix://agent-ix/ix-board/FR-1573
+      authority: ix://agent-ix/ix-runtime/M26
     - id: role_launcher
       authority: ix://agent-ix/ix-board/FR-1573
     - id: release_owner
@@ -322,6 +322,28 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/FR-1573
           authority: ix://agent-ix/ix-board/FR-1573
       on_unknown: wait-for-evidence
+    - clause: InventoryFreshCompleteRoom
+      evidence:
+        - fact: ix://agent-ix/ix-runtime/E130
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-build/E080
+          authority: ix://agent-ix/ix-build/M38-agent
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1573
+          authority: ix://agent-ix/ix-board/FR-1573
+      on_unknown: wait-for-evidence
+    - clause: InventoryFreshCompleteFull
+      evidence:
+        - fact: ix://agent-ix/ix-runtime/E130
+          authority: ix://agent-ix/ix-runtime/M26
+        - fact: ix://agent-ix/ix-build/E080
+          authority: ix://agent-ix/ix-build/M38-agent
+        - fact: ix://agent-ix/ix-board/FR-1572
+          authority: ix://agent-ix/ix-board/FR-1572
+        - fact: ix://agent-ix/ix-board/FR-1573
+          authority: ix://agent-ix/ix-board/FR-1573
+      on_unknown: wait-for-evidence
     - clause: OverloadVerified
       evidence:
         - fact: ix://agent-ix/ix-board/FR-1573
@@ -414,6 +436,7 @@ stateDiagram-v2
 |---|---|---|---|
 | freshcompleteroom_established | Boolean | 1..1 | |
 | freshcompletefull_established | Boolean | 1..1 | |
+| inventoryreadcurrent_established | Boolean | 1..1 | |
 | overloadverified_established | Boolean | 1..1 | |
 | sourceexpirycurrent_established | Boolean | 1..1 | |
 | overloadcleared_established | Boolean | 1..1 | |
@@ -429,6 +452,8 @@ stateDiagram-v2
 
 The properties are projections of positively qualified guards at one recorded revision. An unknown input remains unknown in the owning selector. The Boolean clause never converts it into a verified false or a permitted move.
 
+For an E130-triggered comparison, verify the exact triggering inventory from the Runtime local session observer through M26. Bind the current parent session and generation, lane, quiescence watermark and complete coverage of relevant tools, child reservations and builds. Board joins that inventory to the separate current E080 host measurement, tying host, resource kind, sample revision and freshness to the same assessment. The current M12 assignment and reservation evidence and the M13 rule and custody comparison complete the join. Count each retained allocation and pending reservation once. Replay, stale scope, missing coverage or an unresolved join supplies no headroom finding. A lane with no verified classification remains Unmeasured. A held reservation or allocation still needs its owning release proof. The Runtime observer supplies inventory evidence and the ix-build host producer supplies measurement evidence. The Board capacity controller alone records the resulting E081.
+
 ### FreshCompleteRoom
 
 Qualified current complete sources expose positive headroom for this exact work and resource kind.
@@ -443,6 +468,22 @@ Qualified current complete sources prove exhausted headroom for the exact work/r
 
 ```filament
 self.freshcompletefull_established = true
+```
+
+### InventoryFreshCompleteRoom
+
+The exact triggering E130 is current and complete for the assessed scope. The separate host measurement and current Board reservation and policy join prove positive headroom under FreshCompleteRoom.
+
+```filament
+self.inventoryreadcurrent_established = true and self.freshcompleteroom_established = true
+```
+
+### InventoryFreshCompleteFull
+
+The exact triggering E130 is current and complete for the assessed scope. The separate host measurement and current Board reservation and policy join prove exhausted headroom without overload under FreshCompleteFull.
+
+```filament
+self.inventoryreadcurrent_established = true and self.freshcompletefull_established = true
 ```
 
 ### OverloadVerified
@@ -543,13 +584,13 @@ Pre: FreshCompleteFull
 
 M13-T01I records the qualified E130 boundary for Unmeasured to Available.  See the owning specification for input and effect details.
 
-Pre: FreshCompleteRoom
+Pre: InventoryFreshCompleteRoom
 
 ### m13_t02i
 
 M13-T02I records the qualified E130 boundary for Unmeasured to Full.  See the owning specification for input and effect details.
 
-Pre: FreshCompleteFull
+Pre: InventoryFreshCompleteFull
 
 ### m13_t04s
 
@@ -561,7 +602,7 @@ Pre: FreshCompleteFull
 
 M13-T04I records the qualified E130 boundary for Available to Full.  See the owning specification for input and effect details.
 
-Pre: FreshCompleteFull
+Pre: InventoryFreshCompleteFull
 
 ### m13_t05r
 
@@ -573,7 +614,7 @@ Pre: FreshCompleteRoom
 
 M13-T05I records the qualified E130 boundary for Full to Available.  See the owning specification for input and effect details.
 
-Pre: FreshCompleteRoom
+Pre: InventoryFreshCompleteRoom
 
 ### m13_t05c
 
@@ -760,12 +801,12 @@ Pre: PendingCleanupExact
 |---|---|---|---|---|
 | Unmeasured | Available | m13_t01s | FreshCompleteRoom | |
 | Unmeasured | Full | m13_t02s | FreshCompleteFull | |
-| Unmeasured | Available | m13_t01i | FreshCompleteRoom | |
-| Unmeasured | Full | m13_t02i | FreshCompleteFull | |
+| Unmeasured | Available | m13_t01i | InventoryFreshCompleteRoom | |
+| Unmeasured | Full | m13_t02i | InventoryFreshCompleteFull | |
 | Available | Full | m13_t04s | FreshCompleteFull | |
-| Available | Full | m13_t04i | FreshCompleteFull | |
+| Available | Full | m13_t04i | InventoryFreshCompleteFull | |
 | Full | Available | m13_t05r | FreshCompleteRoom | |
-| Full | Available | m13_t05i | FreshCompleteRoom | |
+| Full | Available | m13_t05i | InventoryFreshCompleteRoom | |
 | Full | Available | m13_t05c | FreshCompleteRoom | |
 | Available | Overloaded | m13_t06a | OverloadVerified | |
 | Available | Unmeasured | m13_t14a | SourceExpiryCurrent | |

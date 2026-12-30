@@ -176,27 +176,27 @@ operating_contract:
     - clause: WaitNeedsResume
       evidence:
         - fact: ix://agent-ix/ix-runtime/E122
-          authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
+          authority: ix://agent-ix/ix-runtime/M24
       on_unknown: wait-for-evidence
     - clause: ResumeMatches
       evidence:
         - fact: ix://agent-ix/ix-runtime/E126
-          authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
+          authority: ix://agent-ix/ix-runtime/M24
       on_unknown: wait-for-evidence
     - clause: WithdrawnWaitMatches
       evidence:
         - fact: ix://agent-ix/ix-runtime/E127
-          authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
+          authority: ix://agent-ix/ix-runtime/M24
       on_unknown: wait-for-evidence
     - clause: LostWaitMatches
       evidence:
         - fact: ix://agent-ix/ix-runtime/E127
-          authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
+          authority: ix://agent-ix/ix-runtime/M24
       on_unknown: wait-for-evidence
     - clause: ReboundWaitMatches
       evidence:
         - fact: ix://agent-ix/ix-runtime/E377
-          authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
+          authority: ix://agent-ix/ix-runtime/M24
       on_unknown: wait-for-evidence
     - clause: SettleNeedsEvidence
       evidence:
@@ -220,10 +220,10 @@ operating_contract:
       on_unknown: wait-for-evidence
   clocks:
     - id: wait_lease
-      authority: ix://agent-ix/ix-board/RuntimeResumeAuthority
+      authority: ix://agent-ix/ix-runtime/M24
       starts_on: ix://agent-ix/ix-runtime/E122
       expires_as: ix://agent-ix/ix-runtime/E127
-      duration_rule: ix://agent-ix/ix-board/M07-ClockWait
+      duration_rule: ix://agent-ix/ix-runtime/M24
       cancel_on: [ix://agent-ix/ix-runtime/E126]
 ---
 # M07 · Coordinator pass
@@ -459,11 +459,11 @@ Pre: RetirementSettlementReady
 |---|---|
 | BeginReady | Current Active program, current coordinator assignment and native generation, pinned revision, usable roster and plan, and a non-UNKNOWN observation containing starting obligation identities. |
 | ProgressReady | Exact pass revision and current coordinator, with original effect receipts and decisions attributable to the affected obligations. |
-| WaitNeedsResume | Same pass, current case and native generation, named resume event, live verified registration, future expiry and complete coverage of every remaining obligation. Obligations outside that coverage are independently discharged. |
-| ResumeMatches | Exact original wait and pass, current coordinator generation and verified resume receipt. A newly usable observation is separately bound. |
+| WaitNeedsResume | M24 readback proves the same pass and wait, current case and assignment epoch, exact native generation, named resume event, live registration and future authoritative expiry. Every remaining obligation is covered or independently discharged. |
+| ResumeMatches | Exact original wait and pass, current coordinator generation and verified Runtime resume observation. When E126 acknowledges Relay transport, require `custody` matching the original claim, delivery key and accepted E376 receipt. Missing or foreign custody holds the pass. A native resume outside Relay transport qualifies through its existing exact Runtime observation. A newly usable observation is separately bound. |
 | WithdrawnWaitMatches | Exact original wait and affected generation, withdrawn disposition and authoritative readback that the guarantee is gone. |
 | LostWaitMatches | The same wait and old generation have authoritative lost, expired or failed disposition. Resumed termination follows E126 as its cause and must never replay T10 as a second resume. |
-| ReboundWaitMatches | Exact same wait, old and new verified generations, current unchanged coverage and live successor registration. An unapproved E377 consumer edge cannot authorize this row. |
+| ReboundWaitMatches | Qualify the original M24 E377, the same wait, case and assignment epoch, old and new generations, and fresh M24 readback of live unchanged coverage on the successor. An unapproved E377 consumer edge cannot authorize this row. |
 | SettleNeedsEvidence | Current authorized caller, exact case and complete current proof for each unresolved identity, qualified staffing dispositions and a fresh M24 proof that no registered resume remains. |
 | ProgramPaused | Exact program and control revision, independently verified pause. |
 | RetirementMatches | Qualified current retirement for this exact program, attributable to the pinned previous program revision and retained pass. |
@@ -477,6 +477,8 @@ A verified E050 creates Opened after atomic uniqueness comparison for the progra
 
 T04, T07 and T12 record diagnostics and leave the source state unchanged when a guard is false or unknown. The result identifies the missing binding, uncovered obligation or remaining fact and its owner. E116 invalidates previous generation evidence but never transfers the pass or its wait. Only M24 can renew or end the original wait. A wait receipt can cease to be current before a terminal event arrives; the persisted Waiting state then grants no live-resume authority. A stale revision, distinct generation or unresolved provider effect cannot change state. Reconciliation uses the original intent and exact provider outcome under FR-020. T14 never closes an M14 obligation itself. T15 requires later T11B with complete evidence, giving retirement no direct path to Settled.
 
+Read the current M24 registration and its exact deadline on every decision that depends on a live wait. Retain the original E122, wait and lease deadline as provenance. A qualified renewal changes the effective expiry only through the current M24 record for that same wait and lease. Rebind preserves the effective lease deadline and the original delivery-to-resume deadline where armed. If delivery custody has been claimed, preserve the original claim, delivery key and receipt when already present. Elapsed or unreadable time suppresses a live guarantee until M24 supplies a qualified result. Board projects the Runtime clock and never issues its own wait timeout. These reads add no direct E123 or E377 subscription.
+
 | Fact | Candidate payload fields and binding |
 |---|---|
 | E024, E025 | Program owner supplies revision and action, or final_revision and disposition. Bind the current program to the earlier pass. |
@@ -486,7 +488,7 @@ T04, T07 and T12 record diagnostics and leave the source state unchanged when a 
 | E059, E092 | The report carries verdict, reasons, actions, holds and layer. The M14 receipt carries condition and disposition in resolved, withdrawn or superseded. Neither settles M07 alone. |
 | E006, E009 | Exact intent, provider receipt and observed result, or verified outcome and provider evidence. A merely attempted effect cannot prove progress. |
 | E116, E122 | E116 previous_binding and current_binding identify generation invalidation. E122 wait, session_generation, coverage and expires_at identify exact Runtime admission. A tentative wait request is not a receipt. |
-| E126, E127, E377 | E126 wait, session, case and resume_observation. E127 wait when created, request, and disposition. E377 wait, previous_generation and current_generation. Rebound is a separate candidate kind, never an E127 terminal condition. |
+| E126, E127, E377 | E126 carries wait, session, case, resume_observation and conditional `custody:WakeCustodyBinding?`. For Relay transport, verify the original claim, delivery key and accepted E376 receipt through M24's exact readback. E127 carries wait when created, request and disposition. E377 carries wait, previous_generation, current_generation and exact custody. Rebound retains the original wait and any committed custody. E126 supplies independent proof of resume. |
 | E243, E244 | In M57 the job owner declares the schedule through E243 and the scheduler issues E244 with the exact job, due_at, period and deadline. A qualified program check occurrence can request a fresh M08 observation even before the first pass exists. M07 still requires independently authorized E050 creation. Neither schedule event is an M07 clock binding or move input. |
 | Command request drafts | Begin, progress, settlement and retirement settlement carry pass, case_revision, program, program_revision, actor, session_generation for the coordinator, original attempt and evidence_references. Progress cites receipts and decisions. Settlement names all obligation identities and exact M24 readback. The draft names are local and require owner acceptance before use. |
 
@@ -495,7 +497,7 @@ T04, T07 and T12 record diagnostics and leave the source state unchanged when a 
 | Scope | Owner and proposed rule |
 |---|---|
 | Program check cadence | M57 owns configuration, the scheduler clock and its scope-bound E244. Its declaration and program revision determine the schedule independently of any pass ID, E050 or current pass state. Preserve the established 30-minute check-in where configured (FR-054-AC-9). A qualified due occurrence can request M08 without opening a pass. |
-| Wait lease | M24 per-registration duration and Runtime deadline, scoped to original wait and session generation. Expiry is E127 expired. A qualified M24 rebind replaces only the exact old generation's registration. |
+| Wait lease | Runtime M24 owns the registration, renewal and deadline. Read the same lease and current expiry from M24 while retaining the original E122 deadline. E127 with disposition expired records the Runtime result. A qualified M24 rebind replaces the exact old generation's registration and preserves deadlines and any committed custody. |
 | Opened without binding | D-029 adds no coordinator-pass timeout. M08's next scheduled observation names the missing binding; M14 may expose RestoreRoleAuthority if qualified. |
 | Retirement | The same terminal proof applies to Opened and Working. Neither a retired program nor an unavailable obligation list establishes settled state. |
 
@@ -509,12 +511,12 @@ One program has at most one nonterminal pass. A report alone cannot move the pas
 | T03/T04 | Current bind and usable pin reach Working; stale generation or unreadable current program stays Opened. |
 | T05 | Verified receipt updates exactly its obligation. Missing or mismatched receipt preserves it. |
 | T06/T07 | Every remaining obligation is covered or discharged and exact live registration exists; uncovered, expired, missing and wrong-generation guarantees refuse. |
-| T08 | Exact original E126 resumes Working; replay or different wait cannot consume another. |
+| T08 | Exact original E126 resumes Working. When it acknowledges Relay transport, require the original claim, delivery key and accepted E376 receipt. A missing or foreign transport lineage holds Waiting. Replay or a different wait cannot consume another. |
 | T09/T10 | Verified end or withdrawal resumes the same pass. A delivered request, unknown expiration or missing exact ID keeps the wait facts unresolved. |
 | T11/T12/T11B | Complete settlement and no live resume lead to Settled; an unverified, open or forgotten obligation, active resume, wrong owner or incomplete coverage prevents either settlement row. |
 | T13A–C, T14A–B | Current pause/retirement overlays preserve case identity and every retained obligation; stale facts have no move. |
 | T15 | Opened retirement enters reconciliation and never directly settles. |
-| T16/T16B | Generation replacement invalidates old evidence; verified same-wait rebound preserves custody, while stale or foreign receipts do not resume. |
+| T16/T16B | Generation replacement invalidates old evidence. A verified same-wait and same-epoch rebound with current live coverage preserves the wait, deadlines and original committed claim, key and receipt. A stale or foreign receipt grants no live guarantee. Rebound supplies no E126 resume. |
 | M57 cadence boundary | An authoritative E244 for the configured check job may request M08 when no pass has opened. The same occurrence cannot create a pass or advance an existing one. An unqualified due occurrence requests no observation. |
 
 The FSL proof cases exhaust three-valued binding, coverage, staffing, two obligation facts, no-resume and retirement (2,187 combinations). It then checks normal and retired settlement, refusal paths and the named state witnesses. Transport readback, exclusive creation, program pause overlays and obligation joins are contract tests to implement on their owning boundaries, not claimed by the finite proof.
