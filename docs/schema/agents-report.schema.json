@@ -613,7 +613,7 @@
           ]
         },
         "provenance": {
-          "description": "Bounded source locators, without transcript content.",
+          "description": "Bounded source evidence and verified attribution values, without transcript content or local paths.",
           "type": "array",
           "items": {
             "type": "string"

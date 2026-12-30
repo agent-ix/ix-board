@@ -74,6 +74,12 @@ stop at 2,250 used and background calls at 2,025. A timer that runs an operator 
 set `IX_BOARD_REQUEST_CALLER` to its own label, such as `display.scope`, to be counted as a
 background call.
 
+A request is recorded with the program and lane of `--program` and `--lane`. A command that runs
+without those flags, such as `review merge-ready` in a subagent, can name them in
+`IX_BOARD_REQUEST_PROGRAM` and `IX_BOARD_REQUEST_LANE`. The flags win. A value may have up to 160
+ASCII letters, digits and `-_.:/`; any other is ignored. They only say who asked: they do not
+change the class of a call.
+
 Storage retains up to 131,072 paired observations. A discarded observation causes an
 unknown-evidence hold until its owning deadline.
 Status summarizes nonblocking evidence by dimension and retains every active blocker.
@@ -108,6 +114,12 @@ refusal, source failure, or lock refusal. Native summary callers obtain the same
 metadata through `summary_snapshot_cached_with_outcome()`. The captured quota decision
 belongs to that attempt. Bounded reads retain the decision through this accessor
 while preserving their existing typed errors and strict refusal of stale data. Older envelopes with absent outcome metadata read as unknown.
+
+Run `ix-board cache requests --by-run` to see what each run of a command asked: its identity,
+the number of requests, how many of them observe, and the number by GraphQL operation. Use
+`--last 6h` to look back further, `--program` for one program and `--json` for the same data. A
+plan controller run may make eight Linear requests to observe. The report lists it also when it
+made none, with the evidence it deferred to a later run.
 
 `IX_BOARD_CACHE_PATH` selects the database path. See [setup](setup.md#cache-location)
 for the default locations. `scope hygiene` also stores its most recent baseline

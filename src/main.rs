@@ -276,6 +276,18 @@ enum FailuresCommand {
 enum CacheCommand {
     /// Show dataset freshness and shared allowance.
     Status,
+    /// Show the Linear requests each run made, from the local record. Asks Linear nothing.
+    Requests {
+        /// List each run with its operations, limit and what it left for a later run.
+        #[arg(long, required = true)]
+        by_run: bool,
+        /// How far back to look.
+        #[arg(long, default_value = "1h", value_parser = ix_board::agents::parse_duration)]
+        last: u64,
+        /// Only the runs of this program.
+        #[arg(long, value_name = "PROG")]
+        program: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -779,6 +791,7 @@ enum Output {
         freshness: ix_board::CacheFreshness,
     },
     CacheStatus(ix_board::cache_status::EvaluatedCacheStatus),
+    Requests(ix_board::request_runs::RunReport),
     SummaryRoadmap(ix_board::program_review::SummaryRoadmap),
     Auth {
         status: String,
@@ -1235,6 +1248,17 @@ fn run(command: Command) -> Result<Output, Error> {
             command: CacheCommand::Status,
         } => ix_board::cache_status::read_status_with_decision(&ix_board::default_cache_path()?)
             .map(Output::CacheStatus),
+        Command::Cache {
+            command:
+                CacheCommand::Requests {
+                    by_run: _,
+                    last,
+                    program,
+                },
+        } => {
+            ix_board::request_runs::read(&ix_board::default_cache_path()?, last, program.as_deref())
+                .map(Output::Requests)
+        }
         Command::Auth { command } => run_auth(command),
         Command::Drift {
             config,
@@ -4842,6 +4866,7 @@ fn render_human(output: &Output) -> String {
                 .map_or_else(String::new, |reason| format!("\nfailure_reason: {reason}"))
         ),
         Output::CacheStatus(status) => ix_board::cache_status::render_evaluated_text(status),
+        Output::Requests(report) => ix_board::request_runs::render_text(report),
         Output::SummaryRoadmap(report) => render_summary_roadmap(report),
         Output::Auth { status, source } => match source {
             Some(source) => format!("Linear credential {status} ({source})"),

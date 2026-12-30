@@ -674,6 +674,7 @@ fn flow_facts(pack: &Pack, tickets: &[Vec<MarkerComment>], at: char) -> Subject 
         }
     }
     let evidence = Evidence {
+        deferred: Default::default(),
         checked_at: 1,
         pull_requests: vec![PullRequestRead {
             at: 0,

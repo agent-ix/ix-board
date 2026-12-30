@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use ix_trace_rs::implements;
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::fsl::bounded;
-use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets};
+use super::observe::{Deferred, Escalation, Evidence, PullRequestRead, Read, cancelled_tickets};
 use super::pack::{time_seconds, time_text};
+use super::review_evidence::Kept;
 use super::{FlowCode, FlowError, Unavailable};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, Push};
 use crate::fleet::lane_scope;
@@ -36,19 +36,16 @@ pub(crate) struct TrackerObservation<'a> {
     pub(crate) cache_path: Option<&'a std::path::Path>,
 }
 /// Pull requests named in one comment filter.
-const PULL_REQUESTS_PER_QUERY: usize = 20;
+pub(super) const PULL_REQUESTS_PER_QUERY: usize = 20;
 /// Tickets read by one query.
 pub(super) const TICKETS_PER_QUERY: usize = 20;
-/// Controller timers fire every five minutes; retain review evidence for an hour so each run
-/// does not repeat the same 680-PR lookup. A changed PR head gets a distinct cache key.
-const CONTROLLER_REVIEW_TTL_SECONDS: i64 = 3_600;
 /// The first words of the comments `review::record::read` reads.
 const RECORD_PREFIXES: [&str; 2] = ["<!-- reviewer", "<!-- lead-record"];
 
 /// The review and lead comments of each ticket, by native ticket id.
 pub(super) type Comments = BTreeMap<String, Vec<MarkerComment>>;
 
-const COMMENT_TICKETS_QUERY: &str = r#"
+pub(super) const COMMENT_TICKETS_QUERY: &str = r#"
 query FlowReviewTickets($after: String, $filter: CommentFilter!) {
   comments(first: 100, after: $after, filter: $filter) {
     nodes { issue { id } }
@@ -127,7 +124,7 @@ struct CommentRecord {
     issue: Option<TicketRef>,
 }
 
-fn comments<T: serde::de::DeserializeOwned>(
+pub(super) fn comments<T: serde::de::DeserializeOwned>(
     linear: &dyn GraphQl,
     query: &str,
     filter: &Value,
@@ -163,21 +160,42 @@ pub(super) fn records(comments: &Comments) -> BTreeMap<String, Records> {
         .collect()
 }
 
+/// The filter that a comment is a record [`record::read`] reads.
+pub(super) fn is_record() -> Value {
+    json!(
+        RECORD_PREFIXES
+            .iter()
+            .map(|prefix| json!({ "body": { "startsWith": prefix } }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// The filter of the records that name one of `pulls`, the oldest of them created at `since`. No
+/// record can name a pull request before it exists, and the time bound makes the text search
+/// cheap.
+pub(super) fn search_filter(pulls: &[String], since: Option<i64>) -> Value {
+    let named = pulls
+        .iter()
+        .map(|key| json!({ "body": { "contains": key } }))
+        .collect::<Vec<_>>();
+    json!({
+        "and": [{ "or": is_record() }, { "or": named }],
+        "createdAt": { "gte": since.map(time_text) },
+    })
+}
+
+/// The filter of every record on one of `tickets`.
+pub(super) fn records_filter(tickets: &[String]) -> Value {
+    json!({ "issue": { "id": { "in": tickets } }, "or": is_record() })
+}
+
 /// The comments [`review_records`] reads, by native ticket id.
 #[implements("FR-071-AC-6", "FR-078-AC-3")]
 pub(super) fn review_comments(
     linear: &dyn GraphQl,
     prs: &[ChangePullRequest],
 ) -> Result<Comments, String> {
-    let is_record = json!(
-        RECORD_PREFIXES
-            .iter()
-            .map(|prefix| json!({ "body": { "startsWith": prefix } }))
-            .collect::<Vec<_>>()
-    );
-    let mut tickets = BTreeSet::new();
-    // No record can name a pull request before it exists. The time bound makes the text search
-    // cheap, and ordering by creation keeps one old pull request from widening every search.
+    // Ordering by creation keeps one old pull request from widening every search.
     let mut keys = prs
         .iter()
         .filter_map(|pr| {
@@ -186,16 +204,10 @@ pub(super) fn review_comments(
         })
         .collect::<Vec<_>>();
     keys.sort();
+    let mut tickets = BTreeSet::new();
     for chunk in keys.chunks(PULL_REQUESTS_PER_QUERY) {
-        let named = chunk
-            .iter()
-            .map(|(_, key)| json!({ "body": { "contains": key } }))
-            .collect::<Vec<_>>();
-        let since = chunk.first().map(|(created_at, _)| time_text(*created_at));
-        let filter = json!({
-            "and": [{ "or": is_record }, { "or": named }],
-            "createdAt": { "gte": since },
-        });
+        let pulls = chunk.iter().map(|(_, key)| key.clone()).collect::<Vec<_>>();
+        let filter = search_filter(&pulls, chunk.first().map(|(created_at, _)| *created_at));
         let found: Vec<CommentTicket> = comments(linear, COMMENT_TICKETS_QUERY, &filter)?;
         tickets.extend(
             found
@@ -203,11 +215,11 @@ pub(super) fn review_comments(
                 .filter_map(|comment| comment.issue.map(|issue| issue.id)),
         );
     }
-    let mut bodies = BTreeMap::<String, Vec<MarkerComment>>::new();
     let tickets = tickets.into_iter().collect::<Vec<_>>();
+    let mut bodies = Comments::new();
     for chunk in tickets.chunks(TICKETS_PER_QUERY) {
-        let filter = json!({ "issue": { "id": { "in": chunk } }, "or": is_record });
-        let found: Vec<CommentRecord> = comments(linear, COMMENT_RECORDS_QUERY, &filter)?;
+        let found: Vec<CommentRecord> =
+            comments(linear, COMMENT_RECORDS_QUERY, &records_filter(chunk))?;
         for comment in found {
             if let Some(ticket) = comment.issue {
                 bodies.entry(ticket.id).or_default().push(MarkerComment {
@@ -459,25 +471,21 @@ pub(super) fn live(
         .iter()
         .map(|read| read.pr.clone())
         .collect::<Vec<_>>();
-    // The workspace snapshot is cache-only for controllers, but review records are not part
-    // of that snapshot. Read their bounded, chunked queries so review-gated moves keep the
-    // same evidence they have in an interactive plan run.
-    let reviews = match linear.as_ref().map_err(Clone::clone) {
-        Err(error) => read(Err(error.clone())),
-        Ok(linear) if cached_tracker_only => {
-            match cached_review_records(linear, &prs, tracker_cache_path) {
-                Ok((value, at)) => Read {
-                    at,
-                    value: Ok(value),
-                },
-                Err(error) => read(Err(error)),
-            }
-        }
-        Ok(linear) => read(review_records(linear, &prs)),
-    };
+    let mut deferred = Deferred::default();
+    let reviews = read(
+        linear
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|linear| kept_reviews(linear, &prs, cached_tracker_only, tracker_cache_path))
+            .map(|(records, pulls)| {
+                deferred.reviews = pulls;
+                records
+            }),
+    );
     Ok(of_changes(
         pull_requests,
         reviews,
+        deferred,
         checked_at,
         cached_tracker_only,
         linear,
@@ -486,132 +494,52 @@ pub(super) fn live(
     ))
 }
 
-/// Review records share the workspace SQLite database and have a one-hour controller lifetime.
-/// The cache key includes the Linear source namespace, every observed PR identity/head, and the
-/// matched ticket update times. A new PR head or ticket update invalidates the cached evidence.
-pub(crate) fn cached_review_records(
-    linear: &crate::LinearGraphQlSource,
+/// The review records of `prs`, brought up to date from the tracker, and the pull requests this
+/// run has no request left to answer for.
+///
+/// A controller whose workspace snapshot is not current makes no move that needs the tracker, so
+/// it asks the tracker nothing.
+#[implements("FR-071-AC-15", "FR-076-AC-29")]
+pub(crate) fn kept_reviews(
+    linear: &LinearGraphQlSource,
     prs: &[ChangePullRequest],
+    cached_tracker_only: bool,
     cache_path: Option<&std::path::Path>,
-) -> Result<(BTreeMap<String, Records>, i64), String> {
-    use sha2::{Digest, Sha256};
+) -> Result<(BTreeMap<String, Records>, BTreeSet<String>), String> {
+    // Opening the service creates the cache database with its permissions.
+    let service = tracker_service(linear.clone(), cache_path)?;
+    if cached_tracker_only {
+        cached_current_snapshot(&service)?;
+    }
+    drop(service);
+    with_kept(linear, cache_path, |kept| kept.review_comments(prs))
+        .map(|found| (records(&found.comments), found.deferred))
+}
+
+fn tracker_service(
+    linear: LinearGraphQlSource,
+    cache_path: Option<&std::path::Path>,
+) -> Result<ReadService<LinearGraphQlSource>, String> {
+    match cache_path {
+        Some(path) => ReadService::open(linear, path),
+        None => ReadService::open_default(linear),
+    }
+    .map_err(|error| error.to_string())
+}
+
+/// Runs `with` on the evidence kept beside the workspace snapshot at `cache_path`.
+fn with_kept<T>(
+    linear: &LinearGraphQlSource,
+    cache_path: Option<&std::path::Path>,
+    with: impl FnOnce(&mut Kept<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     let path = cache_path
-        .map(std::path::Path::to_owned)
-        .map(Ok)
-        .unwrap_or_else(crate::default_cache_path)
+        .map_or_else(crate::default_cache_path, |path| Ok(path.to_owned()))
         .map_err(|error| error.to_string())?;
-    let _lock = ControllerReviewCacheLock::acquire(Some(&path))?;
-    let service =
-        crate::ReadService::open(linear.clone(), &path).map_err(|error| error.to_string())?;
-    let snapshot = cached_current_snapshot(&service)?;
-    let mut identity = linear.cache_namespace();
-    let issues = snapshot.issues.iter().collect::<Vec<_>>();
-    for pr in prs {
-        identity.push_str(&format!(
-            "\n{}#{}:{}:{}",
-            pr.repository, pr.number, pr.head, pr.created_at
-        ));
-        for issue in super::observe::tickets(pr, &issues) {
-            identity.push_str(&format!(
-                "\n{}:{}",
-                issue.id.0,
-                issue.updated_at.as_deref().unwrap_or("")
-            ));
-        }
-    }
-    let review_key = format!("{:x}", Sha256::digest(identity.as_bytes()));
-    let connection = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(|error| error.to_string())?;
-    connection
-        .execute_batch("CREATE TABLE IF NOT EXISTS workspace_review_records (cache_key TEXT NOT NULL, review_key TEXT NOT NULL, fetched_at INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(cache_key, review_key));")
-        .map_err(|error| error.to_string())?;
-    let now = now();
-    connection
-        .execute(
-            "DELETE FROM workspace_review_records WHERE fetched_at < ?1",
-            rusqlite::params![now.saturating_sub(CONTROLLER_REVIEW_TTL_SECONDS)],
-        )
-        .map_err(|error| error.to_string())?;
-    let cached = connection
-        .query_row(
-            "SELECT fetched_at, payload FROM workspace_review_records WHERE cache_key = ?1 AND review_key = ?2",
-            rusqlite::params![linear.cache_namespace(), review_key],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    if let Some((fetched_at, payload)) = cached
-        && now.saturating_sub(fetched_at) >= 0
-        && now.saturating_sub(fetched_at) < CONTROLLER_REVIEW_TTL_SECONDS
-    {
-        let comments: Comments =
-            serde_json::from_slice(&payload).map_err(|error| error.to_string())?;
-        return Ok((records(&comments), fetched_at));
-    }
-    let comments = review_comments(linear, prs)?;
-    let payload = serde_json::to_vec(&comments).map_err(|error| error.to_string())?;
-    connection
-        .execute(
-            "INSERT INTO workspace_review_records(cache_key, review_key, fetched_at, payload) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(cache_key, review_key) DO UPDATE SET fetched_at=excluded.fetched_at, payload=excluded.payload",
-            rusqlite::params![linear.cache_namespace(), review_key, now, payload],
-        )
-        .map_err(|error| error.to_string())?;
-    Ok((records(&comments), now))
-}
-
-/// Invalidates controller review evidence after a structured review or disposition is posted.
-/// This revision is independent of workspace issue enumeration, including tickets absent from
-/// the cached workspace snapshot.
-pub(crate) fn invalidate_controller_review_cache(
-    path: Option<&std::path::Path>,
-) -> Result<(), String> {
-    ControllerReviewCacheLock::acquire(path)?.invalidate()
-}
-
-/// Serializes controller review cache reads, fetches and invalidation with review writes.
-/// Writers invalidate while holding this lock before their tracker comment can be committed.
-pub(crate) struct ControllerReviewCacheLock {
-    path: std::path::PathBuf,
-    _lock: crate::cache::RefreshLock,
-}
-
-impl ControllerReviewCacheLock {
-    pub(crate) fn acquire(path: Option<&std::path::Path>) -> Result<Self, String> {
-        let path = path
-            .map(std::path::Path::to_owned)
-            .map(Ok)
-            .unwrap_or_else(crate::default_cache_path)
-            .map_err(|error| error.to_string())?;
-        let _lock =
-            crate::cache::RefreshLock::acquire(&path, None).map_err(|error| error.to_string())?;
-        Ok(Self { path, _lock })
-    }
-
-    pub(crate) fn invalidate(&self) -> Result<(), String> {
-        if !self.path.exists() {
-            return Ok(());
-        }
-        let connection =
-            rusqlite::Connection::open(&self.path).map_err(|error| error.to_string())?;
-        connection
-            .busy_timeout(Duration::from_secs(5))
-            .map_err(|error| error.to_string())?;
-        let exists: bool = connection
-            .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_review_records')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-        if exists {
-            connection
-                .execute("DELETE FROM workspace_review_records", [])
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
+    let namespace = linear.cache_namespace();
+    let budget = linear.observation_budget();
+    let left = || budget.as_ref().map_or(usize::MAX, |budget| budget.left());
+    with(&mut Kept::open(linear, &left, &namespace, &path, now())?)
 }
 
 /// GitHub with this process's credentials.
@@ -619,28 +547,12 @@ pub(crate) fn github() -> PullRequestReads {
     PullRequestReads::live(crate::fleet::github::GITHUB_SOURCE_BUDGET)
 }
 
-/// What `from` reads of `pull_requests` in the tracker: [`review_records`] or
-/// [`review_comments`].
-pub(super) fn of_tickets<T>(
-    pull_requests: &[PullRequestRead],
-    from: fn(&dyn GraphQl, &[ChangePullRequest]) -> Result<T, String>,
-) -> Read<T> {
-    let prs = pull_requests
-        .iter()
-        .map(|read| read.pr.clone())
-        .collect::<Vec<_>>();
-    read(
-        LinearGraphQlSource::from_env()
-            .map_err(|error| error.to_string())
-            .and_then(|linear| from(&linear, &prs)),
-    )
-}
-
 /// Reads the tracker and the relay for `pull_requests`, whose review records are `reviews`.
 #[implements("FR-071-AC-9")]
 pub(super) fn of_changes(
     pull_requests: Vec<PullRequestRead>,
     reviews: Read<BTreeMap<String, Records>>,
+    mut deferred: Deferred,
     checked_at: i64,
     cached_tracker_only: bool,
     linear: Result<crate::LinearGraphQlSource, String>,
@@ -648,29 +560,27 @@ pub(super) fn of_changes(
     unavailable: &mut Vec<Unavailable>,
 ) -> Evidence {
     let snapshot = linear.clone().and_then(|linear| {
-        let service = match tracker_cache_path {
-            Some(path) => ReadService::open(linear, path),
-            None => ReadService::open_default(linear),
-        };
-        service
-            .map_err(|error| error.to_string())
-            .and_then(|service| {
-                if cached_tracker_only {
-                    cached_current_snapshot(&service)
-                } else {
-                    let mut service = service;
-                    current_snapshot(&mut service)
-                }
-            })
+        let mut service = tracker_service(linear, tracker_cache_path)?;
+        if cached_tracker_only {
+            cached_current_snapshot(&service)
+        } else {
+            current_snapshot(&mut service)
+        }
     });
     let cancelled = snapshot.as_ref().map_or_else(
-        |_| BTreeSet::new(),
+        |_| BTreeMap::new(),
         |snapshot| cancelled_tickets(&pull_requests, snapshot),
     );
     let cancel_times = read(if cancelled.is_empty() {
         Ok(BTreeMap::new())
     } else {
-        linear.and_then(|linear| cancel_times(&linear, &cancelled))
+        linear.and_then(|linear| {
+            let (times, left) = with_kept(&linear, tracker_cache_path, |kept| {
+                kept.cancel_times(&cancelled)
+            })?;
+            deferred.cancel_times = left;
+            Ok(times)
+        })
     });
     let (lanes, escalations) = match lane_scope::connect(RELAY_TIMEOUT) {
         Ok(mut relay) => (
@@ -685,6 +595,7 @@ pub(super) fn of_changes(
         snapshot,
         cancel_times,
         reviews,
+        deferred,
         lanes,
         escalations,
     };

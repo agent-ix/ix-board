@@ -1608,7 +1608,7 @@ fn post_args<'a>(file: &'a str, head: &'a str, ticket: &'a str) -> Vec<&'a str> 
 }
 
 #[test]
-#[trace("FR-066-AC-13")]
+#[trace("FR-066-AC-13", "FR-031-AC-10")]
 fn review_post_attributes_verified_and_explicit_program_and_lane_without_guessing() {
     use crate::{program_registry::Caller, quota::RequestCaller};
 
@@ -1639,6 +1639,21 @@ fn review_post_attributes_verified_and_explicit_program_and_lane_without_guessin
     assert_eq!(inferred.command, "review.post");
     assert_eq!(inferred.program.as_deref(), Some("EXAMPLE"));
     assert_eq!(inferred.lane.as_deref(), Some("host:example:review"));
+
+    // The environment comes before the inferred identity, and a flag before both.
+    let from_environment = || RequestCaller {
+        program: Some("ENV".into()),
+        lane: Some("host:env:review".into()),
+        ..identity()
+    };
+    let post = |more: &[&str]| {
+        let programs = Ok(Programs::of([scope.clone()]));
+        super::post_caller(&parse(more), from_environment(), caller(), programs)
+    };
+    assert_eq!(post(&[]), from_environment());
+    let flags = post(&["--program", "NAMED", "--lane", "other:space:lane"]);
+    assert_eq!(flags.program.as_deref(), Some("NAMED"));
+    assert_eq!(flags.lane.as_deref(), Some("other:space:lane"));
 
     let mut other = scope.clone();
     other.program = "OTHER".into();

@@ -51,6 +51,35 @@ pub struct Escalation {
     pub resolved: bool,
 }
 
+/// Evidence a run left for a later one because it could not read all of it. It is not known, so no
+/// fact is given from it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Deferred {
+    /// The pull requests whose review records are not all read, as the records name them.
+    pub reviews: BTreeSet<String>,
+    /// The canceled tickets whose cancel time was not read, by native id.
+    pub cancel_times: BTreeSet<String>,
+}
+
+/// Why a deferred fact is missing.
+const DEFERRED: &str = "deferred, this run could not read all of it and the next run goes on";
+
+impl Deferred {
+    /// What was left, or nothing.
+    #[must_use]
+    pub fn text(&self) -> Option<String> {
+        let parts = [
+            ("review records of", self.reviews.len(), "pull request(s)"),
+            ("cancel times of", self.cancel_times.len(), "ticket(s)"),
+        ]
+        .into_iter()
+        .filter(|(_, count, _)| *count > 0)
+        .map(|(what, count, of)| format!("{what} {count} {of}"))
+        .collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
 /// Everything read for one check.
 pub struct Evidence {
     /// Unix seconds the check started.
@@ -64,6 +93,8 @@ pub struct Evidence {
     /// The review and lead records of every ticket whose records name an observed pull request,
     /// by native ticket id.
     pub reviews: Read<BTreeMap<String, Records>>,
+    /// What this run did not read of those two.
+    pub deferred: Deferred,
     /// The tickets each lane scope lists, by lane.
     pub lanes: Read<BTreeMap<String, Vec<String>>>,
     /// Every escalation, resolved ones included.
@@ -143,16 +174,16 @@ fn unlisted(id: &str) -> String {
     format!("the state of blocking ticket {id} was not read: Linear does not list it")
 }
 
-/// The canceled tickets whose cancel time a fact needs, by native id: those of the changes and
-/// those that blocked them.
+/// The canceled tickets whose cancel time a fact needs, with the update time of each, by native
+/// id: those of the changes and those that blocked them.
 #[implements("FR-071-AC-5")]
 pub(super) fn cancelled_tickets(
     pull_requests: &[PullRequestRead],
     snapshot: &WorkspaceSnapshot,
-) -> BTreeSet<String> {
+) -> BTreeMap<String, Option<String>> {
     let issues = snapshot.issues.iter().collect::<Vec<_>>();
     let by_id = issues.iter().map(|issue| (&issue.id, *issue)).collect();
-    let mut found = BTreeSet::new();
+    let mut found = BTreeMap::new();
     for read in pull_requests {
         let own = tickets(&read.pr, &issues);
         let blocking = blockers(&own, &own, &by_id).into_iter().flatten();
@@ -161,7 +192,7 @@ pub(super) fn cancelled_tickets(
                 .copied()
                 .chain(blocking)
                 .filter(|issue| cancelled(issue))
-                .map(|issue| issue.id.0.clone()),
+                .map(|issue| (issue.id.0.clone(), issue.updated_at.clone())),
         );
     }
     found
@@ -559,7 +590,11 @@ impl Observer<'_> {
     }
 
     /// When a canceled ticket was canceled.
+    #[implements("FR-076-AC-30")]
     fn cancelled_at(&self, issue: &Issue) -> Result<i64, String> {
+        if self.evidence.deferred.cancel_times.contains(&issue.id.0) {
+            return Err(format!("cancel time of {}: {DEFERRED}", issue.identifier));
+        }
         self.evidence
             .cancel_times
             .value
@@ -651,14 +686,19 @@ impl Observer<'_> {
         Ok(latest)
     }
 
-    #[implements("FR-071-AC-6", "FR-071-AC-14")]
+    #[implements("FR-071-AC-6", "FR-071-AC-14", "FR-076-AC-30")]
     fn review_facts(&self, change: &mut Subject, pr: &ChangePullRequest) {
         let reviews = &self.evidence.reviews;
+        let deferred = record::pr_key(&format!("{}#{}", pr.repository, pr.number))
+            .is_some_and(|key| self.evidence.deferred.reviews.contains(&key));
         let outcome = reviews
             .value
             .as_ref()
             .map_err(|error| format!("review records were not read: {error}"))
-            .and_then(|records| reviewed(pr, self.required, records));
+            .and_then(|records| match deferred {
+                true => Err(format!("review records: {DEFERRED}")),
+                false => reviewed(pr, self.required, records),
+            });
         let fact = |value: &dyn Fn(&Reviewed) -> FactValue| -> Fact {
             outcome.as_ref().map_err(Clone::clone).map(|reviewed| {
                 (

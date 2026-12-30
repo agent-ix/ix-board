@@ -59,6 +59,8 @@ impl RequestClass {
             "agents" | "factory" | "factory.ingest" | "factory.log" | "factory.replay"
             | "factory.advance" | "factory.view" | "factory.forecast" | "auth" | "auth.login"
             | "auth.status" | "auth.logout" => Self::Operator,
+            // The local record of requests by run.
+            "cache.requests" => Self::Operator,
             // Direct questions and single tracker writes.
             "next"
             | "project-chunk"
@@ -360,7 +362,12 @@ mod tests {
                 program: None,
                 lane: None,
             };
-            self.gate.reserve_evaluated_for(100, &caller, None)
+            self.gate.reserve_evaluated_for(
+                100,
+                &caller,
+                crate::request_runs::RequestLabel::of("", false),
+                None,
+            )
         }
 
         fn observe(&self, remaining: u64) {
@@ -619,7 +626,12 @@ mod tests {
                 program: None,
                 lane: None,
             };
-            fixture.gate.reserve_evaluated_for(10_000, &caller, None)
+            fixture.gate.reserve_evaluated_for(
+                10_000,
+                &caller,
+                crate::request_runs::RequestLabel::of("", false),
+                None,
+            )
         };
         fixture.observe(5000);
         // 570 unknown costs of 10,000 bring 6,000,000 complexity down to its reserve.
@@ -739,6 +751,7 @@ mod tests {
             "agents",
             "factory.view",
             "auth.status",
+            "cache.requests",
         ] {
             assert_eq!(
                 RequestClass::of(command),

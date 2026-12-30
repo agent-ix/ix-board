@@ -758,6 +758,9 @@ pub struct Changed {
     /// Tests the controller asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<Request>,
+    /// Evidence the controller left for its next run: moves that need it were not considered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<String>,
 }
 
 impl Action {
@@ -1085,6 +1088,7 @@ pub(crate) fn write_plan_checked(
             cannot_tell,
             skipped,
             requests,
+            deferred: None,
         }),
     }
 }
@@ -1502,7 +1506,43 @@ pub(super) fn idle_controller(
         cannot_tell: dry.untold,
         skipped: dry.skipped,
         requests: dry.requests,
+        deferred: None,
     }))
+}
+
+/// Runs the controller and records the run, with what it asked of Linear and what it deferred, in
+/// the request ledger at `ledger`. A ledger that cannot be written does not stop the run.
+#[implements("FR-031-AC-9", "FR-076-AC-30")]
+pub(super) fn recorded_controller(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    rules: &Rules,
+    write: &Write<'_>,
+    events: &[crate::factory::event::Event],
+    ledger: Option<&std::path::Path>,
+) -> Result<Changed, PlanError> {
+    let recorded = |result: Result<(), crate::Error>| {
+        if let Err(error) = result {
+            eprintln!("ix-board: this run's request record was not written: {error}");
+        }
+    };
+    if let Some(path) = ledger {
+        let caller = crate::quota::RequestCaller {
+            program: Some(program.name().to_owned()),
+            ..crate::quota::RequestCaller::from_process()
+        };
+        let limit = crate::request_runs::CONTROLLER_OBSERVATION_LIMIT;
+        recorded(crate::request_runs::begin(path, &caller, limit));
+    }
+    let result = controller_transaction(store, program, rules, write, events);
+    let deferred = rules.observations().and_then(|source| source.deferred());
+    if let Some(path) = ledger {
+        recorded(crate::request_runs::finish(path, deferred.as_deref()));
+    }
+    Ok(Changed {
+        deferred,
+        ..result?
+    })
 }
 
 #[implements("FR-075-AC-33", "FR-076-AC-17")]
@@ -1804,7 +1844,15 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         return landing_test::exit(outcome.passed, group, operation);
     }
     if matches!(command.action, Action::Controller { .. }) {
-        let report = controller_transaction(&mut store, &program, &rules, &write, &events)?;
+        let ledger = crate::default_cache_path().ok();
+        let report = recorded_controller(
+            &mut store,
+            &program,
+            &rules,
+            &write,
+            &events,
+            ledger.as_deref(),
+        )?;
         print(&report, &render::changed(&report), json);
         return Ok(());
     }

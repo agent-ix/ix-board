@@ -420,7 +420,7 @@ fn request_lane(value: &str) -> Result<String, String> {
     }
 }
 
-#[implements("FR-066-AC-13")]
+#[implements("FR-031-AC-10", "FR-066-AC-13")]
 fn post_caller(
     args: &PostArgs,
     mut attribution: crate::quota::RequestCaller,
@@ -431,8 +431,9 @@ fn post_caller(
         Ok(crate::program_registry::Caller::Lead(address)) => Some(address.clone()),
         _ => None,
     };
-    attribution.lane = args.lane.clone().or(verified_lane);
-    attribution.program = args.program.clone().or_else(|| {
+    // What the caller states comes before what is inferred.
+    attribution.lane = args.lane.clone().or(attribution.lane).or(verified_lane);
+    attribution.program = args.program.clone().or(attribution.program).or_else(|| {
         let programs = programs.ok()?;
         crate::program_registry::select(&programs, None, caller)
             .ok()

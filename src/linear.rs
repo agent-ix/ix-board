@@ -6,6 +6,8 @@
 use ix_cli_kit::secrets::{AppScope, CredentialBackend, SecretKey, SecretStore, SecretValue};
 use ix_trace_rs::implements;
 
+use crate::request_runs::{BudgetScope, ObservationBudget, RequestLabel};
+
 use crate::{
     Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error, HistoricalProject, Initiative,
     Issue, IssueId, IssueTransition, Milestone, Project, ProjectId, ProjectMutationSource,
@@ -240,6 +242,8 @@ pub struct LinearGraphQlSource {
     request_caller: Option<crate::quota::RequestCaller>,
     metrics: std::sync::Arc<TransportMetrics>,
     retro_eval_budget: Option<std::sync::Arc<LinearRequestBudget>>,
+    observation_budget: Option<std::sync::Arc<ObservationBudget>>,
+    acting: bool,
 }
 
 #[derive(Default)]
@@ -516,7 +520,25 @@ impl LinearGraphQlSource {
             request_caller: None,
             metrics: std::sync::Arc::default(),
             retro_eval_budget: LinearRequestScope::current(),
+            observation_budget: BudgetScope::current(),
+            acting: false,
         })
+    }
+
+    /// A client for an action the run decided on: its reads are the action's checks and proofs,
+    /// not observation, and the run's observation limit does not hold them back.
+    #[implements("FR-076-AC-30")]
+    pub(crate) fn for_action(mut self) -> Self {
+        self.acting = true;
+        self
+    }
+
+    /// The observation limit this client's requests count against, if its run has one.
+    pub(crate) fn observation_budget(&self) -> Option<std::sync::Arc<ObservationBudget>> {
+        if self.acting {
+            return None;
+        }
+        BudgetScope::current().or_else(|| self.observation_budget.clone())
     }
 
     #[implements("FR-066-AC-13")]
@@ -1662,13 +1684,25 @@ impl LinearGraphQlSource {
 
     /// Sends one request. With a deadline, nothing is sent once it has expired and the
     /// request timeout is the lesser of the legacy timeout and the time remaining.
-    #[implements("FR-047-AC-9", "FR-066-AC-13")]
     pub(crate) fn request_within<T: DeserializeOwned, V: Serialize>(
         &self,
         deadline: Option<&Deadline<'_>>,
         query: &str,
         variables: V,
     ) -> Result<T, Error> {
+        self.request_dated(deadline, query, variables)
+            .map(|(data, _)| data)
+    }
+
+    /// Like [`Self::request_within`], with the time Linear gives its answer in the `Date` header,
+    /// in Unix seconds.
+    #[implements("FR-047-AC-9", "FR-066-AC-13", "FR-071-AC-17")]
+    pub(crate) fn request_dated<T: DeserializeOwned, V: Serialize>(
+        &self,
+        deadline: Option<&Deadline<'_>>,
+        query: &str,
+        variables: V,
+    ) -> Result<(T, Option<i64>), Error> {
         if let Some(budget) = self.retro_eval_budget.as_ref() {
             budget.admit_request()?;
         }
@@ -1685,8 +1719,22 @@ impl LinearGraphQlSource {
             .request_caller
             .clone()
             .unwrap_or_else(crate::quota::RequestCaller::from_process);
-        let reservation =
-            quota.reserve_evaluated_for(ESTIMATED_COMPLEXITY, &caller, effective_deadline)?;
+        let budget = self.observation_budget();
+        if let Some(budget) = &budget {
+            budget.take()?;
+        }
+        let reservation = quota
+            .reserve_evaluated_for(
+                ESTIMATED_COMPLEXITY,
+                &caller,
+                RequestLabel::of(query, self.acting),
+                effective_deadline,
+            )
+            .inspect_err(|_| {
+                if let Some(budget) = &budget {
+                    budget.give_back();
+                }
+            })?;
         EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.metrics
             .requests
@@ -1821,7 +1869,15 @@ impl LinearGraphQlSource {
         if let Some(error) = status_error {
             return Err(Error::Http(error));
         }
-        response.data.ok_or(Error::MissingWorkspaceData)
+        let answered_at = headers
+            .get(reqwest::header::DATE)
+            .and_then(|date| date.to_str().ok())
+            .and_then(|date| chrono::DateTime::parse_from_rfc2822(date).ok())
+            .map(|date| date.timestamp());
+        response
+            .data
+            .map(|data| (data, answered_at))
+            .ok_or(Error::MissingWorkspaceData)
     }
 }
 
@@ -3528,7 +3584,11 @@ mod tests {
         };
         let stale_by = crate::cache::ordinary_ttl().unwrap() + 1;
         let make_source = |responses: Vec<Value>| {
-            let (endpoint, server) = mock_linear(responses);
+            let dated = |response| {
+                let date = ("Date", http_date(system_seconds()));
+                (200, vec![date], response)
+            };
+            let (endpoint, server) = mock_linear_http(responses.into_iter().map(dated).collect());
             (
                 LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap(),
                 server,
@@ -3574,8 +3634,10 @@ mod tests {
 
         // Seed one shared cache page set, then measure a stale-cache controller run through
         // Live::observed. The full refresh contributes 62 actual HTTP requests plus the
-        // required review search.
+        // tracker's time, the read of new review records and the search for the older pull request.
         let mut before_responses = workspace_pages(0);
+        before_responses.push(review_response());
+        before_responses.push(review_response());
         before_responses.push(review_response());
         before_responses.extend(workspace_pages(60));
         let (before_source, before_server) = make_source(before_responses);
@@ -3620,11 +3682,11 @@ mod tests {
             .saturating_sub(before_request_start.0);
         before_github_server.join().unwrap();
         let before_requests = before_server.join().unwrap();
-        assert_eq!(baseline_controller_requests, 63);
+        assert_eq!(baseline_controller_requests, 65);
         assert_eq!(
             before_requests.len(),
-            65,
-            "two cache seed requests plus 63 controller requests"
+            67,
+            "two cache seed requests plus 65 controller requests"
         );
 
         // The controller reads the same stale cache without refreshing or querying review records.
@@ -3754,43 +3816,55 @@ mod tests {
         );
     }
 
-    #[test]
-    #[trace("FR-076-AC-29")]
-    fn warm_cache_controller_reads_reviews_in_bounded_chunks_for_the_live_pr_volume() {
-        let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(now)));
-        let dir = tempfile::tempdir().unwrap();
-        let cache_path = dir.path().join("cache.sqlite3");
-        // Model 680 current pull requests. Review lookup makes one ticket search per 20 PRs,
-        // then one record query per 20 distinct matching tickets: 34 + 34 requests.
-        let nodes = (1..=680)
-            .map(|number| {
-                serde_json::json!({
-                    "number": number,
-                    "url": format!("https://github.com/example-org/example-repo/pull/{number}"),
-                    "title": format!("EX-{number} fixture pull request"),
-                    "body": "",
-                    "headRefName": format!("fixture-{number}"),
-                    "headRefOid": format!("{number:040x}"),
-                    "isDraft": false,
-                    "mergeable": "MERGEABLE",
-                    "createdAt": "2026-12-30T00:00:00Z",
-                    "mergedAt": null,
-                    "updatedAt": "2026-12-30T00:00:00Z",
-                    "headRepository": null,
-                    "timelineItems": {"nodes": []}
-                })
-            })
-            .collect::<Vec<_>>();
-        let listing = serde_json::json!({"data":{"repository":{"pullRequests":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}});
-        let first_head = format!("{:040x}", 1);
-        let review_marker = crate::review::record::marker(
-            &crate::review::record::Provenance {
+    /// A tracker over HTTP that holds an empty workspace and `comments`, and answers any number
+    /// of requests.
+    fn comment_tracker(
+        comments: Arc<std::sync::Mutex<Vec<crate::flow::review_evidence::tests::Comment>>>,
+    ) -> LinearGraphQlSource {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/graphql", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let request = read_request(&mut stream).0;
+                let query = request["query"].as_str().unwrap();
+                let empty = |name: &str| {
+                    serde_json::json!({ name: { "nodes": [],
+                        "pageInfo": { "hasNextPage": false, "endCursor": null } } })
+                };
+                let data = if query.contains("comments(") {
+                    crate::flow::review_evidence::tests::answer(
+                        &comments.lock().unwrap(),
+                        query,
+                        &request["variables"],
+                    )
+                } else if query.contains("query CompleteStates") {
+                    serde_json::json!({ "issue": {
+                        "id": "issue-1", "completedAt": "2026-01-01T00:00:00Z",
+                        "state": { "type": "completed" }, "team": { "states": { "nodes": [] } },
+                    } })
+                } else if query.contains("projects(") {
+                    empty("projects")
+                } else {
+                    empty("issues")
+                };
+                let body = serde_json::json!({ "data": data }).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nDate: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    http_date(system_seconds()),
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap()
+    }
+
+    fn review_of(number: u64, at: i64) -> crate::flow::review_evidence::tests::Comment {
+        use crate::review::record;
+        let marker = record::marker(
+            &record::Provenance {
                 repo: "example-org/example-repo".to_owned(),
                 visibility: "private".to_owned(),
                 quoin: "1.2.3".to_owned(),
@@ -3799,236 +3873,280 @@ mod tests {
                 run: "run-1".to_owned(),
             },
             "SR-001",
-            &first_head,
-            &crate::review::record::MarkerKind::Review {
+            &format!("{number:040x}"),
+            &record::MarkerKind::Review {
                 method: "code-review",
                 lang: "rust",
-                pr: "example-repo#1",
+                pr: &format!("example-repo#{number}"),
             },
         )
         .unwrap();
-        let review_body = format!(
-            "{review_marker}\n\n**SR-001 · #1 · PASS**\n\n{}",
-            crate::review::record::data_section(&crate::review::record::ReviewData {
-                clean: true,
-                scope: Vec::new(),
-                findings: Vec::new(),
-                bindings: Vec::new(),
-            })
-            .unwrap()
-        );
-        let github_reads = || {
-            let (address, server) = crate::fleet::github::fixture::serve(vec![
-                listing.to_string(),
-                listing.to_string(),
-            ]);
-            (
-                crate::fleet::github::PullRequestReads::new(
-                    &format!("http://{address}/graphql"),
-                    Some("fixture-token".to_owned()),
-                    std::time::Duration::from_secs(10),
-                ),
-                server,
-            )
-        };
-        let (github, github_server) = github_reads();
+        let data = record::data_section(&record::ReviewData {
+            clean: true,
+            scope: Vec::new(),
+            findings: Vec::new(),
+            bindings: Vec::new(),
+        })
+        .unwrap();
+        crate::flow::review_evidence::tests::Comment {
+            id: format!("review-{number}"),
+            ticket: format!("ticket-{number}"),
+            created: at,
+            updated: at,
+            body: format!("{marker}\n\n**SR-001 · #{number} · PASS**\n\n{data}"),
+        }
+    }
 
-        let mut responses = vec![project_page, issue_page];
-        for chunk in 0..34 {
-            let nodes = (chunk * 20..((chunk + 1) * 20).min(680))
-                .map(|number| serde_json::json!({"issue":{"id":format!("ticket-{number}")}}))
-                .collect::<Vec<_>>();
-            responses.push(serde_json::json!({"data":{"comments":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
-        }
-        for _ in 0..34 {
-            let nodes = if responses.len() == 36 {
-                vec![serde_json::json!({
-                    "id": "review-1",
-                    "createdAt": "2026-12-30T00:00:00Z",
-                    "body": review_body,
-                    "issue": {"id": "ticket-0"}
-                })]
-            } else {
-                Vec::new()
-            };
-            responses.push(serde_json::json!({"data":{"comments":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}));
-        }
-        let (endpoint, linear_server) = mock_linear(responses);
-        let source = LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap();
-        ReadService::with_clock(source.clone(), &cache_path, clock)
+    fn http_date(at: i64) -> String {
+        chrono::DateTime::from_timestamp(at, 0)
             .unwrap()
-            .workspace_snapshot()
-            .unwrap();
-        let request_start = source.metrics_start();
-        let controller = crate::plan::observe::Live::new(
-            "FPC".to_owned(),
-            vec!["example-org/example-repo".to_owned()],
-            Some(
-                crate::flow::pack::Pack::load(std::path::Path::new(
-                    "tests/fixtures/plan-packs/change",
-                ))
-                .unwrap(),
-            ),
-            crate::plan::document::Plan::default(),
-            i64::MAX,
-        )
-        .for_controller()
-        .with_linear_source(source.clone())
-        .with_tracker_cache_path(cache_path.clone())
-        .with_github_reads(github);
-        let observed = controller.observed();
-        assert!(observed.is_ok(), "controller observation failed");
-        assert_eq!(observed.as_ref().unwrap().subjects.len(), 680);
-        assert!(observed.as_ref().unwrap().completed.is_ok());
-        let first = &observed.as_ref().unwrap().subjects[0];
-        assert_eq!(
-            first.facts["review_recorded"].value,
-            crate::flow::pack::FactValue::Boolean(true)
-        );
-        assert_eq!(
-            first.facts["findings_resolved"].value,
-            crate::flow::pack::FactValue::Boolean(true)
-        );
-        assert_eq!(
-            first.facts["review_passed_at"].value,
-            crate::flow::pack::FactValue::Time(Some(
-                crate::drift::timestamp_epoch("2026-12-30T00:00:00Z").unwrap() as i64
-            ))
-        );
-        assert_eq!(
-            first.facts["findings_recorded_at"].value,
-            crate::flow::pack::FactValue::Time(None)
-        );
-        assert_eq!(
-            first.facts["findings_resolved_at"].value,
-            crate::flow::pack::FactValue::Time(None)
-        );
-        assert_eq!(
-            first.facts["review_rounds"].value,
-            crate::flow::pack::FactValue::Integer(1)
-        );
-        let requests = source
-            .metrics
-            .requests
-            .load(std::sync::atomic::Ordering::Relaxed)
-            .saturating_sub(request_start.0);
-        assert_eq!(
-            requests, 68,
-            "680 PRs require 34 ticket and 34 record chunks"
-        );
-        let linear_requests = linear_server.join().unwrap();
-        assert_eq!(
-            linear_requests.len(),
-            70,
-            "two cache seed requests plus 68 review reads"
-        );
-        let second_request_start = source.metrics_start();
-        let cached_review_time = rusqlite::Connection::open(&cache_path)
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string()
+    }
+
+    fn system_seconds() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .query_row(
-                "SELECT fetched_at - 300 FROM workspace_review_records",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap();
-        rusqlite::Connection::open(&cache_path)
-            .unwrap()
-            .execute(
-                "UPDATE workspace_review_records SET fetched_at = fetched_at - 300",
-                [],
-            )
-            .unwrap();
-        let (second_github, second_github_server) = github_reads();
-        let second_controller = crate::plan::observe::Live::new(
-            "FPC".to_owned(),
-            vec!["example-org/example-repo".to_owned()],
-            Some(
-                crate::flow::pack::Pack::load(std::path::Path::new(
-                    "tests/fixtures/plan-packs/change",
-                ))
-                .unwrap(),
-            ),
-            crate::plan::document::Plan::default(),
-            i64::MAX,
-        )
-        .for_controller()
-        .with_linear_source(source.clone())
-        .with_tracker_cache_path(cache_path)
-        .with_github_reads(second_github);
-        let second = second_controller.observed();
-        assert!(second.is_ok(), "second controller observation failed");
-        assert_eq!(
-            second.as_ref().unwrap().completed,
-            observed.as_ref().unwrap().completed
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["review_recorded"].value,
-            first.facts["review_recorded"].value
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["findings_resolved"].value,
-            first.facts["findings_resolved"].value
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["review_passed_at"].value,
-            first.facts["review_passed_at"].value
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["review_recorded"].read_at,
-            crate::flow::pack::time_text(cached_review_time),
-            "a cache hit must keep the review read time"
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["findings_recorded_at"].value,
-            first.facts["findings_recorded_at"].value
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["findings_resolved_at"].value,
-            first.facts["findings_resolved_at"].value
-        );
-        assert_eq!(
-            second.as_ref().unwrap().subjects[0].facts["review_rounds"].value,
-            first.facts["review_rounds"].value
-        );
-        assert_eq!(
-            source
-                .metrics
-                .requests
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .saturating_sub(second_request_start.0),
-            0,
-            "same-key warm shared cache should satisfy the second controller run"
-        );
-        assert_eq!(github_server.join().unwrap().len(), 2);
-        assert_eq!(second_github_server.join().unwrap().len(), 2);
+            .as_secs() as i64
     }
 
     #[test]
-    #[trace("FR-076-AC-29")]
-    fn concurrent_controller_review_cache_misses_share_one_tracker_burst() {
-        let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let empty_comments = serde_json::json!({"data":{"comments":{"nodes":[{"id":"ordinary-comment","createdAt":"2026-12-30T00:00:00Z","body":"no structured review record","issue":{"id":"ticket-1"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let review_ticket = serde_json::json!({"data":{"comments":{"nodes":[{"issue":{"id":"ticket-1"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
-        let (endpoint, server) = mock_linear(vec![
-            project_page,
-            issue_page,
-            review_ticket,
-            empty_comments,
-        ]);
-        let source = LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(now)));
+    #[trace("FR-076-AC-29", "FR-076-AC-30", "FR-071-AC-15")]
+    fn a_controller_run_costs_one_request_after_unrelated_work_in_the_program() {
+        use crate::flow::pack::{FactValue, time_text};
+        use crate::request_runs::CONTROLLER_OBSERVATION_LIMIT;
+        let old = crate::drift::timestamp_epoch("2026-01-01T00:00:00Z").unwrap() as i64;
+        let comments = Arc::new(std::sync::Mutex::new(
+            (1..=680)
+                .map(|number| review_of(number, old))
+                .collect::<Vec<_>>(),
+        ));
+        let source = comment_tracker(Arc::clone(&comments));
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join("cache.sqlite3");
-        ReadService::with_clock(source.clone(), &cache_path, clock)
+        ReadService::open(source.clone(), &cache_path)
             .unwrap()
             .workspace_snapshot()
             .unwrap();
-        let request_start = source.metrics_start();
+        let node = |number: u64, created: i64| {
+            serde_json::json!({
+                "number": number,
+                "url": format!("https://github.com/example-org/example-repo/pull/{number}"),
+                "title": format!("EX-{number} fixture pull request"),
+                "body": "",
+                "headRefName": format!("fixture-{number}"),
+                "headRefOid": format!("{number:040x}"),
+                "isDraft": false,
+                "mergeable": "MERGEABLE",
+                "createdAt": time_text(created),
+                "mergedAt": null,
+                "updatedAt": time_text(created),
+                "headRepository": null,
+                "timelineItems": {"nodes": []}
+            })
+        };
+        // One timer run: a new process, so nothing but the database is carried over. Gives the
+        // tracker requests it made, the pull requests with a recorded review and those deferred.
+        let run = |nodes: &[Value]| {
+            let listing = serde_json::json!({"data":{"repository":{"pullRequests":{"nodes":nodes,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}).to_string();
+            let (address, server) =
+                crate::fleet::github::fixture::serve(vec![listing.clone(), listing]);
+            let before = source.metrics_start().0;
+            let controller = crate::plan::observe::Live::new(
+                "FPC".to_owned(),
+                vec!["example-org/example-repo".to_owned()],
+                Some(
+                    crate::flow::pack::Pack::load(std::path::Path::new(
+                        "tests/fixtures/plan-packs/change",
+                    ))
+                    .unwrap(),
+                ),
+                crate::plan::document::Plan::default(),
+                i64::MAX,
+            )
+            .for_controller()
+            .with_linear_source(source.clone())
+            .with_tracker_cache_path(cache_path.clone())
+            .with_github_reads(crate::fleet::github::PullRequestReads::new(
+                &format!("http://{address}/graphql"),
+                Some("fixture-token".to_owned()),
+                std::time::Duration::from_secs(10),
+            ));
+            let observed = controller.observed().as_ref().unwrap();
+            let (mut reviewed, mut deferred) = (0, 0);
+            for subject in &observed.subjects {
+                match subject.facts.get("review_recorded") {
+                    Some(fact) => {
+                        reviewed += usize::from(fact.value == FactValue::Boolean(true));
+                    }
+                    None => {
+                        let reason = &subject.missing["review_recorded"];
+                        assert!(reason.contains("deferred"), "{reason}");
+                        deferred += 1;
+                    }
+                }
+            }
+            assert_eq!(observed.deferred.reviews.len(), deferred);
+            assert_eq!(
+                crate::plan::observe::Observations::deferred(&controller).is_some(),
+                deferred > 0
+            );
+            server.join().unwrap();
+            (source.metrics_start().0 - before, reviewed, deferred)
+        };
+
+        let mut nodes = (1..=680)
+            .map(|number| node(number, old))
+            .collect::<Vec<_>>();
+        // Reading 680 pull requests takes far more than one run may ask. Each run goes on where the
+        // last one stopped, also when an older version empties its own review cache in between.
+        let database = rusqlite::Connection::open(&cache_path).unwrap();
+        database
+            .execute_batch("CREATE TABLE workspace_review_records (key TEXT)")
+            .unwrap();
+        let mut answered = 0;
+        let mut runs = 0;
+        while answered < 680 {
+            let (requests, reviewed, deferred) = run(&nodes);
+            assert!(
+                requests <= CONTROLLER_OBSERVATION_LIMIT as u64,
+                "{requests}"
+            );
+            assert_eq!(
+                reviewed + deferred,
+                680,
+                "a deferred review is never absent"
+            );
+            assert!(reviewed >= answered, "no answer is lost");
+            answered = reviewed;
+            database
+                .execute_batch("DELETE FROM workspace_review_records")
+                .unwrap();
+            runs += 1;
+        }
+        // At least 68 searches and ticket reads, of which a run makes five.
+        assert!((14..=25).contains(&runs), "{runs} runs");
+
+        // Between two timer runs one merged pull request was touched, which moves it to the front
+        // of GitHub's listing, and one was pushed to. Neither changes a review record.
+        nodes.rotate_right(1);
+        nodes[7]["headRefOid"] = Value::from("f".repeat(40));
+        assert_eq!(run(&nodes), (1, 679, 0));
+
+        // One pull request was opened and reviewed: only its ticket is read.
+        let now = system_seconds();
+        nodes.insert(0, node(681, now));
+        comments.lock().unwrap().push(review_of(681, now));
+        assert_eq!(run(&nodes), (2, 680, 0));
+        assert_eq!(run(&nodes), (1, 680, 0));
+    }
+
+    #[test]
+    #[trace("FR-076-AC-30")]
+    fn every_client_of_a_run_spends_one_observation_limit_and_actions_are_not_held_back() {
+        use crate::request_runs::{BudgetScope, ObservationBudget};
+        use crate::tracker::GraphQl;
+        let query = "query Projects { projects(first: 1) { nodes { id } } }";
+        let ask = |source: &LinearGraphQlSource| source.call(query, serde_json::json!({}));
+        let first = comment_tracker(Arc::default());
+        let scope = BudgetScope::enter(ObservationBudget::new(2));
+        // Made during the run, as a second reader of the controller makes its own.
+        let second = comment_tracker(Arc::default());
+        ask(&first).unwrap();
+        ask(&second).unwrap();
+        for source in [&first, &second] {
+            let sent = source.metrics_start().0;
+            let refused = ask(source).unwrap_err();
+            assert!(refused.contains("limit of 2"), "{refused}");
+            assert_eq!(source.metrics_start().0, sent, "nothing is sent");
+        }
+        ask(&second.clone().for_action()).unwrap();
+        drop(scope);
+        ask(&first).unwrap();
+        assert!(ask(&second).is_err(), "a client of the run keeps its limit");
+    }
+
+    #[test]
+    #[trace("FR-076-AC-30")]
+    fn a_run_that_used_its_limit_still_closes_a_ticket_and_reads_that_it_is_closed() {
+        use crate::plan::observe::Observations;
+        use crate::request_runs::{BudgetScope, ObservationBudget};
+        use crate::tracker::{Completion, GraphQl};
+        let source = comment_tracker(Arc::default());
+        let live = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            Vec::new(),
+            None,
+            crate::plan::document::Plan::default(),
+            0,
+        )
+        .with_linear_source(source.clone());
+        let _scope = BudgetScope::enter(ObservationBudget::new(0));
+        let observing = source.call("query Projects { projects { nodes { id } } }", Value::Null);
+        assert!(observing.unwrap_err().contains("limit of 0"));
+        let until = (system_seconds() + 60) * 1_000;
+        assert_eq!(live.close_ticket("EX-1"), Ok(Completion::Already));
+        assert_eq!(live.read_close("EX-1"), Ok(true));
+        assert_eq!(
+            live.close_ticket_before("EX-1", until),
+            Ok(Completion::Already)
+        );
+        assert_eq!(source.metrics_start().0, 3);
+    }
+
+    #[test]
+    #[trace("FR-071-AC-17")]
+    fn an_answer_carries_the_time_linear_gives_and_none_when_it_gives_none() {
+        use crate::tracker::GraphQl;
+        let at = 1_798_000_000;
+        for (date, wanted) in [
+            (Some(http_date(at)), Some(at)),
+            (Some("soon".to_owned()), None),
+            (None, None),
+        ] {
+            let headers = date.map(|date| ("Date", date)).into_iter().collect();
+            let body = serde_json::json!({"data": {"b": 1}});
+            let (endpoint, server) = mock_linear_http(vec![(200, headers, body)]);
+            let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+            let answer = source.try_call("query A { b }", Value::Null).unwrap();
+            server.join().unwrap();
+            assert_eq!(answer.answered_at, wanted);
+            assert_eq!(answer.data["b"], 1);
+        }
+    }
+
+    #[test]
+    #[trace("FR-071-AC-15")]
+    fn a_request_the_tracker_refuses_is_told_from_one_it_holds_back() {
+        use crate::tracker::{CallFailure, GraphQl};
+        let answer = |status: u16, code: &str| {
+            let body = serde_json::json!({"errors": [{
+                "message": "no", "extensions": {"code": code}}]});
+            let (endpoint, server) = mock_linear_http(vec![(status, vec![], body)]);
+            let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+            let failure = source.try_call("query A { b }", Value::Null).unwrap_err();
+            server.join().unwrap();
+            failure
+        };
+        assert!(matches!(
+            answer(400, "INVALID_INPUT"),
+            CallFailure::Refused(_)
+        ));
+        assert!(matches!(
+            answer(400, "RATELIMITED"),
+            CallFailure::Unanswered(_)
+        ));
+    }
+
+    #[test]
+    #[trace("FR-071-AC-15")]
+    fn concurrent_first_reads_of_review_evidence_share_one_tracker_burst() {
+        let old = system_seconds() - 86_400;
+        let comments = Arc::new(std::sync::Mutex::new(vec![review_of(1, old)]));
+        let source = comment_tracker(comments);
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("cache.sqlite3");
         let pr = crate::fleet::github::ChangePullRequest {
             repository: "example-org/example-repo".to_owned(),
             number: 1,
@@ -4040,62 +4158,36 @@ mod tests {
             head_repository: Some("example-org/example-repo".to_owned()),
             draft: false,
             conflicting: Some(false),
-            created_at: now,
+            created_at: old,
             merged_at: None,
             draft_change: None,
-            updated_at: now,
+            updated_at: old,
         };
-        let gate = Arc::new(std::sync::Barrier::new(2));
-        let spawn = |source: LinearGraphQlSource,
-                     path: std::path::PathBuf,
-                     gate: Arc<std::sync::Barrier>| {
-            let pr = pr.clone();
-            std::thread::spawn(move || {
-                gate.wait();
-                crate::flow::sources::cached_review_records(&source, &[pr], Some(&path)).unwrap()
-            })
-        };
-        let first = spawn(source.clone(), cache_path.clone(), gate.clone());
-        let second = spawn(source.clone(), cache_path.clone(), gate);
-        let first = first.join().unwrap();
-        let second = second.join().unwrap();
+        let before = source.metrics_start().0;
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    gate.wait();
+                    let found = crate::flow::sources::kept_reviews(
+                        &source,
+                        std::slice::from_ref(&pr),
+                        false,
+                        Some(&cache_path),
+                    )
+                    .unwrap()
+                    .0;
+                    assert_eq!(found["ticket-1"].reviews.len(), 1);
+                });
+            }
+        });
         assert_eq!(
-            first.1, second.1,
-            "the cache hit preserves the original read time"
-        );
-        assert_eq!(
-            first.0.keys().collect::<Vec<_>>(),
-            second.0.keys().collect::<Vec<_>>(),
-            "both callers receive the same discovered review tickets"
-        );
-        assert_eq!(
-            first.0["ticket-1"].reviews.len(),
-            second.0["ticket-1"].reviews.len()
-        );
-        assert_eq!(
-            source
-                .metrics
-                .requests
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .saturating_sub(request_start.0),
-            2,
-            "one ticket search plus one record request serves both concurrent misses"
-        );
-        assert_eq!(server.join().unwrap().len(), 4);
-        crate::flow::sources::invalidate_controller_review_cache(Some(&cache_path)).unwrap();
-        let cached_rows: i64 = rusqlite::Connection::open(cache_path)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM workspace_review_records", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(
-            cached_rows, 0,
-            "a new review round invalidates every cached approval"
+            source.metrics_start().0 - before,
+            5,
+            "the time, updates, search and ticket for the first caller, updates for the second"
         );
     }
 
-    /// Trace: FR-008-AC-14, FR-008-AC-15
     #[test]
     fn priority_goal_history_fetch_covers_cross_team_goal_interval() {
         let start = crate::drift::timestamp_epoch("2026-10-01T00:00:00Z")

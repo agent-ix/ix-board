@@ -342,12 +342,69 @@ const PAGE_LIMIT: usize = 50;
 pub trait GraphQl {
     /// Send one query with its variables.
     fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String>;
+
+    /// Like [`Self::call`], with the time of the answer, and telling a request the tracker refused
+    /// from one that got no answer. An implementation that knows neither gives no time and calls
+    /// every failure unanswered.
+    ///
+    /// # Errors
+    ///
+    /// The request gave no data.
+    fn try_call(&self, query: &str, variables: serde_json::Value) -> Result<Answer, CallFailure> {
+        self.call(query, variables)
+            .map(|data| Answer {
+                data,
+                answered_at: None,
+            })
+            .map_err(CallFailure::Unanswered)
+    }
+}
+
+/// The answer to one request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    /// The response `data`.
+    pub data: serde_json::Value,
+    /// When the tracker answered, by its own clock, in Unix seconds.
+    pub answered_at: Option<i64>,
+}
+
+/// Why a request gave no data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallFailure {
+    /// The tracker read the request and refused it: sent again unchanged it is refused again.
+    Refused(String),
+    /// It was held back, limited or lost, and may be sent again.
+    Unanswered(String),
+}
+
+impl CallFailure {
+    /// What went wrong.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Refused(message) | Self::Unanswered(message) => message,
+        }
+    }
 }
 
 impl GraphQl for LinearGraphQlSource {
     #[implements("FR-066-AC-7")]
     fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String> {
         self.request(query, variables).map_err(|e| e.to_string())
+    }
+
+    #[implements("FR-071-AC-15", "FR-071-AC-17")]
+    fn try_call(&self, query: &str, variables: serde_json::Value) -> Result<Answer, CallFailure> {
+        self.request_dated(None, query, variables)
+            .map(|(data, answered_at)| Answer { data, answered_at })
+            .map_err(|error| {
+                let message = error.to_string();
+                match error {
+                    crate::Error::GraphQl { .. } => CallFailure::Refused(message),
+                    _ => CallFailure::Unanswered(message),
+                }
+            })
     }
 }
 

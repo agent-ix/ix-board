@@ -75,3 +75,46 @@ fn plan_commands_write_the_program_document_and_exit_by_the_kind_of_refusal() {
     assert_eq!(shown["plan"]["changes"][0]["status"]["state"], "Cleared");
     assert_eq!(shown["plan"]["history"].as_array().unwrap().len(), 2);
 }
+
+#[trace("FR-031-AC-9", "FR-031-AC-10")]
+#[test]
+fn a_controller_command_that_asks_linear_nothing_is_listed_as_a_run() {
+    let relay = TestRelay::isolated([ProgramScope::new("DEMO")]);
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let pack = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/plan-packs/change"
+    );
+    let board = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
+        let output = relay
+            .env(&mut command)
+            .env("HOME", dir.path())
+            .env("IX_BOARD_CONFIG_PATH", &config)
+            .env("IX_BOARD_CACHE_PATH", dir.path().join("linear.sqlite3"))
+            .env("IX_BOARD_PLAN_CHANGE_PACK", pack)
+            .env("PATH", "/nonexistent")
+            .env_remove("IX_BOARD_REQUEST_CALLER")
+            .env_remove("IX_BOARD_REQUEST_PROGRAM")
+            .env("IX_BOARD_REQUEST_LANE", "host:example:plan")
+            .env_remove("LINEAR_API_KEY")
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    // The program has no change, so the controller has nothing to observe.
+    board(&["plan", "--program", "DEMO", "controller"]);
+    let report = board(&["cache", "requests", "--by-run", "--program", "DEMO"]);
+    let runs = report["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{report}");
+    assert_eq!(runs[0]["command"], "plan.controller");
+    assert_eq!(runs[0]["lane"], "host:example:plan");
+    assert_eq!(runs[0]["requests"], 0);
+    assert_eq!(runs[0]["observation_limit"], 8);
+    assert!(runs[0]["finished_at"].is_i64(), "{report}");
+}

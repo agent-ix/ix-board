@@ -429,6 +429,9 @@ pub(super) fn changed(report: &Changed) -> String {
             skipped.operation, skipped.item, skipped.reason
         )
     }));
+    lines.extend(report.deferred.iter().map(|deferred| {
+        format!("DEFERRED to the next run: {deferred}; moves that need them were not considered")
+    }));
     lines.extend(report.requests.iter().map(|request| {
         format!(
             "TEST ASKED for {} in {} on main {}: {}{}",

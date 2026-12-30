@@ -16,6 +16,7 @@ use crate::fleet::github::PullRequestReads;
 use crate::flow::ObservedChanges;
 use crate::flow::evaluate::Observed;
 use crate::flow::pack::{FactValue, Pack};
+use crate::request_runs::{BudgetScope, CONTROLLER_OBSERVATION_LIMIT, ObservationBudget};
 
 /// A source of facts outside the plan.
 pub trait Observations {
@@ -29,6 +30,11 @@ pub trait Observations {
     ///
     /// Why it could not be read.
     fn main_head(&self, repository: &str) -> Result<String, String>;
+
+    /// What the sources left for a later run because this one may ask no more, if anything.
+    fn deferred(&self) -> Option<String> {
+        None
+    }
 
     /// The facts the sources give for the change of `ticket`, by name. A ticket may have several
     /// pull requests: a fact is given only when every one of them gives the same value, so a
@@ -153,6 +159,8 @@ pub struct Live {
     factory_events: Vec<crate::factory::event::Event>,
     merged_within: i64,
     cached_tracker_only: bool,
+    /// Holds every Linear client of this controller run to one observation limit.
+    _budget: Option<BudgetScope>,
     linear_source: Option<crate::LinearGraphQlSource>,
     tracker_cache_path: Option<std::path::PathBuf>,
     github: PullRequestReads,
@@ -186,6 +194,7 @@ impl Live {
             factory_events: Vec::new(),
             merged_within,
             cached_tracker_only: false,
+            _budget: None,
             linear_source: None,
             tracker_cache_path: None,
             github: PullRequestReads::live(crate::fleet::github::GITHUB_SOURCE_BUDGET),
@@ -204,7 +213,11 @@ impl Live {
     }
 
     /// Capture only facts this live controller reads, never plan previews or other commands.
+    #[implements("FR-076-AC-29", "FR-076-AC-30")]
     pub(crate) fn for_controller(mut self) -> Self {
+        self._budget = Some(BudgetScope::enter(ObservationBudget::new(
+            CONTROLLER_OBSERVATION_LIMIT,
+        )));
         self.journal = crate::factory::ingest::controller::Journal::configured();
         self.cached_tracker_only = true;
         self
@@ -226,6 +239,17 @@ impl Live {
     pub(crate) fn with_github_reads(mut self, github: PullRequestReads) -> Self {
         self.github = github;
         self
+    }
+
+    /// The client that closes tickets and proves they are closed. The observation limit does not
+    /// hold it back.
+    #[implements("FR-076-AC-30")]
+    fn closing(&self) -> Result<crate::LinearGraphQlSource, String> {
+        self.linear_source
+            .clone()
+            .map_or_else(crate::LinearGraphQlSource::from_env, Ok)
+            .map(crate::LinearGraphQlSource::for_action)
+            .map_err(|error| error.to_string())
     }
 
     /// `command` with `{program}` replaced by the program the controller runs for.
@@ -262,6 +286,10 @@ impl Live {
 }
 
 impl Observations for Live {
+    fn deferred(&self) -> Option<String> {
+        self.observed.get()?.as_ref().ok()?.deferred.text()
+    }
+
     fn set_recording(&self, enabled: bool) -> bool {
         self.recording.replace(enabled)
     }
@@ -417,10 +445,8 @@ impl Observations for Live {
             .borrow_mut()
             .entry(ticket.to_owned())
             .or_insert_with(|| {
-                let source =
-                    crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
                 let (result, completed_at) =
-                    crate::tracker::LinearTracker(source).complete_with_date(ticket)?;
+                    crate::tracker::LinearTracker(self.closing()?).complete_with_date(ticket)?;
                 if let Some(journal) = &self.journal {
                     journal.closed(&self.program, ticket, completed_at.as_deref());
                 }
@@ -430,12 +456,11 @@ impl Observations for Live {
     }
 
     fn read_close(&self, ticket: &str) -> Result<bool, String> {
-        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-        crate::tracker::LinearTracker(source).read_completion(ticket)
+        crate::tracker::LinearTracker(self.closing()?).read_completion(ticket)
     }
 
     fn close_ticket_before(&self, ticket: &str, until_ms: i64) -> Result<Completion, String> {
-        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+        let source = self.closing()?;
         let deadline =
             crate::read_bound::Deadline::start(&crate::SystemClock, close_time_left(until_ms)?);
         let tracker =
@@ -556,6 +581,7 @@ mod tests {
                 .unwrap();
         let live = Live::new("FPC".to_owned(), Vec::new(), Some(pack), Plan::default(), 0);
         let observed = crate::flow::ObservedChanges {
+            deferred: Default::default(),
             completed: Ok(Default::default()),
             subjects: vec![
                 subject("o/r#276", &["SWM-1061"], true),
@@ -589,6 +615,7 @@ mod tests {
     ) -> Live {
         let live = Live::new("FPC".to_owned(), Vec::new(), pack, Plan::default(), 0);
         let observed = crate::flow::ObservedChanges {
+            deferred: Default::default(),
             completed: Ok(Default::default()),
             subjects,
             heads: Default::default(),

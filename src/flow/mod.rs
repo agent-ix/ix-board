@@ -26,6 +26,7 @@ pub mod pack;
 mod path_evidence;
 pub mod replay;
 pub mod report;
+pub(crate) mod review_evidence;
 pub mod round;
 pub(crate) mod samples;
 pub(crate) mod sources;
@@ -397,6 +398,8 @@ pub struct ObservedChanges {
     pub merged: std::collections::BTreeSet<String>,
     /// Tracker completion dates per ticket, before pull-request facts combine several tickets.
     pub completed: Result<std::collections::BTreeMap<String, Option<String>>, String>,
+    /// What this run left for a later one.
+    pub deferred: observe::Deferred,
 }
 
 /// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
@@ -506,6 +509,7 @@ pub(crate) fn observe_changes_with_events(
         heads,
         bodies,
         merged,
+        deferred: evidence.deferred,
     })
 }
 

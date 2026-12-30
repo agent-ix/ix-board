@@ -213,6 +213,7 @@ fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
         Some("TakeOnlyCleared")
     );
     let text = render::changed(&Changed {
+        deferred: None,
         format: "plan-change/1",
         program: PROGRAM.to_owned(),
         revision: 1,
@@ -2060,6 +2061,7 @@ struct Sources {
     merged_prs: Rc<RefCell<Vec<String>>>,
     no_tracker: Rc<RefCell<bool>>,
     refs_only: Rc<RefCell<Vec<String>>>,
+    deferred: Rc<RefCell<Option<String>>>,
 }
 
 impl Sources {
@@ -2090,6 +2092,10 @@ impl Sources {
 }
 
 impl Observations for Sources {
+    fn deferred(&self) -> Option<String> {
+        self.deferred.borrow().clone()
+    }
+
     fn main_head(&self, _: &str) -> Result<String, String> {
         self.head
             .borrow()
@@ -2397,6 +2403,7 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
     );
     assert_eq!(again[0].submitted, None);
     let text = render::changed(&Changed {
+        deferred: None,
         format: "plan-change/1",
         program: PROGRAM.to_owned(),
         revision: 1,
@@ -2512,6 +2519,37 @@ fn a_controller_run_that_makes_no_move_is_reported_without_a_write() {
         .expect("nothing is due, so nothing is written");
     assert!(report.events.is_empty());
     assert_eq!(report.revision, 7);
+}
+
+#[test]
+#[trace("FR-031-AC-9", "FR-076-AC-30")]
+fn a_controller_run_is_recorded_and_says_what_it_deferred() {
+    let sources = Sources::at("aaa");
+    let left = "review records of 12 pull request(s), cancel times of 3 ticket(s)";
+    *sources.deferred.borrow_mut() = Some(left.to_owned());
+    let rules = rules_over(&sources);
+    let write = write("controller", None);
+    let program = crate::program_registry::ProgramDefinition::new(7, ProgramScope::new(PROGRAM));
+    let mut store = crate::program_store::MemoryStore::default();
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("cache.sqlite3");
+    let report =
+        super::cli::recorded_controller(&mut store, &program, &rules, &write, &[], Some(&ledger))
+            .unwrap();
+    assert_eq!(report.deferred.as_deref(), Some(left));
+    let text = render::changed(&report);
+    assert!(
+        text.contains(&format!("DEFERRED to the next run: {left}")),
+        "{text}"
+    );
+    // The run asked nothing, and is listed all the same.
+    let runs = crate::request_runs::read(&ledger, 3_600, Some(PROGRAM))
+        .unwrap()
+        .runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].requests, runs[0].observation_limit), (0, Some(8)));
+    assert_eq!(runs[0].deferred.as_deref(), Some(left));
+    assert!(runs[0].finished_at.is_some());
 }
 
 #[test]
@@ -3238,6 +3276,7 @@ fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every
         assert_eq!(sources.submitted.borrow().len(), 1);
     }
     let text = render::changed(&Changed {
+        deferred: None,
         format: "plan-change/1",
         program: "P".to_owned(),
         revision: 1,
