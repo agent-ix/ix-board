@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 mod assignment;
 #[cfg(all(test, feature = "declared-lead-policy", unix))]
 mod assignment_epoch_tests;
+#[cfg(target_os = "linux")]
+mod awaiting_assignment;
 mod cleanup;
 pub(crate) mod codex_wake;
 pub(crate) mod declared_case_cli;
@@ -2059,6 +2061,13 @@ impl ScopedStop<'_> {
     fn worker(&self, deadline: std::time::Instant) -> Value {
         let (raw_event, mut event) = read_stop_event(std::io::stdin(), true)
             .map_or_else(|_| (Vec::new(), None), |(raw, event)| (raw, Some(event)));
+        #[cfg(target_os = "linux")]
+        if self.managed_code_lead()
+            && let Some(event) = event.as_ref().filter(|event| event.main_stop())
+            && let Some(answer) = awaiting_assignment::response(self.target, event, deadline)
+        {
+            return answer;
+        }
         let declared_code_lead = self.declared_role_mode(event.as_ref());
         let check = self.role.and_then(|role| match declared_code_lead {
             Ok(true) => role_stop::Check::read_declared(

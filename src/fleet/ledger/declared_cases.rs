@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ix_trace_rs::implements;
 use relay_work_wire::{Binding, ScopeRefKind, Snapshot};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,29 @@ pub(crate) struct CaseStore {
 }
 
 impl CaseStore {
+    #[implements("FR-057-AC-25")]
+    pub(crate) fn lane_case_absent(&self, program: &str, lane: &str) -> Result<bool, &'static str> {
+        lane_case_absent(&self.connection, program, lane)
+    }
+
+    #[implements("FR-057-AC-25")]
+    pub(crate) fn with_lane_case_absent<T>(
+        &mut self,
+        program: &str,
+        lane: &str,
+        commit: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let fence = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "protected case publication fence unavailable")?;
+        if !lane_case_absent(&fence, program, lane)? {
+            return Err("protected lane case appeared before Stop commit");
+        }
+        // The read-only transaction holds the case writer lock through the other authority's commit.
+        commit()
+    }
+
     pub(crate) fn for_fleet(config: &FleetConfig) -> Result<Self, String> {
         let path = case_path(config)?;
         Self::open(&path, true)
@@ -423,6 +447,22 @@ impl CaseStore {
     }
 }
 
+fn lane_case_absent(
+    connection: &Connection,
+    program: &str,
+    lane: &str,
+) -> Result<bool, &'static str> {
+    let exists: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM declared_case_current
+            WHERE program=?1 AND lane=?2 COLLATE NOCASE)",
+            params![program, lane],
+            |row| row.get(0),
+        )
+        .map_err(|_| "protected lane case source unavailable")?;
+    Ok(!exists)
+}
+
 fn case_path(config: &FleetConfig) -> Result<PathBuf, String> {
     let fleet_path = resolve_path(config).map_err(|_| "fleet ledger path unavailable")?;
     let parent = fleet_path
@@ -545,6 +585,44 @@ fn owner_only_directory(_: &fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[ix_trace_rs::trace("FR-057-AC-25")]
+    fn a_case_published_after_the_absence_read_vetoes_the_empty_lane_stop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = directory.path().join("cases.sqlite3");
+        let mut reader = CaseStore::open(&path, true).unwrap();
+        let writer = CaseStore::open(&path, true).unwrap();
+        let lane = "test:workspace:lead";
+        assert!(reader.lane_case_absent("TST", lane).unwrap());
+        writer
+            .connection
+            .execute(
+                "INSERT INTO declared_case_current VALUES (?1, 'TST-1', 'case', ?2, 1, 1, '{}')",
+                params!["TST", lane],
+            )
+            .unwrap();
+        let mut invoked = false;
+        assert_eq!(
+            reader.with_lane_case_absent("TST", lane, || {
+                invoked = true;
+                Ok(())
+            }),
+            Err("protected lane case appeared before Stop commit")
+        );
+        assert!(!invoked);
+        assert!(
+            reader
+                .with_lane_case_absent("TST", "test:workspace:unrelated", || Ok(()))
+                .is_ok()
+        );
+    }
 
     #[cfg(unix)]
     #[test]
