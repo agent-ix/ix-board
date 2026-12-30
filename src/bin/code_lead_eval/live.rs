@@ -1756,14 +1756,12 @@ fn read_case_events(
 }
 
 fn wait_for_native_profile(args: &LiveArgs, session: &str) -> Result<(), String> {
-    use super::live_lane::{PARENT_WINDOW, capture_rollout_window};
+    use super::live_lane::{PARENT_WINDOW, rollout_window};
 
     for sample in 0..args.samples {
-        let window = capture_rollout_window(&args.rollout, PARENT_WINDOW)?;
-        if window.prefix_omitted {
-            return Err("NO DATA for native permission preflight. The settings evidence window omitted the launch".into());
-        }
-        match recorded_permission_profile(&window.text, session)? {
+        let window = rollout_window(&args.rollout, PARENT_WINDOW)?;
+        // The profile reader requires the original session header and contiguous ordinals.
+        match recorded_permission_profile(&window, session)? {
             Some(true) => return Ok(()),
             Some(false) => return Err("NO DATA for native permission preflight. Codex applied a different permission profile".into()),
             None if sample + 1 < args.samples => thread::sleep(Duration::from_millis(args.interval_ms)),
@@ -1781,7 +1779,7 @@ fn wait_for_case_stop(
     session: &str,
     root: &Path,
 ) -> Result<(CaseStop, Vec<u8>), String> {
-    use super::live_lane::{PARENT_WINDOW, capture_rollout_window};
+    use super::live_lane::{PARENT_WINDOW, rollout_window};
 
     let since = scope["scope"]["set_at_ms"]
         .as_i64()
@@ -1789,8 +1787,10 @@ fn wait_for_case_stop(
     let mut retained_early = false;
     let mut raw = Vec::new();
     for sample in 0..args.samples {
-        let rollout = capture_rollout_window(&args.rollout, PARENT_WINDOW)?;
-        let completed = !rollout.prefix_omitted && prompt_turn_completed(&rollout.text);
+        let rollout = rollout_window(&args.rollout, PARENT_WINDOW)?;
+        // A retained suffix alone cannot establish completion of the original prompt.
+        let completed = prompt_turn_completed(&rollout)
+            && recorded_permission_profile(&rollout, session).is_ok();
         // A completed turn follows the native Stop. Read the Board after reading the rollout.
         raw = read_case_events(args, board, relay)?;
         let events: Value = serde_json::from_slice(&raw)
