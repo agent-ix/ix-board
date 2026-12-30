@@ -43,11 +43,26 @@ pub(super) fn verify_original(
     let metadata = &entry["_relay"];
     let original = evidence::exact_text(metadata, "original")?;
     let mut message = entry.clone();
-    message.as_object_mut().ok_or("Fleet inbox entry is not an object")?.remove("_relay");
+    message
+        .as_object_mut()
+        .ok_or("Fleet inbox entry is not an object")?
+        .remove("_relay");
     let message: relay_core::Message = serde_json::from_value(message)?;
-    verify_assignment_binding(&binding, &scope, &InitialAssignment { original_id: original, message: &message })?;
-    let stamp = message.assignment.as_ref().ok_or("Fleet inbox row has no managed assignment stamp")?;
-    let assigned_at_ms = epoch["set_at_ms"].as_i64().ok_or("Fleet scope has no protected assignment time")?;
+    verify_assignment_binding(
+        &binding,
+        &scope,
+        &InitialAssignment {
+            original_id: original,
+            message: &message,
+        },
+    )?;
+    let stamp = message
+        .assignment
+        .as_ref()
+        .ok_or("Fleet inbox row has no managed assignment stamp")?;
+    let assigned_at_ms = epoch["set_at_ms"]
+        .as_i64()
+        .ok_or("Fleet scope has no protected assignment time")?;
     let claim_digest = current_claim(root, lane, coordinator, tickets, assigned_at_ms)?;
     if binding.address != lane
         || scope.set_by != coordinator
@@ -62,16 +77,26 @@ pub(super) fn verify_original(
         return Err("Fleet original differs from the current durable assignment claim or exact native recipient".into());
     }
     Ok(OriginalProof {
-        original:original.into(),
-        recipient:expected_recipient,
+        original: original.into(),
+        recipient: expected_recipient,
         claim_digest,
-        rendered_body_sha256:format!("{:x}", Sha256::digest(message.text.replace('\n', "\n    ").as_bytes())),
+        rendered_body_sha256: format!(
+            "{:x}",
+            Sha256::digest(message.text.replace('\n', "\n    ").as_bytes())
+        ),
         assigned_at_ms,
     })
 }
 
-fn current_claim(root: &Path, lane: &str, coordinator: &str, tickets: &[String], at: i64) -> Result<String> {
-    let ledger = Connection::open_with_flags(root.join("fleet.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+fn current_claim(
+    root: &Path,
+    lane: &str,
+    coordinator: &str,
+    tickets: &[String],
+    at: i64,
+) -> Result<String> {
+    let ledger =
+        Connection::open_with_flags(root.join("fleet.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = ledger.prepare(
         "SELECT lower(hex(claim.claim)), length(claim.claim)
          FROM assignment_history history JOIN assignment_claim claim
@@ -79,11 +104,16 @@ fn current_claim(root: &Path, lane: &str, coordinator: &str, tickets: &[String],
          WHERE history.lane = ?1 AND history.ticket = ?2 AND history.sender_addr = ?3
            AND history.assigned_at = ?4 AND history.replaced_at IS NULL LIMIT 2",
     )?;
-    let claims = query.query_map((lane, tickets.join(","), coordinator, at), |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let claims = query
+        .query_map((lane, tickets.join(","), coordinator, at), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let [(claim, 32)] = claims.as_slice() else {
-        return Err("Fleet ledger has no unique current 32-byte claim for the exact ordered ticket scope".into());
+        return Err(
+            "Fleet ledger has no unique current 32-byte claim for the exact ordered ticket scope"
+                .into(),
+        );
     };
     Ok(claim.clone())
 }

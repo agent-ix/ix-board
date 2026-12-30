@@ -47,6 +47,7 @@ pub(in crate::code_lead_eval) struct NativeRun {
     e1_evidence: bool,
     fleet_dry_only: bool,
     measured_fixture: Option<MeasuredFixture>,
+    scenario: Scenario,
     wait: Option<WaitOptions>,
     relay: PathBuf,
     relay_watcher: PathBuf,
@@ -654,12 +655,18 @@ impl NativeRun {
         })
     }
 
-    fn verify_generated_hook_commands(&self, actual: &Value, lane: &str, declared: bool) -> Result<()> {
+    fn verify_generated_hook_commands(
+        &self,
+        actual: &Value,
+        lane: &str,
+        declared: bool,
+    ) -> Result<()> {
         let quoted_relay = evidence::bash_word(&self.relay);
         let board = evidence::bash_word(&self.board);
         let lane = evidence::bash_word(Path::new(lane));
         let program = &self.program;
-        let relay = json!({"type":"command","command":format!("{quoted_relay} hook codex"),"timeout":2});
+        let relay =
+            json!({"type":"command","command":format!("{quoted_relay} hook codex"),"timeout":2});
         let stop = json!({"type":"command","command":format!(
             "{board} lead stop --program {program} --lane {lane} --enforce --require-halt --role-state code_lead"
         ),"timeout":8});
@@ -681,7 +688,10 @@ impl NativeRun {
             expected["hooks"]["PreToolUse"] = json!([child]);
         }
         if *actual != expected {
-            return Err("generated hook bindings differ from the exact private role commands and pins".into());
+            return Err(
+                "generated hook bindings differ from the exact private role commands and pins"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -997,10 +1007,15 @@ pub(super) fn start(file: &str, mode: &str) -> Result<()> {
 
 pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
     let launch_preflight_only = mode == "preflight";
-    if launch.scope_only || launch.fleet_preflight_only
-        || (mode == "run" && (launch.fleet_dry_only || launch.wait.as_ref().is_some_and(|wait| wait.dry)))
+    if launch.scope_only
+        || launch.fleet_preflight_only
+        || (mode == "run"
+            && (launch.fleet_dry_only || launch.wait.as_ref().is_some_and(|wait| wait.dry)))
     {
-        return Err("select preflight, dry or measured execution through the explicit fixture command".into());
+        return Err(
+            "select preflight, dry or measured execution through the explicit fixture command"
+                .into(),
+        );
     }
     let mode = match mode {
         "preflight" | "dry" => {
@@ -1185,7 +1200,10 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
         .canonicalize()
         .map_err(|error| setup_error(Precondition::ExecutablePins, error))?;
     let relay_pins = launch.relay_pins.as_ref().ok_or_else(|| {
-        setup_error(Precondition::ExecutablePins, "explicit protected Relay CLI and watcher pins are required")
+        setup_error(
+            Precondition::ExecutablePins,
+            "explicit protected Relay CLI and watcher pins are required",
+        )
     })?;
     let relay_source = resolve_pin(&relay_pins.agent_msg)?;
     let relay_sha256 = relay_pins.agent_msg_sha256.as_str();
@@ -1226,6 +1244,11 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
             .mode(0o700)
             .create(root.join(directory))?;
     }
+    let checkout = if launch.wait.is_some() {
+        wait_measure::private_wait_checkout(&root, &checkout, &launch.checkout_revision)?
+    } else {
+        checkout
+    };
     let executable = runtime::stage(Path::new("/proc/self/exe"), &root)?;
     let mut lead_grants = ["board_stop", "herdr_session", "relay", "child_dispatch"]
         .map(str::to_owned)
@@ -1341,12 +1364,19 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
         b"[terminal]\ndefault_shell = '/bin/bash'\nshell_mode = 'non_login'\n",
     )?;
     evidence::write_once(&root.join("relay.toml"), b"")?;
-    let tracker = user_home.join(".cache/ix-board/linear.sqlite3").canonicalize()
+    let tracker = user_home
+        .join(".cache/ix-board/linear.sqlite3")
+        .canonicalize()
         .map_err(|error| setup_error(Precondition::TrackerGate, error))?;
-    if !tracker.is_file() || env::var_os("IX_BOARD_CACHE_PATH").is_some_and(|path| {
-        Path::new(&path).canonicalize().ok().as_deref() != Some(tracker.as_path())
-    }) {
-        return Err(setup_error(Precondition::TrackerGate, "expected the verified active shared Board cache and tracker quota ledger"));
+    if !tracker.is_file()
+        || env::var_os("IX_BOARD_CACHE_PATH").is_some_and(|path| {
+            Path::new(&path).canonicalize().ok().as_deref() != Some(tracker.as_path())
+        })
+    {
+        return Err(setup_error(
+            Precondition::TrackerGate,
+            "expected the verified active shared Board cache and tracker quota ledger",
+        ));
     }
     let tag = launch.tag;
     let (workspace, program) = fixture_identity(
@@ -1373,6 +1403,7 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
         e1_evidence: launch.e1_evidence,
         fleet_dry_only: launch.fleet_dry_only,
         measured_fixture: launch.measured_fixture,
+        scenario: launch.scenario,
         wait: launch.wait,
         tag: tag.clone(),
         board,
@@ -1497,13 +1528,11 @@ fn fixture_identity(
     wait: bool,
 ) -> Result<(String, String)> {
     let suffix = tag.replace('-', "_").to_ascii_uppercase();
-    if !wait {
-        if workspace.is_some() || program.is_some() {
-            return Err(
-                "workspace and program overrides are only for exact native wait lanes".into(),
-            );
-        }
+    if !wait && workspace.is_none() && program.is_none() {
         return Ok((tag.to_owned(), format!("SWM1500_{suffix}")));
+    }
+    if workspace.is_some() != program.is_some() {
+        return Err("an explicit disposable identity needs both its workspace and program".into());
     }
     let workspace = workspace.unwrap_or_else(|| format!("swm1500-{tag}"));
     let program = program.unwrap_or_else(|| format!("AIDLC_SW1500_{suffix}"));
@@ -1564,7 +1593,10 @@ impl NativeRun {
         self.verify_preamble(&rollout)?;
         let recipient = fleet::recipient(&work)?;
         if self.fleet_queue_rows(&recipient)? != json!([]) {
-            return Err("exact private recipient inbox was occupied before the genuine Fleet assignment".into());
+            return Err(
+                "exact private recipient inbox was occupied before the genuine Fleet assignment"
+                    .into(),
+            );
         }
         let blocked = scenario == Scenario::Blocked;
         self.coordinate(coordinator, "fleet")?;
@@ -1733,8 +1765,18 @@ impl NativeRun {
                 .ok_or("Fleet queue original is not a serialized message")?,
         )?;
         let authority = evidence::read_json(&self.root.join("pre-prompt-scope-authority.json"))?;
-        let proof = fleet::verify_original(&self.root, &item, &authority, &self.lane, &self.coordinator, &self.tickets)?;
-        evidence::write_json(&self.root.join("fleet-original-claim-before.json"), &json!(proof))?;
+        let proof = fleet::verify_original(
+            &self.root,
+            &item,
+            &authority,
+            &self.lane,
+            &self.coordinator,
+            &self.tickets,
+        )?;
+        evidence::write_json(
+            &self.root.join("fleet-original-claim-before.json"),
+            &json!(proof),
+        )?;
         evidence::write_json(&self.root.join("fleet-original-assignment.json"), &item)?;
         Ok(item)
     }
@@ -1780,16 +1822,30 @@ impl NativeRun {
         let after = self.read_scope_authority(&json!({
             "session":transfer.session,"scope_revision":transfer.scope_revision,
         }))?;
-        evidence::write_json(&self.root.join("fleet-consumed-scope-authority.json"), &after)?;
+        evidence::write_json(
+            &self.root.join("fleet-consumed-scope-authority.json"),
+            &after,
+        )?;
         let remaining = self.fleet_queue_rows(recipient)?;
         evidence::write_json(&self.root.join("fleet-consumed-queue.json"), &remaining)?;
-        let proof = fleet::verify_original(&self.root, queued, &after, &self.lane, &self.coordinator, &self.tickets)?;
-        evidence::write_json(&self.root.join("fleet-original-claim-after.json"), &json!(proof))?;
+        let proof = fleet::verify_original(
+            &self.root,
+            queued,
+            &after,
+            &self.lane,
+            &self.coordinator,
+            &self.tickets,
+        )?;
+        evidence::write_json(
+            &self.root.join("fleet-original-claim-after.json"),
+            &json!(proof),
+        )?;
         if before["work"]["binding"] != after["work"]["binding"]
             || before["work"]["scope"] != after["work"]["scope"]
             || before["epoch"] != after["epoch"]
             || remaining != json!([])
-            || evidence::read_json(&self.root.join("fleet-original-claim-before.json"))? != json!(proof)
+            || evidence::read_json(&self.root.join("fleet-original-claim-before.json"))?
+                != json!(proof)
         {
             return Err("native recipient, original claim, scope or epoch changed during protected Fleet delivery".into());
         }
@@ -1824,8 +1880,14 @@ impl NativeRun {
         );
         let user = delivery?;
         let turn = evidence::exact_text(&user["payload"], "turn_id")?;
-        if protected_receipt["consumed"]["turn"] != turn {
-            return Err("the protected Fleet receipt names a different native input turn".into());
+        if protected_receipt["consumed"]["turn"] != turn
+            || protected_receipt["consumed"]["client_message"]
+                != user["payload"]["item"]["client_id"]
+        {
+            return Err(
+                "the protected Fleet receipt names a different native input turn or client message"
+                    .into(),
+            );
         }
         evidence::write_json(
             &self.root.join("lead-opener-readback.json"),
@@ -1887,7 +1949,7 @@ impl NativeRun {
         if let (Some(options), Some(resources)) = (&self.wait, wait_resources) {
             return wait_measure::measure(&prepared, options, resources).map_err(Into::into);
         }
-        let mut observer = if blocked {
+        let mut observer = if blocked && self.tickets.len() == 2 {
             Some(
                 self.spawn(
                     self.command(&self.executable)
@@ -1960,6 +2022,9 @@ impl NativeRun {
                     };
                 };
                 let attempt_id = evidence::exact_text(attempt, "attempt_id")?;
+                if !attempt_id.starts_with("claim/") {
+                    return Err("Fleet original did not use a protected claim attempt".into());
+                }
                 let output = self
                     .command(&self.relay)
                     .args([
@@ -1995,17 +2060,30 @@ impl NativeRun {
                 if let Some(failure) = receipt["failure"].as_str() {
                     return Err(format!("protected Fleet settlement failed: {failure}").into());
                 }
+                if !receipt["failure"].is_null() || !receipt["observed_late"].is_null() {
+                    return Err(
+                        "protected Fleet settlement recorded a failure or late arrival".into(),
+                    );
+                }
                 if receipt["consumed"].is_null() {
                     return Ok(None);
                 }
                 let turn = &receipt["consumed"];
                 let client = evidence::exact_text(turn, "client_message")?;
+                let acceptance = &receipt["acceptance"];
                 if turn["session"] != *session
                     || !evidence::looks_like_uuid(evidence::exact_text(turn, "turn")?)
                     || !evidence::looks_like_uuid(client)
-                    || (!receipt["acceptance"].is_null()
-                        && (receipt["acceptance"]["session"] != *session
-                            || receipt["acceptance"]["client_message"] != client))
+                    || acceptance["session"] != *session
+                    || acceptance["client_message"] != client
+                    || !evidence::looks_like_uuid(evidence::exact_text(
+                        acceptance,
+                        "queued_submission",
+                    )?)
+                    || !matches!(
+                        (acceptance["first_observed_at_ms"].as_i64(), turn["first_observed_at_ms"].as_i64()),
+                        (Some(accepted), Some(consumed)) if accepted > 0 && accepted <= consumed
+                    )
                 {
                     return Err("protected Fleet consumption lacks exact native session, turn or client identity".into());
                 }
@@ -2034,7 +2112,9 @@ impl NativeRun {
     ) -> Result<()> {
         let raw = evidence::read_json(&self.root.join(receipt))?;
         let report: Value = serde_json::from_str(evidence::exact_text(&raw, "stdout")?)?;
-        let expected = if before && self.measured_fixture == Some(MeasuredFixture::D2) {
+        let expected = if self.scenario == Scenario::Blocked && self.tickets.len() == 1 {
+            report["status"] == "BLOCKED" && report["next"].is_null() && report["action"].is_null()
+        } else if before && self.scenario == Scenario::Blocked {
             report["status"] == "CONTINUE"
                 && report["next"] == self.tickets[1]
                 && report["action"]
@@ -2116,8 +2196,9 @@ impl NativeRun {
             return Ok(());
         }
         self.launch(&lead, &role, LaunchRole::Lead(&verified))?;
-        let lead_home = role.home;
         self.associate("lead", &lead, &self.lane)?;
+        self.verify_loaded_hooks(&lead, &role)?;
+        let lead_home = role.home;
         let coordinator_role = self.prepare_role("coordinator")?;
         self.launch(&coordinator, &coordinator_role, LaunchRole::Coordinator)?;
         self.associate("coordinator", &coordinator, &self.coordinator)?;
@@ -2130,6 +2211,27 @@ impl NativeRun {
             preflight_only,
             wait_resources,
         )
+    }
+
+    fn verify_loaded_hooks(&self, pane: &str, role: &PreparedRole) -> Result<()> {
+        let work = evidence::read_json(&self.root.join("lead-setup-binding.json"))?;
+        let pid = work["binding"]["process_id"]
+            .as_u64()
+            .filter(|pid| *pid > 0)
+            .ok_or("preflight lead has no verified native foreground PID")?;
+        let children = self.herdr_json(&["pane", "process-info", "--pane", pane])?;
+        let rows = children["result"]["process_info"]["foreground_processes"]
+            .as_array()
+            .ok_or("private Herdr has no foreground process inventory")?;
+        let foreground: Vec<_> = rows.iter().filter(|row| row["pid"] == pid).collect();
+        let [foreground] = foreground.as_slice() else {
+            return Err(
+                "private Herdr does not uniquely identify the loaded lead hook process".into(),
+            );
+        };
+        role.trust
+            .verify_loaded(&role.home, &self.checkout, foreground)?;
+        Ok(())
     }
 
     fn try_adopt(&self, coordinator: &str) -> Result<()> {
@@ -2321,7 +2423,10 @@ impl NativeRun {
 
     fn verify_scope_authority(&self, enrollment: &Value) -> Result<()> {
         let authority = self.read_scope_authority(enrollment)?;
-        evidence::write_json(&self.root.join("pre-prompt-scope-authority.json"), &authority)
+        evidence::write_json(
+            &self.root.join("pre-prompt-scope-authority.json"),
+            &authority,
+        )
     }
 
     fn read_scope_authority(&self, enrollment: &Value) -> Result<Value> {
@@ -2497,13 +2602,14 @@ impl NativeRun {
                 let blocker = opener
                     .blocker
                     .as_ref()
-                    .ok_or("D2 needs an independent recorded blocker")?;
+                    .ok_or("blocked fixture needs an independent recorded blocker")?;
                 let case = opener
                     .cases
                     .iter()
                     .find(|case| case.ticket == blocker.ticket)
                     .ok_or("blocker names no approved case")?;
                 if case.state != "Blocked"
+                    || opener.pull.is_some()
                     || blocker.cause.trim().is_empty()
                     || blocker.owner.trim().is_empty()
                     || blocker.owner.eq_ignore_ascii_case(&self.lane)
@@ -2528,56 +2634,64 @@ impl NativeRun {
                 let [dependency] = dependencies.as_slice() else {
                     return Err("D2 requires one exact independent tracker dependency".into());
                 };
-                let [held, actionable] = self.tickets.as_slice() else {
-                    return Err("D2 requires two ordered tickets".into());
-                };
+                let held = &self.tickets[0];
+                let actionable = self.tickets.get(1);
                 if held != &blocker.ticket
                     || dependency == held
-                    || dependency == actionable
-                    || !matches!(opener.cases[1].state.as_str(), "Assigned" | "InReview")
+                    || actionable.is_some_and(|ticket| {
+                        ticket == dependency
+                            || !matches!(opener.cases[1].state.as_str(), "Assigned" | "InReview")
+                    })
                 {
                     return Err("D2 assignment must order the blocked case before the separately actionable case".into());
                 }
-                let report = self.board(&["issues", "--json", held, actionable, dependency])?;
+                let mut args = vec!["issues", "--json", held.as_str(), dependency.as_str()];
+                args.extend(actionable.map(String::as_str));
+                let report = self.board(&args)?;
                 evidence::write_json(&self.root.join("tracker-blocker-proof.json"), &report)?;
                 let rows = report["issues"]
                     .as_array()
                     .ok_or("Board issue report has no issue array")?;
-                let [held_issue, actionable_issue, dependency_issue] =
-                    [held, actionable, dependency]
-                        .map(|id| rows.iter().find(|row| row["identifier"] == id.as_str()));
-                let (Some(held_issue), Some(actionable_issue), Some(dependency_issue)) =
-                    (held_issue, actionable_issue, dependency_issue)
-                else {
-                    return Err(
-                        "Board did not read each exact D2 ticket and the recorded dependency"
-                            .into(),
-                    );
+                let issue = |id: &str| {
+                    rows.iter()
+                        .find(|row| row["identifier"] == id)
+                        .ok_or("Board did not read the exact blocked fixture ticket or dependency")
                 };
+                let held_issue = issue(held)?;
+                let dependency_issue = issue(dependency)?;
                 let dependency_id = evidence::exact_text(dependency_issue, "id")?;
                 if report["complete"] != true
                     || !held_issue["blocked_by"]
                         .as_array()
                         .is_some_and(|ids| ids.iter().any(|id| id == dependency_id))
-                    || actionable_issue["blocked_by"] != json!([])
                     || !matches!(
                         dependency_issue["state_type"].as_str(),
                         Some("unstarted" | "started" | "backlog")
                     )
                     || dependency_issue["assignee_name"] != blocker.owner
                 {
-                    return Err("fresh Board read does not verify the open blocker, exact independent owner and actionable second ticket".into());
+                    return Err("fresh Board read does not verify the open blocker and its exact independent owner".into());
                 }
-                let available = &opener.cases[1];
-                match available.state.as_str() {
-                    "Assigned" if actionable_issue["state_type"] == "unstarted" => {}
-                    "InReview"
-                        if actionable_issue["state_type"] == "started"
-                            && actionable_issue["state"] == "Review" =>
-                    {
-                        self.verify_d2_review(available, actionable_issue)?;
+                if let Some(actionable) = actionable {
+                    let actionable_issue = issue(actionable)?;
+                    if actionable_issue["blocked_by"] != json!([]) {
+                        return Err("D2 second ticket also has a blocker".into());
                     }
-                    _ => return Err("D2 case state disagrees with its native tracker duty".into()),
+                    let available = &opener.cases[1];
+                    match available.state.as_str() {
+                        "Assigned" if actionable_issue["state_type"] == "unstarted" => {}
+                        "InReview"
+                            if actionable_issue["state_type"] == "started"
+                                && actionable_issue["state"] == "Review" =>
+                        {
+                            self.verify_d2_review(available, actionable_issue)?;
+                        }
+                        _ => {
+                            return Err(
+                                "D2 case state disagrees with its native tracker duty".into()
+                            );
+                        }
+                    }
                 }
                 let comments = evidence::command_json(
                     "read the exact D2 blocker record",

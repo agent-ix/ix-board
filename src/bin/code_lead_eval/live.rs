@@ -613,7 +613,7 @@ fn output_json(label: &str, output: Output) -> Result<Value, String> {
         .map_err(|error| format!("{label} returned malformed JSON: {error}"))
 }
 
-fn require_success(label: &str, output: &Output) -> Result<(), String> {
+pub(super) fn require_success(label: &str, output: &Output) -> Result<(), String> {
     if output.status.success() {
         Ok(())
     } else {

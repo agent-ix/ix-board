@@ -148,19 +148,26 @@ impl VerifiedHookTrust {
         Ok(())
     }
 
-    pub(super) fn read_before_approval(
+    pub(in crate::code_lead_eval) fn verify_loaded(
         &self,
         home: &Path,
         cwd: &Path,
         foreground: &Value,
-    ) -> Result<ApprovedInventory, String> {
+    ) -> Result<(), String> {
         self.verify_file()?;
         let response = read_native_inventory(home, cwd, foreground)?;
         let raw = serde_json::to_vec_pretty(&response)
             .map_err(|error| format!("encode native startup hook inventory: {error}"))?;
-        write_once(&home.join("launch-hook-inventory.json"), &raw)?;
+        write_once(&home.join("launch-loaded-hook-inventory.json"), &raw)?;
         self.verify_file()?;
-        self.verify_inventory(cwd, &response)
+        let loaded = self.verify_inventory_with_status(cwd, &response, "trusted")?;
+        let config =
+            fs::read_to_string(home.join("config.toml")).map_err(|error| error.to_string())?;
+        let config = toml::from_str(&config).map_err(|error| error.to_string())?;
+        if !loaded.matches_state(&config) {
+            return Err("stock lead does not retain the exact approved active hook hashes".into());
+        }
+        Ok(())
     }
 
     pub(in crate::code_lead_eval) fn preapprove_private(
@@ -235,6 +242,15 @@ impl VerifiedHookTrust {
         cwd: &Path,
         response: &Value,
     ) -> Result<ApprovedInventory, String> {
+        self.verify_inventory_with_status(cwd, response, "untrusted")
+    }
+
+    fn verify_inventory_with_status(
+        &self,
+        cwd: &Path,
+        response: &Value,
+        trust_status: &str,
+    ) -> Result<ApprovedInventory, String> {
         let entry = response["result"]["data"]
             .as_array()
             .and_then(|rows| match rows.as_slice() {
@@ -265,7 +281,7 @@ impl VerifiedHookTrust {
                 || hook["source"] != "user"
                 || hook["isManaged"] != false
                 || hook["enabled"] != true
-                || hook["trustStatus"] != "untrusted"
+                || hook["trustStatus"] != trust_status
                 || hook["handlerType"] != "command"
                 || hook["eventName"] != expected.event
                 || hook["command"] != expected.command

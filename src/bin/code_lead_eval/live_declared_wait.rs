@@ -56,19 +56,33 @@ impl Plan {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("shared C fixture setup omitted {name}"))
         };
-        let adoption = fs::read(runtime.root().join(format!("adopt-{DECLARED_WAIT_TICKET}.json")))
-            .map_err(|error| format!("read shared C native adoption receipt: {error}"))?;
+        let adoption = fs::read(
+            runtime
+                .root()
+                .join(format!("adopt-{DECLARED_WAIT_TICKET}.json")),
+        )
+        .map_err(|error| format!("read shared C native adoption receipt: {error}"))?;
         let adoption: Value = serde_json::from_slice(&adoption)
             .map_err(|error| format!("decode shared C adoption receipt: {error}"))?;
-        let receipt: Value = serde_json::from_str(adoption["stdout"].as_str()
-            .ok_or("shared C adoption lacks native readback")?)
-            .map_err(|error| format!("decode native Assigned readback: {error}"))?;
-        let case_id = receipt["case_id"].as_str().filter(|id| !id.is_empty())
+        let receipt: Value = serde_json::from_str(
+            adoption["stdout"]
+                .as_str()
+                .ok_or("shared C adoption lacks native readback")?,
+        )
+        .map_err(|error| format!("decode native Assigned readback: {error}"))?;
+        let case_id = receipt["case_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
             .ok_or("shared C adoption lacks its exact case ID")?;
-        if adoption["exit"] != 0 || receipt["state"] != "Assigned" || receipt["revision"] != 1
-            || receipt["operation"] != "adopt" || receipt["scope_revision"] != prepared.scope_revision
-            || receipt["ticket"] != DECLARED_WAIT_TICKET || receipt["lane"] != runtime.lane()
-            || receipt["program"] != runtime.program() || receipt["actor"] != runtime.coordinator()
+        if adoption["exit"] != 0
+            || receipt["state"] != "Assigned"
+            || receipt["revision"] != 1
+            || receipt["operation"] != "adopt"
+            || receipt["scope_revision"] != prepared.scope_revision
+            || receipt["ticket"] != DECLARED_WAIT_TICKET
+            || receipt["lane"] != runtime.lane()
+            || receipt["program"] != runtime.program()
+            || receipt["actor"] != runtime.coordinator()
         {
             return Err("shared C setup did not adopt the exact native Assigned case".into());
         }
@@ -391,7 +405,8 @@ impl Enrollment {
         };
         let case = decode(&current)?;
         let assigned = decode(&assigned)?;
-        if assigned["case_id"] != self.plan.case_id || assigned["state"] != "Assigned"
+        if assigned["case_id"] != self.plan.case_id
+            || assigned["state"] != "Assigned"
             || assigned["binding"] != self.work["binding"]
             || assigned["scope_revision"] != self.epoch["revision"]
             || assigned["assignment_epoch_ms"] != self.epoch["tickets"][DECLARED_WAIT_TICKET]

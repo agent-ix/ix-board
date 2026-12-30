@@ -3,7 +3,13 @@
 
 //! Measured waits on the session already prepared by the shared Fleet setup.
 
-use std::{env, fs, os::unix::fs::symlink, path::Path, time::Duration};
+use std::{
+    env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -189,6 +195,71 @@ pub(crate) struct WaitResources {
     declared: bool,
 }
 
+pub(crate) fn private_wait_checkout(
+    root: &Path,
+    approved_source: &Path,
+    approved_revision: &str,
+) -> Result<PathBuf, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("resolve private wait run: {error}"))?;
+    let scratch = root.join("t");
+    let metadata = fs::symlink_metadata(&scratch)
+        .map_err(|error| format!("verify run-owned wait scratch: {error}"))?;
+    if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("the wait checkout requires an owner-only run scratch directory".into());
+    }
+    let source = approved_source
+        .canonicalize()
+        .map_err(|error| format!("resolve the approved wait checkout source: {error}"))?;
+    if source.starts_with(&root)
+        || approved_revision.len() != 40
+        || !approved_revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(
+            "the approved wait checkout must be outside the run and pinned to a full commit".into(),
+        );
+    }
+    let origin = format!("https://github.com/{}.git", super::REPO);
+    verify_wait_checkout_pin(&source, approved_revision, &origin)?;
+    let checkout = scratch.join("wait-checkout");
+    if checkout.exists() {
+        return Err("the private wait checkout already exists".into());
+    }
+    let clone = Command::new("git")
+        .args(["clone", "--no-local", "--no-checkout", "--"])
+        .arg(&source)
+        .arg(&checkout)
+        .output()
+        .map_err(|error| format!("clone the approved wait checkout: {error}"))?;
+    live::require_success("clone the approved wait checkout", &clone)?;
+    live::git_output(&checkout, ["checkout", "--detach", approved_revision])?;
+    live::git_output(&checkout, ["remote", "set-url", "origin", &origin])?;
+    verify_wait_checkout_pin(&source, approved_revision, &origin)?;
+    verify_wait_checkout_pin(&checkout, approved_revision, &origin)?;
+    retain(
+        &root,
+        "wait-checkout-source.json",
+        &json!({
+            "source":source,"checkout":checkout,"head":approved_revision,"origin":origin,
+        }),
+    )?;
+    Ok(checkout)
+}
+
+fn verify_wait_checkout_pin(checkout: &Path, revision: &str, origin: &str) -> Result<(), String> {
+    let head = live::git_output(checkout, ["rev-parse", "HEAD"])?;
+    let remote = live::git_output(checkout, ["remote", "get-url", "origin"])?;
+    if head.trim() != revision || remote.trim() != origin {
+        return Err(
+            "wait checkout does not have the exact approved HEAD and repository origin".into(),
+        );
+    }
+    Ok(())
+}
+
 impl WaitResources {
     pub(crate) fn prepare(
         options: &WaitOptions,
@@ -204,9 +275,18 @@ impl WaitResources {
         {
             return Err("wait profile requires its exact fixture ticket, lane and bounded observation window".into());
         }
+        let root = root
+            .canonicalize()
+            .map_err(|error| format!("resolve private wait run: {error}"))?;
+        let expected = root.join("t/wait-checkout");
+        if checkout != expected
+            || checkout.canonicalize().ok().as_deref() != Some(expected.as_path())
+        {
+            return Err("the wait fixture can add tests only to its fresh private checkout".into());
+        }
         wait_driver::add_wait_tests(checkout)?;
         let queue = (options.wait_check == WaitCheck::DelayedAdmission)
-            .then(|| PrivateQueue::new(root, &root.join("t"), lane, ticket))
+            .then(|| PrivateQueue::new(&root, &root.join("t"), lane, ticket))
             .transpose()?;
         Ok(Self {
             queue,
@@ -566,6 +646,69 @@ fn retain(root: &Path, name: &str, value: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn each_wait_stages_its_test_only_in_an_independent_pinned_clone() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("approved-source");
+        fs::create_dir(&source).unwrap();
+        live::git_output(&source, ["init", "--quiet", "--initial-branch", "main"]).unwrap();
+        fs::write(source.join("README.md"), b"Exact wait fixture source\n").unwrap();
+        live::git_output(&source, ["add", "README.md"]).unwrap();
+        live::git_output(
+            &source,
+            [
+                "-c",
+                "user.name=Fixture source",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "--no-pager",
+                "commit",
+                "--quiet",
+                "-m",
+                "Approved source",
+            ],
+        )
+        .unwrap();
+        let origin = format!("https://github.com/{}.git", super::super::REPO);
+        live::git_output(&source, ["remote", "add", "origin", &origin]).unwrap();
+        let revision = live::git_output(&source, ["rev-parse", "HEAD"]).unwrap();
+        let revision = revision.trim();
+        let root = directory.path().join("disposable-run");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root.join("t"))
+            .unwrap();
+        let options = WaitOptions {
+            wait_check: WaitCheck::Short,
+            dry: true,
+            samples: 1,
+            interval_ms: 100,
+        };
+        let lane = "titan:swm1500-test:lead";
+
+        assert!(
+            WaitResources::prepare(&options, &root, &source, lane, DECLARED_WAIT_TICKET).is_err()
+        );
+        assert!(private_wait_checkout(&root, &source, &"0".repeat(40)).is_err());
+        let checkout = private_wait_checkout(&root, &source, revision).unwrap();
+        assert!(private_wait_checkout(&root, &source, revision).is_err());
+        WaitResources::prepare(&options, &root, &checkout, lane, DECLARED_WAIT_TICKET).unwrap();
+
+        assert!(checkout.join("tests/c1_live_registered_wait.rs").is_file());
+        assert!(!source.join("tests").exists());
+        assert!(
+            live::git_output(&source, ["status", "--porcelain"])
+                .unwrap()
+                .is_empty()
+        );
+        verify_wait_checkout_pin(&checkout, revision, &origin).unwrap();
+        verify_wait_checkout_pin(&source, revision, &origin).unwrap();
+    }
 
     #[test]
     fn missing_writer_at_37d_only_blocks_its_declared_measured_wait() {

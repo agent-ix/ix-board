@@ -22,25 +22,27 @@ pub(crate) fn observe(root: &str) -> Result<()> {
     }
     let lane = evidence::exact_text(&ready, "lane")?;
     let program = evidence::exact_text(&ready, "program")?;
-    let tag = lane
-        .strip_prefix("titan:bd-")
-        .and_then(|rest| rest.strip_suffix(":lead"))
-        .ok_or("capture fixture is outside the private named lane")?;
     let pins = evidence::read_json(&root.join("pins.json"))?;
     let scope = evidence::read_json(&root.join("scope-identity.json"))?;
+    if scope["lane"] != lane
+        || scope["program"] != program
+        || scope["tickets"].as_array().map(Vec::len) != Some(2)
+    {
+        return Err("capture fixture is outside the exact private mixed-assignment scope".into());
+    }
     let tracker = evidence::exact_text(&scope, "tracker_cache")?;
     let board = evidence::exact_text(&pins, "board")?;
     let relay = evidence::exact_text(&pins, "relay")?;
     let socket = fs::read_to_string(root.join("herdr-socket.txt"))?;
     let relay_url = format!("redis+unix://{}", root.join("redis.sock").display());
-    let prefix = format!("swm1500:bd:bd-{tag}:");
+    let prefix = evidence::exact_text(&scope, "relay_prefix")?;
     let command = |executable: &str| {
         let mut command = Command::new(executable);
         command
             .env("HERDR_SOCKET_PATH", &socket)
             .env("IX_RELAY_CONFIG", root.join("relay.toml"))
             .env("IX_RELAY_URL", &relay_url)
-            .env("IX_RELAY_PREFIX", &prefix)
+            .env("IX_RELAY_PREFIX", prefix)
             .env("TMPDIR", root.join("t"))
             .env("TMP", root.join("t"))
             .env("TEMP", root.join("t"))
