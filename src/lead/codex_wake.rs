@@ -913,13 +913,20 @@ fn replacement_may_rebind(
     if work_binding(&report.binding).as_ref() != Some(&expected.recipient) {
         return false;
     }
-    if recovery::eligible_row(row, report) {
-        return true;
-    }
     let Some(activity) = &row.activity else {
         return false;
     };
     let input = &activity.sources;
+    let Some(builds) =
+        input.builds.value.as_ref().filter(|builds| {
+            input.builds.unknown.is_none() && builds.observed_client_count == Some(0)
+        })
+    else {
+        return false;
+    };
+    if recovery::eligible_row(row, report) {
+        return true;
+    }
     if row.class != crate::fleet::ClassKind::Waiting
         || row.pause.is_some()
         || !row.evidence_complete
@@ -945,11 +952,8 @@ fn replacement_may_rebind(
     else {
         return false;
     };
-    input.builds.unknown.is_none()
-        && input.builds.value.as_ref().is_some_and(|builds| {
-            (builds.running, builds.queued, builds.processes) == (1, 0, 0)
-                && resumed_attempt_running(&builds.tickets, expected, source_time)
-        })
+    (builds.running, builds.queued) == (1, 0)
+        && resumed_attempt_running(&builds.tickets, expected, source_time)
 }
 
 #[implements("FR-058-AC-5")]

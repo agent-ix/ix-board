@@ -143,6 +143,7 @@ fn running_build_rebind_row(report: &Report) -> LaneRow {
             value: Some(Builds {
                 tickets: report.builds.clone().unwrap(),
                 running: 1,
+                observed_client_count: Some(0),
                 ..Default::default()
             }),
             unknown: None,
@@ -286,7 +287,18 @@ fn running_build_rebind_refuses_other_work_and_incomplete_native_evidence() {
             activity.sources.builds.value.as_mut().unwrap().running = 2;
         },
         |activity| {
-            activity.sources.builds.value.as_mut().unwrap().processes = 1;
+            let builds = activity.sources.builds.value.as_mut().unwrap();
+            builds.processes = 1;
+            builds.observed_client_count = Some(1);
+        },
+        |activity| {
+            activity
+                .sources
+                .builds
+                .value
+                .as_mut()
+                .unwrap()
+                .observed_client_count = None;
         },
         |activity| {
             activity.sources.builds.value.as_mut().unwrap().tickets =

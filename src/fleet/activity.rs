@@ -146,6 +146,9 @@ pub struct Builds {
     /// owner string and of the host the build runs on.
     #[serde(default)]
     pub processes: u32,
+    /// Live foreground-client count. An unavailable probe cannot prove absence.
+    #[serde(skip)]
+    pub(crate) observed_client_count: Option<u32>,
 }
 
 /// Git/PR observations for the pane's actual worktree branch.
