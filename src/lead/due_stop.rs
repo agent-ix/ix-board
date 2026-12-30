@@ -293,18 +293,22 @@ fn record_verified_refusal(
         {
             return Err("protected native Stop turn or rollout changed before refusal recording");
         }
+        let tickets = projection.cases.iter().map(|case| {
+            (case.ticket.as_str(), json!({
+                "ticket_epoch_ms":case.assignment_epoch_ms, "case_id":case.case_id,
+                "case_revision":case.revision,
+            }))
+        }).collect::<BTreeMap<_, _>>();
         let mut authority = json!({
             "scope_revision":assignment.revision, "since_ms":assignment.set_at_ms,
-            "ordered_scope":scope, "native_binding":work.binding,
+            "tickets":tickets, "ordered_scope":scope, "native_binding":work.binding,
         });
         let reason = if let Some(decision) = &decision {
             let ticket = decision.ticket.as_deref().ok_or("pinned rule returned no verified due ticket")?;
-            let case = projection.cases.iter().find(|case| case.ticket == ticket)
-                .ok_or("selected due ticket has no protected case")?;
+            if !tickets.contains_key(ticket) {
+                return Err("selected due ticket has no protected case");
+            }
             authority["ticket"] = json!(ticket);
-            authority["ticket_epoch_ms"] = json!(case.assignment_epoch_ms);
-            authority["case_id"] = json!(case.case_id);
-            authority["case_revision"] = json!(case.revision);
             declaration_reason(problem.reason(), ticket)
         } else {
             format!("{} The local assignment and case cut is verified. Its protected case records identify no verified due obligation.", problem.reason())

@@ -85,8 +85,7 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
             protected_file(&path.join("board.toml"), "");
             // Supply only the external agent-msg work response. The registered binding,
             // scope/epoch, native ancestry, rollout and adopted case are checked normally.
-            symlink("/usr/bin/cat", path.join("bin/agent-msg")).unwrap();
-            protected_file(&path.join("snapshot"), "");
+            install_work_fixture(path);
             let cache = path.join("tracker-tripwire.sqlite3");
             protected_file(&cache, "a tracker read must not enter this path");
             let cache_file = File::open(&cache).unwrap();
@@ -132,6 +131,34 @@ fn scoped_stop_refusals_name_the_actual_due_ticket() {
 fn protected_file(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn install_work_fixture(root: &Path) {
+    let source = root.join("work_fixture.rs");
+    protected_file(
+        &source,
+        r#"
+        fn main() -> std::io::Result<()> {
+            let args = std::env::args().skip(1).collect::<Vec<_>>();
+            assert_eq!(args, ["work", "snapshot"]);
+            std::io::copy(&mut std::fs::File::open("work")?, &mut std::io::stdout())?;
+            Ok(())
+        }
+    "#,
+    );
+    let compiler = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(compiler)
+        .arg("--edition=2024")
+        .arg(&source)
+        .arg("-o")
+        .arg(root.join("bin/agent-msg"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn native_parent_fixture() {
@@ -253,9 +280,14 @@ fn native_parent_fixture() {
         let audit = latest_stop(&mut connection);
         assert_eq!(audit["facts"]["assignment"]["ticket"], TICKET, "{audit}");
         assert_eq!(audit["facts"]["assignment"]["scope_revision"], assignment.revision);
-        assert_eq!(audit["facts"]["assignment"]["ticket_epoch_ms"], case.assignment_epoch_ms);
-        assert_eq!(audit["facts"]["assignment"]["case_id"], case.case_id);
-        assert_eq!(audit["facts"]["assignment"]["case_revision"], case.revision);
+        assert_eq!(audit["facts"]["assignment"]["since_ms"], assignment.set_at_ms);
+        let tickets = audit["facts"]["assignment"]["tickets"].as_object().unwrap();
+        assert!(tickets.keys().eq(assignment.tickets.keys()), "{tickets:?}");
+        assert_eq!(tickets[TICKET]["ticket_epoch_ms"], case.assignment_epoch_ms);
+        assert_eq!(tickets[TICKET]["case_id"], case.case_id);
+        assert_eq!(tickets[TICKET]["case_revision"], case.revision);
+        assert_eq!(tickets[EARLIER_TICKET]["ticket_epoch_ms"], assignment.tickets[EARLIER_TICKET]);
+        assert!(tickets[TICKET].get("active_build").is_none());
         assert_eq!(audit["facts"]["decision_inputs"]["evidence_unavailable"], false);
         assert_eq!(audit["facts"]["scoped_declaration_decision"]["rule_id"], "LaneStopDeclarationRequired");
         assert_eq!(audit["facts"]["halt_verification"], "skipped");
