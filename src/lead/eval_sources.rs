@@ -91,6 +91,33 @@ pub struct RoleFiles {
     pub children: Vec<PathBuf>,
 }
 
+/// The parent-only native rollout needed by a managed hook.
+pub struct ParentFiles {
+    /// Configured Codex home of the selected process.
+    pub home: PathBuf,
+    /// Herdr socket of the selected process.
+    pub socket: PathBuf,
+    /// Parent Codex rollout of this session.
+    pub parent: PathBuf,
+}
+
+/// Resolve only the verified native parent rollout, without enumerating child trees.
+#[cfg(target_os = "linux")]
+pub fn parent_files(binding: &Binding) -> Result<ParentFiles, String> {
+    let (home, socket, parent) = crate::agents::lead_eval::parent_files(binding)?;
+    Ok(ParentFiles {
+        home,
+        socket,
+        parent,
+    })
+}
+
+/// Resolve only the verified native parent rollout, without enumerating child trees.
+#[cfg(not(target_os = "linux"))]
+pub fn parent_files(_: &Binding) -> Result<ParentFiles, String> {
+    Err("verified local Codex evaluation requires Linux".into())
+}
+
 /// Resolve native sources using the role home from the verified resident process.
 #[cfg(target_os = "linux")]
 pub fn role_files(binding: &Binding) -> Result<RoleFiles, String> {

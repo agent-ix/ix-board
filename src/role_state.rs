@@ -113,6 +113,29 @@ impl TurnResult {
             Self::NoApplicableTransition => 15,
         }
     }
+
+    /// Explain why a result cannot proceed to independent Stop verification.
+    #[implements("FR-057-AC-20")]
+    pub const fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Terminal | Self::Waiting => None,
+            Self::Move => Some(
+                "A next move is pending. Read the current case, perform its authorized move and report the fresh state.",
+            ),
+            Self::Blocked => {
+                Some("The case is blocked. Read the current case for its blocker and owner.")
+            }
+            Self::Unknown => {
+                Some("The case state is unknown. Read the current case and its missing evidence.")
+            }
+            Self::Ambiguous => Some(
+                "The case has ambiguous moves. Read the current case for the required resolution.",
+            ),
+            Self::NoApplicableTransition => {
+                Some("No transition applies. Read the current case and its recorded event.")
+            }
+        }
+    }
 }
 
 /// The role's report. This has no authority to verify or record a case result.
@@ -123,6 +146,17 @@ pub struct Declaration {
     pub state: State,
     pub result: TurnResult,
     pub next_move: Option<Move>,
+}
+
+/// Role-state wire used only by the model-backed lead path. Its lifecycle spellings remain
+/// strings until the embedded canonical policy validates them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredDeclaration {
+    pub role: Role,
+    pub state: String,
+    pub result: TurnResult,
+    pub next_move: Option<String>,
 }
 
 /// Why the final message could not supply a declaration for the configured role.
@@ -193,17 +227,7 @@ impl Declaration {
         message: Option<&str>,
         expected: Role,
     ) -> Result<Self, DeclarationError> {
-        let mut payloads = message
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix(PREFIX));
-        let payload = payloads.next().ok_or(DeclarationError::Missing)?;
-        if payloads.next().is_some() {
-            return Err(DeclarationError::Duplicate);
-        }
-        if payload.len() > MAX_PAYLOAD_BYTES {
-            return Err(DeclarationError::Invalid);
-        }
+        let payload = final_payload(message)?;
         let declaration: Self =
             serde_json::from_str(payload).map_err(|_| DeclarationError::Invalid)?;
         if declaration.role != expected {
@@ -226,25 +250,59 @@ impl Declaration {
     /// Explain why a result cannot proceed to independent Stop verification.
     #[implements("FR-057-AC-20")]
     pub const fn refusal(self) -> Option<&'static str> {
-        match self.result {
-            TurnResult::Terminal | TurnResult::Waiting => None,
-            TurnResult::Move => Some(
-                "A next move is pending. Read the current case, perform its authorized move and report the fresh state.",
-            ),
-            TurnResult::Blocked => {
-                Some("The case is blocked. Read the current case for its blocker and owner.")
-            }
-            TurnResult::Unknown => {
-                Some("The case state is unknown. Read the current case and its missing evidence.")
-            }
-            TurnResult::Ambiguous => Some(
-                "The case has ambiguous moves. Read the current case for the required resolution.",
-            ),
-            TurnResult::NoApplicableTransition => {
-                Some("No transition applies. Read the current case and its recorded event.")
-            }
-        }
+        self.result.refusal()
     }
+}
+
+impl DeclaredDeclaration {
+    /// Parse a transport declaration without applying lifecycle policy.
+    ///
+    /// State, operation and disposition authorization belongs to the canonical
+    /// declared-lane policy; this parser only bounds and validates the wire shape.
+    #[implements("FR-057-AC-20")]
+    pub fn parse_final_message(
+        message: Option<&str>,
+        expected: Role,
+    ) -> Result<Self, DeclarationError> {
+        let payload = final_payload(message)?;
+        let declaration: Self =
+            serde_json::from_str(payload).map_err(|_| DeclarationError::Invalid)?;
+        if declaration.role != expected {
+            return Err(DeclarationError::ForeignRole);
+        }
+        if (declaration.result == TurnResult::Move) != declaration.next_move.is_some() {
+            return Err(DeclarationError::NextMove);
+        }
+        if declaration.state.is_empty()
+            || declaration.state.len() > 128
+            || declaration.state.chars().any(char::is_control)
+            || declaration.next_move.as_ref().is_some_and(|operation| {
+                operation.is_empty()
+                    || operation.len() > 128
+                    || !operation.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+        {
+            return Err(DeclarationError::Invalid);
+        }
+        Ok(declaration)
+    }
+}
+
+fn final_payload(message: Option<&str>) -> Result<&str, DeclarationError> {
+    let mut payloads = message
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix(PREFIX));
+    let payload = payloads.next().ok_or(DeclarationError::Missing)?;
+    if payloads.next().is_some() {
+        return Err(DeclarationError::Duplicate);
+    }
+    if payload.len() > MAX_PAYLOAD_BYTES {
+        return Err(DeclarationError::Invalid);
+    }
+    Ok(payload)
 }
 
 /// Inputs for the `role-state` CLI.
@@ -296,5 +354,87 @@ mod tests {
         .unwrap();
         assert_eq!(declaration.state, State::Waiting);
         assert_eq!(declaration.result, TurnResult::Waiting);
+    }
+
+    fn declared_line(state: &str, result: TurnResult, next_move: Option<&str>) -> String {
+        let value = serde_json::json!({
+            "role":"code_lead",
+            "state":state,
+            "result":result,
+            "next_move":next_move,
+        });
+        format!("ROLE_STATE {value}")
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20")]
+    fn declared_wire_accepts_policy_owned_lifecycle_values() {
+        for (state, result) in [
+            ("Building", TurnResult::Waiting),
+            ("Fixing", TurnResult::Waiting),
+            ("Cancelled", TurnResult::Terminal),
+            ("policy_extension_state", TurnResult::Waiting),
+        ] {
+            let line = declared_line(state, result, None);
+            let declaration =
+                DeclaredDeclaration::parse_final_message(Some(&line), Role::CodeLead).unwrap();
+            assert_eq!(declaration.state, state);
+            assert_eq!(declaration.result, result);
+        }
+        let move_line = declared_line("Building", TurnResult::Move, Some("start_build"));
+        let declaration =
+            DeclaredDeclaration::parse_final_message(Some(&move_line), Role::CodeLead).unwrap();
+        assert_eq!(declaration.next_move.as_deref(), Some("start_build"));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20")]
+    fn declared_wire_requires_one_bounded_line_matching_the_role_and_shape() {
+        let valid = declared_line("Building", TurnResult::Waiting, None);
+        assert_eq!(
+            DeclaredDeclaration::parse_final_message(Some(&valid), Role::Coder),
+            Err(DeclarationError::ForeignRole)
+        );
+        assert_eq!(
+            DeclaredDeclaration::parse_final_message(
+                Some(&format!("{valid}\n{valid}")),
+                Role::CodeLead,
+            ),
+            Err(DeclarationError::Duplicate)
+        );
+        assert_eq!(
+            DeclaredDeclaration::parse_final_message(
+                Some(&declared_line("Building", TurnResult::Move, None)),
+                Role::CodeLead,
+            ),
+            Err(DeclarationError::NextMove)
+        );
+        assert_eq!(
+            DeclaredDeclaration::parse_final_message(
+                Some(&declared_line(
+                    "Building",
+                    TurnResult::Waiting,
+                    Some("start_build")
+                )),
+                Role::CodeLead,
+            ),
+            Err(DeclarationError::NextMove)
+        );
+        assert!(
+            DeclaredDeclaration::parse_final_message(
+                Some(&format!("ROLE_STATE {}", " ".repeat(MAX_PAYLOAD_BYTES + 1))),
+                Role::CodeLead,
+            )
+            .is_err()
+        );
+        assert!(
+            DeclaredDeclaration::parse_final_message(Some("ROLE_STATE {broken}"), Role::CodeLead,)
+                .is_err()
+        );
+        assert!(DeclaredDeclaration::parse_final_message(
+            Some("ROLE_STATE {\"role\":\"code_lead\",\"state\":\"Building\",\"result\":\"waiting\",\"next_move\":null,\"extra\":true}"),
+            Role::CodeLead,
+        )
+        .is_err());
     }
 }

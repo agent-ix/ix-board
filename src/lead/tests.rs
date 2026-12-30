@@ -7,6 +7,81 @@ use ix_trace_rs::trace;
 use serde_json::from_value;
 
 #[test]
+#[trace("FR-057-AC-18", "FR-057-AC-20")]
+fn registered_declared_stop_refuses_an_unresolved_role_before_accepting_halt() {
+    use crate::role_state::{Role, TurnResult};
+
+    let (program, work, snapshot) = fixture();
+    let mut report = decide(
+        LANE,
+        &program,
+        &work,
+        &snapshot,
+        NOW,
+        &evidence::Pulls::new(),
+    )
+    .unwrap();
+    report.declared_evaluation =
+        Some(json!({"lane":{"resolution":"matched","effect":{"result":"allow"}}}));
+    report.declared_role_result = Some(TurnResult::Terminal);
+    let assignment = crate::halt::Facts {
+        tickets: [(
+            "QSL-1".into(),
+            crate::halt::TicketFacts {
+                done: ["linear:QSL-1".into()].into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let context = crate::halt::Context {
+        program: "QSL",
+        lane: LANE,
+        session: "session",
+        child: None,
+    };
+    for (result, next, permits) in [
+        (TurnResult::Unknown, None, false),
+        (TurnResult::Move, Some("assign"), false),
+        (TurnResult::Ambiguous, None, false),
+        (TurnResult::NoApplicableTransition, None, false),
+        (TurnResult::Waiting, None, false),
+        (TurnResult::Terminal, None, true),
+    ] {
+        let message = format!(
+            "ROLE_STATE {}\nHALT {}",
+            json!({"role":"code_lead","state":"Closed","result":result,"next_move":next}),
+            json!({"ticket":"QSL-1","state":"done","evidence":"linear:QSL-1"})
+        );
+        let raw = json!({"hook_event_name":"Stop","stop_hook_active":false,"session_id":"session","last_assistant_message":message}).to_string();
+        let (_, event) = read_stop_event(raw.as_bytes(), true).unwrap();
+        let check = role_stop::Check::read_declared(Role::CodeLead, Some(&event), false).unwrap();
+        let refusal = declared_stop_refusal(&report, true, check.result);
+        let refusal = check.refusal().or(refusal.as_deref());
+        let facts = refusal.map_or(Ok(&assignment), Err);
+        assert_eq!(
+            event
+                .halt
+                .check_with_journal(&context, facts, refusal, |events| {
+                    assert_eq!(
+                        events.iter().any(|event| event["outcome"] == "accepted"),
+                        permits
+                    );
+                    assert_eq!(
+                        events.last().unwrap()["action"],
+                        if permits { "allow" } else { "refuse" }
+                    );
+                    Ok(())
+                })
+                .is_none(),
+            permits
+        );
+    }
+    assert!(declared_stop_refusal(&report, false, Some(TurnResult::Terminal)).is_some());
+}
+
+#[test]
 #[trace("FR-057-AC-18")]
 fn configured_codex_role_stop_uses_only_the_remaining_hook_budget() {
     assert_eq!(
