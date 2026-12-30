@@ -26,6 +26,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Observe a disposable native Herdr code lead with three named-lane tables.
+    Live(code_lead_eval::live::LiveArgs),
     /// Read the current evidence for a named Codex role lane.
     Run {
         /// Exact fully-qualified Herdr lane on this host.
@@ -503,6 +505,18 @@ fn collect_live_c6(
 }
 
 fn run(cli: Cli) -> ExitCode {
+    let command = match cli.command {
+        Command::Live(args) => {
+            return match code_lead_eval::live::run(args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Disposable live run incomplete: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        command => command,
+    };
     let Command::Check {
         program,
         only,
@@ -524,7 +538,7 @@ fn run(cli: Cli) -> ExitCode {
         timeout_ms,
         stop,
         lifecycle_capture,
-    } = cli.command
+    } = command
     else {
         let Command::Run {
             lane,
@@ -534,7 +548,7 @@ fn run(cli: Cli) -> ExitCode {
             samples,
             interval_ms,
             timeout_ms,
-        } = cli.command
+        } = command
         else {
             unreachable!("all Check commands are handled above");
         };
