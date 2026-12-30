@@ -80,7 +80,7 @@ use super::probe::{GitTimes, PaneProcess, Probe, ProbeRequest, SessionFiles, run
 use crate::fleet::contract::{Rule, rollout};
 use ix_trace_rs::implements;
 use memchr::memmem;
-pub(crate) use request_ancestors::codex_request_root;
+pub(crate) use request_ancestors::{CodexRequestRoot, codex_request_root};
 pub(crate) use role_homes::RoleHomeScope;
 use serde::Deserialize;
 use serde_json::Value;

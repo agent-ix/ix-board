@@ -21,7 +21,13 @@ pub(super) fn discover() -> Result<Caller, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or("native session home unavailable")?;
-    let root = crate::agents::codex_request_root(&home, &session)?;
+    let role_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+    let socket = std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from);
+    let root: crate::agents::CodexRequestRoot = crate::agents::codex_request_root(
+        &home,
+        &session,
+        role_home.as_deref().zip(socket.as_deref()),
+    )?;
     let settings = load_core(CoreFlags::default()).map_err(|error| error.to_string())?;
     let mut relay = Relay::connect(&settings.url.value, Duration::from_secs(2))
         .map_err(|error| error.to_string())?
@@ -37,8 +43,9 @@ pub(super) fn discover() -> Result<Caller, String> {
     parent(
         &registrations.registrations,
         &settings.machine.value,
-        &root,
+        &root.session,
         now,
+        root.lane.as_deref(),
     )
     .ok_or_else(|| "native root has no single fresh verified local lead registration".into())
 }
@@ -49,6 +56,7 @@ fn parent(
     machine: &MachineName,
     root: &str,
     now: i64,
+    role_lane: Option<&str>,
 ) -> Option<Caller> {
     let mut matching = registrations.iter().filter(|registration| {
         registration
@@ -62,6 +70,9 @@ fn parent(
         return None;
     }
     let address = registration.full_address()?.to_string();
+    if role_lane.is_some_and(|lane| !lane.eq_ignore_ascii_case(&address)) {
+        return None;
+    }
     let found = crate::relay_identity::verified_registration(registrations, &address, now)?;
     (found.session_id == registration.session_id).then_some(Caller::Lead(address))
 }
@@ -70,6 +81,15 @@ fn parent(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    fn registered_parent(
+        rows: &[Registration],
+        machine: &MachineName,
+        root: &str,
+        now: i64,
+    ) -> Option<Caller> {
+        super::parent(rows, machine, root, now, None)
+    }
 
     #[test]
     #[trace("FR-066-AC-13")]
@@ -84,14 +104,21 @@ mod tests {
         .unwrap();
         let machine = "fixture".parse().unwrap();
         let rows = [registration.clone()];
-        assert!(matches!(parent(&rows, &machine, "parent", 1000),
+        assert!(matches!(registered_parent(&rows, &machine, "parent", 1000),
             Some(Caller::Lead(address)) if address == "fixture:qsl:review"));
-        assert!(parent(&rows, &machine, "child", 1000).is_none());
-        assert!(parent(&rows, &machine, "parent", 100_000).is_none());
-        assert!(parent(&rows, &machine, "parent", 999).is_none());
-        assert!(parent(&rows, &"other".parse().unwrap(), "parent", 1000).is_none());
+        assert!(registered_parent(&rows, &machine, "child", 1000).is_none());
+        assert!(registered_parent(&rows, &machine, "parent", 100_000).is_none());
+        assert!(registered_parent(&rows, &machine, "parent", 999).is_none());
+        assert!(registered_parent(&rows, &"other".parse().unwrap(), "parent", 1000).is_none());
         assert!(
-            parent(
+            super::parent(&rows, &machine, "parent", 1000, Some("fixture:qsl:other")).is_none()
+        );
+        assert!(matches!(
+            super::parent(&rows, &machine, "parent", 1000, Some("fixture:qsl:review")),
+            Some(Caller::Lead(_))
+        ));
+        assert!(
+            registered_parent(
                 &[registration.clone(), registration],
                 &machine,
                 "parent",

@@ -18,6 +18,25 @@ pub(crate) struct RoleHomeScope {
 }
 
 impl RoleHomeScope {
+    #[implements("FR-066-AC-13")]
+    pub(super) fn for_request_attribution(
+        home: &Path,
+        role_home: &Path,
+        socket: &Path,
+        budget: &mut Budget,
+    ) -> Option<Self> {
+        if !role_home.is_absolute() || !socket.is_absolute() {
+            return None;
+        }
+        let owner = fs::metadata(home).ok()?;
+        let binding = role_binding(role_home, &owner, budget)?;
+        (binding.socket == socket).then(|| Self {
+            role_home: role_home.to_owned(),
+            socket: binding.socket,
+            lane: binding.lane,
+        })
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn verified_environment(role_home: PathBuf, socket: PathBuf, lane: String) -> Self {
         Self {

@@ -3,7 +3,10 @@
 
 //! Bounded metadata ancestry for request accounting, never native-turn authority.
 
-use super::{Availability, Budget, MAX_IDENTITY_READ_BYTES, adapter_for, codex_paths, read_header};
+use super::{
+    Availability, Budget, MAX_IDENTITY_READ_BYTES, RoleHomeScope, adapter_for, codex_paths,
+    read_header,
+};
 use ix_trace_rs::implements;
 use std::{
     collections::BTreeSet,
@@ -11,8 +14,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Native root session and the protected role-home lane, when one supplied the files.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct CodexRequestRoot {
+    /// Root native session read from the bounded metadata chain.
+    pub(crate) session: String,
+    /// Lane bound by the protected generated role manifest.
+    pub(crate) lane: Option<String>,
+}
+
 #[implements("FR-066-AC-13")]
-pub(crate) fn codex_request_root(home: &Path, session: &str) -> Result<String, &'static str> {
+pub(crate) fn codex_request_root(
+    home: &Path,
+    session: &str,
+    role: Option<(&Path, &Path)>,
+) -> Result<CodexRequestRoot, &'static str> {
     if !protected_root(home) {
         return Err("native request session root is not protected");
     }
@@ -22,7 +38,19 @@ pub(crate) fn codex_request_root(home: &Path, session: &str) -> Result<String, &
         record_limit: 4 * 1024 * 1024,
         deadline: Instant::now() + Duration::from_secs(2),
     };
-    let paths = codex_paths(home, None, &mut availability, &mut budget, &mut Vec::new());
+    let scope = role
+        .map(|(role_home, socket)| {
+            RoleHomeScope::for_request_attribution(home, role_home, socket, &mut budget)
+                .ok_or("native request role home does not match its protected socket binding")
+        })
+        .transpose()?;
+    let paths = codex_paths(
+        home,
+        scope.as_ref(),
+        &mut availability,
+        &mut budget,
+        &mut Vec::new(),
+    );
     if !availability.complete {
         return Err("native request ancestry discovery is incomplete");
     }
@@ -57,7 +85,12 @@ pub(crate) fn codex_request_root(home: &Path, session: &str) -> Result<String, &
         }
         match parent {
             Some(parent) => current = parent.0,
-            None if seen.len() > 1 => return Ok(current),
+            None if seen.len() > 1 => {
+                return Ok(CodexRequestRoot {
+                    session: current,
+                    lane: scope.as_ref().map(|scope| scope.lane.clone()),
+                });
+            }
             None => return Err("native request caller is not a child"),
         }
     }
@@ -93,6 +126,14 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    fn request_root(
+        home: &Path,
+        session: &str,
+        role: Option<(&Path, &Path)>,
+    ) -> Result<String, &'static str> {
+        super::codex_request_root(home, session, role).map(|root| root.session)
+    }
+
     fn write(home: &Path, filename: &str, id: &str, parent: Option<&str>, nested: Option<&str>) {
         let root = home.join(".codex/sessions");
         std::fs::create_dir_all(&root).unwrap();
@@ -123,8 +164,8 @@ mod tests {
         );
         write(home.path(), "parent", "parent", Some("root"), Some("root"));
         write(home.path(), "root", "root", None, None);
-        assert_eq!(codex_request_root(home.path(), "child"), Ok("root".into()));
-        assert!(codex_request_root(home.path(), "root").is_err());
+        assert_eq!(request_root(home.path(), "child", None), Ok("root".into()));
+        assert!(request_root(home.path(), "root", None).is_err());
         write(
             home.path(),
             "child",
@@ -132,7 +173,7 @@ mod tests {
             Some("parent"),
             Some("parent"),
         );
-        assert!(codex_request_root(home.path(), "child").is_err());
+        assert!(request_root(home.path(), "child", None).is_err());
         write(
             home.path(),
             "child",
@@ -140,7 +181,7 @@ mod tests {
             Some("parent"),
             Some("wrong-parent"),
         );
-        assert!(codex_request_root(home.path(), "child").is_err());
+        assert!(request_root(home.path(), "child", None).is_err());
         write(
             home.path(),
             "child",
@@ -148,7 +189,7 @@ mod tests {
             Some("missing"),
             Some("missing"),
         );
-        assert!(codex_request_root(home.path(), "child").is_err());
+        assert!(request_root(home.path(), "child", None).is_err());
         write(
             home.path(),
             "child",
@@ -163,7 +204,7 @@ mod tests {
             Some("root"),
             Some("root"),
         );
-        assert!(codex_request_root(home.path(), "child").is_err());
+        assert!(request_root(home.path(), "child", None).is_err());
     }
 
     #[test]
@@ -184,13 +225,13 @@ mod tests {
             Some("child"),
             Some("child"),
         );
-        assert!(codex_request_root(home.path(), "child").is_err());
+        assert!(request_root(home.path(), "child", None).is_err());
         for index in 0..9 {
             let id = format!("thread-{index}");
             let parent = (index < 8).then(|| format!("thread-{}", index + 1));
             write(home.path(), &id, &id, parent.as_deref(), parent.as_deref());
         }
-        assert!(codex_request_root(home.path(), "thread-0").is_err());
+        assert!(request_root(home.path(), "thread-0", None).is_err());
     }
 
     #[test]
@@ -217,7 +258,55 @@ mod tests {
             format!("{fork}\n{copied_parent}"),
         )
         .unwrap();
-        assert_eq!(codex_request_root(home.path(), child), Ok(root.into()));
-        assert!(codex_request_root(home.path(), "unknown-session").is_err());
+        assert_eq!(request_root(home.path(), child, None), Ok(root.into()));
+        assert!(request_root(home.path(), "unknown-session", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-066-AC-13")]
+    fn generated_role_reviewer_uses_protected_role_sessions_and_exact_manifest_socket() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".codex/sessions")).unwrap();
+        let registry = home.path().join("role-homes");
+        let role = registry.join("aidlc-core");
+        let sessions = role.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        for path in [&registry, &role, &sessions] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let socket = home.path().join("herdr.sock");
+        let manifest = role.join(".codex-role-lane.json");
+        fs::write(
+            &manifest,
+            json!({"lane":"titan:dev:aidlc-core","socket":socket}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+        let records =
+            include_str!("../../../tests/fixtures/review-post/generated-reviewer-metadata.jsonl");
+        let child = "01a2c651-39ae-7833-8076-7307a4e1acfe";
+        let parent = "01a2c58e-3e5d-7871-b1ef-e398fd78b3da";
+        fs::write(sessions.join(format!("rollout-{child}.jsonl")), records).unwrap();
+        fs::write(
+            sessions.join(format!("rollout-{parent}.jsonl")),
+            records.lines().nth(1).unwrap(),
+        )
+        .unwrap();
+        assert!(request_root(home.path(), child, None).is_err());
+        let found = super::codex_request_root(home.path(), child, Some((&role, &socket))).unwrap();
+        assert_eq!(found.session, parent);
+        assert_eq!(found.lane.as_deref(), Some("titan:dev:aidlc-core"));
+        assert!(
+            request_root(
+                home.path(),
+                child,
+                Some((&role, &home.path().join("other.sock")))
+            )
+            .is_err()
+        );
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(request_root(home.path(), child, Some((&role, &socket))).is_err());
     }
 }

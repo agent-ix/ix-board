@@ -1,0 +1,2 @@
+{"type":"session_meta","payload":{"id":"01a2c651-39ae-7833-8076-7307a4e1acfe","cwd":"/home/peter/dev","source":{"subagent":{"thread_spawn":{"parent_thread_id":"01a2c58e-3e5d-7871-b1ef-e398fd78b3da","depth":1,"agent_path":"/root/review265","agent_nickname":"Volta","agent_role":"reviewer"}}},"originator":"codex-tui","cli_version":"0.180.0"}}
+{"type":"session_meta","payload":{"id":"01a2c58e-3e5d-7871-b1ef-e398fd78b3da","cwd":"/home/peter/dev","source":"cli","originator":"codex-tui","cli_version":"0.180.0"}}

@@ -25,11 +25,16 @@ impl GraphQl for History {
         }
         state.requests += 1;
         if query.contains("query ReviewTicket(") || query.contains("query ReviewPostTicket(") {
-            let filtered = query.contains("filter: {body: {contains: \"reviewer\"}}");
+            let filtered = query.contains(
+                "filter: {and: [{body: {contains: \"<!--\"}}, {body: {contains: \"reviewer\"}}]}",
+            );
             let comments: Vec<_> = state
                 .comments
                 .iter()
-                .filter(|comment| !filtered || comment.body.contains("reviewer"))
+                .filter(|comment| {
+                    !filtered
+                        || (comment.body.contains("reviewer") && comment.body.contains("<!--"))
+                })
                 .collect();
             let start = variables["after"]
                 .as_str()
@@ -106,13 +111,17 @@ impl Tracker for Unfiltered<'_> {
 #[test]
 #[trace("FR-066-AC-2", "FR-066-AC-4", "FR-066-AC-5", "FR-066-AC-14")]
 fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
-    fn workload(filtered: bool) -> (usize, Vec<String>) {
+    fn workload(filtered: bool, methods: usize) -> (usize, Vec<String>) {
         let mut comments: Vec<_> = (0..500)
             .map(|index| {
                 comment(
                     &format!("operation-{index}"),
                     0,
-                    "lane observed a build wait",
+                    if index % 2 == 0 {
+                        "reviewer observed a build wait"
+                    } else {
+                        "lane observed a build wait"
+                    },
                 )
             })
             .collect();
@@ -128,7 +137,7 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
         comments.push(comment(
             "false-positive",
             0,
-            "the reviewer checked this build",
+            "the reviewer checked this build <!-- operational note -->",
         ));
         let history = History(Rc::new(RefCell::new(State {
             comments,
@@ -139,7 +148,7 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
             refuse_next: false,
         })));
         let mut ids = Vec::new();
-        for index in 0..6 {
+        for index in 0..methods {
             // Each command constructs a new tracker against a fresh, growing provider history.
             let tracker = LinearTracker(history.clone());
             let original = Unfiltered(&tracker);
@@ -172,12 +181,16 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
         assert_eq!(posted.sr_id, "SR-901");
         assert_eq!(posted.kind, super::super::Kind::ReviewerDispositions);
         let state = history.0.borrow();
-        assert_eq!(state.posts, 7, "duplicate attempts must submit no comment");
+        assert_eq!(
+            state.posts,
+            methods + 1,
+            "duplicate attempts must submit no comment"
+        );
         (state.requests, ids)
     }
 
-    let before = workload(false);
-    let after = workload(true);
+    let before = workload(false, 6);
+    let after = workload(true, 6);
     assert_eq!(
         before.1, after.1,
         "allocation must retain every accepted marker"
@@ -194,6 +207,10 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
         after.0, 52,
         "fresh filtered-history request count after filtering"
     );
+    let seven_before = workload(false, 7);
+    let seven_after = workload(true, 7);
+    assert_eq!(seven_before.1, seven_after.1);
+    assert_eq!((seven_before.0, seven_after.0), (170, 60));
 }
 
 #[test]
@@ -289,5 +306,79 @@ fn small_reviewer_workflow_keeps_budget_retry_duplicate_and_disposition_counts()
         workload(true),
         21,
         "filtering cannot reduce an already single-page history"
+    );
+}
+
+/// The retained SWM-1389 read at 09:00:13Z had 332 comments. Their marker mix is
+/// unavailable, so this fixture models that total with a conservative synthetic
+/// marker subset and the observed six fresh methods / five round-one posts.
+#[test]
+#[trace("FR-066-AC-2", "FR-066-AC-5", "FR-066-AC-7", "FR-066-AC-14")]
+fn retained_epic_history_with_six_review_methods_and_five_dispositions() {
+    fn workload(filtered: bool) -> usize {
+        let mut comments: Vec<_> = (0..231)
+            .map(|index| {
+                comment(
+                    &format!("operation-{index}"),
+                    0,
+                    "reviewer is waiting for the build",
+                )
+            })
+            .collect();
+        comments.extend((1..=100).map(|index| {
+            comment(
+                &format!("marker-{index}"),
+                0,
+                &format!("<!-- reviewer id=SR-{index:03} -->"),
+            )
+        }));
+        comments.push(comment("highest", 0, "\t<!--reviewer id=SR-900 -->"));
+        assert_eq!(comments.len(), 332);
+        let history = History(Rc::new(RefCell::new(State {
+            comments,
+            requests: 0,
+            posts: 0,
+            race: None,
+            label_present: true,
+            refuse_next: false,
+        })));
+        let invoke = |request: &PostRequest, file: &SrFile| {
+            let tracker = LinearTracker(history.clone());
+            let original = Unfiltered(&tracker);
+            post(request, file, if filtered { &tracker } else { &original }).unwrap()
+        };
+        for index in 0..6 {
+            let posted = invoke(
+                &review_request(&format!("method-{index}"), 'a'),
+                &clean("SR-001"),
+            );
+            assert_eq!(posted.sr_id, format!("SR-{}", 901 + index));
+        }
+        let outcomes = DispositionData {
+            dispositions: vec![],
+            new_findings: vec![],
+        };
+        for index in 0..5 {
+            let id = format!("SR-{}", 901 + index);
+            let file = dispositions_sr(&id, 1, &outcomes, "");
+            let posted = invoke(
+                &round_request(&format!("method-{index}"), 'b', 1, true),
+                &file,
+            );
+            assert_eq!(posted.sr_id, id);
+        }
+        let state = history.0.borrow();
+        assert_eq!(state.posts, 11);
+        state.requests
+    }
+    assert_eq!(
+        workload(false),
+        90,
+        "four full-history pages per ticket read"
+    );
+    assert_eq!(
+        workload(true),
+        56,
+        "two synthetic-marker pages per live review read"
     );
 }

@@ -164,7 +164,7 @@ query ReviewPostTicket($id: String!, $after: String) {
   issue(id: $id) {
     id identifier team { id }
     labels(first: 100) { nodes { name } }
-    comments(first: 100, after: $after, filter: {body: {contains: "reviewer"}}) {
+    comments(first: 100, after: $after, filter: {and: [{body: {contains: "<!--"}}, {body: {contains: "reviewer"}}]}) {
       nodes { id createdAt body }
       pageInfo { hasNextPage endCursor }
     }
