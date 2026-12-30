@@ -28,20 +28,7 @@ pub(super) fn read(
 ) -> Result<Value, String> {
     let key = WaitKey::new(program, binding, scope_at, ticket, wake)?;
     let native_window = native_window(completed_rollout, key.stop_at)?;
-    let settings = load_core(CoreFlags::default())
-        .map_err(|_| "historical Board journal configuration unavailable")?;
-    let client = redis::Client::open(settings.url.value.as_str())
-        .map_err(|_| "historical Board journal client unavailable")?;
-    let mut connection = client
-        .get_connection_with_timeout(IO_TIMEOUT)
-        .map_err(|_| "historical Board journal connection unavailable")?;
-    connection
-        .set_read_timeout(Some(IO_TIMEOUT))
-        .map_err(|_| "historical Board journal read timeout unavailable")?;
-    connection
-        .set_write_timeout(Some(IO_TIMEOUT))
-        .map_err(|_| "historical Board journal write timeout unavailable")?;
-    let prefix = settings.prefix.value;
+    let (prefix, mut connection) = connect()?;
     let stops = range(
         &mut connection,
         &format!(
@@ -61,6 +48,71 @@ pub(super) fn read(
     let halts = key.stop_rows(stops, &native_window)?;
     let observations = key.registration_rows(observations)?;
     Ok(json!({"program": program, "halt_declarations": halts, "observations": observations}))
+}
+
+fn connect() -> Result<(String, redis::Connection), String> {
+    let settings = load_core(CoreFlags::default())
+        .map_err(|_| "historical Board journal configuration unavailable")?;
+    let client = redis::Client::open(settings.url.value.as_str())
+        .map_err(|_| "historical Board journal client unavailable")?;
+    let mut connection = client
+        .get_connection_with_timeout(IO_TIMEOUT)
+        .map_err(|_| "historical Board journal connection unavailable")?;
+    connection
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(|_| "historical Board journal read timeout unavailable")?;
+    connection
+        .set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(|_| "historical Board journal write timeout unavailable")?;
+    Ok((settings.prefix.value, connection))
+}
+
+/// The disposable fixture runs its native role and private Redis on the same host.
+/// Reject unsuccessful or waiting Stop evidence in the original submission turn.
+pub(super) fn verify_no_wait_stop(
+    program: &str,
+    binding: &Binding,
+    window: RangeInclusive<i64>,
+) -> Result<(), String> {
+    let (prefix, mut connection) = connect()?;
+    let stops = range(
+        &mut connection,
+        &format!(
+            "{prefix}board:halt:events:v1:{}",
+            program.to_ascii_lowercase()
+        ),
+        &window,
+        0,
+    )?;
+    for row in stops {
+        let data = record(&row)?;
+        if data["program"] != program
+            || data["lane"] != binding.address
+            || data["session"] != binding.session
+            || data.get("child") != Some(&Value::Null)
+        {
+            continue;
+        }
+        let at = data["observed_ms"]
+            .as_i64()
+            .ok_or("native Stop journal has no producer time")?;
+        if !window.contains(&at) {
+            continue;
+        }
+        let event = &data["event"];
+        if event["declaration"]["state"] == "waiting"
+            || matches!(
+                event["outcome"].as_str(),
+                Some("missing" | "malformed" | "refused")
+            )
+            || (event["decision_point"] == "stop_legitimacy" && event["answer"] != "allow")
+        {
+            return Err(
+                "original native submission turn contains a waiting or refused Stop".into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 struct WaitKey<'a> {

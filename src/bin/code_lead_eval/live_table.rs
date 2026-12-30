@@ -25,6 +25,8 @@ pub(crate) struct WatcherOptions<'a> {
     pub(crate) samples: usize,
     pub(crate) interval_ms: u64,
     pub(crate) timeout_ms: u64,
+    pub(crate) wait_request: Option<&'a str>,
+    pub(crate) wake_original: Option<&'a str>,
 }
 
 pub(crate) fn run(
@@ -35,7 +37,7 @@ pub(crate) fn run(
 ) -> ExitCode {
     let selected = |check: &str| only.is_empty() || only.iter().any(|name| name == check);
     let source = (options.path.is_none()
-        && ["A3", "C2", "C3", "C4", "C6", "E1", "E2"]
+        && ["A3", "C1", "C2", "C3", "C4", "C6", "E1", "E2"]
             .into_iter()
             .any(selected))
     .then(|| WatcherSource::discover(program, lane));
@@ -44,11 +46,7 @@ pub(crate) fn run(
         Some(Err(reason)) => Err(reason.as_str()),
         _ => options.path.ok_or("no watcher source requested"),
     };
-    let needs_history = [
-        "A1", "A2", "B1", "B2", "B3", "C1", "C2", "C3", "C4", "D1", "D2", "E1", "E2",
-    ]
-    .into_iter()
-    .any(selected);
+    let needs_history = needs_general_history(selected);
     let baseline = selected("A3").then(|| live_lifecycle::restart_baseline(program, lane));
     let c5_before = selected("C5").then(live_lane::build_status);
     let current = (needs_history || selected("B4") || selected("C5"))
@@ -98,13 +96,22 @@ pub(crate) fn run(
             Ok(current) => History::read(program, lane, current),
             Err(reason) => Err(reason.clone()),
         });
-    let waits = history
-        .as_ref()
-        .filter(|_| ["C1", "C2", "C3"].into_iter().any(selected))
-        .map(|history| match history {
-            Ok(history) => live_wait::evaluate(history, path, selected("C2") || selected("C3")),
-            Err(reason) => std::array::from_fn(|_| Verdict::Fail(reason.clone())),
-        });
+    let waits = ["C1", "C2", "C3"].into_iter().any(selected).then(|| {
+        let verdicts = live_wait::evaluate(
+            program,
+            lane,
+            path,
+            selected("C2") || selected("C3"),
+            options.wait_request,
+            options.wake_original,
+        );
+        if let Some(Ok(source)) = &source
+            && let Err(reason) = source.verify()
+        {
+            return std::array::from_fn(|_| Verdict::Fail(reason.clone()));
+        }
+        verdicts
+    });
     let streamed_lifecycle = ["A1", "A2", "E1", "E2"]
         .into_iter()
         .any(selected)
@@ -116,6 +123,7 @@ pub(crate) fn run(
     println!("Program {program}   Lane {lane}");
     println!("{:<6} {:<8} EVIDENCE", "CHECK", "RESULT");
     let mut pass = true;
+    let mut not_applicable = false;
     for &check in CHECKS.iter().filter(|check| selected(check)) {
         let verdict = match check {
             "C6" => c6
@@ -169,12 +177,32 @@ pub(crate) fn run(
             verdict.status(),
             verdict.reason().replace(['\r', '\n'], " ")
         );
-        pass &= matches!(verdict, Verdict::Pass(_));
+        pass &= matches!(verdict, Verdict::Pass(_) | Verdict::NotApplicable(_));
+        not_applicable |= matches!(verdict, Verdict::NotApplicable(_));
     }
-    if pass {
+    if pass && not_applicable {
+        ExitCode::from(3)
+    } else if pass {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn needs_general_history(selected: impl Fn(&str) -> bool) -> bool {
+    ["A1", "A2", "B1", "B2", "B3", "C4", "D1", "D2", "E1", "E2"]
+        .into_iter()
+        .any(selected)
+}
+
+#[cfg(test)]
+mod waiting_route_tests {
+    #[test]
+    fn exact_wait_rows_never_request_the_general_board_history() {
+        assert!(!super::needs_general_history(
+            |check| ["C1", "C2", "C3"].contains(&check)
+        ));
+        assert!(super::needs_general_history(|check| check == "C4"));
     }
 }
 

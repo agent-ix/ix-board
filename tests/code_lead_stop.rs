@@ -6,6 +6,7 @@ mod stop;
 
 use std::path::Path;
 
+use assert_cmd::Command;
 use chrono::{DateTime, Utc};
 use ix_board::{Issue, IssueBatch, PullRequestFact, PullRequestStatus};
 use ix_trace_rs::trace;
@@ -169,6 +170,79 @@ fn evidence<'a>(board: &'a Value, report: &'a Value, rollout: &'a str) -> StopEv
         rollout,
         worktree: Some(Path::new(WORKTREE)),
     }
+}
+
+#[test]
+#[trace("FR-057-AC-3", "FR-057-AC-20")]
+fn fenced_role_state_is_refused_and_plain_retry_reaches_the_wait_guard() {
+    const WAITING: &str =
+        r#"{"role":"code_lead","state":"waiting","result":"waiting","next_move":null}"#;
+    const HALT: &str = r#"HALT {"ticket":"SWM-1500","state":"waiting","job":"f1bba4e92b8bc212","wake":"codex-wake-v2:b3621a64865e3e3acdf728716b53758fd43e993715240bf96da2b51b40364eef"}"#;
+    const INVALID_FORMAT: &str = "Use a ROLE_STATE line with at most 2048 bytes of valid JSON.";
+
+    // The regression comes from r49015. Keep both Stop inputs on the observed
+    // native thread and turn, with the same job and wake on the retry.
+    let mut input = json!({
+        "hook_event_name": "Stop",
+        "session_id": "01a2c5be-f84b-7232-a7ba-11ca06fe2bda",
+        "turn_id": "01a2c5bf-631d-7ed1-ac89-f2a65150af3d",
+        "stop_hook_active": false,
+        "last_assistant_message": format!("ROLE_STATE `{WAITING}`\n\n{HALT}"),
+    });
+    let relay = tempfile::tempdir().expect("isolated relay directory");
+    let run_stop = |input: &Value| {
+        let output = Command::cargo_bin("ix-board")
+            .expect("Stop CLI")
+            .env("IX_RELAY_CONFIG", relay.path().join("relay.toml"))
+            .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
+            .env("IX_RELAY_PREFIX", "swm-1500-fenced-stop:")
+            .args([
+                "lead",
+                "stop",
+                "--program",
+                PROGRAM,
+                "--lane",
+                LANE,
+                "--enforce",
+                "--require-halt",
+                "--role-state",
+                "code_lead",
+            ])
+            .write_stdin(input.to_string())
+            .timeout(std::time::Duration::from_secs(6))
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&output.get_output().stdout).expect("Stop decision")
+    };
+    let refused = run_stop(&input);
+    assert_eq!(refused["decision"], "block");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .expect("format refusal reason")
+            .ends_with(INVALID_FORMAT),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["systemMessage"],
+        "Role code_lead, state unknown, next move unavailable."
+    );
+
+    input["stop_hook_active"] = json!(true);
+    input["last_assistant_message"] = json!(format!("ROLE_STATE {WAITING}\n\n{HALT}"));
+    let corrected = run_stop(&input);
+    assert_eq!(
+        corrected["decision"], "block",
+        "isolated test has no wake authority"
+    );
+    assert_eq!(
+        corrected["systemMessage"],
+        format!("Declared ROLE_STATE {WAITING}. No next move.")
+    );
+    let reason = corrected["reason"]
+        .as_str()
+        .expect("wait guard refusal reason");
+    assert!(reason.contains("Halt refused"), "{corrected}");
 }
 
 #[test]

@@ -92,16 +92,7 @@ pub(crate) fn evaluate_with_wait(
     let stop_id = wake["accepted_stop"]["stream_id"]
         .as_str()
         .ok_or("terminal wake has no accepted Stop stream ID")?;
-    if !board["halt_declarations"].as_array().is_some_and(|rows| {
-        rows.iter().any(|row| {
-            row["id"].as_str() == Some(stop_id)
-                && row["data"]["program"].as_str() == Some(program)
-                && row["data"]["lane"].as_str() == Some(lane)
-                && row["data"]["session"].as_str() == Some(session)
-                && row["data"]["attempt"].as_str() == Some(&proof.stop_attempt)
-                && row["data"]["event"]["answer"].as_str() == Some("allow")
-        })
-    }) {
+    if proof.stop_stream_id(board, program, lane, session)? != Some(stop_id) {
         return Err("accepted Stop stream ID is absent from the exact Board session".into());
     }
     let message = &wake_record.1;
@@ -316,62 +307,64 @@ fn verify_receipt_chain(
     let events = receipts["events"]
         .as_array()
         .ok_or("scoped wake receipt has no event list")?;
-    let matching: Vec<_> = events
-        .iter()
-        .filter_map(|row| row.get("event"))
-        .filter(|event| event["original_id"].as_str() == Some(original_id))
-        .collect();
-    let queued = matching.iter().find(|event| {
-        event["outcome"].as_str() == Some("queued")
-            && event["sender"].as_str() == Some("ix-board-recovery")
-            && event["target"].as_str() == Some(expected_target)
-            && event["event_time_ms"]
-                .as_i64()
-                .is_some_and(|at| at >= finished_at_ms && coverage.contains(&at))
-            && event["observed_at_ms"]
-                .as_i64()
-                .is_some_and(|at| coverage.contains(&at))
-    });
-    let Some(queued) = queued else {
-        return Err(
-            "scoped wake has no covered queued receipt after the terminal build result".into(),
-        );
+    let exact = || {
+        events
+            .iter()
+            .filter_map(|row| row.get("event"))
+            .filter(|event| {
+                event["original_id"] == original_id
+                    && event["sender"] == "ix-board-recovery"
+                    && event["target"] == expected_target
+            })
     };
-    let queued_at = queued["event_time_ms"].as_i64().unwrap();
+    let mut queued = exact().filter(|event| event["outcome"] == "queued");
+    let queued_row = queued
+        .next()
+        .ok_or("scoped wake has no exact queued receipt")?;
+    if queued.next().is_some() {
+        return Err("scoped wake has competing queued receipts for the same original".into());
+    }
+    let queued_at = queued_row["event_time_ms"]
+        .as_i64()
+        .filter(|at| *at >= finished_at_ms && coverage.contains(at))
+        .ok_or("queued wake receipt is outside the covered interval after completion")?;
+    let queued_observed = queued_row["observed_at_ms"]
+        .as_i64()
+        .filter(|at| *at >= queued_at && coverage.contains(at))
+        .ok_or("queued wake receipt has no covered producer observation")?;
     if !(finished_at_ms..=queued_at).contains(&sent_at_ms) {
         return Err("persisted message send time follows its queued receipt".into());
     }
-    let delivered = matching.iter().find(|event| {
-        event["outcome"].as_str() == Some("delivered")
-            && event["evidence"].as_str() == Some("codex_queued")
-            && event["sender"].as_str() == Some("ix-board-recovery")
-            && event["target"].as_str() == Some(expected_target)
-            && event["observed_at_ms"].as_i64().is_some_and(|at| {
-                at >= queued["observed_at_ms"].as_i64().unwrap_or(i64::MAX)
-                    && at >= queued_at
-                    && coverage.contains(&at)
-            })
-    });
-    let Some(delivered) = delivered else {
-        return Err("receipt has no authenticated delivery to this native session".into());
-    };
-    let attempt = delivered["attempt_id"]
+    let mut delivered = exact()
+        .filter(|event| event["outcome"] == "delivered" && event["evidence"] == "codex_queued");
+    let delivery = delivered
+        .next()
+        .ok_or("receipt has no authenticated delivery to this native session")?;
+    if delivered.next().is_some() {
+        return Err(
+            "scoped wake has competing authenticated deliveries for the same original".into(),
+        );
+    }
+    let attempt = delivery["attempt_id"]
         .as_str()
         .filter(|attempt| !attempt.is_empty())
         .ok_or("delivered wake receipt has no attempt identity")?;
-    let delivered_at = delivered["observed_at_ms"].as_i64().unwrap_or(i64::MAX);
-    let acknowledged = matching.iter().any(|event| {
-        event["outcome"].as_str() == Some("acknowledged")
-            && event["attempt_id"].as_str() == Some(attempt)
-            && event["sender"].as_str() == Some("ix-board-recovery")
-            && event["target"].as_str() == Some(expected_target)
-            && event["observed_at_ms"]
-                .as_i64()
-                .is_some_and(|at| at >= delivered_at && coverage.contains(&at))
-    });
-    if !acknowledged {
-        return Err("wake delivery has no matching acknowledgement for this session".into());
+    let delivered_at = delivery["observed_at_ms"]
+        .as_i64()
+        .filter(|at| *at >= queued_observed && coverage.contains(at))
+        .ok_or("authenticated wake delivery is outside the covered interval after queueing")?;
+    let mut acknowledged = exact()
+        .filter(|event| event["outcome"] == "acknowledged" && event["attempt_id"] == attempt);
+    let ack = acknowledged
+        .next()
+        .ok_or("wake delivery has no matching acknowledgement for this session")?;
+    if acknowledged.next().is_some() {
+        return Err("wake delivery has competing acknowledgements for its exact attempt".into());
     }
+    ack["observed_at_ms"]
+        .as_i64()
+        .filter(|at| *at >= delivered_at && coverage.contains(at))
+        .ok_or("wake acknowledgement is outside the covered interval after delivery")?;
     Ok(delivered_at)
 }
 
@@ -411,7 +404,10 @@ fn verify_native_resume_with_send_time(
     for (line_number, line) in rollout.lines().enumerate() {
         let row: Value = serde_json::from_str(line)
             .map_err(|e| format!("native rollout line {} malformed: {e}", line_number + 1))?;
-        if row["type"] == "session_meta" && row["payload"]["id"].as_str() == Some(session) {
+        if row["type"] == "session_meta" {
+            if row["payload"]["id"] != session {
+                return Err("native wake rollout also contains another session".into());
+            }
             session_ok = true;
         }
         rows.push(row);
@@ -419,18 +415,23 @@ fn verify_native_resume_with_send_time(
     if !session_ok {
         return Err("native rollout is not the exact configured session".into());
     }
-    let complete_index = rows
-        .iter()
-        .position(|row| {
-            row["type"] == "event_msg"
-                && row["payload"]["type"] == "task_complete"
-                && row["payload"]["turn_id"].as_str() == Some(completed_turn_id)
-                && row["timestamp"].as_str().is_some_and(|at| {
-                    chrono::DateTime::parse_from_rfc3339(at)
-                        .is_ok_and(|time| time.timestamp_millis() == completed_at_ms)
-                })
-        })
+    let mut closes = rows.iter().enumerate().filter(|(_, row)| {
+        row["type"] == "event_msg"
+            && row["payload"]["type"] == "task_complete"
+            && row["payload"]["turn_id"].as_str() == Some(completed_turn_id)
+    });
+    let (complete_index, closed) = closes
+        .next()
         .ok_or("native waiting task_complete is missing")?;
+    if closes.next().is_some() {
+        return Err("native waiting turn has competing task_complete records".into());
+    }
+    if !closed["timestamp"].as_str().is_some_and(|at| {
+        chrono::DateTime::parse_from_rfc3339(at)
+            .is_ok_and(|time| time.timestamp_millis() == completed_at_ms)
+    }) {
+        return Err("native waiting task_complete time differs from the accepted wait".into());
+    }
     let next_start = rows
         .iter()
         .enumerate()
@@ -478,14 +479,26 @@ fn verify_native_resume_with_send_time(
     {
         return Err("native session used tokens between wait completion and wake start".into());
     }
-    let message = rows[next_start + 1..]
+    let input = rows[next_start + 1..]
         .iter()
+        .take_while(|row| {
+            row["type"] != "event_msg"
+                || !matches!(
+                    row["payload"]["type"].as_str(),
+                    Some("task_started" | "task_complete" | "turn_aborted" | "task_cancelled")
+                )
+        })
         .find(|row| {
             row["type"] == "response_item"
+                && row["payload"]["type"] == "message"
                 && row["payload"]["role"] == "user"
-                && native_turn_id(row) == Some(next_turn_id)
         })
-        .and_then(|row| row["payload"]["content"].as_array())
+        .ok_or("native wake continuation has no user message")?;
+    if native_turn_id(input) != Some(next_turn_id) {
+        return Err("first native continuation input belongs to a different turn".into());
+    }
+    let message = input["payload"]["content"]
+        .as_array()
         .map(|content| {
             content
                 .iter()
@@ -609,6 +622,14 @@ mod tests {
         let mut no_ack = receipts.clone();
         no_ack["events"].as_array_mut().unwrap().pop();
         assert!(verify(&no_ack).is_err());
+        for index in 0..3 {
+            let mut competing = receipts.clone();
+            competing["events"]
+                .as_array_mut()
+                .unwrap()
+                .push(receipts["events"][index].clone());
+            assert!(verify(&competing).unwrap_err().contains("competing"));
+        }
     }
 
     #[test]

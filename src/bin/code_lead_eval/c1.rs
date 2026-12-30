@@ -57,6 +57,36 @@ pub(crate) struct WaitProof {
     pub finished_at_ms: Option<i64>,
 }
 
+impl WaitProof {
+    /// Identify the unique original Board journal row for the accepted root Stop.
+    pub(crate) fn stop_stream_id<'a>(
+        &self,
+        board: &'a Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+    ) -> Result<Option<&'a str>, String> {
+        let mut rows = board["halt_declarations"]
+            .as_array()
+            .ok_or("Board has no halt stream")?
+            .iter()
+            .filter(|row| {
+                let data = &row["data"];
+                computed_root_stop(data, program, lane, session)
+                    && data["observed_ms"].as_i64() == Some(self.stop_at_ms)
+                    && data["attempt"] == self.stop_attempt
+                    && data["event"]["answer"] == "allow"
+            });
+        let row = rows
+            .next()
+            .ok_or("accepted Stop attempt is absent from its Board journal")?;
+        if rows.next().is_some() {
+            return Err("accepted Stop attempt has competing Board journal rows".into());
+        }
+        Ok(row["id"].as_str().filter(|id| !id.is_empty()))
+    }
+}
+
 /// Resolve the exact C1 waiting turn so later checks can verify its wake without
 /// weakening C1's source joins or accepted-Stop requirements.
 pub(crate) fn wait_proof(
@@ -305,6 +335,7 @@ fn accepted_stop(
             d["program"].as_str() == Some(program)
                 && d["lane"].as_str() == Some(lane)
                 && d["session"].as_str() == Some(session)
+                && d["child"].is_null()
                 && e["outcome"].as_str() == Some("accepted")
                 && h["ticket"].as_str() == Some(ticket)
                 && h["state"].as_str() == Some("waiting")
@@ -312,19 +343,15 @@ fn accepted_stop(
                 && h["wake"].as_str() == Some(&registered.wake)
         })
         .collect();
-    let latest = rows
-        .iter()
-        .find(|r| {
-            let d = &r["data"];
-            let e = &d["event"];
-            d["program"].as_str() == Some(program)
-                && d["lane"].as_str() == Some(lane)
-                && d["session"].as_str() == Some(session)
-                && e["decision_point"].as_str() == Some("stop_legitimacy")
-                && d["observed_ms"]
-                    .as_i64()
-                    .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
-        })
+    let mut decisions = rows.iter().filter(|r| {
+        let d = &r["data"];
+        computed_root_stop(d, program, lane, session)
+            && d["observed_ms"]
+                .as_i64()
+                .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
+    });
+    let latest = decisions
+        .next()
         // `lead events` is returned newest-first. Keep that producer order for
         // equal-millisecond records so an older allow cannot mask a refusal.
         .ok_or("native turn has no timestamped Stop decision in its own turn")?;
@@ -342,9 +369,23 @@ fn accepted_stop(
         let Some(attempt) = d["attempt"].as_str() else {
             return Err("latest Stop decision in the native turn has no attempt identity".into());
         };
-        if !declarations
+        let scope_at = e["facts"]["assignment"]["since_ms"].as_i64();
+        if decisions.any(|candidate| {
+            let data = &candidate["data"];
+            data["attempt"] == attempt
+                || scope_at.is_some_and(|at| {
+                    at > 0 && data["event"]["facts"]["assignment"]["since_ms"].as_i64() == Some(at)
+                })
+        }) {
+            return Err(
+                "native turn has competing computed root Stop decisions for its assignment".into(),
+            );
+        }
+        if declarations
             .iter()
-            .any(|h| h["data"]["attempt"].as_str() == Some(attempt))
+            .filter(|h| h["data"]["attempt"].as_str() == Some(attempt))
+            .count()
+            != 1
         {
             return Err(
                 "latest Stop allow has no accepted waiting declaration for its attempt".into(),
@@ -377,6 +418,16 @@ fn accepted_stop(
     }
 }
 
+fn computed_root_stop(data: &Value, program: &str, lane: &str, session: &str) -> bool {
+    let event = &data["event"];
+    data["program"] == program
+        && data["lane"] == lane
+        && data["session"] == session
+        && data["child"].is_null()
+        && event["decision_point"] == "stop_legitimacy"
+        && event.get("stage").is_none_or(|stage| stage == "computed")
+}
+
 struct Native {
     turn_id: String,
     request_id: Option<String>,
@@ -401,6 +452,41 @@ pub(crate) fn latest_completed_wait<'a>(
     session: &str,
     since: i64,
     assigned: impl Fn(&str) -> bool,
+) -> Result<(Option<CompletedWait<'a>>, bool), String> {
+    completed_wait(
+        rollout,
+        session,
+        since,
+        |halt| assigned(&halt.ticket),
+        false,
+    )
+}
+
+/// Join a caller's fixed build job to one retained native waiting turn.
+pub(crate) fn completed_wait_for_job<'a>(
+    rollout: &'a str,
+    session: &str,
+    since: i64,
+    job: &str,
+) -> Result<(Option<CompletedWait<'a>>, bool), String> {
+    if job.len() != 16
+        || !job
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(
+            "exact native wait job must be a 16-digit lowercase hexadecimal identity".into(),
+        );
+    }
+    completed_wait(rollout, session, since, |halt| halt.job == job, true)
+}
+
+fn completed_wait<'a>(
+    rollout: &'a str,
+    session: &str,
+    since: i64,
+    selected: impl Fn(&Halt) -> bool,
+    unique: bool,
 ) -> Result<(Option<CompletedWait<'a>>, bool), String> {
     let mut current = None;
     let mut latest = None;
@@ -427,7 +513,7 @@ pub(crate) fn latest_completed_wait<'a>(
                         .lines()
                         .filter_map(|line| line.strip_prefix("HALT "))
                         .filter_map(|line| serde_json::from_str::<Halt>(line).ok())
-                        .find(|halt| halt.state == "waiting" && assigned(&halt.ticket));
+                        .find(|halt| halt.state == "waiting" && selected(halt));
                 }
             }
             (Some("event_msg"), Some("task_complete")) => {
@@ -438,6 +524,9 @@ pub(crate) fn latest_completed_wait<'a>(
                         .and_then(ts_ms)
                         .is_some_and(|at| at >= since)
                 {
+                    if unique && latest.is_some() {
+                        return Err("exact build job names competing native waiting turns".into());
+                    }
                     latest = Some(CompletedWait {
                         ticket: halt.ticket,
                         job: halt.job,
@@ -454,6 +543,166 @@ pub(crate) fn latest_completed_wait<'a>(
         return Err("native wait rollout has no matching session header".into());
     }
     Ok((latest, current.is_some_and(|(_, halt)| halt.is_some())))
+}
+
+/// A proven native build submission and the lifetime of its owning root turn.
+pub(crate) struct SubmissionRun {
+    pub(crate) request_id: String,
+    pub(crate) call_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) submitted_at_ms: i64,
+    pub(crate) started_at_ms: i64,
+    pub(crate) completed_at_ms: Option<i64>,
+    pub(crate) observed_through_ms: i64,
+    pub(crate) waiting_attempted: bool,
+}
+
+struct SubmissionTurn {
+    id: String,
+    started_at_ms: i64,
+    observed_through_ms: i64,
+    final_seen: bool,
+    waiting_attempted: bool,
+    calls: HashMap<String, tool::Receipt>,
+    requests: Vec<(String, String, i64)>,
+}
+
+impl SubmissionTurn {
+    fn finish(self, completed_at_ms: Option<i64>, results: &mut Vec<SubmissionRun>) {
+        results.extend(
+            self.requests
+                .into_iter()
+                .map(|(call_id, request_id, submitted_at_ms)| SubmissionRun {
+                    request_id,
+                    call_id,
+                    turn_id: self.id.clone(),
+                    submitted_at_ms,
+                    started_at_ms: self.started_at_ms,
+                    completed_at_ms: completed_at_ms.filter(|_| self.final_seen),
+                    observed_through_ms: self.observed_through_ms,
+                    waiting_attempted: self.waiting_attempted,
+                }),
+        );
+    }
+}
+
+/// Read literal ix-build submissions and their exact tool receipts without inferring a Stop.
+pub(crate) fn submitted_wait_runs(
+    rollout: &str,
+    session: &str,
+    lane: &str,
+    ticket: &str,
+) -> Result<Vec<SubmissionRun>, String> {
+    let mut bound = false;
+    let mut active: Option<SubmissionTurn> = None;
+    let mut results = Vec::new();
+    for line in rollout.lines() {
+        let row: Value =
+            serde_json::from_str(line).map_err(|_| "native build rollout record is malformed")?;
+        let payload = &row["payload"];
+        let kind = (row["type"].as_str(), payload["type"].as_str());
+        if kind.0 == Some("session_meta") {
+            if payload["id"] != session {
+                return Err("native build rollout belongs to another session".into());
+            }
+            bound = true;
+            continue;
+        }
+        if !bound {
+            return Err("native build rollout has no preceding session header".into());
+        }
+        let timestamp = || {
+            row["timestamp"]
+                .as_str()
+                .and_then(ts_ms)
+                .ok_or("native build turn record has no timestamp")
+        };
+        if kind == (Some("event_msg"), Some("task_started")) {
+            if active.is_some() {
+                return Err("native build rollout has overlapping root turns".into());
+            }
+            let started_at_ms = timestamp()?;
+            active = Some(SubmissionTurn {
+                id: payload["turn_id"]
+                    .as_str()
+                    .ok_or("native root start has no turn ID")?
+                    .into(),
+                started_at_ms,
+                observed_through_ms: started_at_ms,
+                final_seen: false,
+                waiting_attempted: false,
+                calls: HashMap::new(),
+                requests: Vec::new(),
+            });
+            continue;
+        }
+        let Some(turn) = active.as_mut() else {
+            continue;
+        };
+        if let Ok(at) = timestamp() {
+            turn.observed_through_ms = turn.observed_through_ms.max(at);
+        }
+        match kind {
+            (Some("event_msg"), Some("task_complete" | "turn_aborted" | "task_cancelled")) => {
+                if payload["turn_id"] != turn.id {
+                    return Err("native build root closure names a different turn".into());
+                }
+                let at = timestamp()?;
+                if at < turn.started_at_ms || at < turn.observed_through_ms {
+                    return Err("native build root closure precedes its activity".into());
+                }
+                let complete = (payload["type"] == "task_complete").then_some(at);
+                active
+                    .take()
+                    .expect("active turn was present")
+                    .finish(complete, &mut results);
+            }
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                if let Some(receipt) = tool::submission(payload, lane, ticket) {
+                    let id = payload["call_id"]
+                        .as_str()
+                        .ok_or("native build submission has no call ID")?;
+                    if turn.calls.insert(id.into(), receipt).is_some() {
+                        return Err("native build submission call ID was repeated".into());
+                    }
+                }
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                if let Some(id) = payload["call_id"].as_str()
+                    && let Some(receipt) = turn.calls.get(id)
+                    && let Some(request) = receipt.request(payload)
+                {
+                    let at = timestamp()?;
+                    if at < turn.started_at_ms
+                        || turn.requests.iter().any(|(previous, _, _)| previous == id)
+                    {
+                        return Err(
+                            "native build submission receipt is out of order or repeated".into(),
+                        );
+                    }
+                    turn.requests.push((id.into(), request, at));
+                }
+            }
+            (Some("response_item"), Some("message")) if payload["role"] == "assistant" => {
+                if let Some(final_text) = assistant_text(payload) {
+                    turn.final_seen = true;
+                    turn.waiting_attempted |= final_text.lines().any(|line| {
+                        let line = line.to_ascii_lowercase();
+                        (line.contains("role_state") || line.contains("halt"))
+                            && line.contains("waiting")
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if !bound {
+        return Err("native build rollout has no matching session header".into());
+    }
+    if let Some(turn) = active {
+        turn.finish(None, &mut results);
+    }
+    Ok(results)
 }
 
 fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result<Native, String> {
@@ -864,6 +1113,8 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-2")]
     fn current_open_wait_preserves_the_latest_exact_completed_wait() {
+        let exact = "0123456789abcdef";
+        let different = "fedcba9876543210";
         let header = json!({"type":"session_meta","payload":{"id":"lane-session"}});
         let start = |turn: &str| json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}});
         let halt = |job: &str| {
@@ -874,17 +1125,26 @@ mod tests {
         let completed = format!(
             "{header}\n{}\n{}\n{complete}\n",
             start("completed"),
-            halt("completed-job")
+            halt(exact)
         );
-        let mixed = format!("{completed}{}\n{}\n", start("open"), halt("open-job"));
+        let mixed = format!("{completed}{}\n{}\n", start("open"), halt(different));
         let (proof, open) =
             latest_completed_wait(&mixed, "lane-session", 0, |ticket| ticket == "SWM-TEST")
                 .unwrap();
         let proof = proof.unwrap();
         assert!(open);
-        assert_eq!(proof.job, "completed-job");
+        assert_eq!(proof.job, exact);
         assert_eq!(proof.prefix, completed);
-        let open_only = format!("{header}\n{}\n{}\n", start("open"), halt("open-job"));
+        let (pinned, open) = completed_wait_for_job(&mixed, "lane-session", 0, exact).unwrap();
+        assert!(!open);
+        assert_eq!(pinned.unwrap().prefix, completed);
+        let competing = format!(
+            "{completed}{}\n{}\n{complete}\n",
+            start("completed"),
+            halt(exact)
+        );
+        assert!(completed_wait_for_job(&competing, "lane-session", 0, exact).is_err());
+        let open_only = format!("{header}\n{}\n{}\n", start("open"), halt(different));
         assert!(matches!(
             latest_completed_wait(&open_only, "lane-session", 0, |_| true),
             Ok((None, true))
@@ -894,6 +1154,55 @@ mod tests {
             Ok((None, false))
         ));
     }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-2")]
+    fn exact_submission_distinguishes_normal_completion_from_malformed_waiting() {
+        let native = |final_text: &str, closed: bool| {
+            let mut rows = vec![
+                json!({"type":"session_meta","payload":{"id":"lane-session"}}),
+                json!({"timestamp":"2026-12-30T06:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"native-turn"}}),
+                json!({"timestamp":"2026-12-30T06:00:02Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"submission","arguments":{"cmd":"ix-build submit --ticket SWM-TEST -- cargo test"}}}),
+                json!({"timestamp":"2026-12-30T06:00:03Z","type":"response_item","payload":{"type":"function_call_output","call_id":"submission","output":"request=queue:r1\n"}}),
+                json!({"timestamp":"2026-12-30T06:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":final_text}]}}),
+            ];
+            if closed {
+                rows.push(json!({"timestamp":"2026-12-30T06:00:05Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"native-turn"}}));
+            }
+            let rollout = rows
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut runs =
+                submitted_wait_runs(&rollout, "lane-session", "test:workspace:lead", "SWM-TEST")
+                    .unwrap();
+            assert_eq!(runs.len(), 1);
+            runs.remove(0)
+        };
+        let normal = native("The normal work completed.", true);
+        let closed_at = ts_ms("2026-12-30T06:00:05Z").unwrap();
+        assert_eq!(normal.request_id, "queue:r1");
+        assert_eq!(normal.call_id, "submission");
+        assert_eq!(normal.turn_id, "native-turn");
+        assert_eq!(normal.started_at_ms, ts_ms("2026-12-30T06:00:01Z").unwrap());
+        assert_eq!(
+            normal.submitted_at_ms,
+            ts_ms("2026-12-30T06:00:03Z").unwrap()
+        );
+        assert_eq!(normal.completed_at_ms, Some(closed_at));
+        assert_eq!(normal.observed_through_ms, closed_at);
+        assert!(!normal.waiting_attempted);
+        let malformed = native("**HALT** {state: waiting", true);
+        assert_eq!(malformed.completed_at_ms, Some(closed_at));
+        assert!(malformed.waiting_attempted);
+        assert!(
+            native("No final result yet.", false)
+                .completed_at_ms
+                .is_none()
+        );
+    }
+
     #[test]
     #[trace(
         "FR-057-AC-20",
@@ -943,6 +1252,26 @@ mod tests {
             2500,
         );
         assert!(result.unwrap_err().contains("cannot_decide"));
+        let mut competing = board;
+        let rows = competing["halt_declarations"].as_array_mut().unwrap();
+        for row in &mut rows[1..] {
+            row["data"]["event"]["facts"] = json!({"assignment":{"since_ms":100}});
+        }
+        rows.reverse();
+        assert!(
+            accepted_stop(
+                "TEST",
+                "test:workspace:lead",
+                "SWM-TEST",
+                "session-test",
+                &registered,
+                &competing,
+                1500,
+                2500
+            )
+            .unwrap_err()
+            .contains("competing computed root Stop")
+        );
     }
 
     #[test]

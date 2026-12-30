@@ -762,7 +762,13 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                     &native_session,
                     started,
                     &watcher_log,
-                    |checks| tables.command(Some(checks)).output(),
+                    |checks, request| {
+                        let mut command = tables.command(Some(checks));
+                        if let Some(request) = request {
+                            command.args(["--wait-request", request]);
+                        }
+                        command.output()
+                    },
                 )
             }
         }

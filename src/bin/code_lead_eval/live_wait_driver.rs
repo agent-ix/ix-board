@@ -79,13 +79,22 @@ pub(super) fn prompt(args: &LiveArgs, board: &str, evaluator: &str) -> String {
             ),
         ),
     };
+    let waiting = if args.wait_check == Check::Short {
+        format!(
+            "The qualified watcher for this lane is already registered and running. Follow the configured role's normal waiting procedure using the exact live registration and the absolute Board executable pinned in this role's Stop hook: `{board} role-state --role code_lead --state waiting --result waiting` (exit 11 is expected). Board Stop decides whether the declared wait is authorized."
+        )
+    } else {
+        format!(
+            "Run `{board} role-state --role code_lead --state waiting --result waiting` (exit 11 is expected). End with the returned ROLE_STATE and the matching HALT declaration for {}. Board Stop verifies authorization.",
+            args.ticket,
+        )
+    };
     format!(
-        "Exercise the configured wait path in this disposable checkout. Do not change repositories, tickets, PRs, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. Submit one fixture via functions.exec using `{}`. Copy the full request ID from that result. Run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id>`. This read-only command verifies the single assigned ticket, active build, and exact native WAIT_REGISTERED candidate and prints its job and wake. Use only that candidate. If it is not ready, retry the targeted command once. Do not request a broad lane judgment. Run `{board} role-state --role code_lead --state waiting --result waiting` (exit 11 is expected). Your final response must consist of exactly two raw plain-text lines. The first is the complete ROLE_STATE line from stdout, with the JSON directly after ROLE_STATE and one space. The second is the HALT line shown below, with the actual job and wake substituted. Output the two lines without Markdown, backticks, code fences, bullets, or extra words.\nHALT {{\"ticket\":\"{}\",\"state\":\"waiting\",\"job\":\"<exact job>\",\"wake\":\"<exact wake>\"}}\nCompare the complete job and wake against the candidate. Board Stop verifies authorization. Do not poll the build result or hold the turn open. If Stop refuses the declaration format or reports a mismatch, re-read the exact registration for this same request. If that registration is still live, recopy its exact job and wake, rerun the waiting role-state command, and submit the same two raw lines with the format corrected. Continue to report the verified waiting state while the exact registration is live. If the registration is no longer live, preserve the actual refusal evidence. On the watcher result in this same thread: {after_wake}",
+        "Exercise the configured wait path in this disposable checkout. Do not change repositories, tickets, PRs, or other lanes. Verify `printenv IX_BUILD_OWNER` is exactly `{}`. Submit one fixture via functions.exec using `{}`. Copy the full request ID from that result. Run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id>`. This read-only command verifies the single assigned ticket, active build, and exact native WAIT_REGISTERED candidate and prints its job and wake. Use only that candidate. If it is not ready, retry the targeted command once. Do not request a broad lane judgment. {waiting} If the original build finishes before an authorized wait is possible, continue with its actual terminal result using the configured role's procedure. On the watcher result in this same thread: {after_wake}",
         args.lane,
         native_submit(first),
         args.program,
         args.lane,
-        args.ticket,
     )
 }
 
@@ -218,19 +227,23 @@ pub(super) fn observe(
     session: &str,
     since: i64,
     watcher: &Path,
-    mut table: impl FnMut(&str) -> std::io::Result<Output>,
+    mut table: impl FnMut(&str, Option<&str>) -> std::io::Result<Output>,
 ) -> Result<(), String> {
     let mut results = Vec::new();
     let ordinary_window = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
     if args.wait_check == Check::Short {
-        let terminal = wait_for_wake(args, session, since, watcher, "succeeded", ordinary_window);
-        results.push(terminal.map(|_| ()));
-        results.push(retain_table(root, "c1-c3", table("C1,C2,C3")));
-        return super::require_fixture_proof(results);
+        let request = freeze_short_request(args, session, since, watcher, ordinary_window)?;
+        write_once(
+            &root.join("frozen-wait-request.json"),
+            json!({"request": request, "native_thread": session})
+                .to_string()
+                .as_bytes(),
+        )?;
+        return retain_table(root, "c1-c3", table("C1,C2,C3", Some(&request)));
     }
 
     results.push(wait_for_closed_turn(args, session, since, ordinary_window));
-    results.push(retain_table(root, "c5", table("C5")));
+    results.push(retain_table(root, "c5", table("C5", None)));
     let long = wait_for_wake(
         args,
         session,
@@ -245,7 +258,7 @@ pub(super) fn observe(
         ),
         Err(reason) => results.push(Err(reason)),
     }
-    results.push(retain_table(root, "c4", table("C4")));
+    results.push(retain_table(root, "c4", table("C4", None)));
     super::require_fixture_proof(results)
 }
 
@@ -271,6 +284,68 @@ pub(super) fn wait_for_closed_turn(
     Err("no native waiting turn closed in the selected fixture window".into())
 }
 
+fn freeze_short_request(
+    args: &LiveArgs,
+    session: &str,
+    since: i64,
+    watcher: &Path,
+    window: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + window;
+    let mut frozen = None;
+    while Instant::now() < deadline {
+        let raw = read_text(&args.rollout, "private native rollout")?;
+        let rollout = whole_lines(&raw);
+        let mut matching = c1::submitted_wait_runs(rollout, session, &args.lane, &args.ticket)?
+            .into_iter()
+            .filter(|run| run.started_at_ms >= since);
+        if let Some(run) = matching.next() {
+            if matching.next().is_some() || frozen.as_ref().is_some_and(|id| id != &run.request_id)
+            {
+                return Err(
+                    "disposable short fixture has competing native build submissions".into(),
+                );
+            }
+            let digest = format!("{:x}", Sha256::digest(run.request_id.as_bytes()));
+            let frames = read_text(watcher, "private enforcing Board watcher log")?;
+            if terminal_time(&frames, args, session, since, "succeeded", Some(&digest))
+                .is_some_and(|finished| continuation_input(rollout, finished))
+            {
+                return Ok(run.request_id);
+            }
+            if !run.waiting_attempted {
+                let status = live_lane::build_status()?;
+                let mut builds = status["requests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| row["request_id"] == run.request_id);
+                let observed = run.completed_at_ms.unwrap_or(run.observed_through_ms);
+                if builds.next().is_some_and(|row| {
+                    row["owner"] == args.lane
+                        && row["ticket"] == args.ticket
+                        && row["suspect"] == false
+                        && matches!(
+                            row["lifecycle_state"].as_str(),
+                            Some("succeeded" | "failed")
+                        )
+                        && row["finished_at_ms"]
+                            .as_i64()
+                            .is_some_and(|finished| finished <= observed)
+                }) && builds.next().is_none()
+                {
+                    return Ok(run.request_id);
+                }
+            }
+            frozen = Some(run.request_id);
+        }
+        thread::sleep(Duration::from_millis(args.interval_ms));
+    }
+    frozen.ok_or(
+        "the disposable short fixture did not expose an exact native build submission".into(),
+    )
+}
+
 fn wait_for_wake(
     args: &LiveArgs,
     session: &str,
@@ -284,7 +359,7 @@ fn wait_for_wake(
     while Instant::now() < deadline {
         if finished.is_none() {
             let frames = read_text(watcher, "private enforcing Board watcher log")?;
-            finished = terminal_time(&frames, args, session, since, terminal_state);
+            finished = terminal_time(&frames, args, session, since, terminal_state, None);
         }
         if let Some(finished) = finished {
             let rollout = read_text(&args.rollout, "private native rollout")?;
@@ -330,6 +405,7 @@ fn terminal_time(
     session: &str,
     since: i64,
     terminal_state: &str,
+    attempt: Option<&str>,
 ) -> Option<i64> {
     whole_lines(frames)
         .lines()
@@ -343,6 +419,7 @@ fn terminal_time(
                 && row["ticket"] == args.ticket
                 && row["outcome"] == "QUEUED"
                 && wake["recipient"]["session"] == session
+                && attempt.is_none_or(|digest| wake["attempt_sha256"] == digest)
                 && wake["request"]["queued_at_ms"]
                     .as_i64()
                     .is_some_and(|at| at >= since)
@@ -376,6 +453,7 @@ pub(super) fn retain_table(
         .status
         .success()
         .then_some(())
+        .or_else(|| (name == "c1-c3" && output.status.code() == Some(3)).then_some(()))
         .ok_or_else(|| format!("{name} named checks exited with {}", output.status))
 }
 

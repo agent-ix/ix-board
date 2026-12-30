@@ -192,6 +192,7 @@ pub(crate) enum Verdict {
     Pass(String),
     Fail(String),
     Skip(String),
+    NotApplicable(String),
 }
 
 impl Verdict {
@@ -200,12 +201,16 @@ impl Verdict {
             Self::Pass(_) => "PASS",
             Self::Fail(_) => "FAIL",
             Self::Skip(_) => "NO DATA",
+            Self::NotApplicable(_) => "NOT APPLICABLE",
         }
     }
 
     pub(crate) fn reason(&self) -> &str {
         match self {
-            Self::Pass(reason) | Self::Fail(reason) | Self::Skip(reason) => reason,
+            Self::Pass(reason)
+            | Self::Fail(reason)
+            | Self::Skip(reason)
+            | Self::NotApplicable(reason) => reason,
         }
     }
 }
