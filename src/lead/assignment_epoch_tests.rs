@@ -30,13 +30,13 @@ const WAKE_TEST: &str = "lead::codex_wake::tests::declared_build_watcher_rebinds
 #[cfg(target_os = "linux")]
 mod due_stop;
 
-struct PrivateRedis {
+pub(super) struct PrivateRedis {
     child: Child,
-    url: String,
+    pub(super) url: String,
 }
 
 impl PrivateRedis {
-    fn start(directory: &std::path::Path) -> Self {
+    pub(super) fn start(directory: &std::path::Path) -> Self {
         let socket = directory.join("redis.sock");
         let child = Command::new("redis-server")
             .args(["--port", "0", "--unixsocket"])
