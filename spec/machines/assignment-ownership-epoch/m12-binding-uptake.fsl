@@ -1,0 +1,174 @@
+// Bounded M12 issuance, original E333 uptake, original E101 transport and E075 adoption and optional M14 duty evidence.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum IssuanceRoute { CoordinatorDirect, OfferedTransfer }
+enum DeliveryRoute { NativeBinding, RelayRouted }
+enum Phase { PendingIssue, Issued, Adopted, Active }
+enum DuePolicy { Unset, Configured }
+enum ReceiptCoverage { MissingEvidence, VerifiedAbsent, ExactUptake }
+record Binding {
+  assignmentId: Integer;
+  assignmentRevision: Integer;
+  issuedEpoch: Integer;
+  orderRevision: Integer;
+  caseRevision: Integer;
+  seatId: Integer;
+  generationId: Integer;
+  providerGeneration: Integer;
+  turnId: Integer;
+  messageId: Integer;
+  attemptId: Integer;
+}
+record RecordState {
+  phase: Phase;
+  deliveryRoute: DeliveryRoute;
+  originalEpoch: Integer;
+  originalOrder: Integer;
+  grantSpent: Boolean;
+  uptakeReceipt: Integer;
+  consumptionReceipt: Integer;
+  activeReceipt: Integer;
+  coordinatorDuty: Boolean;
+}
+
+function begin using v(): RecordState pure {
+  RecordState { phase: Phase::PendingIssue, deliveryRoute: DeliveryRoute::NativeBinding, originalEpoch: 1, originalOrder: 1, grantSpent: false,
+    uptakeReceipt: 0, consumptionReceipt: 0, activeReceipt: 0, coordinatorDuty: false }
+}
+function issueBinding using v(s: RecordState, route: IssuanceRoute, coordinator: Boolean,
+  grantEligible: Boolean, custodyProved: Boolean, actualOfferProved: Boolean, deliveryRoute: DeliveryRoute, policy: DuePolicy): RecordState pure {
+  if s.phase = Phase::PendingIssue and coordinator and grantEligible and custodyProved
+    and (route = IssuanceRoute::CoordinatorDirect or actualOfferProved)
+  then RecordState { phase: Phase::Issued, deliveryRoute: deliveryRoute, originalEpoch: s.originalEpoch, originalOrder: s.originalOrder,
+    grantSpent: true, uptakeReceipt: 0, consumptionReceipt: 0, activeReceipt: 0, coordinatorDuty: false }
+  else s
+}
+function sameUptake using v(a: Binding, b: Binding): Boolean pure {
+  a.assignmentId = b.assignmentId and a.assignmentRevision = b.assignmentRevision and a.issuedEpoch = b.issuedEpoch
+    and a.orderRevision = b.orderRevision and a.caseRevision = b.caseRevision and a.seatId = b.seatId
+    and a.generationId = b.generationId and a.providerGeneration = b.providerGeneration and a.turnId = b.turnId
+}
+function observeUptake using v(s: RecordState, a: Binding, b: Binding, nativeId: Integer,
+  issuerQualified: Boolean, originalRead: Boolean): RecordState pure {
+  if s.phase = Phase::Issued and s.uptakeReceipt = 0 and nativeId > 0 and issuerQualified and originalRead and sameUptake(a,b)
+  then RecordState { phase: s.phase, deliveryRoute: s.deliveryRoute, originalEpoch: s.originalEpoch, originalOrder: s.originalOrder, grantSpent: s.grantSpent,
+    uptakeReceipt: nativeId, consumptionReceipt: s.consumptionReceipt, activeReceipt: s.activeReceipt, coordinatorDuty: s.coordinatorDuty }
+  else s
+}
+function observeConsumption using v(s: RecordState, a: Binding, b: Binding,
+  transportId: Integer, originalRead: Boolean): RecordState pure {
+  if s.phase = Phase::Issued and s.deliveryRoute = DeliveryRoute::RelayRouted and s.consumptionReceipt = 0 and transportId > 0 and originalRead
+    and sameUptake(a,b) and a.messageId = b.messageId and a.attemptId = b.attemptId
+  then RecordState { phase: s.phase, deliveryRoute: s.deliveryRoute, originalEpoch: s.originalEpoch, originalOrder: s.originalOrder, grantSpent: s.grantSpent,
+    uptakeReceipt: s.uptakeReceipt, consumptionReceipt: transportId, activeReceipt: s.activeReceipt, coordinatorDuty: s.coordinatorDuty }
+  else s
+}
+function adoptIssued using v(s: RecordState, exactDelivery: Boolean, currentOriginals: Boolean,
+  exactRouteBinding: Boolean, boardReceipt: Integer): RecordState pure {
+  if s.phase = Phase::Issued and currentOriginals and exactRouteBinding and boardReceipt > 0 and s.uptakeReceipt > 0
+    and (s.deliveryRoute = DeliveryRoute::NativeBinding or (exactDelivery and s.consumptionReceipt > 0))
+  then RecordState { phase: Phase::Adopted, deliveryRoute: s.deliveryRoute, originalEpoch: s.originalEpoch, originalOrder: s.originalOrder, grantSpent: s.grantSpent,
+    uptakeReceipt: s.uptakeReceipt, consumptionReceipt: s.consumptionReceipt, activeReceipt: boardReceipt, coordinatorDuty: s.coordinatorDuty }
+  else s
+}
+function activateIssued using v(s: RecordState, distinctCaseQualification: Boolean,
+  priorSettled: Boolean): Phase pure {
+  if s.phase = Phase::Adopted and s.activeReceipt > 0 and distinctCaseQualification and priorSettled
+  then Phase::Active else s.phase
+}
+function noteMissedUptake using v(s: RecordState, policy: DuePolicy, originalClockElapsed: Boolean,
+  exactClockScope: Boolean, coverage: ReceiptCoverage): RecordState pure {
+  if s.phase = Phase::Issued and policy = DuePolicy::Configured and originalClockElapsed and exactClockScope
+    and coverage = ReceiptCoverage::VerifiedAbsent and s.uptakeReceipt = 0 and s.coordinatorDuty = false
+  then RecordState { phase: s.phase, deliveryRoute: s.deliveryRoute, originalEpoch: s.originalEpoch, originalOrder: s.originalOrder, grantSpent: s.grantSpent,
+    uptakeReceipt: s.uptakeReceipt, consumptionReceipt: s.consumptionReceipt, activeReceipt: s.activeReceipt, coordinatorDuty: true }
+  else s
+}
+function canonicalBinding using v(): Binding pure {
+  Binding { assignmentId: 1, assignmentRevision: 1, issuedEpoch: 1, orderRevision: 1,
+    caseRevision: 1, seatId: 1, generationId: 1, providerGeneration: 1, turnId: 1, messageId: 1, attemptId: 1 }
+}
+function exactBoundaries using v(): Boolean pure {
+  let a: Binding = canonicalBinding() in
+  let initialState: RecordState = begin() in
+  let issued: RecordState = issueBinding(initialState, IssuanceRoute::CoordinatorDirect, true, true, true, false, DeliveryRoute::RelayRouted, DuePolicy::Unset) in
+  let early: RecordState = observeUptake(issued, a, a, 8, true, true) in
+  let consumptionOnly: RecordState = observeConsumption(issued, a, a, 9, true) in
+  let joined: RecordState = observeConsumption(early, a, a, 9, true) in
+  let otherArrival: RecordState = observeUptake(consumptionOnly, a, a, 8, true, true) in
+  let boardAdopted: RecordState = adoptIssued(joined, true, true, true, 11) in
+  let offered: RecordState = issueBinding(initialState, IssuanceRoute::OfferedTransfer, true, true, true, true, DeliveryRoute::RelayRouted, DuePolicy::Unset) in
+  let offeredJoined: RecordState = observeConsumption(observeUptake(offered,a,a,8,true,true),a,a,9,true) in
+  let direct: RecordState = issueBinding(initialState, IssuanceRoute::CoordinatorDirect, true, true, true, false, DeliveryRoute::NativeBinding, DuePolicy::Unset) in
+  let directObserved: RecordState = observeUptake(direct,a,a,8,true,true) in
+  let directAdopted: RecordState = adoptIssued(directObserved,false,true,true,11) in
+  let wrongRelay: Binding = Binding { assignmentId: 1, assignmentRevision: 1, issuedEpoch: 1, orderRevision: 1,
+    caseRevision: 1, seatId: 1, generationId: 1, providerGeneration: 1, turnId: 1, messageId: 2, attemptId: 1 } in
+  issued.phase = Phase::Issued and issued.grantSpent and issued.uptakeReceipt = 0
+    and directAdopted.phase = Phase::Adopted and directAdopted.consumptionReceipt = 0
+    and activateIssued(directAdopted,true,true) = Phase::Active
+    and observeConsumption(directObserved,a,a,9,true).consumptionReceipt = 0
+    and adoptIssued(observeConsumption(early,a,wrongRelay,9,true), true,true,true,11).phase = Phase::Issued
+    and issueBinding(initialState, IssuanceRoute::OfferedTransfer, true, true, true, false, DeliveryRoute::RelayRouted, DuePolicy::Unset).phase = Phase::PendingIssue
+    and issueBinding(initialState, IssuanceRoute::CoordinatorDirect, false, true, true, false, DeliveryRoute::RelayRouted, DuePolicy::Configured).phase = Phase::PendingIssue
+    and observeUptake(initialState,a,a,8,true,true).uptakeReceipt = 0
+    and early.phase = Phase::Issued and early.uptakeReceipt = 8 and early.activeReceipt = 0
+    and observeUptake(early,a,a,8,true,true).uptakeReceipt = 8
+    and observeUptake(early,a,a,16,true,true).uptakeReceipt = 8
+    and adoptIssued(early, true, true, true, 11).phase = Phase::Issued
+    and adoptIssued(consumptionOnly, true, true, true, 11).phase = Phase::Issued
+    and joined.uptakeReceipt = otherArrival.uptakeReceipt and joined.consumptionReceipt = otherArrival.consumptionReceipt
+    and adoptIssued(joined, false, true, true, 11).phase = Phase::Issued
+    and adoptIssued(joined, true, false, true, 11).phase = Phase::Issued
+    and adoptIssued(joined, true, true, false, 11).phase = Phase::Issued
+    and offered.phase = Phase::Issued and offeredJoined.uptakeReceipt = 8
+    and adoptIssued(offeredJoined,true,true,true,11).phase = Phase::Adopted
+    and boardAdopted.phase = Phase::Adopted and boardAdopted.activeReceipt = 11
+    and boardAdopted.originalEpoch = issued.originalEpoch and boardAdopted.grantSpent
+    and adoptIssued(boardAdopted,true,true,true,13).activeReceipt = 11
+    and activateIssued(early,true,true) = Phase::Issued
+    and activateIssued(boardAdopted,false,true) = Phase::Adopted
+    and activateIssued(boardAdopted,true,false) = Phase::Adopted
+    and activateIssued(boardAdopted,true,true) = Phase::Active
+}
+function negativeSources using v(): Boolean pure {
+  let a: Binding = canonicalBinding() in
+  let ids: Sequence<Integer>[3, 3] = sequence[0,1,2] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let live: RecordState = issueBinding(begin(), IssuanceRoute::CoordinatorDirect, true,true,true,false, DeliveryRoute::RelayRouted,DuePolicy::Unset) in
+  forall(seatId in ids: forall(generationId in ids: forall(providerGeneration in ids: forall(turnId in ids:
+    forall(assignmentRevision in ids: forall(issuer in flags: forall(originalRead in flags:
+      let observed: Binding = Binding { assignmentId: 1, assignmentRevision: assignmentRevision,
+        issuedEpoch: 1, orderRevision: 1, caseRevision: 1, seatId: seatId, generationId: generationId,
+        providerGeneration: providerGeneration, turnId: turnId, messageId: 1, attemptId: 1 } in
+      (observeUptake(live,a,observed,8,issuer,originalRead).uptakeReceipt = 8) =
+        (seatId = 1 and generationId = 1 and providerGeneration = 1 and turnId = 1 and assignmentRevision = 1 and issuer and originalRead)
+  )))))))
+  and forall(msg in ids: forall(attemptId in ids: forall(originalRead in flags:
+    let observed: Binding = Binding { assignmentId: 1, assignmentRevision: 1, issuedEpoch: 1,
+      orderRevision: 1, caseRevision: 1, seatId: 1, generationId: 1, providerGeneration: 1, turnId: 1, messageId: msg, attemptId: attemptId } in
+    (observeConsumption(live,a,observed,9,originalRead).consumptionReceipt = 9) = (msg = 1 and attemptId = 1 and originalRead)
+  )))
+}
+function uptakeClock using v(): Boolean pure {
+  let policies: Sequence<DuePolicy>[2, 2] = sequence[DuePolicy::Unset,DuePolicy::Configured] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let grades: Sequence<ReceiptCoverage>[3, 3] = sequence[ReceiptCoverage::MissingEvidence, ReceiptCoverage::VerifiedAbsent,
+    ReceiptCoverage::ExactUptake] in
+  let a: Binding = canonicalBinding() in
+  forall(policy in policies: forall(elapsed in flags: forall(exactClockScope in flags: forall(coverage in grades:
+    let issued: RecordState = issueBinding(begin(), IssuanceRoute::CoordinatorDirect,true,true,true,false,DeliveryRoute::NativeBinding,policy) in
+    let due: RecordState = noteMissedUptake(issued,policy,elapsed,exactClockScope,coverage) in
+    let late: RecordState = observeUptake(due,a,a,8,true,true) in
+    let replay: RecordState = noteMissedUptake(due,policy,elapsed,exactClockScope,coverage) in
+    issued.phase = Phase::Issued and due.phase = issued.phase and due.originalEpoch = issued.originalEpoch
+      and due.originalOrder = issued.originalOrder and due.grantSpent = issued.grantSpent
+      and due.coordinatorDuty = (policy = DuePolicy::Configured and elapsed and exactClockScope and coverage = ReceiptCoverage::VerifiedAbsent)
+      and replay.coordinatorDuty = due.coordinatorDuty and late.uptakeReceipt = 8
+      and noteMissedUptake(late,policy,elapsed,exactClockScope,coverage).coordinatorDuty = due.coordinatorDuty
+  ))))
+}
+function checkBindingUptake using v(): Boolean pure {
+  exactBoundaries() and negativeSources() and uptakeClock()
+}

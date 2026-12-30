@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m12-binding-uptake.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/M12/binding-uptake",
+        "document": "M12-AssignmentOwnershipEpoch",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "checkBindingUptake",
+      "arguments": []
+    }
+  }
+}

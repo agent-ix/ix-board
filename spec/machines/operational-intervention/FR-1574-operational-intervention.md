@@ -56,7 +56,7 @@ When a claimant requests dispatch, the claimant shall re-read the exact live cla
 |---|---|---|
 | 1 AssignEligibleWork | Coordinator requests M12 proposal | E073 for exact eligible lane/role and order |
 | 2 ResumeAssignedWork | Lead receives authorized same-ticket order | Case move, artifact or verified scoped progress |
-| 3 AdvanceQueuedAssignment | Lead receives authorized unstarted assignment order | E075 or E040 for the exact member |
+| 3 AdvanceQueuedAssignment | Lead receives authorized unstarted assignment order | Original E333 through exact M12 readback for turn uptake. E075 or E040 supplies its own separately qualified adoption or case progress |
 | 4 AnswerAuthorizedDialog | Standing-order executor uses M34 | E069 on the exact dialog and session |
 | 5 RouteExternalBlock | Coordinator routes to lead or named blocker owner | Verified blocker disposition |
 | 6 RouteStuckExecution | Coordinator reaches session owner | Scoped progress and no longer stuck |
@@ -82,6 +82,8 @@ When a claimant requests dispatch, the claimant shall re-read the exact live cla
 | 26 RequestOperatorDecision | Authorized lead uses M23 to file the operator request | E110 for the exact escalation |
 | 27 ReconcilePrematureClosure | Board closure controller uses M48 | E202 or exact tracker reopen readback |
 | 28 RestoreRoleAuthority | Runtime owner uses M27 and M21 re-adoption | E075 on current generation and role |
+
+For a binding coordinator order, M14 keys the uptake window and any overdue coordinator obligation to the exact original issued Assignment and revision, declared recipient seat scope and owning clock policy. An unset duration creates no time-based obligation. After the declared window elapses, a current verified absence of a matching seat-authenticated M29 E333 permits the coordinator obligation. An unreadable start history leaves the condition unknown. A matching original E333 read back through M12 clears that uptake condition even if downstream E075 is still pending. Preserve the original binding and epoch throughout. Existing authorized blocker reports remain independently observable.
 
 On exhausted budget, resolve the route using the declared obligation and the exact applicable escalation policy. D-046 records provisional policy entries for existing capabilities. Those entries route lead-owned obligations to the coordinator and planner-owned or coordinator-owned obligations to the owner, subject to owner override. A coder duty follows the same lead route when the policy authorizes that delegation. Additional declarations can provide their own routes. A missing or conflicting applicable policy leaves a named hold. Host policy changes use the applicable configured operator with the named host owner recorded. Independently owned provider or resource evidence retains its owner and existing receipt. Pause exemptions are only explicitly configured narrow investigation, ownership/provider reconciliation, RepairWake, RequestOperatorDecision and CompleteDrain actions. InvestigateUnreadLane may inspect fresh read evidence during pause. Sending a message or causing another effect needs its own exact pause-exemption clause.
 
