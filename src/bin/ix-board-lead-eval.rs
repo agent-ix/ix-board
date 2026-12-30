@@ -26,11 +26,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Preflight, run, or retire a private native code-lead fixture.
+    /// Run a disposable fixture or adopt a real lane's assigned case.
     Fixture {
         /// Fixture operation and its launch configuration or run directory.
         #[arg(value_names = ["OPERATION", "PATH", "ACTION"], num_args = 2..=3)]
         args: Vec<String>,
+        /// Verify the real-lane adoption prerequisites without writing a case.
+        #[arg(long)]
+        preflight: bool,
     },
     /// Drive a named scenario on a disposable configured Herdr code lead.
     Live(code_lead_eval::live::LiveArgs),
@@ -566,8 +569,8 @@ fn collect_live_c6(
 
 fn run(cli: Cli) -> ExitCode {
     let command = match cli.command {
-        Command::Fixture { args } => {
-            return match code_lead_eval::fixture_setup::dispatch(&args) {
+        Command::Fixture { args, preflight } => {
+            return match code_lead_eval::fixture_setup::dispatch(&args, preflight) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("Disposable fixture incomplete: {error}");
@@ -1460,10 +1463,26 @@ mod tests {
             let cli = Cli::try_parse_from(["ix-board-lead-eval", "fixture", mode, "fixture.json"])
                 .unwrap();
             assert!(
-                matches!(cli.command, Command::Fixture { args } if args == [mode, "fixture.json"])
+                matches!(cli.command, Command::Fixture { args, preflight: false } if args == [mode, "fixture.json"])
             );
             assert!(Cli::try_parse_from(["ix-board-lead-eval", "fixture", mode]).is_err());
         }
+    }
+
+    #[test]
+    fn real_adoption_accepts_the_documented_read_only_flag() {
+        let cli = Cli::try_parse_from([
+            "ix-board-lead-eval",
+            "fixture",
+            "adopt-real",
+            "adoption.json",
+            "--preflight",
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Command::Fixture { args, preflight: true }
+            if args == ["adopt-real", "adoption.json"])
+        );
     }
 
     #[test]

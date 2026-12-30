@@ -140,18 +140,16 @@ fn scope_matches(rows: &[Value], tickets: &[String]) -> bool {
             .all(|(row, ticket)| row["kind"] == "ticket" && row["id"] == ticket.as_str())
 }
 
-pub(crate) fn dispatch(args: &[String]) -> std::result::Result<(), String> {
+pub(crate) fn dispatch(args: &[String], preflight: bool) -> std::result::Result<(), String> {
     let result = match args {
+        [mode, config] if mode == "adopt-real" => real_adoption::run(config, preflight),
+        _ if preflight => Err("--preflight is only valid for fixture adopt-real".into()),
         [mode, file] if matches!(mode.as_str(), "run" | "dry" | "preflight" | "writable-readback") => {
             run::start(file, mode)
         }
         [mode, root] if mode == "retire" => runtime::retire_assets(root),
         [mode, root, action] if mode == "coordinate" => coord::native(root, action),
         [mode, root] if mode == "observe-d2" => d2::observe(root),
-        [mode, config] if mode == "adopt-real" => real_adoption::run(config, false),
-        [mode, config, flag] if mode == "adopt-real" && flag == "--preflight" => {
-            real_adoption::run(config, true)
-        }
         _ => Err("usage: ix-board-lead-eval fixture {preflight|dry|run} PRIVATE_LAUNCH_JSON, fixture retire PRIVATE_RUN_ROOT, or fixture adopt-real CONFIG [--preflight]".into()),
     };
     result.map_err(|error| error.to_string())
