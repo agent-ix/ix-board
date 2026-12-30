@@ -95,7 +95,7 @@ pub(super) fn attest(args: AttestArgs) -> ExitCode {
 pub(super) fn verify(args: SiteArgs) -> ExitCode {
     #[cfg(target_os = "linux")]
     let result = args.binding().and_then(|binding| {
-        crate::agents::lead_eval::verify_resume_attachment(&native_binding(&binding))
+        crate::agents::lead_eval::verify_resume_attachment(None, &native_binding(&binding))
             .map_err(str::to_owned)
     });
     #[cfg(not(target_os = "linux"))]

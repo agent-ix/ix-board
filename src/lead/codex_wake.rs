@@ -408,6 +408,7 @@ fn fence_recipient(
 }
 
 fn verify_replacement(
+    program: &str,
     former: &WorkBinding,
     binding: &Binding,
 ) -> Result<FencedRecipient, &'static str> {
@@ -416,16 +417,13 @@ fn verify_replacement(
         if relay_core::machine_name().ok().as_ref() != Some(&former.machine) {
             return Err("replacement Codex process fencing requires the original local host");
         }
-        fence_recipient(
-            former,
-            binding,
-            former_pid_absent,
-            crate::agents::lead_eval::verify_resume_attachment,
-        )
+        fence_recipient(former, binding, former_pid_absent, |binding| {
+            crate::agents::lead_eval::verify_resume_attachment(Some(program), binding)
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (former, binding);
+        let _ = (program, former, binding);
         Err("local replacement Codex process fencing unavailable")
     }
 }
@@ -446,7 +444,7 @@ pub(super) fn resume_projection_binding(report: &Report) -> Result<FencedRecipie
     if wait.evidence.declared_case.is_none() {
         return Err("accepted Stop has no declared case receipt");
     }
-    verify_replacement(&wait.evidence.recipient, &report.binding)
+    verify_replacement(&report.program, &wait.evidence.recipient, &report.binding)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -699,7 +697,10 @@ impl Watch {
                     Some(rebind_from_stored(
                         &stored,
                         &expected,
-                        |previous| verify_replacement(previous, &report.binding).map(|_| ()),
+                        |previous| {
+                            verify_replacement(&report.program, previous, &report.binding)
+                                .map(|_| ())
+                        },
                         |stored, replacement| {
                             relay
                                 .rebind_scoped_codex_wake(stored, replacement)
@@ -1027,7 +1028,7 @@ fn declared_case_for_delivery(
             return Err("replacement Codex build wake has a pending independent case move");
         }
         let (work, assignment) = declared_work(report)?;
-        let fenced = verify_replacement(&wait.evidence.recipient, &work.binding)?;
+        let fenced = verify_replacement(&report.program, &wait.evidence.recipient, &work.binding)?;
         if fenced.binding() != resumed.former.binding()
             || rebound_lease(wait, lease, &lease.recipient).as_ref() != Some(lease)
             || !same_assignment(lease, report, &lease.watcher, &lease.recipient)

@@ -60,11 +60,17 @@ pub(crate) fn native_interval(binding: &Binding) -> Result<Probe, String> {
 
 /// Check the attached thread reported by the exact live role's Herdr server.
 #[implements("FR-058-AC-5")]
-pub(crate) fn verify_resume_attachment(binding: &Binding) -> Result<(), &'static str> {
+pub(crate) fn verify_resume_attachment(
+    program: Option<&str>,
+    binding: &Binding,
+) -> Result<(), &'static str> {
     let (process, _, home, socket) =
         configured_role(binding).map_err(|_| "replacement Codex role unavailable")?;
     if !herdr_has_resume_thread(binding, &socket)? {
-        verify_declared_resume_role(binding, &home, &socket)?;
+        let configured_program = verify_declared_resume_role(binding, &home, &socket)?;
+        if program.is_some_and(|program| program != configured_program) {
+            return Err("replacement Codex role is outside the requested program");
+        }
         let recipient = crate::lead::codex_wake::work_binding(binding)
             .ok_or("invalid retained Codex resume binding")?;
         let proof = relay_core::codex_resume::verify(&relay_core::codex_resume::ResumeSite {
@@ -76,7 +82,7 @@ pub(crate) fn verify_resume_attachment(binding: &Binding) -> Result<(), &'static
         })
         .map_err(|_| "protected Codex resume evidence unavailable")?
         .ok_or("protected Codex resume completion unavailable")?;
-        if proof.session != recipient.session || proof.home != home {
+        if !resume_proof_matches(&proof, &recipient, &home, &configured_program) {
             return Err("protected Codex resume completion does not match the current role");
         }
     }
@@ -84,6 +90,15 @@ pub(crate) fn verify_resume_attachment(binding: &Binding) -> Result<(), &'static
         .still_current()
         .then_some(())
         .ok_or("replacement Codex process changed during native attachment verification")
+}
+
+fn resume_proof_matches(
+    proof: &relay_core::codex_resume::VerifiedResume,
+    recipient: &relay_core::work::WorkBinding,
+    home: &Path,
+    program: &str,
+) -> bool {
+    proof.session == recipient.session && proof.home == home && proof.program == program
 }
 
 fn herdr_has_resume_thread(binding: &Binding, socket: &Path) -> Result<bool, &'static str> {
@@ -614,6 +629,28 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-5")]
+    fn protected_resume_requires_the_exact_configured_program() {
+        let binding = relay_core::work::WorkBinding {
+            machine: "titan".parse().unwrap(),
+            pane: "w1:p1".parse().unwrap(),
+            session: "thread".parse().unwrap(),
+            process_id: 123,
+            kind: "codex".into(),
+            address: "titan:dev:lead".into(),
+        };
+        let home = Path::new("/roles/lead");
+        let proof = relay_core::codex_resume::VerifiedResume {
+            session: binding.session.clone(),
+            home: home.into(),
+            program: "AIDLC".into(),
+            turn_id: "native-turn".into(),
+        };
+        assert!(super::resume_proof_matches(&proof, &binding, home, "AIDLC"));
+        assert!(!super::resume_proof_matches(&proof, &binding, home, "DEV"));
     }
 
     #[test]

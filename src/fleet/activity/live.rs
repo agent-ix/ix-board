@@ -42,9 +42,9 @@ pub trait Reader: Sync {
         _pane: &str,
         request: &crate::agents::ProbeRequest,
         timeout: Duration,
-        requires_resume_proof: bool,
+        resume_program: Option<&str>,
     ) -> Result<(crate::agents::Probe, Option<u32>), String> {
-        if requires_resume_proof {
+        if resume_program.is_some() {
             return Err("protected local Codex resume proof unavailable".into());
         }
         self.probe(None, request, timeout)
@@ -104,7 +104,7 @@ impl Reader for SystemReader {
         pane: &str,
         request: &crate::agents::ProbeRequest,
         timeout: Duration,
-        requires_resume_proof: bool,
+        resume_program: Option<&str>,
     ) -> Result<(crate::agents::Probe, Option<u32>), String> {
         let start = Instant::now();
         let raw = self.read(
@@ -116,8 +116,8 @@ impl Reader for SystemReader {
             serde_json::from_str(&raw).map_err(|_| "invalid Codex recipient snapshot")?;
         let binding = codex_recipient_binding(&snapshot, lane, pane, request)
             .ok_or("Codex recipient snapshot does not match the live native lane")?;
-        if requires_resume_proof {
-            crate::agents::lead_eval::verify_resume_attachment(binding)?;
+        if let Some(program) = resume_program {
+            crate::agents::lead_eval::verify_resume_attachment(Some(program), binding)?;
         }
         let probe = crate::agents::SystemHost::local()
             .with_timeout(timeout.saturating_sub(start.elapsed()))
@@ -1131,6 +1131,7 @@ fn collect_for(
                                 Some((agent, session))
                             }
                             None if read.target.is_none()
+                                && config.program.is_some()
                                 && agent.agent == "codex"
                                 && reported == 0 =>
                             {
@@ -1181,7 +1182,10 @@ fn collect_for(
                             &agent.pane_id,
                             &request,
                             timeout,
-                            agent.session_id().is_none(),
+                            config
+                                .program
+                                .as_deref()
+                                .filter(|_| agent.session_id().is_none()),
                         ) {
                             Ok((probe, process_id)) => (Ok(probe), process_id),
                             Err(reason) => (Err(reason), None),
@@ -2835,10 +2839,11 @@ mod host_tests {
             pane: &str,
             request: &crate::agents::ProbeRequest,
             timeout: Duration,
-            requires_resume_proof: bool,
+            resume_program: Option<&str>,
         ) -> Result<(crate::agents::Probe, Option<u32>), String> {
             self.queried.lock().unwrap().push(format!("{lane}/{pane}"));
-            if requires_resume_proof {
+            if let Some(program) = resume_program {
+                assert_eq!(program, "AIDLC");
                 if !self.resume_verified {
                     return Err("native resume completion is not verified".into());
                 }
@@ -3013,6 +3018,11 @@ mod host_tests {
         assert!(local[lane].native.is_some());
 
         reader.missing_session = true;
+        reader.queried.get_mut().unwrap().clear();
+        let unscoped = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert!(reader.queried.get_mut().unwrap().is_empty());
+        assert!(unscoped[lane].native.is_none());
+        config.program = Some("AIDLC".into());
         reader.queried.get_mut().unwrap().clear();
         let unverified = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
         assert_eq!(*reader.queried.get_mut().unwrap(), [format!("{lane}/p2")]);
