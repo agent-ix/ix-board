@@ -23,7 +23,7 @@ struct Registered {
     wake: String,
     job: String,
     attempt: String,
-    request: CodexWakeRequest,
+    running_at_ms: i64,
 }
 
 /// Join read-only Board, native-turn and attributed-build evidence for C1.
@@ -165,7 +165,7 @@ pub(crate) fn wait_proof_with_sources(
     Ok(WaitProof {
         turn_id: native.turn_id,
         request_id,
-        request_started_at_ms: registered.request.running_at_ms,
+        request_started_at_ms: registered.running_at_ms,
         job: registered.job,
         wake: registered.wake,
         stop_attempt,
@@ -256,7 +256,7 @@ fn registered(
             wake: wake.into(),
             job: job.into(),
             attempt: attempt.into(),
-            request,
+            running_at_ms: request.running_at_ms,
         });
     }
     if found.is_empty() {
@@ -793,20 +793,7 @@ mod tests {
             wake: format!("codex-wake-v2:{}", "a".repeat(64)),
             job: "b".repeat(16),
             attempt: "b".repeat(64),
-            request: serde_json::from_value(json!({
-                "version":1,
-                "program":"TEST",
-                "lane":"test:workspace:lead",
-                "ticket":"SWM-TEST",
-                "attempt_sha256":"b".repeat(64),
-                "scope_set_at_ms":1,
-                "ticket_epoch_ms":1,
-                "queued_at_ms":1,
-                "running_at_ms":1,
-                "observed_at_ms":1,
-                "watcher":{"process_id":1,"address":"test","kind":"codex"},
-                "recipient":{"process_id":2,"address":"test:workspace:lead","kind":"codex","session":"session-test"}
-            })).unwrap(),
+            running_at_ms: 1,
         };
         let board = json!({"halt_declarations":[
             {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},
