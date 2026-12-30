@@ -207,31 +207,90 @@ fn terminal_completion(program: &str, lane: &str, row: &Value) -> bool {
     let Some(ticket) = row["ticket"].as_str().filter(|ticket| !ticket.is_empty()) else {
         return false;
     };
-    if row["action"].as_str().is_none() {
-        return false;
-    }
     let wake = &row["codex_wake"];
-    wake.is_object()
-        && wake["completion"].is_object()
-        && wake["request"]["program"].as_str() == Some(program)
-        && wake["request"]["lane"].as_str() == Some(lane)
-        && wake["request"]["ticket"].as_str() == Some(ticket)
+    let Some((lease_id, attempt)) = registered_identity(wake, program, lane, ticket) else {
+        return false;
+    };
+    let completion = &wake["completion"];
+    let finished = completion["finished_at_ms"].as_i64();
+    let terminal_state = completion["terminal_state"].as_str();
+    let expected_action = match terminal_state {
+        Some("succeeded") => "CHECK_WORK",
+        Some("failed" | "timed_out" | "cancelled" | "refused" | "supervisor_lost") => "CHECK_BUILD",
+        _ => return false,
+    };
+    completion["lease_id"].as_str() == Some(lease_id)
+        && completion["attempt_sha256"].as_str() == Some(attempt)
+        && finished.is_some_and(|at| {
+            at > 0
+                && wake["request"]["running_at_ms"]
+                    .as_i64()
+                    .is_some_and(|running| at >= running)
+        })
+        && row["action"].as_str() == Some(expected_action)
 }
 
 fn registered_wait(program: &str, lane: &str, row: &Value) -> bool {
     let Some(ticket) = row["ticket"].as_str().filter(|ticket| !ticket.is_empty()) else {
         return false;
     };
-    if row["action"].as_str().is_none() {
-        return false;
-    }
     let wake = &row["codex_wake"];
-    wake["wake"]
-        .as_str()
-        .is_some_and(|value| value.starts_with("codex-wake-v2:"))
-        && wake["request"]["program"].as_str() == Some(program)
-        && wake["request"]["lane"].as_str() == Some(lane)
-        && wake["request"]["ticket"].as_str() == Some(ticket)
+    row.get("action") == Some(&Value::Null)
+        && registered_identity(wake, program, lane, ticket).is_some()
+        && wake["completion"].is_null()
+}
+
+fn registered_identity<'a>(
+    wake: &'a Value,
+    program: &str,
+    lane: &str,
+    ticket: &str,
+) -> Option<(&'a str, &'a str)> {
+    let lease_id = lease_id(wake["wake"].as_str()?)?;
+    let attempt = wake["attempt_sha256"].as_str()?;
+    (wake.is_object()
+        && wake["job"].as_str() == attempt.get(..16)
+        && valid_sha256(attempt)
+        && wake["expires_at_ms"]
+            .as_i64()
+            .is_some_and(|expires| expires > 0)
+        && request_matches(&wake["request"], program, lane, ticket, attempt)
+        && wake["watcher"].is_object()
+        && wake["recipient"].is_object()
+        && wake["recipient"]["address"].as_str() == Some(lane)
+        && wake["recipient"]["kind"].as_str() == Some("codex")
+        && wake["scope_revision"].as_u64().is_some())
+    .then_some((lease_id, attempt))
+}
+
+fn request_matches(
+    request: &Value,
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    attempt: &str,
+) -> bool {
+    request["version"].as_u64() == Some(1)
+        && request["program"].as_str() == Some(program)
+        && request["lane"].as_str() == Some(lane)
+        && request["ticket"].as_str() == Some(ticket)
+        && request["attempt_sha256"].as_str() == Some(attempt)
+}
+
+fn lease_id(wake: &str) -> Option<&str> {
+    let id = wake.strip_prefix("codex-wake-v2:")?;
+    (id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    .then_some(id)
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn reason(row: &Value, field: &str) -> String {
@@ -313,6 +372,8 @@ mod tests {
 
     const PROGRAM: &str = "TEST";
     const LANE: &str = "test:workspace:lead";
+    const LEASE_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const ATTEMPT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn capture(text: &str) -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
@@ -362,51 +423,32 @@ mod tests {
 
     #[test]
     fn registered_wait_needs_its_registration_evidence() {
-        let registered = serde_json::json!({
-            "wake": "codex-wake-v2:test",
-            "request": {"program": PROGRAM, "lane": LANE, "ticket": "SWM-TEST"}
-        });
-        let mut valid_frame = serde_json::json!({
-            "program": PROGRAM,
-            "complete": true,
-            "recovery": [{
-                "lane": LANE,
-                "outcome": "WAIT_REGISTERED",
-                "ticket": "SWM-TEST",
-                "action": "review",
-                "codex_wake": registered
-            }]
-        });
+        let valid_frame = watcher_row("WAIT_REGISTERED", "SWM-TEST", Value::Null, None);
         let (_directory, path) = capture(&format!("{}\n", valid_frame));
         assert!(inspect_capture(PROGRAM, LANE, &path).passed);
-        valid_frame["recovery"][0]["codex_wake"] = Value::Null;
-        fs::write(&path, format!("{}\n", valid_frame)).unwrap();
+        let mut invalid_frame = watcher_row("WAIT_REGISTERED", "SWM-TEST", Value::Null, None);
+        invalid_frame["recovery"][0]["codex_wake"]["request"]["lane"] =
+            serde_json::json!("other:workspace:lead");
+        fs::write(&path, format!("{}\n", invalid_frame)).unwrap();
         assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
     }
 
     #[test]
     fn terminal_delivery_outcomes_need_a_matching_completion_envelope() {
-        let completed = |outcome: &str, reason: Option<&str>, request_ticket: &str| {
-            let mut row = serde_json::json!({
-                "program": PROGRAM,
-                "complete": true,
-                "recovery": [{
-                    "lane": LANE,
-                    "outcome": outcome,
-                    "ticket": "SWM-TEST",
-                    "action": "review",
-                    "reason": reason,
-                    "codex_wake": {
-                        "request": {
-                            "program": PROGRAM,
-                            "lane": LANE,
-                            "ticket": request_ticket
-                        },
-                        "completion": {"state": "succeeded"}
-                    }
-                }]
-            });
-            row.to_string()
+        let completed = |outcome: &str, reason: Option<&str>| {
+            let mut row = watcher_row(
+                outcome,
+                "SWM-TEST",
+                serde_json::json!({
+                    "lease_id": LEASE_ID,
+                    "attempt_sha256": ATTEMPT,
+                    "finished_at_ms": 1234,
+                    "terminal_state": "succeeded"
+                }),
+                Some(reason),
+            );
+            row["recovery"][0]["action"] = serde_json::json!("CHECK_WORK");
+            row
         };
         for (outcome, reason) in [
             ("QUEUED", None),
@@ -417,12 +459,72 @@ mod tests {
                 Some("accepted Stop or current idle delivery unavailable"),
             ),
         ] {
-            let (_directory, path) =
-                capture(&format!("{}\n", completed(outcome, reason, "SWM-TEST")));
+            let (_directory, path) = capture(&format!("{}\n", completed(outcome, reason)));
             assert!(inspect_capture(PROGRAM, LANE, &path).passed, "{outcome}");
         }
-        let (_directory, path) = capture(&format!("{}\n", completed("QUEUED", None, "SWM-OTHER")));
-        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+        let mut bad_lease = completed("QUEUED", None);
+        bad_lease["recovery"][0]["codex_wake"]["completion"]["lease_id"] =
+            serde_json::json!("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        let mut bad_finished = completed("QUEUED", None);
+        bad_finished["recovery"][0]["codex_wake"]["completion"]["finished_at_ms"] =
+            serde_json::json!(0);
+        let mut before_running = completed("QUEUED", None);
+        before_running["recovery"][0]["codex_wake"]["completion"]["finished_at_ms"] =
+            serde_json::json!(1232);
+        let mut bad_action = completed("QUEUED", None);
+        bad_action["recovery"][0]["action"] = serde_json::json!("CHECK_BUILD");
+        let mut unsupported_terminal = completed("QUEUED", None);
+        unsupported_terminal["recovery"][0]["codex_wake"]["completion"]["terminal_state"] =
+            serde_json::json!("running");
+        for invalid in [
+            bad_lease,
+            bad_finished,
+            before_running,
+            bad_action,
+            unsupported_terminal,
+        ] {
+            let (_directory, path) = capture(&format!("{}\n", invalid));
+            assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+        }
+    }
+
+    fn watcher_row(outcome: &str, ticket: &str, completion: Value, reason: Option<&str>) -> Value {
+        let mut row = serde_json::json!({
+            "program": PROGRAM,
+            "complete": true,
+            "recovery": [{
+                "lane": LANE,
+                "outcome": outcome,
+                "ticket": ticket,
+                "action": null,
+                "reason": reason,
+                "codex_wake": {
+                    "wake": format!("codex-wake-v2:{LEASE_ID}"),
+                    "job": &ATTEMPT[..16],
+                    "attempt_sha256": ATTEMPT,
+                    "expires_at_ms": 9999,
+                    "request": {
+                        "version": 1,
+                        "program": PROGRAM,
+                        "lane": LANE,
+                        "ticket": ticket,
+                        "attempt_sha256": ATTEMPT,
+                        "running_at_ms": 1233
+                    },
+                    "watcher": {},
+                    "recipient": {"address": LANE, "kind": "codex"},
+                    "scope_revision": 1,
+                    "completion": completion
+                }
+            }]
+        });
+        if completion.is_null() {
+            row["recovery"][0]["codex_wake"]
+                .as_object_mut()
+                .unwrap()
+                .remove("completion");
+        }
+        row
     }
 
     #[test]
