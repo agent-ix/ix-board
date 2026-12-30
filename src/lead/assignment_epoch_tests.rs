@@ -23,7 +23,8 @@ const PROGRAM: &str = "AIDLC";
 const TICKET: &str = "SWM-1389";
 const PREFIX: &str = "assignment-epoch:";
 const CHILD: &str = "IX_BOARD_ASSIGNMENT_EPOCH_TEST_CHILD";
-const TEST: &str = "lead::assignment_epoch_tests::fleet_assign_epoch_allows_case_adoption_and_declared_lead_check";
+const TEST: &str =
+    "lead::assignment_epoch_tests::fleet_assign_epoch_allows_case_adoption_and_declared_lead_check";
 const WAKE_TEST: &str = "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry";
 
 struct PrivateRedis {
@@ -37,7 +38,14 @@ impl PrivateRedis {
         let child = Command::new("redis-server")
             .args(["--port", "0", "--unixsocket"])
             .arg(&socket)
-            .args(["--unixsocketperm", "700", "--save", "", "--appendonly", "no"])
+            .args([
+                "--unixsocketperm",
+                "700",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -48,16 +56,22 @@ impl PrivateRedis {
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(mut connection) = redis::Client::open(server.url.as_str())
-                .and_then(|client| client.get_connection())
+            if let Ok(mut connection) =
+                redis::Client::open(server.url.as_str()).and_then(|client| client.get_connection())
                 && redis::cmd("PING")
                     .query::<String>(&mut connection)
                     .is_ok_and(|reply| reply == "PONG")
             {
                 return server;
             }
-            assert!(server.child.try_wait().unwrap().is_none(), "private Redis exited");
-            assert!(Instant::now() < deadline, "private Redis did not become ready");
+            assert!(
+                server.child.try_wait().unwrap().is_none(),
+                "private Redis exited"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "private Redis did not become ready"
+            );
             std::thread::yield_now();
         }
     }
@@ -94,9 +108,15 @@ fn fleet_assign_epoch_allows_case_adoption_and_declared_lead_check() {
             .env("IX_RELAY_PREFIX", PREFIX)
             .env("IX_RELAY_MACHINE", "host-c")
             .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
-            .env("IX_RELAY_CONFIG", directory.path().join("absent-relay.toml"))
+            .env(
+                "IX_RELAY_CONFIG",
+                directory.path().join("absent-relay.toml"),
+            )
             .env("IX_BOARD_CONFIG_PATH", &settings)
-            .env("IX_BOARD_LEDGER_PATH", directory.path().join("fleet.sqlite3"))
+            .env(
+                "IX_BOARD_LEDGER_PATH",
+                directory.path().join("fleet.sqlite3"),
+            )
             .env("HOME", directory.path())
             .env("XDG_STATE_HOME", directory.path())
             .env_remove("LINEAR_API_KEY")
@@ -187,7 +207,11 @@ fn assigned_case_scenario() {
     };
     let request = AssignRequest::new(
         LANE.into(),
-        vec![ScopeRef { kind: ScopeRefKind::Ticket, id: TICKET.into(), label: None }],
+        vec![ScopeRef {
+            kind: ScopeRefKind::Ticket,
+            id: TICKET.into(),
+            label: None,
+        }],
         None,
         COORDINATOR,
         Some(COORDINATOR.into()),
@@ -197,8 +221,14 @@ fn assigned_case_scenario() {
     assert!(assigned.succeeded(), "{assigned:#?}");
     let now = relay.relay_now_ms().unwrap();
     let work = relay.work_snapshot(&binding, now).unwrap();
-    assert_eq!(work.scope.as_ref().unwrap().set_at_ms, assigned.scope_set_at_ms);
-    let mut raw = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+    assert_eq!(
+        work.scope.as_ref().unwrap().set_at_ms,
+        assigned.scope_set_at_ms
+    );
+    let mut raw = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
     let key = epochs::scope_versions_key(PREFIX);
     let (revision, record) = epochs::read_scope_version(&mut raw, &key, LANE).unwrap();
     let record = record.expect("the real fleet assign writer must produce an epoch");
@@ -210,7 +240,13 @@ fn assigned_case_scenario() {
     assert_eq!(persisted.tickets[TICKET], assigned.scope_set_at_ms);
     let replay = assign(&mut relay, &mut ledger, &request, &batch, &caller).unwrap();
     assert_eq!(replay.scope_set_at_ms, assigned.scope_set_at_ms);
-    assert_eq!(epochs::read_scope_version(&mut raw, &key, LANE).unwrap().1.as_deref(), Some(record.as_str()));
+    assert_eq!(
+        epochs::read_scope_version(&mut raw, &key, LANE)
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(record.as_str())
+    );
 
     // The Linux host-local native inventory is an external boundary fixture on macOS.
     // Epoch reads, adoption, protected case projection and the check attachment stay real.
@@ -227,36 +263,85 @@ fn assigned_case_scenario() {
             policy,
             &definition,
             COORDINATOR,
-            &adopt::Request { lane: LANE, ticket: TICKET, state: "Building", evidence: &evidence },
-            &adopt::VerifiedTarget { work: &work, native: &sample, assignment: &assignment, now_ms: now },
+            &adopt::Request {
+                lane: LANE,
+                ticket: TICKET,
+                state: "Building",
+                evidence: &evidence,
+            },
+            &adopt::VerifiedTarget {
+                work: &work,
+                native: &sample,
+                assignment: &assignment,
+                now_ms: now,
+            },
         )
         .unwrap();
     assert_eq!(adopted.scope_revision, persisted.revision);
     assert_eq!(adopted.scope_set_at_ms, persisted.set_at_ms);
     assert_eq!(adopted.assignment_epoch_ms, persisted.tickets[TICKET]);
     tracker.fetched_at = now / 1000;
-    let mut report = super::evaluate_with_workers(LANE, definition.scope(), &work, &tracker, now, Some(&sample)).unwrap();
+    let mut report = super::evaluate_with_workers(
+        LANE,
+        definition.scope(),
+        &work,
+        &tracker,
+        now,
+        Some(&sample),
+    )
+    .unwrap();
     report.program_revision = definition.revision();
-    super::attach_declared_evaluation(&mut report, PROGRAM, LANE, &definition, &work, Some(&sample), None, now, true);
+    super::attach_declared_evaluation(
+        &mut report,
+        PROGRAM,
+        LANE,
+        &definition,
+        &work,
+        Some(&sample),
+        None,
+        now,
+        true,
+    );
     let declared = report.declared_evaluation.unwrap();
     assert_eq!(declared["cases"].as_array().unwrap().len(), 1, "{declared}");
     assert_eq!(declared["cases"][0]["ticket"], TICKET, "{declared}");
-    assert_ne!(declared["lane"]["rule_id"], "LaneAuthorityRequired", "{declared}");
-    assert_ne!(declared["lane"]["missing_fact"], "assignment_epoch", "{declared}");
+    assert_ne!(
+        declared["lane"]["rule_id"], "LaneAuthorityRequired",
+        "{declared}"
+    );
+    assert_ne!(
+        declared["lane"]["missing_fact"], "assignment_epoch",
+        "{declared}"
+    );
 
     let mut partial = persisted.clone();
     partial.tickets.remove(TICKET);
     for invalid in [
         serde_json::to_string(&partial).unwrap(),
-        serde_json::to_string(&relay_work_wire::AssignmentEpochs { revision: "stale".into(), ..persisted }).unwrap(),
+        serde_json::to_string(&relay_work_wire::AssignmentEpochs {
+            revision: "stale".into(),
+            ..persisted
+        })
+        .unwrap(),
     ] {
-        let _: usize = redis::Commands::hset(&mut raw, &key, "epoch:host-c:swm:code", invalid).unwrap();
+        let _: usize =
+            redis::Commands::hset(&mut raw, &key, "epoch:host-c:swm:code", invalid).unwrap();
         assert!(epochs::read_assignment_revision(&work).is_none());
-        assert!(native::fixture(&work, Vec::new()).with_epochs(&work).epochs_for_declared_child(&work).is_err());
+        assert!(
+            native::fixture(&work, Vec::new())
+                .with_epochs(&work)
+                .epochs_for_declared_child(&work)
+                .is_err()
+        );
     }
     let _: usize = redis::Commands::hdel(&mut raw, &key, "epoch:host-c:swm:code").unwrap();
     assert!(epochs::read_assignment_revision(&work).is_none());
-    assert!(native::fixture(&work, Vec::new()).with_epochs(&work).epochs_for_declared_child(&work).is_err());
+    assert!(
+        native::fixture(&work, Vec::new())
+            .with_epochs(&work)
+            .epochs_for_declared_child(&work)
+            .is_err()
+    );
 }
 
 #[test]
@@ -272,11 +357,23 @@ fn persisted_epoch_compatibility_does_not_relax_the_protected_assignment_revisio
     for field in ["revision", "set_at_ms", "tickets"] {
         let mut missing = canonical.clone();
         missing.as_object_mut().unwrap().remove(field);
-        assert!(serde_json::from_value::<epochs::Epochs>(missing.clone()).is_err(), "{field}");
-        assert!(serde_json::from_value::<epochs::AssignmentRevision>(missing).is_err(), "{field}");
+        assert!(
+            serde_json::from_value::<epochs::Epochs>(missing.clone()).is_err(),
+            "{field}"
+        );
+        assert!(
+            serde_json::from_value::<epochs::AssignmentRevision>(missing).is_err(),
+            "{field}"
+        );
         let mut wrong = canonical.clone();
         wrong[field] = serde_json::Value::Null;
-        assert!(serde_json::from_value::<epochs::Epochs>(wrong.clone()).is_err(), "{field}");
-        assert!(serde_json::from_value::<epochs::AssignmentRevision>(wrong).is_err(), "{field}");
+        assert!(
+            serde_json::from_value::<epochs::Epochs>(wrong.clone()).is_err(),
+            "{field}"
+        );
+        assert!(
+            serde_json::from_value::<epochs::AssignmentRevision>(wrong).is_err(),
+            "{field}"
+        );
     }
 }

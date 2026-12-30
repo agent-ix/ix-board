@@ -60,7 +60,8 @@ impl Epochs {
 
     #[implements("FR-057-AC-13")]
     pub(super) fn since(&self, ticket: &str, fallback: i64) -> i64 {
-        self.0.tickets
+        self.0
+            .tickets
             .get(&ticket.to_ascii_uppercase())
             .copied()
             .unwrap_or(fallback)
