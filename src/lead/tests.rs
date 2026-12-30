@@ -77,6 +77,134 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 }
 
 #[test]
+#[trace("FR-057-AC-16", "FR-057-AC-18", "FR-058-AC-2")]
+fn expired_cache_produces_only_exact_build_wait_facts() {
+    let (program, mut work, mut data) = fixture();
+    work.scope.as_mut().unwrap().set_at_ms = NOW - 3000;
+    data.fetched_at = 1;
+    data.issues.retain(|issue| issue.identifier != "QSL-3");
+    let mut sample = native::fixture(&work, vec![]);
+    sample.builds = Some(sources::tests::status_for(
+        LANE,
+        "QSL-3",
+        "running",
+        NOW - 2000,
+        "exact-attempt",
+    ));
+    let pulls = evidence::Pulls::new();
+    let records = reviews::Records::default();
+    let evaluate = |snapshot: &WorkspaceSnapshot, mode| {
+        decide_with_workers_mode(
+            LANE,
+            &program,
+            &work,
+            snapshot,
+            NOW,
+            (&pulls, &records),
+            Some(&sample),
+            mode,
+        )
+    };
+    assert_eq!(
+        evaluate(&data, EvaluationMode::Fresh).unwrap_err(),
+        "stale or future snapshot"
+    );
+    for mode in [EvaluationMode::BuildWait, EvaluationMode::BuildWake] {
+        let report = evaluate(&data, mode).unwrap();
+        assert!(report.codex_delivery_known);
+        assert_eq!(report.assigned, ["QSL-1", "QSL-3", "QSL-2"]);
+        assert!(report.next.is_none() && report.action.is_none() && report.pending.is_empty());
+        assert_eq!(report.wake_tickets, BTreeSet::from(["QSL-3".into()]));
+
+        let facts = build_wait_facts(&report, &program, &work, "QSL-3", NOW);
+        assert_eq!(facts.since_ms, NOW - 3000);
+        assert_eq!(facts.codex.as_ref().unwrap().recipient, work.binding);
+        assert_eq!(facts.tickets.len(), 1);
+        let ticket = &facts.tickets["QSL-3"];
+        assert!(ticket.done.is_empty() && ticket.blockers.is_empty());
+        assert!(ticket.builds_available);
+        assert_eq!(ticket.running_attempts.len(), 1);
+        assert_eq!(ticket.running_attempts[0].queued_at_ms, NOW - 2000);
+        assert_eq!(ticket.codex_epoch_ms, Some(NOW - 3000));
+    }
+    data.fetched_at = NOW / 1000 + 1;
+    assert_eq!(
+        evaluate(&data, EvaluationMode::BuildWait).unwrap_err(),
+        "stale or future snapshot"
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-8", "FR-058-AC-2")]
+fn verified_wake_preserves_only_current_independent_duties() {
+    let (program, work, mut data) = fixture();
+    data.issues
+        .iter_mut()
+        .find(|issue| issue.identifier == "QSL-3")
+        .unwrap()
+        .state_type = crate::WorkflowStateType::Started;
+    let sample = native::fixture(&work, vec![]);
+    let readback = |snapshot: &WorkspaceSnapshot| {
+        let mut build_only = decide_with_workers_mode(
+            LANE,
+            &program,
+            &work,
+            snapshot,
+            NOW,
+            (&evidence::Pulls::new(), &reviews::Records::default()),
+            Some(&sample),
+            EvaluationMode::BuildWake,
+        )
+        .unwrap();
+        build_only.program_revision = 17;
+        let receipt = duty::Task {
+            ticket: "QSL-3".into(),
+            action: "CHECK_WORK",
+            subject: "build-1234567890abcdef-succeeded".into(),
+        };
+        let mut report = with_recipient_wake(
+            build_only,
+            receipt,
+            &program,
+            &work,
+            snapshot,
+            NOW,
+            Some(&sample),
+        );
+        assert_eq!(report.program_revision, 17);
+        if report.next.is_some() {
+            recovery::project(&mut report, Some(Vec::new()));
+        }
+        recovery::present_recipient_wake(&mut report);
+        let candidates = serde_json::to_value(&report.candidates).unwrap();
+        assert_eq!(
+            candidates[0],
+            json!({"ticket":"QSL-3","action":"CHECK_WORK",
+                "subject":"build-1234567890abcdef-succeeded","already_prompted":true})
+        );
+        (report, candidates.as_array().unwrap().len())
+    };
+
+    let (fresh, duties) = readback(&data);
+    assert_eq!(fresh.status, "CONTINUE");
+    assert_eq!(fresh.next.as_deref(), Some("QSL-2"));
+    assert_eq!(fresh.action, Some("START"));
+    assert_eq!(duties, 2);
+
+    let mut expired = data.clone();
+    expired.fetched_at = 1;
+    // The cache remains fresh in `data`, but its missing projection cannot
+    // be used to judge any independent ticket decision.
+    data.issues.retain(|issue| issue.identifier != "QSL-2");
+    for snapshot in [&expired, &data] {
+        let (report, duties) = readback(snapshot);
+        assert_eq!(report.status, "ALREADY_PROMPTED");
+        assert!(report.next.is_none() && report.pending.is_empty());
+        assert_eq!(duties, 1);
+    }
+}
+
+#[test]
 #[trace("FR-057-AC-16", "FR-057-AC-2", "FR-004-AC-5")]
 fn lead_cache_selects_newest_matching_snapshot_without_weakening_age_limits() {
     let (program, work, data) = fixture();
@@ -542,7 +670,11 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
         "all merged",
         "incomplete",
         "unknown",
+        "unknown current",
+        "draft status mismatch",
         "two open",
+        "conflict before scope",
+        "closed plus open",
     ] {
         let (program, work, mut data, mut pulls) = delivery_with_history();
         let issue = &mut data.issues[1];
@@ -581,16 +713,129 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
             }
             "incomplete" => issue.attachments_complete = false,
             "unknown" => issue.pull_requests[0].status = crate::PullRequestStatus::Unknown,
+            "unknown current" => {
+                issue.pull_requests[4].status = crate::PullRequestStatus::Unknown;
+            }
+            "draft status mismatch" => {
+                issue.pull_requests[4].status = crate::PullRequestStatus::Draft;
+            }
             "two open" => {
                 issue.pull_requests[0].status = crate::PullRequestStatus::Open;
                 pulls.get_mut(&history).unwrap().state = "OPEN".into();
             }
+            "conflict before scope" => {
+                issue.pull_requests[0].status = crate::PullRequestStatus::Unknown;
+                pulls.get_mut(&history).unwrap().state = "OPEN".into();
+            }
+            "closed plus open" => {
+                issue.pull_requests[0].status = crate::PullRequestStatus::Closed;
+                pulls.get_mut(&history).unwrap().state = "CLOSED".into();
+            }
             _ => unreachable!(),
         }
         let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
-        assert_eq!(report.status, "UNKNOWN", "{case}");
-        assert!(report.next.is_none(), "{case}");
+        if case == "no action" {
+            assert!(super::duty::codex_ticket_current(
+                &report,
+                &program.lanes[0],
+                &data,
+                &pulls,
+                NOW,
+                "QSL-2"
+            ));
+        }
+        if matches!(case, "draft" | "all merged") {
+            assert_eq!(report.status, "FULL", "{case}");
+            assert!(report.next.is_none(), "{case}");
+        } else if matches!(
+            case,
+            "unknown"
+                | "unknown current"
+                | "draft status mismatch"
+                | "mismatch"
+                | "conflict before scope"
+        ) {
+            assert_eq!(report.action, Some("RECONCILE_PR"));
+            assert!(report.subject.as_deref().unwrap().contains("@"));
+        } else if case == "two open" {
+            assert_eq!(report.action, Some("SCOPE_PR"));
+            assert!(report.subject.as_deref().unwrap().contains("/pull/5707@"));
+        } else if case == "closed plus open" {
+            assert_eq!(report.action, Some("CHECK_BUILD"));
+        } else {
+            assert_eq!(report.status, "UNKNOWN", "{case}");
+        }
+        if !matches!(
+            case,
+            "unknown"
+                | "unknown current"
+                | "draft status mismatch"
+                | "mismatch"
+                | "two open"
+                | "conflict before scope"
+                | "closed plus open"
+        ) {
+            assert!(report.next.is_none(), "{case}");
+        }
     }
+}
+
+#[test]
+#[trace("FR-057-AC-5", "FR-057-AC-15")]
+fn historical_prs_do_not_block_a_confirmed_duty_on_another_ticket() {
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let historical = data.issues[1].pull_requests.last().unwrap();
+    let historical_url = historical.url.clone();
+    data.issues[1].pull_requests.last_mut().unwrap().status = crate::PullRequestStatus::Merged;
+    pulls.get_mut(&historical_url).unwrap().state = "MERGED".into();
+
+    let (_, _, other, mut other_pulls) = pr_fixture(5800);
+    let other_pr = other.issues[1].pull_requests[0].clone();
+    let other_url = other_pr.url.clone();
+    data.issues[2].state_type = WorkflowStateType::Started;
+    data.issues[2].pull_requests = vec![other_pr];
+    data.issues[2].attachment_urls = vec![other_url.clone()];
+    other_pulls.get_mut(&other_url).unwrap().review = Some("CHANGES_REQUESTED".into());
+    pulls.extend(other_pulls);
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.next.as_deref(), Some("QSL-3"));
+    assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn one_fresh_open_github_head_with_unknown_tracker_state_requests_reconciliation() {
+    let (program, work, mut data, pulls) = delivery_with_history();
+    let issue = &mut data.issues[1];
+    let mut pr = issue.pull_requests.last().unwrap().clone();
+    pr.status = crate::PullRequestStatus::Unknown;
+    issue.attachment_urls = vec![pr.url.clone()];
+    issue.pull_requests = vec![pr];
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RECONCILE_PR"));
+    assert_eq!(
+        report.subject.as_deref(),
+        Some(
+            "https://github.com/agent-ix/example/pull/5707@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn single_draft_status_with_non_draft_head_requests_reconciliation() {
+    let (program, work, mut data, pulls) = delivery_with_history();
+    let issue = &mut data.issues[1];
+    let mut pr = issue.pull_requests.last().unwrap().clone();
+    pr.status = crate::PullRequestStatus::Draft;
+    assert!(!pr.draft);
+    issue.attachment_urls = vec![pr.url.clone()];
+    issue.pull_requests = vec![pr];
+
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RECONCILE_PR"));
 }
 
 #[test]
@@ -598,9 +843,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
 fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
     let (program, work, mut data, mut pulls) = delivery_with_history();
     let pr = data.issues[1].pull_requests.last_mut().unwrap();
-    pr.status = crate::PullRequestStatus::Draft;
-    pr.draft = true;
-    pulls.get_mut(&pr.url).unwrap().draft = true;
+    pulls.get_mut(&pr.url).unwrap().at -= 60_000;
     let context = crate::halt::Context {
         program: "QSL",
         lane: LANE,
@@ -610,7 +853,7 @@ fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
     for (result, expected) in [
         (
             decide(LANE, &program, &work, &data, NOW, &pulls),
-            "QSL-2: linked PR is still a draft",
+            "QSL-2: missing or stale GitHub head",
         ),
         (
             Err("tracker cache unavailable"),
@@ -655,7 +898,7 @@ fn registered_stop_reports_the_assignment_gap_in_its_refusal_and_audit() {
 fn registered_stop_refuses_a_verified_wait_while_an_independent_move_is_pending() {
     use crate::halt::{Context, Facts, TicketFacts};
 
-    let (program, work, mut data, mut pulls) = delivery_with_history();
+    let (program, work, data, mut pulls) = delivery_with_history();
     pulls
         .get_mut("https://github.com/agent-ix/example/pull/5707")
         .unwrap()
@@ -708,16 +951,14 @@ fn registered_stop_refuses_a_verified_wait_while_an_independent_move_is_pending(
             });
     assert_eq!(refusal, Some(format!("Halt refused. {reason}")));
 
-    let pr = data.issues[1].pull_requests.last_mut().unwrap();
-    pr.status = crate::PullRequestStatus::Draft;
-    pr.draft = true;
-    pulls.get_mut(&pr.url).unwrap().draft = true;
+    let pr = data.issues[1].pull_requests.last().unwrap();
+    pulls.get_mut(&pr.url).unwrap().at -= 60_000;
     let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     assert!(
         report
             .gaps
             .iter()
-            .any(|gap| gap.contains("QSL-2: linked PR is still a draft"))
+            .any(|gap| gap.contains("QSL-2: missing or stale GitHub head"))
     );
     assert!(independent_wait_obligation(&report, &event.halt).is_none());
 }
@@ -849,11 +1090,16 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
     pulls
         .values_mut()
         .for_each(|p| p.review = Some("CHANGES_REQUESTED".into()));
+    let unbound = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(unbound.action, Some("SCOPE_PR"));
     assert_eq!(
-        decide(LANE, &program, &work, &data, NOW, &pulls)
-            .unwrap()
-            .status,
-        "UNKNOWN"
+        unbound.subject.as_deref(),
+        Some(concat!(
+            "https://github.com/agent-ix/example/pull/5655@",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, ",
+            "https://github.com/agent-ix/example/pull/5697@",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ))
     );
     let mut body = program.to_body().unwrap();
     body["lanes"][0]["binding"] = json!({"role":"code-lead","domain":"agent-ix/example","request":{

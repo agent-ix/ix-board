@@ -463,9 +463,47 @@ fn recover_one(
         program: program.into(),
         lane: lane.clone(),
     };
-    let result = inspect_with_native(&target, false, Some(row), &mut None, None, &mut None)
+    let result = inspect_with_native(&target, false, Some(row), None, &mut None, None, &mut None)
         .and_then(|r| reconcile(&candidate, r, mode, request));
     result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
+}
+
+/// Read only the last complete cached tracker row for a Codex build wake.
+/// Assignment and producer epochs are authenticated separately by the wake path;
+/// this cache contributes ancillary ticket facts and must never trigger refresh.
+#[implements("FR-058-AC-2", "FR-062-AC-3")]
+pub(super) fn codex_cached_tracker_snapshot(
+    selected: &[&LaneRow],
+) -> Option<crate::WorkspaceSnapshot> {
+    if !selected
+        .iter()
+        .all(|row| row.session_id.is_some() && row.pause.is_none() && row.scope.is_some())
+    {
+        return None;
+    }
+    let explicit = std::env::var_os("IX_BOARD_CACHE_PATH").is_some();
+    let fallback = crate::temporary_cache_path();
+    let service = crate::LinearGraphQlSource::from_env()
+        .and_then(crate::ReadService::open_default)
+        .ok()?;
+    cached_codex_build_snapshot(
+        &service.cache,
+        explicit,
+        &fallback,
+        crate::coordinator::now_ms() / 1000,
+    )
+    .ok()?
+}
+
+fn cached_codex_build_snapshot(
+    cache: &crate::cache::SnapshotCache,
+    explicit: bool,
+    fallback: &std::path::Path,
+    now_secs: i64,
+) -> Result<Option<crate::WorkspaceSnapshot>, &'static str> {
+    Ok(cache
+        .lead_snapshot(explicit, fallback)?
+        .filter(|snapshot| snapshot.fetched_at <= now_secs))
 }
 
 /// Scheduled and event callers use one selected lane set and one bounded tracker refresh.
@@ -599,6 +637,7 @@ fn replay(
             .as_deref()
             .ok_or("Codex wake requires one exact lane")?;
         narrow(&mut config, &BTreeSet::from([lane.to_ascii_lowercase()]))?;
+        omit_tracker_comments_for_codex_build_watch(&mut config);
     }
     let interval = config.tick_interval.max(Duration::from_secs(1));
     let subscription = Subscription {
@@ -671,6 +710,10 @@ fn replay(
         "automation":automation.unwrap_or_else(|reason|serde_json::json!({"error":reason}))})
     );
     Ok(subscription)
+}
+
+fn omit_tracker_comments_for_codex_build_watch(config: &mut FleetConfig) {
+    config.activity.linear_users.clear();
 }
 
 /// Only addresses from the verified roster can enter the bounded pending set.
@@ -880,12 +923,77 @@ pub(super) fn run(args: Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::SnapshotCache;
     use crate::lead::{
         evaluate,
         tests::{LANE, NOW, fixture},
     };
     use ix_trace_rs::trace;
-    use std::{collections::BTreeSet, sync::Mutex};
+    use std::{
+        collections::BTreeSet,
+        sync::Mutex,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-3")]
+    fn codex_build_wake_uses_stale_complete_cache_without_refresh_and_rejects_future() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("linear.sqlite3");
+        let mut cache = SnapshotCache::open(&path, "fixture-default").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut snapshot = fixture().2;
+        snapshot.fetched_at = now - crate::CACHE_TTL_SECONDS as i64 - 60;
+        cache.replace(snapshot.fetched_at, &snapshot).unwrap();
+
+        let selected = cached_codex_build_snapshot(&cache, true, directory.path(), now)
+            .unwrap()
+            .expect("stale complete tracker row is ancillary to the build wait");
+        assert_eq!(selected, snapshot);
+
+        snapshot.fetched_at = now + 1;
+        cache.replace(snapshot.fetched_at, &snapshot).unwrap();
+        assert!(
+            cached_codex_build_snapshot(&cache, true, directory.path(), now)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-3")]
+    fn equal_time_shared_and_private_tracker_conflict_stays_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let shared_path = directory.path().join("shared.sqlite3");
+        let fallback_directory = tempfile::tempdir_in(directory.path()).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            fallback_directory.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let fallback_path = fallback_directory.path().join("linear.sqlite3");
+        let mut shared = SnapshotCache::open(&shared_path, "fixture-default").unwrap();
+        let mut fallback = SnapshotCache::open(&fallback_path, "fixture-default").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut refreshed = fixture().2;
+        refreshed.fetched_at = now - 1;
+        shared.replace(refreshed.fetched_at, &refreshed).unwrap();
+        let mut divergent = refreshed.clone();
+        divergent.issues.clear();
+        fallback.replace(divergent.fetched_at, &divergent).unwrap();
+
+        assert_eq!(
+            cached_codex_build_snapshot(&shared, false, &fallback_path, now),
+            Err("conflicting tracker snapshots")
+        );
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-058-AC-3")]
@@ -1139,6 +1247,18 @@ mod tests {
         assert!(config.activity.hosts.contains_key("draco"));
         assert!(config.activity.linear_users.is_empty());
         assert!(!narrow(&mut config, &BTreeSet::new()).unwrap());
+    }
+
+    #[test]
+    #[trace("FR-058-AC-3", "FR-062-AC-3")]
+    fn codex_build_watch_disables_incidental_linear_comment_reads() {
+        let mut config = FleetConfig::default();
+        config
+            .activity
+            .linear_users
+            .insert(LANE.into(), "author-id".into());
+        omit_tracker_comments_for_codex_build_watch(&mut config);
+        assert!(config.activity.linear_users.is_empty());
     }
 
     #[test]
