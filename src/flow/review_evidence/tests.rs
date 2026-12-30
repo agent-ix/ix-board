@@ -11,7 +11,7 @@ use super::super::sources;
 use super::{CONFIRM_QUERIES, CONFIRM_SECONDS, Kept, RESUME_SECONDS, UNUSED_SECONDS, named_pulls};
 use crate::fleet::github::ChangePullRequest;
 use crate::flow::pack::{time_seconds, time_text};
-use crate::tracker::{CallFailure, GraphQl};
+use crate::tracker::{Answer, CallFailure, GraphQl};
 
 /// The time the tests run at, in Unix seconds.
 const NOW: i64 = 1_800_000_000;
@@ -116,6 +116,12 @@ struct Tracker {
     fails_after: Cell<Option<usize>>,
     /// Refuse the next request that goes on from an earlier page.
     refuses_a_place: Cell<bool>,
+    /// The tracker's own time, which its answers carry.
+    clock: Cell<i64>,
+    /// Leaves the time out of the answers.
+    undated: Cell<bool>,
+    /// How far the clock of the host is ahead.
+    host_ahead: Cell<i64>,
     asked: RefCell<Vec<Value>>,
 }
 
@@ -133,11 +139,17 @@ impl GraphQl for Tracker {
         Ok(answer(&self.comments.borrow(), query, &variables))
     }
 
-    fn try_call(&self, query: &str, variables: Value) -> Result<Value, CallFailure> {
+    fn try_call(&self, query: &str, variables: Value) -> Result<Answer, CallFailure> {
         if !variables["after"].is_null() && self.refuses_a_place.take() {
             return Err(CallFailure::Refused("unknown cursor".to_owned()));
         }
-        self.call(query, variables).map_err(CallFailure::Unanswered)
+        let data = self
+            .call(query, variables)
+            .map_err(CallFailure::Unanswered)?;
+        Ok(Answer {
+            data,
+            answered_at: (!self.undated.get()).then(|| self.clock.get()),
+        })
     }
 }
 
@@ -224,12 +236,13 @@ impl Store {
         left: &'a dyn Fn() -> usize,
         now: i64,
     ) -> Kept<'a> {
+        tracker.clock.set(now);
         Kept::open(
             tracker,
             left,
             "workspace",
             &self.0.path().join("cache.sqlite3"),
-            now,
+            now + tracker.host_ahead.get(),
         )
         .unwrap()
     }
@@ -294,9 +307,9 @@ fn a_run_reads_only_what_changed_and_finds_what_a_full_read_finds() {
             NOW - 20 * DAY,
         );
     }
-    // One read of updates and three searches of 20 pull requests. The tracker finds a part of a
+    // The tracker's time, one read of updates and three searches of 20 pull requests. The tracker finds a part of a
     // number too (#1 is in #10), so two searches find more than the 20 tickets one read takes.
-    assert_eq!(store.run(&tracker, &prs, NOW), 1 + 3 + 5);
+    assert_eq!(store.run(&tracker, &prs, NOW), 2 + 3 + 5);
     assert_eq!(store.run(&tracker, &prs, NOW + 300), 1);
 
     // Order, heads and pull requests that left the window ask for nothing more.
@@ -363,12 +376,12 @@ fn a_first_read_that_is_cut_short_resumes_and_a_failure_is_not_an_answer() {
             NOW - 20 * DAY,
         );
     }
-    // Stopped after the updates, the first group of pull requests and the second search.
+    // Stopped after the time, the updates and the first group of pull requests.
     tracker.fails_after.set(Some(5));
     let error = store.open(&tracker, NOW).review_comments(&prs).unwrap_err();
     assert!(error.contains("allowance used up"), "{error}");
     tracker.fails_after.set(None);
-    assert_eq!(store.run(&tracker, &prs, NOW + 300), 9 - 5 + 1);
+    assert_eq!(store.run(&tracker, &prs, NOW + 300), 10 - 5 + 1);
 
     // Complete kept evidence does not stand in for a tracker that does not answer.
     tracker.fails_after.set(Some(0));
@@ -388,7 +401,7 @@ fn a_first_read_that_is_cut_short_resumes_and_a_failure_is_not_an_answer() {
 }
 
 #[test]
-#[trace("FR-076-AC-30")]
+#[trace("FR-076-AC-30", "FR-071-AC-17")]
 fn a_run_with_few_requests_defers_what_it_cannot_read_and_later_runs_finish_it() {
     let (tracker, store) = (Tracker::default(), Store::new());
     let mut prs = Vec::new();
@@ -480,6 +493,62 @@ fn a_run_that_finishes_an_earlier_read_of_updates_also_reads_what_came_after_it(
 }
 
 #[test]
+#[trace("FR-071-AC-17")]
+fn the_clock_of_the_host_hides_no_record() {
+    const HOURS: i64 = 3_600;
+    // How far the host is ahead when the evidence is created, and in the runs after that.
+    for (created, later) in [(2, 2), (-2, -2), (2, 0), (-2, 0), (0, 2), (0, -2)] {
+        let (tracker, store) = (Tracker::default(), Store::new());
+        tracker.host_ahead.set(created * HOURS);
+        // Reviewed while the evidence is created: just before, and just after.
+        let mut prs = vec![pull(1, NOW - 9 * DAY), pull(2, NOW - 40)];
+        tracker.post("first", "t1", 1, NOW - 8 * DAY);
+        tracker.post("before", "t2", 2, NOW - 20);
+        store.run(&tracker, &prs, NOW);
+        tracker.post("after", "t1", 1, NOW + 1);
+        store.run(&tracker, &prs, NOW + 2);
+
+        tracker.host_ahead.set(later * HOURS);
+        for at in [NOW + 300, NOW + 3 * HOURS, NOW + 3 * HOURS + 300] {
+            // `run` compares with a full read: a later record on a known pull request, and one
+            // on a pull request opened since the last run.
+            let number = prs.len() as u64 + 1;
+            tracker.post(&format!("again{number}"), "t1", 1, at - 60);
+            prs.push(pull(number, at - 50));
+            tracker.post(
+                &format!("new{number}"),
+                &format!("t{number}"),
+                number,
+                at - 40,
+            );
+            store.run(&tracker, &prs, at);
+        }
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-17")]
+fn an_answer_without_the_trackers_time_is_no_start_for_a_read() {
+    let (tracker, store) = (Tracker::default(), Store::new());
+    let prs = [pull(1, NOW - 9 * DAY)];
+    tracker.post("first", "t1", 1, NOW - 8 * DAY);
+    let deferred = |at: i64| store.limited(&tracker, &prs, at, 8).1.len();
+    tracker.undated.set(true);
+    assert_eq!(deferred(NOW), 1, "the evidence is not created");
+    tracker.undated.set(false);
+    assert_eq!(deferred(NOW + 300), 0);
+    tracker.post("second", "t1", 1, NOW + 400);
+    tracker.undated.set(true);
+    assert_eq!(
+        deferred(NOW + 600),
+        1,
+        "what is kept is not taken as current"
+    );
+    tracker.undated.set(false);
+    assert_eq!(deferred(NOW + 5_000), 0);
+}
+
+#[test]
 #[trace("FR-071-AC-15")]
 fn a_kept_read_starts_again_after_six_hours_or_when_its_place_is_refused() {
     let (tracker, store) = (Tracker::default(), Store::new());
@@ -558,8 +627,9 @@ fn open_pull_requests_are_read_first_and_then_the_newest() {
             .map(|number| format!("example-repo#{number}"))
             .collect::<BTreeSet<_>>()
     };
-    // The updates, and one search and one read of tickets for each group of twenty.
-    let first = store.limited(&tracker, &prs, NOW, 5).1;
+    // The updates, and one search and one read of tickets for each group of twenty. The first run
+    // also asks for the time.
+    let first = store.limited(&tracker, &prs, NOW, 6).1;
     assert_eq!(first, &names(101..=120) | &names(141..=180));
     let second = store.limited(&tracker, &prs, NOW + 300, 5).1;
     assert_eq!(second, names(141..=180));

@@ -1684,13 +1684,25 @@ impl LinearGraphQlSource {
 
     /// Sends one request. With a deadline, nothing is sent once it has expired and the
     /// request timeout is the lesser of the legacy timeout and the time remaining.
-    #[implements("FR-047-AC-9", "FR-066-AC-13")]
     pub(crate) fn request_within<T: DeserializeOwned, V: Serialize>(
         &self,
         deadline: Option<&Deadline<'_>>,
         query: &str,
         variables: V,
     ) -> Result<T, Error> {
+        self.request_dated(deadline, query, variables)
+            .map(|(data, _)| data)
+    }
+
+    /// Like [`Self::request_within`], with the time Linear gives its answer in the `Date` header,
+    /// in Unix seconds.
+    #[implements("FR-047-AC-9", "FR-066-AC-13", "FR-071-AC-17")]
+    pub(crate) fn request_dated<T: DeserializeOwned, V: Serialize>(
+        &self,
+        deadline: Option<&Deadline<'_>>,
+        query: &str,
+        variables: V,
+    ) -> Result<(T, Option<i64>), Error> {
         if let Some(budget) = self.retro_eval_budget.as_ref() {
             budget.admit_request()?;
         }
@@ -1857,7 +1869,15 @@ impl LinearGraphQlSource {
         if let Some(error) = status_error {
             return Err(Error::Http(error));
         }
-        response.data.ok_or(Error::MissingWorkspaceData)
+        let answered_at = headers
+            .get(reqwest::header::DATE)
+            .and_then(|date| date.to_str().ok())
+            .and_then(|date| chrono::DateTime::parse_from_rfc2822(date).ok())
+            .map(|date| date.timestamp());
+        response
+            .data
+            .map(|data| (data, answered_at))
+            .ok_or(Error::MissingWorkspaceData)
     }
 }
 
@@ -3564,7 +3584,11 @@ mod tests {
         };
         let stale_by = crate::cache::ordinary_ttl().unwrap() + 1;
         let make_source = |responses: Vec<Value>| {
-            let (endpoint, server) = mock_linear(responses);
+            let dated = |response| {
+                let date = ("Date", http_date(system_seconds()));
+                (200, vec![date], response)
+            };
+            let (endpoint, server) = mock_linear_http(responses.into_iter().map(dated).collect());
             (
                 LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap(),
                 server,
@@ -3610,8 +3634,9 @@ mod tests {
 
         // Seed one shared cache page set, then measure a stale-cache controller run through
         // Live::observed. The full refresh contributes 62 actual HTTP requests plus the
-        // read of new review records and the search for the older pull request.
+        // tracker's time, the read of new review records and the search for the older pull request.
         let mut before_responses = workspace_pages(0);
+        before_responses.push(review_response());
         before_responses.push(review_response());
         before_responses.push(review_response());
         before_responses.extend(workspace_pages(60));
@@ -3657,11 +3682,11 @@ mod tests {
             .saturating_sub(before_request_start.0);
         before_github_server.join().unwrap();
         let before_requests = before_server.join().unwrap();
-        assert_eq!(baseline_controller_requests, 64);
+        assert_eq!(baseline_controller_requests, 65);
         assert_eq!(
             before_requests.len(),
-            66,
-            "two cache seed requests plus 64 controller requests"
+            67,
+            "two cache seed requests plus 65 controller requests"
         );
 
         // The controller reads the same stale cache without refreshing or querying review records.
@@ -3826,7 +3851,8 @@ mod tests {
                 let body = serde_json::json!({ "data": data }).to_string();
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nDate: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    http_date(system_seconds()),
                     body.len()
                 )
                 .unwrap();
@@ -3869,6 +3895,13 @@ mod tests {
             updated: at,
             body: format!("{marker}\n\n**SR-001 · #{number} · PASS**\n\n{data}"),
         }
+    }
+
+    fn http_date(at: i64) -> String {
+        chrono::DateTime::from_timestamp(at, 0)
+            .unwrap()
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string()
     }
 
     fn system_seconds() -> i64 {
@@ -4063,6 +4096,27 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-071-AC-17")]
+    fn an_answer_carries_the_time_linear_gives_and_none_when_it_gives_none() {
+        use crate::tracker::GraphQl;
+        let at = 1_798_000_000;
+        for (date, wanted) in [
+            (Some(http_date(at)), Some(at)),
+            (Some("soon".to_owned()), None),
+            (None, None),
+        ] {
+            let headers = date.map(|date| ("Date", date)).into_iter().collect();
+            let body = serde_json::json!({"data": {"b": 1}});
+            let (endpoint, server) = mock_linear_http(vec![(200, headers, body)]);
+            let source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+            let answer = source.try_call("query A { b }", Value::Null).unwrap();
+            server.join().unwrap();
+            assert_eq!(answer.answered_at, wanted);
+            assert_eq!(answer.data["b"], 1);
+        }
+    }
+
+    #[test]
     #[trace("FR-071-AC-15")]
     fn a_request_the_tracker_refuses_is_told_from_one_it_holds_back() {
         use crate::tracker::{CallFailure, GraphQl};
@@ -4129,8 +4183,8 @@ mod tests {
         });
         assert_eq!(
             source.metrics_start().0 - before,
-            4,
-            "updates, search and ticket for the first caller, updates for the second"
+            5,
+            "the time, updates, search and ticket for the first caller, updates for the second"
         );
     }
 

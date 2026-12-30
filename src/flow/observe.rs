@@ -51,8 +51,8 @@ pub struct Escalation {
     pub resolved: bool,
 }
 
-/// Evidence a run left for a later one because it had no tracker request left. It is not known, so
-/// no fact is given from it.
+/// Evidence a run left for a later one because it could not read all of it. It is not known, so no
+/// fact is given from it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Deferred {
     /// The pull requests whose review records are not all read, as the records name them.
@@ -62,7 +62,7 @@ pub struct Deferred {
 }
 
 /// Why a deferred fact is missing.
-const DEFERRED: &str = "deferred, this run has used its tracker requests and the next run goes on";
+const DEFERRED: &str = "deferred, this run could not read all of it and the next run goes on";
 
 impl Deferred {
     /// What was left, or nothing.

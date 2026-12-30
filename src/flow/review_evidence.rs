@@ -12,7 +12,9 @@
 //! What makes the kept records complete:
 //!
 //! - Every record updated since `covered_from` is here, whatever its ticket: each run reads those
-//!   updated since the newest one it has seen, less [`OVERLAP_SECONDS`].
+//!   updated since the last finished read began, less [`OVERLAP_SECONDS`]. A read begins when the
+//!   tracker gives its first answer, by the tracker's own clock. The clock of this host decides
+//!   nothing here: one that runs ahead would ask for updates of a time still to come.
 //! - A pull request created since `covered_from` can only be named by such a record. An older one
 //!   is searched for once; the tickets found are kept as wanted in the same write.
 //! - A ticket is `complete` once all its records were read; later ones arrive as updates.
@@ -31,7 +33,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::pack::{time_seconds, time_text};
+use super::pack::time_text;
 use super::sources::{self, Comments, Connection as Nodes, TICKETS_PER_QUERY, TicketRef};
 use crate::MarkerComment;
 use crate::cache::RefreshLock;
@@ -39,12 +41,9 @@ use crate::fleet::github::ChangePullRequest;
 use crate::review::record;
 use crate::tracker::{CallFailure, GraphQl};
 
-/// How far before the newest update seen each read starts. It covers clock differences, updates
-/// made while pages were read, and records the tracker lists late.
+/// How far before the start of the last finished read the next one asks for updates. It covers the
+/// time the tracker took for that first answer and records it lists late.
 const OVERLAP_SECONDS: i64 = 600;
-/// How far this host's clock may run ahead of the tracker's. A finished read moves the next one up
-/// to this long before its own start, so a burst of updates is not read again without end.
-const CLOCK_SECONDS: i64 = 3_600;
 /// How long evidence that no run uses is kept.
 const UNUSED_SECONDS: i64 = 7 * 24 * 3_600;
 /// Age at which a kept record in use is confirmed to exist still.
@@ -61,7 +60,7 @@ const LEFT_FOR_CANCEL_TIMES: usize = 2;
 const UPDATED_RECORDS_QUERY: &str = r#"
 query FlowReviewUpdates($after: String, $filter: CommentFilter!) {
   comments(first: 100, after: $after, filter: $filter) {
-    nodes { id createdAt updatedAt body issue { id } }
+    nodes { id createdAt body issue { id } }
     pageInfo { hasNextPage endCursor }
   }
 }"#;
@@ -69,7 +68,7 @@ query FlowReviewUpdates($after: String, $filter: CommentFilter!) {
 const TICKET_RECORDS_QUERY: &str = r#"
 query FlowReviewRecords($after: String, $filter: CommentFilter!) {
   comments(first: 100, after: $after, filter: $filter) {
-    nodes { id createdAt updatedAt body issue { id } }
+    nodes { id createdAt body issue { id } }
     pageInfo { hasNextPage endCursor }
   }
 }"#;
@@ -84,7 +83,8 @@ query FlowReviewConfirm($after: String, $filter: CommentFilter!) {
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS review_evidence (
-    namespace TEXT PRIMARY KEY, covered_from INTEGER NOT NULL, newest INTEGER NOT NULL);
+    namespace TEXT PRIMARY KEY, covered_from INTEGER NOT NULL,
+    read_until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS review_evidence_pulls (
     namespace TEXT NOT NULL, pull TEXT NOT NULL, settled INTEGER NOT NULL,
     used_at INTEGER NOT NULL, PRIMARY KEY(namespace, pull));
@@ -111,7 +111,6 @@ CREATE TABLE IF NOT EXISTS ticket_cancel_times (
 struct Node {
     id: Option<String>,
     created_at: Option<String>,
-    updated_at: Option<String>,
     body: Option<String>,
     issue: Option<TicketRef>,
 }
@@ -165,9 +164,8 @@ struct PagedRead {
     after: Option<String>,
     /// The pull requests or tickets it answers for.
     members: Vec<String>,
+    /// When the tracker gave its first answer, by the tracker's clock, in Unix seconds.
     started_at: i64,
-    /// The newest update on its pages, in Unix seconds.
-    newest: i64,
 }
 
 /// The records found for a set of pull requests.
@@ -207,6 +205,7 @@ pub(super) struct Kept<'a> {
     /// How many requests the run may still make.
     left: &'a dyn Fn() -> usize,
     namespace: &'a str,
+    /// The time of the tracker's last answer. Before the first one, the time of this host.
     now: i64,
     connection: Connection,
     _lock: RefreshLock,
@@ -231,6 +230,7 @@ impl<'a> Kept<'a> {
             .busy_timeout(std::time::Duration::from_secs(5))
             .map_err(text)?;
         connection.execute_batch(SCHEMA).map_err(text)?;
+        // The host's clock is good enough here: going on and starting again are both right.
         connection
             .execute(
                 "DELETE FROM review_evidence_reads WHERE started_at <= ?1",
@@ -314,7 +314,13 @@ impl<'a> Kept<'a> {
             .map(|kept| serde_json::from_str::<PagedRead>(&kept).map_err(text))
             .transpose()?
         {
-            Some(read) => read,
+            Some(read) => {
+                // Nothing was asked yet, so the host's clock would be the only other time.
+                if kind == Kind::Updates {
+                    self.now = read.started_at;
+                }
+                read
+            }
             None => {
                 let (filter, members) = start();
                 PagedRead {
@@ -322,7 +328,6 @@ impl<'a> Kept<'a> {
                     after: None,
                     members,
                     started_at: self.now,
-                    newest: i64::MIN,
                 }
             }
         };
@@ -341,12 +346,21 @@ impl<'a> Kept<'a> {
                     return Err(failure.into_message());
                 }
             };
-            let page: Page = serde_json::from_value(answer)
+            match answer.answered_at {
+                Some(at) => {
+                    self.now = at;
+                    if read.after.is_none() {
+                        read.started_at = at;
+                    }
+                }
+                // The next read could not tell where to begin.
+                None if kind == Kind::Updates && read.after.is_none() => return Ok(false),
+                None => {}
+            }
+            let page: Page = serde_json::from_value(answer.data)
                 .map_err(|error| format!("unexpected tracker response: {error}"))?;
             let transaction = self.connection.transaction().map_err(text)?;
             for node in page.comments.nodes {
-                let updated = node.updated_at.as_deref().and_then(time_seconds);
-                read.newest = read.newest.max(updated.unwrap_or(i64::MIN));
                 keep_node(&transaction, self.namespace, self.now, node)?;
             }
             let last = !page.comments.page_info.has_next_page;
@@ -392,36 +406,55 @@ impl<'a> Kept<'a> {
     ///
     /// The rest of a read that an earlier run began tells nothing of what changed since it began,
     /// so another read follows it.
-    #[implements("FR-071-AC-15", "FR-076-AC-30")]
+    #[implements("FR-071-AC-15", "FR-071-AC-17", "FR-076-AC-30")]
     fn read_updates(&mut self) -> Result<bool, String> {
-        self.connection
-            .execute(
-                "INSERT OR IGNORE INTO review_evidence(namespace, covered_from, newest) \
-                 VALUES (?1, ?2, ?3)",
-                params![self.namespace, self.now - OVERLAP_SECONDS, self.now],
-            )
-            .map_err(text)?;
+        if self.read_until()?.is_none() && !self.begin()? {
+            return Ok(false);
+        }
         let resumed = self.reading(Kind::Updates)?;
         Ok(self.advance_updates()? && (!resumed || self.advance_updates()?))
     }
 
-    fn advance_updates(&mut self) -> Result<bool, String> {
-        let newest: i64 = self
-            .connection
+    /// Starts the kept evidence at the tracker's present time, which one request finds out.
+    /// Returns whether the tracker told it.
+    #[implements("FR-071-AC-17")]
+    fn begin(&mut self) -> Result<bool, String> {
+        if (self.left)() == 0 {
+            return Ok(false);
+        }
+        let variables = json!({ "after": null, "filter": updates_since(self.now) });
+        let answer = self
+            .linear
+            .try_call(Kind::Updates.query(), variables)
+            .map_err(CallFailure::into_message)?;
+        let Some(at) = answer.answered_at else {
+            return Ok(false);
+        };
+        self.connection
+            .execute(
+                "INSERT INTO review_evidence(namespace, covered_from, read_until) \
+                 VALUES (?1, ?2, ?2)",
+                params![self.namespace, at],
+            )
+            .map(|_| true)
+            .map_err(text)
+    }
+
+    /// When the last finished read of updates began.
+    fn read_until(&self) -> Result<Option<i64>, String> {
+        self.connection
             .query_row(
-                "SELECT newest FROM review_evidence WHERE namespace = ?1",
+                "SELECT read_until FROM review_evidence WHERE namespace = ?1",
                 [self.namespace],
                 |row| row.get(0),
             )
-            .map_err(text)?;
-        self.advance(Kind::Updates, 0, || {
-            let since = time_text(newest - OVERLAP_SECONDS);
-            let filter = json!({
-                "updatedAt": { "gte": since },
-                "or": sources::is_record(),
-            });
-            (filter, Vec::new())
-        })
+            .optional()
+            .map_err(text)
+    }
+
+    fn advance_updates(&mut self) -> Result<bool, String> {
+        let since = self.read_until()?.ok_or("the kept evidence has no start")? - OVERLAP_SECONDS;
+        self.advance(Kind::Updates, 0, || (updates_since(since), Vec::new()))
     }
 
     /// Notes the pull requests that only an update can name: they need no search.
@@ -742,6 +775,11 @@ impl<'a> Kept<'a> {
     }
 }
 
+/// The filter of the records updated at `since` or later.
+fn updates_since(since: i64) -> Value {
+    json!({ "updatedAt": { "gte": time_text(since) }, "or": sources::is_record() })
+}
+
 /// Keeps the comment of a page, or only its ticket when the page names no more.
 fn keep_node(
     transaction: &Transaction<'_>,
@@ -796,18 +834,13 @@ fn finish(
     read: &PagedRead,
 ) -> Result<(), String> {
     match kind {
-        // An update made after the read started may hide an earlier one that its pages had
-        // already passed, so the next read starts no later than this one did.
+        // An update made after the read began may be on a page it had passed, so the next read goes
+        // back to that time. A burst read to its end is older, and is not read again.
         Kind::Updates => {
             transaction
                 .execute(
-                    "UPDATE review_evidence SET newest = MAX(newest, ?2) WHERE namespace = ?1",
-                    params![
-                        namespace,
-                        read.newest
-                            .max(read.started_at - CLOCK_SECONDS)
-                            .min(read.started_at)
-                    ],
+                    "UPDATE review_evidence SET read_until = ?2 WHERE namespace = ?1",
+                    params![namespace, read.started_at],
                 )
                 .map_err(text)?;
         }
