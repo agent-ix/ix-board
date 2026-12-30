@@ -3,11 +3,7 @@
 
 use std::{fs, path::Path};
 
-use ix_board::{
-    agents::parse_agents,
-    lead::eval_sources,
-    work_scope::{Scope, now_ms},
-};
+use ix_board::{agents::parse_agents, lead::eval_sources, work_scope::Scope};
 use relay_work_wire::Snapshot;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -133,8 +129,12 @@ pub(crate) struct RestartBaseline {
 }
 
 pub(crate) fn restart_baseline(program: &str, lane: &str) -> Result<RestartBaseline, String> {
-    let work = eval_sources::assignment(program, lane)?;
+    let before = eval_sources::assignment(program, lane)?;
     let status = live_lane::build_status()?;
+    let work = eval_sources::assignment(program, lane)?;
+    if before.binding != work.binding || before.scope != work.scope {
+        return Err("pre-restart sample crossed a native process or assignment change".into());
+    }
     Ok(RestartBaseline { work, status })
 }
 
@@ -372,6 +372,7 @@ fn exact_receipts(program: &str, since: i64, through: i64) -> Result<Value, Stri
     let covering = |report: &Value| {
         report["complete"] == true
             && report["has_more"] == false
+            && report["events"].is_array()
             && report["covered_since_ms"]
                 .as_i64()
                 .is_some_and(|start| start <= since)

@@ -1,6 +1,6 @@
 # Code lead checks
 
-On the Linux Herdr host, run the table against a configured lead:
+Run the table on the configured lead's Linux Herdr host.
 
 ```sh
 ix-board-lead-eval run --program AIDLC --lane titan:dev:aidlc-process

@@ -139,7 +139,7 @@ mod tests {
     #[trace("FR-057-AC-18", "FR-057-AC-20")]
     fn use_only_an_exact_report_recorded_before_the_same_stop() {
         let report = json!({"program":"P","lane":"test:work:lead","role":"code-lead","scope_set_at_ms":1000,
-            "observed_at_ms":1704067201000});
+            "observed_at_ms":1704067201000_i64});
         let mut event = json!({"type":"event_msg","timestamp":"2024-01-01T00:00:02Z",
             "payload":{"type":"item_completed","item":{"type":"CommandExecution","exit_code":0,
                 "command":["/bin/bash","-lc","ix-board lead check --program P --lane test:work:lead --json"],
