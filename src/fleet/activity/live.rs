@@ -335,16 +335,35 @@ pub(crate) fn parse_wake_builds(
     policy: &Policy,
     now_ms: i64,
 ) -> Result<Builds, String> {
-    let status = build_status(text);
+    let status = build_status(text)?;
     let observed_at_ms = status
-        .as_ref()
-        .map_err(Clone::clone)?
         .observed_at_ms
         .ok_or("ix-build status observation time unavailable")?;
     if !(0..EXACT_BUILD_SOURCE_REFRESH_AGE_MS).contains(&now_ms.saturating_sub(observed_at_ms)) {
         return Err("ix-build status observation is stale or future".into());
     }
-    observed_builds(&status, lane, policy, 0, true)
+    let observed_at_ms = u64::try_from(observed_at_ms)
+        .map_err(|_| "ix-build status observation time unavailable")?;
+    let mut seen = BTreeSet::new();
+    let duplicate_ids = status
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.request.request_id.as_str();
+            (!seen.insert(id)).then_some(id)
+        })
+        .collect();
+    builds_for_source(
+        &status.rows,
+        &status.ignored,
+        lane,
+        policy,
+        observed_at_ms / 1000,
+        Some(ExactWakeSource {
+            observed_at_ms,
+            duplicate_ids,
+        }),
+    )
 }
 
 fn refresh_exact_build_status(
@@ -378,6 +397,29 @@ fn builds_for(
     lane: &str,
     policy: &Policy,
     now: u64,
+) -> Result<Builds, String> {
+    builds_for_source(rows, diagnostics, lane, policy, now, None)
+}
+
+struct ExactWakeSource<'a> {
+    observed_at_ms: u64,
+    duplicate_ids: BTreeSet<&'a str>,
+}
+
+#[implements(
+    "FR-034-AC-25",
+    "FR-034-AC-39",
+    "FR-053-AC-4",
+    "FR-058-AC-5",
+    "FR-062-AC-2"
+)]
+fn builds_for_source(
+    rows: &[AttributedRequest],
+    diagnostics: &BTreeMap<String, usize>,
+    lane: &str,
+    policy: &Policy,
+    now: u64,
+    exact_wake: Option<ExactWakeSource<'_>>,
 ) -> Result<Builds, String> {
     let configured = policy
         .owners
@@ -413,13 +455,33 @@ fn builds_for(
         if !matches {
             continue;
         }
-        if row.request.request_id.is_empty() || !identities.insert(row.request.request_id.clone()) {
+        if row.request.request_id.is_empty()
+            || !identities.insert(row.request.request_id.clone())
+            || exact_wake.as_ref().is_some_and(|source| {
+                source
+                    .duplicate_ids
+                    .contains(row.request.request_id.as_str())
+            })
+        {
             return Err("missing or duplicate request identity".into());
         }
         if let Some(raw) = &row.unknown_code {
             *out.unknown_code.entry(raw.clone()).or_insert(0) += 1;
         }
         let trace = &row.request.trace;
+        if exact_wake.as_ref().is_some_and(|source| {
+            [
+                trace.queued_at_ms.or(row.request.enqueued_at_ms),
+                trace.admitted_at_ms,
+                trace.running_at_ms,
+                trace.finished_at_ms.or(row.request.ended_at_ms),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|time| time > source.observed_at_ms)
+        }) {
+            return Err("build lifecycle time is later than the exact provider observation".into());
+        }
         // Aggregate counters accept suffix matches. Ticket duties need exact
         // lane, explicit configured alias, or an exact host and tab label.
         let exact = configured.is_some()

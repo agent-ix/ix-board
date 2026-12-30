@@ -1049,6 +1049,37 @@ fn explicit_readback_samples_the_local_source_without_a_fleet_row_or_halt() {
     foreign["requests"][0]["owner"] = json!("draco:foreign:other");
     assert!(read(&classify(&fixture.work, &foreign).unwrap()).is_err());
 
+    let mut conflicting = payload.clone();
+    conflicting["requests"]
+        .as_array_mut()
+        .unwrap()
+        .push(foreign["requests"][0].clone());
+    assert_eq!(
+        classify(&fixture.work, &conflicting).unwrap_err(),
+        "fresh local build status unavailable for explicit wake readback"
+    );
+    conflicting["requests"][1]["request_id"] = json!("different-foreign-attempt");
+    assert_eq!(
+        read(&classify(&fixture.work, &conflicting).unwrap())
+            .unwrap()
+            .ticket,
+        TICKET
+    );
+
+    let mut impossible_finish = payload.clone();
+    impossible_finish["observed_at_ms"] = json!(NOW - 600);
+    assert_eq!(
+        classify(&fixture.work, &impossible_finish).unwrap_err(),
+        "fresh local build status unavailable for explicit wake readback"
+    );
+    impossible_finish["observed_at_ms"] = json!(NOW - 500);
+    assert_eq!(
+        read(&classify(&fixture.work, &impossible_finish).unwrap())
+            .unwrap()
+            .ticket,
+        TICKET
+    );
+
     let mut different_attempt = payload.clone();
     different_attempt["requests"][0]["request_id"] = json!("another-attempt");
     assert!(read(&classify(&fixture.work, &different_attempt).unwrap()).is_err());
