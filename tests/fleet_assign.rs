@@ -960,7 +960,11 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
         .unwrap();
     assert!(
         relay
-            .publish_directory(&registration.machine, observation, &[registration.clone()])
+            .publish_directory(
+                &registration.machine,
+                observation,
+                std::slice::from_ref(&registration),
+            )
             .unwrap()
     );
     let DirectoryRead::Unique(recipient) = relay
