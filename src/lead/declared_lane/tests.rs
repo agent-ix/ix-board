@@ -172,7 +172,7 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
         running_build_verified: Some(true),
         native_wait_halt_matches: Some(true),
     };
-    let evaluate_wait = |cases, wait, other_halt| {
+    let evaluate_wait = |cases: &Projection, wait: &WaitStop, other_halt| {
         let mut evidence = view(&scope, cases, &children);
         evidence.wait = Some(wait);
         evaluate(policy, evidence, |record, _| {
