@@ -17,6 +17,7 @@ use super::{
     archive::Span,
     durations::{History, Stage, missing},
     invalid,
+    measured::Measures,
     resources::{Choices, Demand, Resources},
 };
 use crate::{
@@ -34,57 +35,120 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Step {
     pub ms: i64,
-    pub choices: Choices,
+    pub choices: Arc<Choices>,
     /// Time in a queue, before anybody works on the item.
     pub queue: bool,
+    /// The runs of builds in it, beside `ms`. The build machine is held for these alone, and all else
+    /// for the whole step. Without them the machine is held for the whole step.
+    pub runs: Vec<BuildRun>,
+}
+
+/// One run of a build.
+#[derive(Clone, Debug)]
+pub(super) struct BuildRun {
+    ms: i64,
     /// Measured times to draw from in place of `ms`.
-    pub runs: Arc<[i64]>,
+    measured: Arc<[i64]>,
+}
+
+/// How long a step holds what it needs.
+#[derive(Clone, Copy, Debug)]
+struct Length {
+    whole: i64,
+    machine: i64,
+}
+
+impl Length {
+    #[cfg(test)]
+    fn all(ms: i64) -> Self {
+        Self {
+            whole: ms,
+            machine: ms,
+        }
+    }
+
+    fn of(self, demand: &Demand) -> i64 {
+        if demand.kind == Constraint::Host {
+            self.machine
+        } else {
+            self.whole
+        }
+    }
+}
+
+impl Step {
+    fn hold(&self, seed: &mut u64) -> Option<Length> {
+        let mut machine = 0_i64;
+        for run in &self.runs {
+            let ms = match run.measured.len() {
+                0 => run.ms,
+                count => run.measured[draw(seed, count)],
+            };
+            machine = machine.checked_add(ms)?;
+        }
+        let whole = self.ms.checked_add(machine)?;
+        Some(Length {
+            whole,
+            machine: if self.runs.is_empty() { whole } else { machine },
+        })
+    }
 }
 
 /// The steps of one sampled journey. The schedule places the waits for a worker and a machine, so
 /// they are left out of the samples where it knows the capacity.
 #[implements("FR-102-AC-1", "FR-102-AC-2", "FR-102-AC-3")]
-pub(super) fn steps(path: Vec<(Stage, Choices)>, runs: &Arc<[i64]>) -> Vec<Step> {
+pub(super) fn steps(path: Vec<(Stage, Arc<Choices>)>, measures: &Measures) -> Vec<Step> {
     let needs = |choices: &Choices, kind| choices.iter().flatten().any(|d| d.kind == kind);
     let last = path
         .iter()
         .rposition(|(_, choices)| needs(choices, Constraint::Lane));
-    let mut steps = Vec::new();
-    for (index, (stage, choices)) in path.into_iter().enumerate() {
-        let queue = is_queue(&stage.name);
-        let step = |ms, choices, runs| Step {
-            ms,
-            choices,
-            queue,
-            runs,
-        };
-        if queue && last.is_some_and(|last| index <= last) {
-            steps.push(step(0, choices, Arc::default()));
-            continue;
-        }
-        if !needs(&choices, Constraint::Host) {
-            steps.push(step(stage.ms, choices, Arc::default()));
-            continue;
-        }
-        let ran: i64 = stage.builds.runs.iter().sum();
-        let rest = stage.ms - stage.builds.waited - ran;
-        if stage.builds.runs.is_empty() {
-            steps.push(step(rest, choices, Arc::default()));
-            continue;
-        }
-        // Without the machine the choices differ in nothing.
-        let without = choices.first().map_or_else(Vec::new, |choice| {
-            let other = choice.iter().filter(|d| d.kind != Constraint::Host);
-            other.cloned().collect()
-        });
-        for ms in stage.builds.runs {
-            steps.push(step(ms, choices.clone(), runs.clone()));
-        }
-        if rest > 0 {
-            steps.push(step(rest, vec![without], Arc::default()));
+    path.into_iter()
+        .enumerate()
+        .map(|(index, (stage, mut choices))| {
+            let queue = is_queue(&stage.name);
+            let (mut ms, mut runs) = (stage.ms, Vec::new());
+            if queue && last.is_some_and(|last| index <= last) {
+                ms = 0;
+            } else if needs(&choices, Constraint::Host) {
+                ms -= stage.builds.waited;
+                if stage.builds.runs.is_empty() {
+                    if needs(&choices, Constraint::Lane) {
+                        // The work of a worker, in which no build is known.
+                        choices = Arc::new(without_machine(&choices));
+                    }
+                } else {
+                    ms -= stage.builds.runs.iter().map(|run| run.ms).sum::<i64>();
+                    runs = stage
+                        .builds
+                        .runs
+                        .iter()
+                        .map(|run| BuildRun {
+                            ms: run.ms,
+                            measured: measures.of(run),
+                        })
+                        .collect();
+                }
+            }
+            Step {
+                ms,
+                choices,
+                queue,
+                runs,
+            }
+        })
+        .collect()
+}
+
+fn without_machine(choices: &Choices) -> Choices {
+    let mut rest = Choices::new();
+    for choice in choices {
+        let other = choice.iter().filter(|d| d.kind != Constraint::Host);
+        let other: Vec<_> = other.cloned().collect();
+        if !rest.contains(&other) {
+            rest.push(other);
         }
     }
-    steps
+    rest
 }
 
 /// The states of an item that nobody works on yet.
@@ -265,7 +329,8 @@ pub(super) fn jobs(
             })
         });
         // A batch reserves its own remaining stages after its open members.
-        let runs = history.builds.runs(batch);
+        let measures = history.builds.measures(batch);
+        let mut needs = BTreeMap::<String, Arc<Choices>>::new();
         let (mut after, paths) = match predecessors_with(plan, &id, &evidence) {
             Ok(required) => {
                 let paths = history.samples(&id, status).map(|draws| {
@@ -273,10 +338,14 @@ pub(super) fn jobs(
                         .into_iter()
                         .map(|path| {
                             let path = path.into_iter().map(|stage| {
-                                let choices = pool.stage(&stage.name, batch, lane, repo);
+                                let choices =
+                                    needs.entry(stage.name.clone()).or_insert_with_key(|name| {
+                                        Arc::new(pool.stage(name, batch, lane, repo))
+                                    });
+                                let choices = choices.clone();
                                 (stage, choices)
                             });
-                            steps(path.collect(), &runs)
+                            steps(path.collect(), &measures)
                         })
                         .collect()
                 });
@@ -583,7 +652,7 @@ fn earliest(
     calendar: &Calendar<'_>,
     item: &ItemId,
     ready: &End,
-    ms: i64,
+    hold: Length,
     demands: &[Demand],
 ) -> Option<End> {
     let mut start = ready.clone();
@@ -599,7 +668,7 @@ fn earliest(
                 continue;
             };
             if std::mem::take(&mut at_once) {
-                match first_fit(slots, item, start.at, ms, demand)? {
+                match first_fit(slots, item, start.at, hold.of(demand), demand)? {
                     Fit::Now => break 'search,
                     Fit::After(on) => {
                         last = Some((on, demand));
@@ -608,7 +677,7 @@ fn earliest(
                     Fit::Several => {}
                 }
             }
-            if let Some(on) = blocker(slots, item, start.at, ms, demand)? {
+            if let Some(on) = blocker(slots, item, start.at, hold.of(demand), demand)? {
                 start.at = on.end.at;
                 last = Some((on, demand));
                 continue 'search;
@@ -678,10 +747,8 @@ fn place<'a>(
     }
     let mut landing = job.landing_after.as_deref();
     for stage in path {
-        let ms = match stage.runs.len() {
-            0 => stage.ms,
-            count => stage.runs[draw(seed, count)],
-        };
+        let hold = stage.hold(seed);
+        let hold = hold.ok_or_else(|| missing("finish out of range", 0, 1))?;
         if stage
             .choices
             .iter()
@@ -695,7 +762,7 @@ fn place<'a>(
             .choices
             .iter()
             .filter_map(|choice| {
-                earliest(calendar, &job.id, &end, ms, choice).map(|start| (start, choice))
+                earliest(calendar, &job.id, &end, hold, choice).map(|start| (start, choice))
             })
             .min_by_key(|(start, _)| start.at)
             .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
@@ -703,7 +770,7 @@ fn place<'a>(
         start.placed = Some(end.placed.unwrap_or(at));
         start.begun = end.begun.or((!stage.queue).then_some(at));
         start.at = at
-            .checked_add(ms)
+            .checked_add(hold.whole)
             .ok_or_else(|| missing("finish out of range", 0, 1))?;
         if job.window.is_some_and(|(_, until)| start.at > until) {
             return Err(missing(
@@ -714,9 +781,11 @@ fn place<'a>(
         }
         end = start;
         for demand in demands {
+            let mut end = end.clone();
+            end.at = at + hold.of(demand);
             calendar.entry(demand.index).or_default().book(Booking {
                 start: at,
-                end: end.clone(),
+                end,
                 owner: &job.id,
                 amount: demand.amount,
                 turn: 0,
@@ -766,7 +835,7 @@ pub(super) fn unlimited(mut jobs: Vec<Job>) -> Vec<Job> {
         .filter_map(|job| job.paths.as_mut().ok())
         .flatten()
         .flatten();
-    for choice in steps.flat_map(|step| &mut step.choices) {
+    for choice in steps.flat_map(|step| Arc::make_mut(&mut step.choices)) {
         choice.retain(|demand| {
             !matches!(
                 demand.kind,
@@ -1042,7 +1111,7 @@ mod tests {
                 at,
                 ..End::default()
             };
-            let found = earliest(&calendar, &item, &ready, ms, &demands).unwrap();
+            let found = earliest(&calendar, &item, &ready, Length::all(ms), &demands).unwrap();
             let (start, last) = plain(&slots, at, ms, &demands);
             let wait = last.map(|(nth, slot)| Binding {
                 item: item.clone(),

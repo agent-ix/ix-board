@@ -3,7 +3,7 @@
 
 //! Maps the full named operation graph to the ordinary interval scheduler.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
@@ -214,7 +214,8 @@ fn paths(
             choice.extend_from_slice(&demand);
         }
     }
-    let runs = history.builds.runs(batch);
+    let runs = history.builds.measures(batch);
+    let choices = Arc::new(choices);
     (
         history.operation_samples(&row.operation).map(|samples| {
             samples

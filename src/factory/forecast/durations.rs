@@ -15,7 +15,7 @@ use crate::{
     factory::{
         error::FactoryErrorCode,
         event::Event,
-        fold::{FoldKind, Replay, ReplayReport, Stay},
+        fold::{FoldKind, ItemReport, Replay, ReplayReport, Stay},
         model::TimeQuality,
     },
     flow::round::MIN_SAMPLES,
@@ -103,9 +103,9 @@ impl<'a> History<'a> {
             .unwrap_or_default()
             .max(MIN_SAMPLES as usize);
         let builds = Builds::new(input.plan, events, minimum);
-        let part = |id: &str, stay: &Stay, mut stage: Stage| {
+        let part = |item: &ItemReport, stay: &Stay, mut stage: Stage| {
             if let (Some(from), Some(until)) = (stay.entered, stay.left) {
-                stage.builds = builds.split(id, from.millis(), until.millis());
+                stage.builds = builds.split(item.kind, &item.id, from.millis(), until.millis());
             }
             stage
         };
@@ -144,7 +144,7 @@ impl<'a> History<'a> {
             {
                 seen.insert(&first.event);
                 stage.movement = Some((first.operation.clone(), first.to.clone()));
-                path.push(part(&item.id, stay, stage));
+                path.push(part(item, stay, stage));
             }
             for (pair, endpoints) in item.stays.windows(2).skip(1).zip(moves.windows(2)) {
                 let [entry, movement] = endpoints else {
@@ -165,7 +165,7 @@ impl<'a> History<'a> {
                     && let Some(mut stage) = exact_stay(stay, next)
                 {
                     stage.movement = Some((movement.operation.clone(), movement.to.clone()));
-                    path.push(part(&item.id, stay, stage));
+                    path.push(part(item, stay, stage));
                 } else {
                     path.clear();
                 }

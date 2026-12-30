@@ -11,13 +11,14 @@ use std::{
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-use super::{Basis, resources::targets_of};
+use super::Basis;
 use crate::{
     factory::{
-        event::{BuildOutcome, Event, Payload},
+        event::{BuildOutcome, BuildSubjectKind, Event, Payload},
+        fold::FoldKind,
         model::{Source, Subject, TimeQuality},
     },
-    plan::document::{Batch, Plan},
+    plan::document::{Batch, LandingGroup, Plan},
     program_review::LaneRef,
 };
 
@@ -59,7 +60,11 @@ pub struct Workers {
 
 #[derive(Default)]
 struct Build {
-    subjects: BTreeSet<String>,
+    /// The tickets and batches that it served.
+    subjects: BTreeSet<(FoldKind, String)>,
+    /// What the batch built for, and its targets.
+    purpose: Option<String>,
+    targets: BTreeSet<String>,
     queued: Option<i64>,
     admitted: Option<i64>,
     started: Option<i64>,
@@ -69,15 +74,15 @@ struct Build {
 
 impl Build {
     /// From the moment that it has its machine until it ends.
-    fn run(&self) -> Option<(i64, i64)> {
+    fn held(&self) -> Option<(i64, i64)> {
         let from = self.admitted.or(self.started)?;
-        self.ended
-            .filter(|end| self.ran && from <= *end)
-            .map(|end| (from, end))
+        self.ended.filter(|end| from <= *end).map(|end| (from, end))
     }
 
     fn wait(&self) -> Option<(i64, i64)> {
-        let until = self.admitted.or(self.started).or(self.ended)?;
+        // A build that ran had a machine, though the log may not say since when.
+        let never = self.ended.filter(|_| !self.ran);
+        let until = self.admitted.or(self.started).or(never)?;
         self.queued
             .filter(|from| *from <= until)
             .map(|from| (from, until))
@@ -87,8 +92,16 @@ impl Build {
 /// The time of a stay in which builds ran, and in which they only waited.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct Split {
-    pub runs: Vec<i64>,
+    pub runs: Vec<Ran>,
     pub waited: i64,
+}
+
+/// A time in which builds had a machine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Ran {
+    pub ms: i64,
+    /// What it was for, when it is one whole build of a batch.
+    pub purpose: Option<String>,
 }
 
 /// The builds that the log shows.
@@ -98,6 +111,38 @@ pub(super) struct Builds {
     runs: BTreeMap<BTreeSet<String>, Vec<i64>>,
     waits: BTreeMap<BTreeSet<String>, Vec<i64>>,
     minimum: usize,
+}
+
+/// The measured run times that stand in for the runs of a sample.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Measures {
+    /// For each purpose that the plan of the batch names.
+    known: BTreeMap<String, Option<Arc<[i64]>>>,
+    /// For any other purpose: the targets of its checks.
+    other: Option<Arc<[i64]>>,
+}
+
+impl Measures {
+    pub(super) fn of(&self, run: &Ran) -> Arc<[i64]> {
+        let purpose = run.purpose.as_ref();
+        purpose
+            .and_then(|purpose| self.known.get(purpose).unwrap_or(&self.other).clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(super) fn all(runs: &[i64]) -> Self {
+        Self {
+            known: BTreeMap::new(),
+            other: Some(runs.into()),
+        }
+    }
+}
+
+/// The batches of a landing group.
+fn landed(group: &LandingGroup) -> impl Iterator<Item = (FoldKind, String)> {
+    let batches = group.members.iter();
+    batches.map(|member| (FoldKind::Batch, member.batch.clone()))
 }
 
 /// The parts of the spans within the bounds, joined where they touch.
@@ -158,10 +203,23 @@ impl Builds {
             let build = builds
                 .entry((request.request_id.as_str(), request.store_id.as_str()))
                 .or_default();
-            let subjects = event.payload.build_subjects().unwrap_or_default();
-            build
-                .subjects
-                .extend(subjects.iter().map(|subject| subject.id.to_string()));
+            for subject in event.payload.build_subjects().unwrap_or_default() {
+                let id = subject.id.to_string();
+                match subject.kind {
+                    BuildSubjectKind::Ticket => {
+                        build.subjects.insert((FoldKind::Change, id));
+                    }
+                    BuildSubjectKind::Batch => {
+                        build.subjects.insert((FoldKind::Batch, id));
+                    }
+                    BuildSubjectKind::LandingGroup => {
+                        let groups = plan.landing_groups.iter();
+                        build
+                            .subjects
+                            .extend(groups.filter(|group| group.name == id).flat_map(landed));
+                    }
+                }
+            }
             let at = event
                 .event_time
                 .filter(|_| event.time_quality == TimeQuality::Exact)
@@ -179,31 +237,27 @@ impl Builds {
         }
         let gaps = gaps(events);
         let whole = |span: &(i64, i64)| !gaps.iter().any(|gap| gap.0 < span.1 && span.0 < gap.1);
-        let mut targets = BTreeMap::<&str, BTreeSet<String>>::new();
         let (mut runs, mut waits) = (BTreeMap::new(), BTreeMap::new());
-        for batch in &plan.batches {
-            for build in &batch.builds {
-                if let Some(request) = &build.request
-                    && !build.targets.is_empty()
-                {
-                    targets.insert(request, build.targets.iter().cloned().collect());
-                }
-            }
-        }
         for ((request, _), build) in &mut builds {
             // The plan knows the batch of a request that names no more than a ticket.
             for batch in &plan.batches {
-                if batch
-                    .builds
-                    .iter()
-                    .any(|b| b.request.as_deref() == Some(*request))
-                {
-                    build.subjects.insert(batch.name.clone());
+                let mut asked = batch.builds.iter();
+                if let Some(of) = asked.find(|b| b.request.as_deref() == Some(*request)) {
+                    build.subjects.insert((FoldKind::Batch, batch.name.clone()));
+                    build.purpose = Some(of.purpose.clone());
+                    build.targets = of.targets.iter().cloned().collect();
                 }
             }
-            if let Some(set) = targets.get(request)
-                && let Some(run) = build.run().filter(whole)
+            for group in &plan.landing_groups {
+                if group.submitted.as_deref() == Some(*request) {
+                    build.subjects.extend(landed(group));
+                }
+            }
+            if !build.targets.is_empty()
+                && build.ran
+                && let Some(run) = build.held().filter(whole)
             {
+                let set = &build.targets;
                 let of = runs.entry(set.clone()).or_insert_with(Vec::new);
                 of.push(run.1 - run.0);
                 if let Some(wait) = build.wait().filter(whole) {
@@ -222,22 +276,53 @@ impl Builds {
 
     /// Part the stay of an item.
     #[implements("FR-102-AC-2")]
-    pub(super) fn split(&self, item: &str, from: i64, until: i64) -> Split {
-        let of = || self.builds.iter().filter(|b| b.subjects.contains(item));
-        let runs = joined(of().filter_map(Build::run), from, until);
-        let both = of().flat_map(|build| [build.run(), build.wait()]).flatten();
+    pub(super) fn split(&self, kind: FoldKind, item: &str, from: i64, until: i64) -> Split {
+        let item = (kind, item.to_owned());
+        let of: Vec<_> = self
+            .builds
+            .iter()
+            .filter(|build| build.subjects.contains(&item))
+            .collect();
+        let runs = joined(of.iter().filter_map(|build| build.held()), from, until);
+        let both = of.iter().flat_map(|build| [build.held(), build.wait()]);
         Split {
-            waited: length(&joined(both, from, until)) - length(&runs),
-            runs: runs.into_iter().map(|(a, b)| b - a).collect(),
+            waited: length(&joined(both.flatten(), from, until)) - length(&runs),
+            runs: runs
+                .into_iter()
+                .map(|(a, b)| {
+                    let mut within = of
+                        .iter()
+                        .filter(|build| build.held().is_some_and(|held| held.0 < b && a < held.1));
+                    let one = within.next().filter(|_| within.next().is_none());
+                    let whole = one.filter(|build| build.ran && build.held() == Some((a, b)));
+                    Ran {
+                        ms: b - a,
+                        purpose: whole.and_then(|build| build.purpose.clone()),
+                    }
+                })
+                .collect(),
         }
     }
 
-    /// The run times for the targets of a batch, where there are enough.
-    pub(super) fn runs(&self, batch: Option<&Batch>) -> Arc<[i64]> {
-        batch
-            .and_then(|batch| self.runs.get(&targets_of(batch).cloned().collect()))
-            .filter(|runs| runs.len() >= self.minimum)
-            .map_or_else(Arc::default, |runs| runs.as_slice().into())
+    /// The run times of what a batch builds, by purpose, where there are enough.
+    pub(super) fn measures(&self, batch: Option<&Batch>) -> Measures {
+        let enough = |targets: &[String]| -> Option<Arc<[i64]>> {
+            let runs = self.runs.get(&targets.iter().cloned().collect())?;
+            (runs.len() >= self.minimum).then(|| runs.as_slice().into())
+        };
+        let Some(batch) = batch else {
+            return Measures::default();
+        };
+        let checks = batch.verification.as_ref();
+        Measures {
+            known: batch
+                .builds
+                .iter()
+                .filter(|build| !build.targets.is_empty())
+                .map(|build| (build.purpose.clone(), enough(&build.targets)))
+                .collect(),
+            other: checks.and_then(|checks| enough(&checks.targets)),
+        }
     }
 
     /// What is known for the targets of the open batches.
@@ -245,7 +330,11 @@ impl Builds {
     pub(super) fn told(&self, plan: &Plan) -> Vec<BuildTime> {
         let open = plan.batches.iter().filter(|batch| !batch.status.ended);
         let sets: BTreeSet<BTreeSet<String>> = open
-            .map(|batch| targets_of(batch).cloned().collect())
+            .flat_map(|batch| {
+                let checks = batch.verification.iter().map(|checks| &checks.targets);
+                checks.chain(batch.builds.iter().map(|build| &build.targets))
+            })
+            .map(|targets| targets.iter().cloned().collect())
             .filter(|set: &BTreeSet<String>| !set.is_empty())
             .collect();
         let known = |of: &BTreeMap<BTreeSet<String>, Vec<i64>>, set: &BTreeSet<String>| {
@@ -314,11 +403,10 @@ pub(super) fn workers(
         .filter(|lane| lane.binding.is_none())
         .map(|lane| lane.address.as_str())
         .collect();
-    let servers: BTreeSet<_> = lanes
+    let servers: BTreeSet<_> = general
         .iter()
-        .map(|lane| lane.address.as_str())
-        .filter(|lane| seen.contains(lane))
-        .map(server)
+        .filter(|lane| seen.contains(*lane))
+        .map(|lane| server(lane))
         .collect();
     let there: BTreeSet<_> = general
         .iter()
@@ -358,12 +446,12 @@ mod tests {
             Admitted, Empty, Ended, NewEvent, Queued, SourceGap, SourceResumed, build_subject,
         },
         forecast::{
-            Constraint,
+            Constraint, Finish,
             durations::Stage,
             resources::{Choices, Demand},
-            schedule::steps,
+            schedule::{Job, simulate, steps},
         },
-        model::{LaneName, ProgramId, Timestamp},
+        model::{ItemId, LaneName, ProgramId, Timestamp},
     };
 
     const MINUTE: i64 = 60_000;
@@ -434,66 +522,128 @@ mod tests {
         serde_json::from_value(json!({"batches":batches})).unwrap()
     }
 
-    fn need(kind: Constraint) -> Choices {
-        vec![vec![Demand {
-            index: 0,
+    fn need(index: usize, kind: Constraint) -> Demand {
+        Demand {
+            index,
             amount: 1,
             capacity: 1,
             kind,
-            name: "one".into(),
-        }]]
+            name: format!("{kind:?}"),
+        }
     }
 
+    /// The runs of builds for `test` in it, and how long its builds only waited, in minutes.
     fn stage(name: &str, minutes: i64, runs: &[i64], waited: i64) -> Stage {
+        let run = |run: &i64| Ran {
+            ms: run * MINUTE,
+            purpose: Some("test".into()),
+        };
         let builds = Split {
-            runs: runs.iter().map(|run| run * MINUTE).collect(),
+            runs: runs.iter().map(run).collect(),
             waited: waited * MINUTE,
         };
         Stage::of(name, minutes * MINUTE, builds)
     }
 
+    /// A job that takes one journey through these stages.
+    fn job(name: &str, path: Vec<(Stage, Choices)>, measures: &Measures) -> Job {
+        let path = path
+            .into_iter()
+            .map(|(stage, choices)| (stage, Arc::new(choices)));
+        Job {
+            id: ItemId::new(name).unwrap(),
+            after: Vec::new(),
+            landing_after: None,
+            paths: Ok(vec![steps(path.collect(), measures); 3]),
+            members: Vec::new(),
+            running: false,
+            window: None,
+        }
+    }
+
+    /// The median finishes in minutes.
+    fn finishes(jobs: &[Job]) -> Vec<i64> {
+        let (items, _) = simulate(jobs, 0, 7, 100);
+        let minutes = jobs.iter().map(|job| match &items[&job.id] {
+            Finish::Range { range, .. } => range.median_ms / MINUTE,
+            other @ Finish::NoEstimate { .. } => panic!("{other:?}"),
+        });
+        minutes.collect()
+    }
+
     #[test]
-    #[trace("FR-102-AC-1", "FR-102-AC-2", "FR-102-AC-3")]
-    fn a_sample_leaves_out_the_waits_that_the_schedule_places() {
-        let lengths = |path, runs: &[i64]| -> Vec<_> {
-            let steps = steps(path, &runs.into());
-            steps
-                .iter()
-                .map(|step| {
-                    let machine = step.choices[0].iter().any(|d| d.kind == Constraint::Host);
-                    (step.ms / MINUTE, machine, step.runs.len())
-                })
-                .collect()
-        };
-        let work = |lane: Choices| {
-            vec![
+    #[trace("FR-102-AC-1")]
+    fn a_queue_stay_goes_where_the_schedule_knows_the_worker() {
+        let work = |worker: Choices| {
+            let path = vec![
                 (stage("Ready", 60, &[], 0), vec![vec![]]),
-                (stage("Building", 30, &[], 5), lane),
-            ]
+                (stage("Building", 30, &[], 5), worker),
+            ];
+            job("a", path, &Measures::default())
         };
         assert_eq!(
-            lengths(work(need(Constraint::Lane)), &[]),
-            [(0, false, 0), (30, false, 0)]
+            finishes(&[work(vec![vec![need(0, Constraint::Lane)]])]),
+            [30]
         );
+        assert_eq!(finishes(&[work(vec![vec![]])]), [90]);
+    }
+
+    #[test]
+    #[trace("FR-102-AC-2")]
+    fn a_machine_is_held_while_builds_run_and_a_worker_for_the_whole_work() {
+        let measures = Measures::default();
+        let two = |name: &str, needs: &[Demand], runs: &[i64]| {
+            let one = |id| {
+                let path = vec![(stage(name, 60, runs, 20), vec![needs.to_vec()])];
+                job(id, path, &measures)
+            };
+            finishes(&[one("a"), one("b")])
+        };
+        let machine = need(0, Constraint::Host);
         assert_eq!(
-            lengths(work(vec![vec![]]), &[]),
-            [(60, false, 0), (30, false, 0)]
+            two("Testing", std::slice::from_ref(&machine), &[10]),
+            [40, 50]
         );
-        let test = |machine: Choices| vec![(stage("Testing", 60, &[10], 20), machine)];
-        let machine = || need(Constraint::Host);
+        // Without a build in the log the machine is held for the whole stay.
         assert_eq!(
-            lengths(test(machine()), &[]),
-            [(10, true, 0), (30, false, 0)]
+            two("Testing", std::slice::from_ref(&machine), &[]),
+            [40, 80]
         );
-        assert_eq!(lengths(test(vec![vec![]]), &[]), [(60, false, 0)]);
-        // Two runs take two draws, and a stay without a build in the log keeps the machine.
-        let twice = vec![(stage("Testing", 60, &[10, 15], 0), machine())];
+        assert_eq!(two("Testing", &[], &[10]), [60, 60]);
+        // Neither one worker nor one landing test lets another one in between.
+        let worker = need(1, Constraint::Lane);
         assert_eq!(
-            lengths(twice, &[1, 2, 3]),
-            [(10, true, 3), (15, true, 3), (35, false, 0)]
+            two("Building", &[worker.clone(), machine.clone()], &[10]),
+            [40, 80]
         );
-        let unseen = vec![(stage("Testing", 60, &[], 0), machine())];
-        assert_eq!(lengths(unseen, &[1, 2, 3]), [(60, true, 0)]);
+        assert_eq!(two("Building", &[worker, machine.clone()], &[]), [40, 80]);
+        let slot = need(1, Constraint::MergeSlot);
+        assert_eq!(two("Landing", &[machine.clone(), slot], &[10]), [40, 80]);
+    }
+
+    #[test]
+    #[trace("FR-102-AC-3")]
+    fn a_measured_run_time_stands_in_for_each_run_of_the_same_purpose() {
+        let ends = |runs: &[i64], measured: &[i64]| {
+            let measured: Vec<_> = measured.iter().map(|run| run * MINUTE).collect();
+            let machine = vec![vec![need(0, Constraint::Host)]];
+            let path = vec![(stage("Testing", 60, runs, 0), machine)];
+            finishes(&[job("a", path, &Measures::all(&measured))])
+        };
+        assert_eq!(ends(&[10], &[30, 30, 30]), [80]);
+        assert_eq!(ends(&[10, 15], &[30, 30, 30]), [95]);
+        assert_eq!(ends(&[10, 15], &[]), [60]);
+
+        // Another purpose of the batch has its own targets, and too few builds of them.
+        let measures = Measures {
+            known: BTreeMap::from([("lint".to_owned(), None)]),
+            other: Some([1].into()),
+        };
+        let run = |purpose: Option<&str>| {
+            let purpose = purpose.map(str::to_owned);
+            measures.of(&Ran { ms: 1, purpose }).len()
+        };
+        assert_eq!((run(Some("test")), run(Some("lint")), run(None)), (1, 0, 0));
     }
 
     #[test]
@@ -502,21 +652,40 @@ mod tests {
         let mut events = build("r1", [10, 20, 30], true);
         events.extend(build("r2", [25, 40, 50], true));
         events.extend(build("other", [0, 0, 90], true));
+        // Cancelled on its machine, and one that ran on a machine that the log does not name.
+        events.extend(build("r3", [100, 110, 120], false));
+        events.extend(build("r4", [130, 140, 150], true));
+        events.retain(|event| !event.id.to_string().contains("r4:a"));
+        events.extend(build("group", [200, 210, 220], true));
         let mut plan = plan(&["r1", "other"]);
-        let again = plan.batches[1].builds[0].clone();
-        plan.batches[0].builds.push(again);
-        plan.batches[0].builds[1].request = Some("r2".into());
-        plan.batches[0].builds[1].purpose = "again".into();
+        for request in ["r2", "r3", "r4"] {
+            let mut again = plan.batches[1].builds[0].clone();
+            again.request = Some(request.into());
+            again.purpose = request.into();
+            plan.batches[0].builds.push(again);
+        }
+        plan.landing_groups = serde_json::from_value(json!([{
+            "name":"g", "repository":"o/r", "members":[{"batch":"of-r1", "joined_ms":0}], "submitted":"group",
+            "status":{"lifecycle":"T", "state":"Testing", "since_ms":0}
+        }]))
+        .unwrap();
         let builds = Builds::new(&plan, &events, 3);
         let split = |from: i64, until: i64| {
-            let split = builds.split("of-r1", from * MINUTE, until * MINUTE);
-            let runs: Vec<_> = split.runs.iter().map(|run| run / MINUTE).collect();
+            let (from, until) = (from * MINUTE, until * MINUTE);
+            let split = builds.split(FoldKind::Batch, "of-r1", from, until);
+            let runs = split.runs.into_iter();
+            let runs: Vec<_> = runs.map(|r| (r.ms / MINUTE, r.purpose.is_some())).collect();
             (runs, split.waited / MINUTE)
         };
         // The second build waits from 25 to 40, of which the first still runs until 30.
-        assert_eq!(split(0, 60), (vec![10, 10], 20));
-        assert_eq!(split(15, 25), (vec![5], 5));
+        assert_eq!(split(0, 60), (vec![(10, true), (10, true)], 20));
+        assert_eq!(split(15, 25), (vec![(5, false)], 5));
         assert_eq!(split(60, 90), (vec![], 0));
+        assert_eq!(split(100, 125), (vec![(10, false)], 10));
+        assert_eq!(split(125, 160), (vec![], 0));
+        assert_eq!(split(190, 230), (vec![(10, false)], 10));
+        let other = builds.split(FoldKind::Change, "of-r1", 0, 60 * MINUTE);
+        assert_eq!(other, Split::default());
     }
 
     #[test]
@@ -553,7 +722,10 @@ mod tests {
         }
         let open = plan.batches.last();
         let builds = Builds::new(&plan, &events, 3);
-        let mut runs = builds.runs(open).to_vec();
+        let mut runs = builds.measures(open).known["test"]
+            .as_deref()
+            .unwrap()
+            .to_vec();
         runs.sort_unstable();
         assert_eq!(runs, [4 * MINUTE, 6 * MINUTE, 11 * MINUTE]);
         let told = builds.told(&plan);
@@ -568,7 +740,7 @@ mod tests {
         assert_eq!(time.median_wait_ms, Some(2 * MINUTE));
 
         let few = Builds::new(&plan, &events, 4);
-        assert_eq!(few.runs(open), Arc::default());
+        assert!(few.measures(open).known["test"].is_none());
         let time = &few.told(&plan)[0];
         assert_eq!(
             (time.basis, time.found, time.needed),
@@ -604,7 +776,10 @@ mod tests {
         assert_eq!((now.workers.roster, now.workers.seen), (5, 1));
         assert_eq!(now.workers.left_out, ["a:w:2"]);
         assert_eq!(now.lanes, BTreeSet::from(["a:w:1".to_owned()]));
-        // Nobody gave a sign, so the log says nothing.
+        // Nobody gave a sign, so the log says nothing. The sign of a reviewer is no sign of workers.
         assert!(seen(30).workers.left_out.is_empty());
+        let events = [sign("a:w:r", 29)];
+        let of_reviewer = workers(&plan, &lanes, &events, &named, 30 * day * MINUTE);
+        assert!(of_reviewer.workers.left_out.is_empty());
     }
 }

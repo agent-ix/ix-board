@@ -18,7 +18,7 @@ use crate::{
     program_review::{DutyRole, LaneRef},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Demand {
     pub index: usize,
     pub amount: u64,
@@ -350,6 +350,17 @@ impl Resources {
                 for demands in &mut choices {
                     demands.extend_from_slice(&slot);
                 }
+            } else if !state.contains("test") {
+                // A worker builds in the course of the work.
+                let workers = self.worker(lane);
+                choices = workers
+                    .iter()
+                    .flat_map(|worker| {
+                        choices
+                            .iter()
+                            .map(move |machine| [&worker[..], machine].concat())
+                    })
+                    .collect();
             }
             return choices;
         }
@@ -374,33 +385,30 @@ impl Resources {
         .iter()
         .any(|word| state.contains(word))
         {
-            if let Some(name) = lane {
-                return vec![self.demand(
-                    Resource::Lane,
-                    name,
-                    self.lanes.get(name).copied(),
-                    "lane roster",
-                    1,
-                )];
-            }
-            if self.lanes.is_empty() {
-                return vec![self.demand(
-                    Resource::Lane,
-                    "unassigned",
-                    None,
-                    "no coding roster",
-                    1,
-                )];
-            }
-            return self
-                .lanes
-                .clone()
-                .into_iter()
-                .map(|(name, capacity)| {
-                    self.demand(Resource::Lane, &name, Some(capacity), "lane roster", 1)
-                })
-                .collect();
+            return self.worker(lane);
         }
         vec![Vec::new()]
+    }
+
+    fn worker(&mut self, lane: Option<&str>) -> Choices {
+        if let Some(name) = lane {
+            return vec![self.demand(
+                Resource::Lane,
+                name,
+                self.lanes.get(name).copied(),
+                "lane roster",
+                1,
+            )];
+        }
+        if self.lanes.is_empty() {
+            return vec![self.demand(Resource::Lane, "unassigned", None, "no coding roster", 1)];
+        }
+        self.lanes
+            .clone()
+            .into_iter()
+            .map(|(name, capacity)| {
+                self.demand(Resource::Lane, &name, Some(capacity), "lane roster", 1)
+            })
+            .collect()
     }
 }
