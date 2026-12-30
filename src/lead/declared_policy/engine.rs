@@ -222,6 +222,10 @@ impl Policy {
             .map(|source| source.facts.as_slice())
     }
 
+    pub(crate) fn has_managed_build_start(&self) -> bool {
+        self.case_transition_producers.contains_key("start_build")
+    }
+
     /// Evaluate one typed scenario without performing any I/O or provider action.
     pub(crate) fn evaluate(&self, input: &Input) -> Result<Decision, PolicyError> {
         if input

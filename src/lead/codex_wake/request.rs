@@ -264,6 +264,11 @@ fn lease_matches_case(lease: &CodexWakeLeaseV2, case: &CaseRecord) -> bool {
         && request.ticket_epoch_ms == case.assignment_epoch_ms
         && lease.scope_revision.to_string() == case.scope_revision
         && lease.recipient.session.as_str() == case.binding.session
+        && case.build_start.as_ref().is_none_or(|binding| {
+            binding.request_id() == request.request_id
+                && binding.provider().host == request.provider.host
+                && binding.provider().store_id == request.provider.store_id
+        })
 }
 
 pub(crate) fn accepted_evidence(
@@ -542,6 +547,15 @@ fn selected_request<'a>(
             source.observed_at_ms == source_time
                 && nonterminal(source)
                 && report.wake_tickets.contains(&source.ticket)
+                && report
+                    .declared_build_cases
+                    .as_ref()
+                    .and_then(|view| view.cases.iter().find(|case| case.ticket == source.ticket))
+                    .is_none_or(|case| {
+                        case.build_start
+                            .as_ref()
+                            .is_none_or(|binding| binding.matches_request(case, source))
+                    })
         });
     let selected = candidates.next();
     if candidates.next().is_some() {
@@ -649,7 +663,11 @@ fn register(
         && case.scope_set_at_ms == request.scope_set_at_ms
         && case.lane.eq_ignore_ascii_case(&request.lane)
         && case.assignment_epoch_ms == epoch
-        && work_binding(&case.binding).as_ref() == Some(recipient);
+        && work_binding(&case.binding).as_ref() == Some(recipient)
+        && case
+            .build_start
+            .as_ref()
+            .is_none_or(|binding| binding.matches_request(case, source));
     policy_checkpoint(
         BuildPhase::Register,
         &case.state,

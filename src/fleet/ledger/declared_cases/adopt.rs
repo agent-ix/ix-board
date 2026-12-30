@@ -3,7 +3,11 @@
 
 //! Coordinator adoption of a case already in an exact native assignment.
 
+mod build_start;
 mod merge;
+pub(crate) use build_start::BuildStartBinding;
+#[cfg(target_os = "linux")]
+pub(crate) use build_start::{BuildProvider, BuildStartSources};
 pub(crate) use merge::{VerifiedMerge, verified_merge_for_case};
 
 mod close;
@@ -338,6 +342,7 @@ fn adoption_record(
         triggers: Facts::new(),
         verified_merge: None,
         verified_close: None,
+        build_start: None,
         transition: CaseTransition {
             operation: "adopt".into(),
             from: String::new(),

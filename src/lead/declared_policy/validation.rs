@@ -53,8 +53,90 @@ pub(super) fn validate(
     validate_operations(policy, lifecycle, execution)?;
     validate_rules(policy, lifecycle, execution)?;
     validate_case_trigger_sources(policy)?;
+    validate_case_transition_producers(policy, lifecycle, execution)?;
     validate_lane(policy)?;
     validate_build(policy)?;
+    Ok(())
+}
+
+fn validate_case_transition_producers(
+    policy: &Policy,
+    lifecycle: &LifecycleAuthority,
+    execution: &Execution,
+) -> Checked {
+    if policy.case_transition_producers.is_empty() {
+        return Ok(());
+    }
+    let source = policy
+        .case_transition_producers
+        .get("start_build")
+        .ok_or(InvalidPolicy("unknown case transition producer"))?;
+    if policy.format != PolicyFormat::V2
+        || policy.case_transition_producers.len() != 1
+        || source.accepted_phases != ["queued", "admitted", "running"]
+        || source.before_submission != "record_protected_attempt"
+        || source.binding_input != "direct_ix_build_acceptance_receipt"
+        || source.binding_producer != "managed_worktree_and_build_adapter"
+        || source.binding_version != 1
+        || source.commit != "compare_case_and_assignment"
+        || source.from != "Assigned"
+        || source.to != "Building"
+        || source.matching
+            != [
+                "case_id",
+                "case_revision",
+                "program",
+                "lane",
+                "ticket",
+                "parent_session",
+                "assignment_generation",
+                "assignment_epoch",
+                "submission_attempt_id",
+                "provider_host",
+                "provider_store_id",
+                "request_id",
+            ]
+        || source.on_ambiguity != "build_start_request_ambiguous"
+        || source.on_conflict != "build_start_request_conflict"
+        || source.on_ineligible_request != "build_start_request_ineligible"
+        || source.on_replay != "read_existing_transition"
+        || source.on_uncertain_submission != "retain_attempt"
+        || source.on_unknown != "build_start_evidence_required"
+        || source.owner != Owner::Coder
+        || source.producer != "protected_case_controller"
+        || source.readback != ["previous_case_revision", "case_revision", "request_id"]
+        || source.request_source != FactSource::IxBuild
+        || source.requires
+            != [
+                "accepted_nonterminal_build_request_verified",
+                "build_start_request_binding_matches",
+                "build_start_handoff_verified",
+            ]
+        || policy.fact_sources("build_start_handoff_verified") != Some(&[FactSource::ProtectedCase])
+        || policy.fact_sources("build_start_request_binding_matches")
+            != Some(&[
+                FactSource::ProtectedCase,
+                FactSource::LaneScope,
+                FactSource::NativeJournal,
+                FactSource::IxBuild,
+            ])
+        || !lifecycle.moves.iter().any(|edge| {
+            edge.from == source.from && edge.to == source.to && edge.operation == "start_build"
+        })
+        || !execution
+            .operations
+            .get("start_build")
+            .is_some_and(|operation| {
+                operation.bindings.iter().any(|binding| {
+                    binding.role == "coder"
+                        && binding.command_or_producer == "Managed worktree and build adapter"
+                })
+            })
+    {
+        return Err(InvalidPolicy(
+            "invalid protected start_build transition producer",
+        ));
+    }
     Ok(())
 }
 

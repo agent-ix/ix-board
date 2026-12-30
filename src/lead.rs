@@ -32,6 +32,8 @@ mod evidence;
 pub use evidence::{Freshness, prefetch_program};
 pub mod list;
 #[cfg(target_os = "linux")]
+mod managed_build;
+#[cfg(target_os = "linux")]
 mod merge_recovery;
 pub(crate) mod native;
 pub(crate) mod recovery;
@@ -95,6 +97,9 @@ pub enum Command {
     /// Close the exact current merged case and record verified tracker completion.
     #[cfg(target_os = "linux")]
     CaseClose(declared_case_cli::CloseArgs),
+    /// Submit one managed build and record its exact Assigned-to-Building move.
+    #[cfg(target_os = "linux")]
+    CaseStartBuild(managed_build::StartArgs),
     /// Prepare a one-shot native Codex association for the specified pane and thread.
     ResumePrepare(resume::PrepareArgs),
     /// Record native proof from inside the resumed Codex process.
@@ -1822,6 +1827,17 @@ fn attach_declared_evaluation(
             )
         })
         .flatten();
+    #[cfg(target_os = "linux")]
+    let build_start = (recover_merge && authority_gap.is_none() && policy.has_managed_build_start())
+        .then(|| {
+            let ticket = report.next.as_deref()?;
+            let case = projection.as_ref()?.cases.iter().find(|case| {
+                case.ticket == ticket && case.state == "Assigned" && case.build_start.is_none()
+            })?;
+            Some(json!({"ticket":case.ticket,"case_id":case.case_id,"case_revision":case.revision,
+                "owner":"coder", "argv":["ix-board","lead","case-start-build","--program",program_name,
+                    "--lane",lane,"--ticket",case.ticket,"--case-id",case.case_id]}))
+        }).flatten();
     if report.declared_build_route
         && authority_gap.is_none()
         && children.is_some_and(|children| children.unbound_child_ids.is_empty())
@@ -1839,6 +1855,14 @@ fn attach_declared_evaluation(
     let readback = if let Some(close) = close {
         let mut readback = readback;
         readback["close"] = close;
+        readback
+    } else {
+        readback
+    };
+    #[cfg(target_os = "linux")]
+    let readback = if let Some(build_start) = build_start {
+        let mut readback = readback;
+        readback["build_start"] = build_start;
         readback
     } else {
         readback
@@ -2460,6 +2484,8 @@ pub fn run(command: Command) -> ExitCode {
         Command::CaseAdopt(args) => return declared_case_cli::run(args),
         #[cfg(target_os = "linux")]
         Command::CaseClose(args) => return declared_case_cli::run_close(args),
+        #[cfg(target_os = "linux")]
+        Command::CaseStartBuild(args) => return managed_build::run(args),
         Command::ResumePrepare(args) => return resume::prepare(args),
         Command::ResumeAttest(args) => return resume::attest(args),
         Command::ResumeVerify(args) => return resume::verify(args),
