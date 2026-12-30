@@ -25,6 +25,7 @@ use crate::program_review::ProgramScope;
 use crate::program_store::{MemoryStore, ProgramStore, StoreError};
 use crate::tracker::Completion;
 
+mod delivery;
 mod recorded_waits;
 
 const PROGRAM: &str = "DEMO";

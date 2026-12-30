@@ -431,7 +431,7 @@ fn handoff_baseline(current: &Plan, revision: u64, log: &[Event]) -> Option<Plan
                 .map(|named| (named, &event.payload))
         })
         .collect();
-    if current.handoffs.is_empty() && !entries.iter().any(|(_, payload)| {
+    if current.handoffs.is_empty() && current.delivery.is_empty() && !entries.iter().any(|(_, payload)| {
         matches!(payload, Payload::PlanHandoffRecorded(_))
             || matches!(payload, Payload::PlanActivityRecorded(p) if handoff::is_activity(&p.activity))
     }) {

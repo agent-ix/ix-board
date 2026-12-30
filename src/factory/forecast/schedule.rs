@@ -55,10 +55,12 @@ fn open_members(plan: &Plan, batch: &Batch) -> Vec<String> {
 
 /// Replay the same plan gates as dispatch. Live capacity and file reservations
 /// belong to the simulated calendar. A named clearer has no inferred finish.
+#[cfg(test)]
 pub(super) fn predecessors(plan: &Plan, id: &str) -> Result<Vec<(String, Constraint)>, Finish> {
     predecessors_with(plan, id, &Evidence::default())
 }
 
+#[implements("FR-098-AC-8")]
 pub(super) fn predecessors_with(
     plan: &Plan,
     id: &str,
@@ -81,6 +83,34 @@ pub(super) fn predecessors_with(
             }
             Hold::DependencyOpen { ticket, .. } if plan.change(id).is_some() => {
                 after.push((ticket, Constraint::Dependency));
+            }
+            // A batch waits for its open members, and each of them carries its own holds.
+            Hold::DeliverableOpen { .. } | Hold::MilestoneOpen { .. }
+                if plan.change(id).is_none() => {}
+            Hold::DeliverableOpen { need } => {
+                if let Some(gap) = need.missing.first() {
+                    return Err(missing(format!("{need}; {gap}"), 0, 1));
+                }
+                after.extend(
+                    need.tickets
+                        .into_iter()
+                        .map(|t| (t, Constraint::Dependency)),
+                );
+            }
+            Hold::MilestoneOpen { milestone } => {
+                if let Some(gap) = milestone.missing.first() {
+                    return Err(missing(
+                        format!("{id} waits for milestone {}; {gap}", milestone.milestone),
+                        0,
+                        1,
+                    ));
+                }
+                after.extend(
+                    milestone
+                        .tickets
+                        .into_iter()
+                        .map(|t| (t, Constraint::Dependency)),
+                );
             }
             Hold::ManualHold { wait } => {
                 if wait.kind.is_some() {
@@ -121,7 +151,9 @@ pub(super) fn jobs(
     history: &History<'_>,
     pool: &mut Resources,
     order: &[ItemId],
+    as_of: i64,
 ) -> Result<Vec<Job>, FactoryError> {
+    let evidence = Evidence::default().at(as_of);
     let mut priority = BTreeMap::new();
     for (rank, id) in order.iter().enumerate() {
         if plan.status(id.as_str()).is_none_or(|s| s.ended)
@@ -171,7 +203,7 @@ pub(super) fn jobs(
             })
         });
         // A batch reserves its own remaining stages after its open members.
-        let (mut after, paths) = match predecessors(plan, &id) {
+        let (mut after, paths) = match predecessors_with(plan, &id, &evidence) {
             Ok(required) => {
                 let paths = history.samples(&id, status).map(|draws| {
                     draws

@@ -27,6 +27,10 @@ risk level, withholds work whose dependency is open or whose files are in progre
 the review that `merge-ready` and the gate require to the level the pack declares.
 [FR-094](./functional/FR-094-protected-handoff-decision.md) answers a protected runtime
 whether the named inputs of one exact operation are met.
+[FR-097](./functional/FR-097-deliverables-needs-milestones-targets.md) records what each ticket
+delivers and needs, the milestones and the targets,
+[FR-098](./functional/FR-098-release-work-by-needs-and-milestones.md) holds and releases work by
+them, and [FR-099](./functional/FR-099-what-is-left.md) shows what is left before a release.
 
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded

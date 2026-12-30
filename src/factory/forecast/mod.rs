@@ -360,7 +360,7 @@ pub(super) fn forecast_for_model(
     }
     let mut resources = resources::Resources::new(&remaining, lanes, events);
     resources.apply_scenario(capacity);
-    let jobs = schedule::jobs(&remaining, &history, &mut resources, order)?;
+    let jobs = schedule::jobs(&remaining, &history, &mut resources, order, as_of.millis())?;
     let change = input.rules.of(FoldKind::Change);
     let projection = Graph::new(
         &remaining,
@@ -377,7 +377,8 @@ pub(super) fn forecast_for_model(
         let (items, chain) = schedule::simulate(&jobs, as_of.millis(), seed, runs);
         (items, chain, Vec::new(), order)
     } else {
-        let evidence = super::view::dispatch_evidence(&remaining, events, input.plan_revision);
+        let evidence = super::view::dispatch_evidence(&remaining, events, input.plan_revision)
+            .at(as_of.millis());
         let planned = operations::jobs(
             &remaining,
             &projection,

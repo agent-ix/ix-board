@@ -204,6 +204,8 @@ impl Context<'_> {
                 let other = match h {
                     Hold::WaitsOnBatch { batch } => batch,
                     Hold::DependencyOpen { ticket, .. } => ticket,
+                    Hold::DeliverableOpen { need } => need.tickets.first()?,
+                    Hold::MilestoneOpen { milestone } => milestone.tickets.first()?,
                     Hold::FileConflict { with, .. } => with,
                     Hold::LaneBusy { lane, .. } => return Some(lane.clone()),
                     _ => return None,
@@ -249,7 +251,7 @@ impl Context<'_> {
                 .plan
                 .batch(id)
                 .map(|b| {
-                    crate::plan::waves::waits_of(self.plan, b)
+                    crate::plan::waves::waits_of(self.plan, b, self.evidence.at)
                         .into_iter()
                         .map(str::to_owned)
                         .collect()

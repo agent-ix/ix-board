@@ -173,6 +173,11 @@ A write names who made it: the caller's verified lane address, else the local us
 | 3 | an unknown item or program, a missing or malformed pack, or no evaluator |
 | 4 | the program store or a rule run failed, the relay could not be reached, so the program document and the log could not be written together ([FR-088](./FR-088-factory-event-log.md)) |
 
+### Deliverables, needs, milestones and targets
+
+The plan also keeps what each ticket delivers and needs, the milestones and the targets, in its field
+`delivery` ([FR-097](./FR-097-deliverables-needs-milestones-targets.md)).
+
 ### Named handoffs
 
 A plan may declare an agreed interface, landed implementation or witnessed result once as a named output of a producing change. Each use names the exact operation of a consuming change. The output names the expected scope and revision, its operational owner, and the verified identity authorized to attest the result. An external producer is explicit. A selected forward path binds internal operations by source, operation and destination to the content identity of the existing lifecycle. Retry and compensation moves are governed by the lifecycle independently of the forward path.

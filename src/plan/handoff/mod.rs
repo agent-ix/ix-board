@@ -16,7 +16,8 @@ use ix_trace_rs::implements;
 pub(crate) use protected::serve;
 use serde::{Deserialize, Serialize};
 pub(crate) use write::{
-    Command, Value as HandoffRecord, apply_activity, is_activity, topology_events, typed_activity,
+    Command, Edit, Value as HandoffRecord, apply_activity, is_activity, journal, topology_events,
+    typed_activity,
 };
 
 use super::{

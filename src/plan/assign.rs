@@ -373,7 +373,10 @@ pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Resu
         }
         scope.plan = recorded.before.clone();
         if recorded.events {
-            let topology = if !current.handoffs.is_empty() || !scope.plan.handoffs.is_empty() {
+            let topology = if !current.handoffs.is_empty()
+                || !scope.plan.handoffs.is_empty()
+                || !scope.plan.delivery.is_empty()
+            {
                 super::handoff::topology_events(
                     &current,
                     &scope.plan,

@@ -189,6 +189,14 @@ impl Lifecycle {
         found
     }
 
+    /// The operations that lead to `state`.
+    pub(crate) fn operations_into<'a>(&'a self, state: &'a str) -> impl Iterator<Item = &'a str> {
+        self.moves
+            .iter()
+            .filter(move |step| step.to == state)
+            .map(|step| step.operation.as_str())
+    }
+
     /// Whether no move leaves `state`.
     #[must_use]
     pub fn is_final(&self, state: &str) -> bool {

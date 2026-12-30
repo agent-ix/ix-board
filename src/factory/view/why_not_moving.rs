@@ -6,6 +6,7 @@ use super::builds::{Builds, Capacity, Phase};
 use super::coverage::{CoverageReport, Freshness};
 use crate::factory::event::{Event, Payload, ReviewVerdict};
 use crate::factory::model::{BuildRef, CommitId, PullRequestRef, Source, Subject};
+use crate::plan::delivery::{Held, State};
 use crate::plan::document::{Kind, Plan, Wait};
 use crate::plan::queue::Footprint;
 use ix_trace_rs::implements;
@@ -19,6 +20,14 @@ pub enum Hold {
     /// The exact operation's named input is still unmet.
     NamedHandoff {
         handoff: Box<crate::plan::handoff::Hold>,
+    },
+    /// A deliverable the ticket needs is not at the level it needs.
+    DeliverableOpen {
+        need: Box<crate::plan::delivery::OpenNeed>,
+    },
+    /// A milestone that opens the work is not reached.
+    MilestoneOpen {
+        milestone: Box<crate::plan::delivery::OpenMilestone>,
     },
     /// A prerequisite and the source declaring it.
     DependencyOpen {
@@ -70,6 +79,8 @@ pub type Holds = BTreeMap<String, Vec<Hold>>;
 pub(crate) struct Evidence {
     pub(super) holds: Holds,
     pub(super) pulls: BTreeMap<String, BTreeSet<PullRequestRef>>,
+    /// The moment the read is for, when it is known.
+    pub(super) at: Option<i64>,
 }
 
 impl Evidence {
@@ -87,9 +98,20 @@ impl Evidence {
         }
     }
 
+    pub(crate) fn at(mut self, at: i64) -> Self {
+        self.at = Some(at);
+        self
+    }
+
     pub(crate) fn partial_batch(&self, plan: &Plan, id: &str) -> bool {
         plan.batch(id).is_some_and(|b| {
-            b.members.iter().any(|t| {
+            (!plan.delivery.is_empty() && {
+                let state = State::new(plan, self.at);
+                b.members.iter().any(|t| {
+                    plan.status(t).is_some_and(|s| !s.ended)
+                        && state.holds(t).iter().any(|held| !within(held, &b.members))
+                })
+            }) || b.members.iter().any(|t| {
                 plan.status(t).is_some_and(|s| !s.ended && s.wait.is_some())
                     || self.holds.get(t).is_some_and(|list| {
                         list.iter().any(|h| {
@@ -141,8 +163,20 @@ pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &'a str) -> Vec<(&'a str, &
     waits
 }
 
+/// Whether nothing but `members` will release the hold, so work on them together is not held.
+#[implements("FR-098-AC-9")]
+fn within<T: AsRef<str>>(held: &Held, members: impl IntoIterator<Item = T> + Clone) -> bool {
+    held.missing().is_empty()
+        && held.tickets().iter().all(|ticket| {
+            members
+                .clone()
+                .into_iter()
+                .any(|member| member.as_ref() == ticket)
+        })
+}
+
 /// Return every reason this item cannot move, in the same order in both consumers.
-#[implements("FR-090-AC-5", "FR-090-AC-6", "FR-090-AC-7")]
+#[implements("FR-090-AC-5", "FR-090-AC-6", "FR-090-AC-7", "FR-098-AC-2")]
 pub(crate) fn eligibility(
     plan: &Plan,
     id: &str,
@@ -154,7 +188,25 @@ pub(crate) fn eligibility(
     };
     let footprint = Footprint::of(plan, id);
     let mut holds = Vec::new();
+    let delivery = (!plan.delivery.is_empty()).then(|| State::new(plan, evidence.at));
     for ticket in &footprint.tickets {
+        let open = plan.status(ticket).is_some_and(|s| !s.ended);
+        if let Some(delivery) = delivery.as_ref().filter(|_| open) {
+            holds.extend(
+                delivery
+                    .holds(ticket)
+                    .into_iter()
+                    .filter(|held| !within(held, &footprint.tickets))
+                    .map(|held| match held {
+                        Held::Need(need) => Hold::DeliverableOpen {
+                            need: Box::new(need),
+                        },
+                        Held::Milestone(milestone) => Hold::MilestoneOpen {
+                            milestone: Box::new(milestone),
+                        },
+                    }),
+            );
+        }
         if let Some(radius) = plan.change(ticket).and_then(|c| c.radius.as_ref()) {
             for dep in &radius.depends_on {
                 if !footprint.tickets.contains(dep)
@@ -238,7 +290,10 @@ pub(crate) fn eligibility(
             .map(|(_, wait)| Hold::ManualHold { wait: wait.clone() }),
     );
     holds.sort_by_key(|hold| match hold {
-        Hold::DependencyOpen { .. } | Hold::NamedHandoff { .. } => 0,
+        Hold::DependencyOpen { .. }
+        | Hold::NamedHandoff { .. }
+        | Hold::DeliverableOpen { .. }
+        | Hold::MilestoneOpen { .. } => 0,
         Hold::WaitsOnBatch { .. } => 1,
         Hold::FileConflict { .. } => 2,
         Hold::LaneBusy { .. } => 3,

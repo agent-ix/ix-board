@@ -31,6 +31,7 @@ provenance:
 | `waves` | batches that could run side by side and what each wave waits for, derived from the plan's waits and radii; cycles and unresolved waits are listed; independent chains have no barrier |
 | `why_not_moving` | for each open batch and change that is not progressing, its holds in order |
 | `merge_queue` | landing groups in landing order, their batches in merge order, base, the build that tests each group and its outcome only when the group subject and plan both record the same base (even with a submitted request id), eligible work outside any group, and each position's place |
+| `delivery` | what is delivered, what is left and what it waits on ([FR-099](./FR-099-what-is-left.md)), only when it is asked for by name |
 | `builds` | builds queued, running and failed with rank, wait cause and the batch or tickets each serves; a shared build is one entry against each served ticket |
 | `reports` | planned against actual for each batch and ticket: files, builds, test minutes, review methods and rounds, findings, tokens by role and model, time in each stage; an absent figure is `not recorded` with its reason |
 | `readings` | the newest reading of each change in `flow-observation/1` shape, for the process viewer |
@@ -55,6 +56,7 @@ A hold is one of a closed set, each with the evidence that gives it:
 | `review_pending`, `findings_open` | the pull request and head |
 | `merge_position` | the group, the batches ahead and the base |
 | `manual_hold` | the reason and who is waited on |
+| `deliverable_open`, `milestone_open` | the need or the milestone that is not met, as [FR-098](./FR-098-release-work-by-needs-and-milestones.md#holds) gives them |
 | `source_missing` | the source whose silence leaves the cause unknown |
 
 The holds come from one function, `eligibility`, that the build of this requirement extracts from `plan next` (`plan/queue.rs`) and the two `explain()` functions of `plan show`, which hold today's withholding rules; it is extended by the plan's holds and by capacity and merge facts. `plan next` and this view call it; neither models it again. A dependency that was met releases only the work that waited on it: a ticket whose own prerequisites are done is offered without waiting for unrelated members of its batch. A source that could not be read gives `source_missing` and never an empty list.

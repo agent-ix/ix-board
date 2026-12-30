@@ -831,6 +831,69 @@ its first member, and it lists the others under `other_repositories`; both
 follow every change of its members. A landing group lands in one repository and takes no such
 batch.
 
+### Deliverables, needs, milestones and targets
+
+A plan can say what each ticket delivers and what it needs, for any kind of work.
+Write the records in one file and apply them together:
+
+```json
+{
+  "deliverables": [
+    {"name": "import", "title": "Import service", "done_when": "a file is read and written back"}
+  ],
+  "delivers": [
+    {"ticket": "TEAM-1", "deliverable": "import", "part": "reader"},
+    {"ticket": "TEAM-2", "deliverable": "import", "part": "writer"}
+  ],
+  "needs": [
+    {"ticket": "TEAM-3", "deliverable": "import", "part": "reader", "reason": "it shows the file"}
+  ],
+  "milestones": [
+    {"name": "first", "title": "First wave closed", "contents": [{"deliverable": "import"}],
+     "opens": [{"batch": "B2"}], "release": {"version": "1.4", "ticket": "TEAM-9"}}
+  ],
+  "targets": [
+    {"name": "fair", "title": "Trade fair", "on": {"milestone": "first"}, "by": "2027-03-01T17:00:00Z"}
+  ]
+}
+```
+
+```bash
+ix-board plan delivery apply records.json
+ix-board plan delivery deliver TEAM-4 import/writer
+ix-board plan delivery need TEAM-5 import --level agreed --because "it prints the same fields"
+ix-board plan delivery mark import --level agreed --evidence "decision 7"
+ix-board plan delivery show 1.4
+```
+
+An entry with the key of a recorded one replaces it. `remove` in the file, or `--remove`
+on `deliver` and `need`, takes one out.
+
+A deliverable is `agreed`, then `in_place`, then `proven`. It is in place when every ticket
+that delivers it at that level is done. A ticket can also deliver the agreement or the proof.
+Where no ticket does, `mark` records it. Whoever made a thing cannot mark it proven.
+
+`plan next` withholds a ticket until each of its needs is met, and work that a milestone
+`opens` until the milestone is reached. A ticket with needs of its own follows those and not
+the milestone, so it can start earlier. A place in a later wave holds nothing by itself, and
+neither does a target. A milestone may open a ticket, a batch or a delivery wave of any
+project of the program.
+
+`plan delivery show` prints releases, milestones, targets, deliverables and tickets, or what is
+left of the one you name. Only started work that cannot go on is `blocked`; work that waits
+its turn is `queued`. `ix-board factory view --section delivery --json` gives the same report
+at an earlier time with `--at`. See
+[FR-097](../spec/functional/FR-097-deliverables-needs-milestones-targets.md),
+[FR-098](../spec/functional/FR-098-release-work-by-needs-and-milestones.md) and
+[FR-099](../spec/functional/FR-099-what-is-left.md).
+
+Recording what a ticket delivers needs `--change-pack`. Where its lifecycle has several final
+states, the pack has to mark the operation that cancels, as in `"cancel": {"cancels": true}`, so that
+a cancelled ticket does not count as done.
+
+A program document with these records cannot be read by an older `ix-board`. Upgrade every
+host before the first one.
+
 ### Where states and limits come from
 
 `ix-board` holds no state, move or limit of its own. Each kind of item has a

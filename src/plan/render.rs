@@ -47,6 +47,9 @@ fn event_text(event: &Event) -> String {
         (Some(operation), Some(from), Some(to)) => {
             let _ = write!(text, ": {operation}, {from} to {to}");
         }
+        _ if super::handoff::is_activity(event) => {
+            let _ = write!(text, ": {}", event.to.as_deref().unwrap_or("none"));
+        }
         (_, _, Some(to)) => {
             let _ = write!(text, ": starts in {to}");
         }

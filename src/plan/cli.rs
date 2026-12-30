@@ -22,7 +22,7 @@ use super::{
     queue::{Queue, next_with_factory_events},
     render,
     rules::{Fsl, PackDirs, Rules, Untold},
-    waves::{Waves, queue, waves},
+    waves::{Waves, queue},
 };
 use crate::{
     factory::{
@@ -109,6 +109,12 @@ pub(super) enum Action {
     Handoff {
         #[command(subcommand)]
         action: super::handoff::Command,
+    },
+    /// Record and show what the program delivers, what each ticket needs, and the milestones and
+    /// targets.
+    Delivery {
+        #[command(subcommand)]
+        action: super::delivery::Command,
     },
     /// Put tickets in the plan.
     Add {
@@ -594,7 +600,7 @@ impl PlaceArgs {
 }
 
 /// An id as the plan spells it: a ticket identifier is upper case.
-fn id(text: &str) -> String {
+pub(super) fn id(text: &str) -> String {
     if crate::work_scope::is_ticket_identifier(text) {
         text.to_ascii_uppercase()
     } else {
@@ -764,6 +770,7 @@ impl Action {
             Self::Queue => "queue",
             Self::Next { .. } => "next",
             Self::Handoff { .. } => "handoff",
+            Self::Delivery { action } => action.name(),
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
                 BatchAction::Analysis(_) => "batch analysis",
@@ -809,6 +816,7 @@ impl Action {
             | Self::Next { .. }
             | Self::Handoff { .. }
             | Self::BuildState { .. } => Ok(()),
+            Self::Delivery { action } => action.apply(editor),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
                     let (ticket, edit) = set.edit()?;
@@ -1114,6 +1122,7 @@ fn applied(
         .with_factory_events(factory_events);
     editor.defer_closes = true;
     change(&mut editor)?;
+    super::delivery::settle(&scope.plan, &mut editor)?;
     if !editor.plan.handoffs.is_empty()
         && let Some(path) = super::handoff::Graph::new(&editor.plan, &editor.plan.handoffs, None, 0)
             .with_admissions(rules.of(Kind::Batch).ok(), rules.of(Kind::Change).ok())
@@ -1130,7 +1139,7 @@ fn applied(
     edited.plan.history.clear();
     let archived = if write.events {
         let mut activity = super::analysis::archive_superseded(&mut edited.plan)?;
-        if !scope.plan.handoffs.is_empty() || !edited.plan.handoffs.is_empty() || factory_events.iter().any(|event| {
+        if !scope.plan.handoffs.is_empty() || !edited.plan.handoffs.is_empty() || !edited.plan.delivery.is_empty() || factory_events.iter().any(|event| {
             matches!(&event.payload, crate::factory::event::Payload::PlanHandoffRecorded(_))
                 || matches!(&event.payload, crate::factory::event::Payload::PlanActivityRecorded(p) if super::handoff::is_activity(&p.activity))
         }) {
@@ -1318,6 +1327,8 @@ fn show_with_history(
         plan.batches.retain(|batch| batch.name == item);
         plan.landing_groups.retain(|group| group.name == item);
         events.retain(|event| event.names(&item));
+        // The records of the whole program are `plan delivery show`.
+        plan.delivery = Default::default();
         if plan.is_empty() {
             return Err(PlanError::new(
                 PlanCode::UnknownItem,
@@ -1344,7 +1355,7 @@ fn show_with_history(
         waves: if item.is_some() {
             Waves::default()
         } else {
-            waves(&plan)
+            super::waves::waves_at(&plan, Some(now_ms()))
         },
         planning: super::analysis::report(
             &program.scope().plan,
@@ -1673,6 +1684,21 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
     {
         let report = radius_with_events(&program, ticket, &events)?;
         print(&report, &render::radius(&report), json);
+        return Ok(());
+    }
+    if let Action::Delivery {
+        action: super::delivery::Command::Show { name },
+    } = &command.action
+    {
+        let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
+        let plan = &program.scope().plan;
+        let report = super::delivery::about(
+            plan,
+            rules.of(Kind::Change).ok(),
+            Some(now_ms()),
+            name.as_deref(),
+        )?;
+        print(&report, &super::delivery::text(&report), json);
         return Ok(());
     }
     let dispatch = if matches!(command.action, Action::Next { .. }) {

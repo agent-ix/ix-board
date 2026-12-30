@@ -13,6 +13,7 @@ pub mod assign;
 mod build_state;
 pub mod cli;
 pub mod controller;
+pub mod delivery;
 pub mod document;
 pub mod edit;
 pub(crate) mod events;

@@ -11,6 +11,7 @@ use super::{
     bindings::{Bindings, Effect},
 };
 use crate::plan::{
+    delivery::First,
     document::{Batch, Plan, Status},
     lifecycle::Lifecycle,
     rules::KindRules,
@@ -288,6 +289,47 @@ impl<'a> Graph<'a> {
 
     fn missing(&self, id: &OutputId) -> Option<Missing> {
         self.accepted(id).err()
+    }
+
+    /// When the observation that meets the output now was recorded.
+    pub(crate) fn observed_at(&self, id: &OutputId) -> Option<i64> {
+        self.accepted(id).ok().map(|observation| observation.at_ms)
+    }
+
+    /// Whether the waits of the open work lead back to themselves once each ticket also waits for
+    /// `before`, the tickets and outputs that its delivery records put ahead of it.
+    #[implements("FR-097-AC-7")]
+    pub(crate) fn cycle_with(
+        plan: &'a Plan,
+        before: impl IntoIterator<Item = (First, &'a str)>,
+    ) -> Option<String> {
+        let mut graph = Self::new(plan, &plan.handoffs, None, 0);
+        if plan.handoffs.is_empty() {
+            graph.add_changes();
+            graph.add_batches();
+        }
+        for (first, after) in before {
+            let first = match &first {
+                First::Ticket(id) => plan.change(id).map(|c| Node::ChangeEnd(&c.ticket)),
+                First::Output(id) => plan
+                    .handoffs
+                    .output(id)
+                    .map(|declared| Node::Output(&declared.output.id)),
+            };
+            if let Some(first) = first {
+                graph.edge(first, Node::ChangeStart(after));
+            }
+        }
+        // What is over keeps its records and holds nothing.
+        let over = |node: &Node<'_>| {
+            matches!(node, Node::ChangeStart(id) | Node::ChangeEnd(id)
+                if plan.change(id).is_some_and(|change| change.status.ended))
+        };
+        graph.needs.retain(|node, needs| {
+            needs.retain(|need| !over(need));
+            !over(node)
+        });
+        graph.cycle()
     }
 
     /// The observation that meets the declared output now, or why none does.
