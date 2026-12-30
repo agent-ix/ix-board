@@ -743,7 +743,7 @@ This draft binds catalogue events through the merged SWM-1545 operating contract
 
 P20 is one clock keyed by the durable handoff ID and offer revision. When configured, the successful T01 offer commit starts it and retains the original authorized E076 occurrence. A cancellation kind applies only after its exact offer join and disposition verifies. Replay and generation rebind preserve the original deadline.
 
-Coordinator-issued direct orders bind at issue and follow M12 dispatch and exact authenticated M29 turn acknowledgement, including ticket-order projections E073 or E074. They create no M21 offer, P20 or acceptance choice. M14 owns obligations from missing direct-order acknowledgement. A later real transfer can enter this projection through its own authorized E076.
+Coordinator-issued direct orders bind at issue and follow M12 dispatch and exact authenticated M29 turn acknowledgement, including ticket-order projections E073 or E074. They create no M21 offer, P20 or acceptance choice. M14 owns the reconciliation obligation only after its declared acknowledgement clock is overdue and an authoritative read verifies absence of the exact E332. An unreadable or unknown source cannot establish absence. A later real transfer can enter this projection through its own authorized E076.
 
 The scope evidence attributes for affected rows are projected from one authenticated, current, revision-fenced snapshot. The recipient generation verdict is a single discriminator. An unrelated or unknown result is neither `matching` nor `stale`. Thus the matching and stale rows for an event cannot select together. Each other named Boolean denotes the exact joined predicate in the FR, with unknown preserved as unavailable evidence.
 
