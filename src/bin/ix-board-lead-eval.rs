@@ -129,7 +129,13 @@ fn inspect_capture(program: &str, lane: &str, path: &Path) -> CheckResult {
         match outcome {
             Some("SKIPPED")
                 if lane_result["reason"].as_str() == Some("no attributed running build") => {}
-            Some("WAIT_REGISTERED") if lane_result["codex_wake"].is_object() => {}
+            Some("WAIT_REGISTERED") if registered_wait(program, lane, lane_result) => {}
+            Some("QUEUED" | "DUPLICATE" | "REFUSED")
+                if terminal_completion(program, lane, lane_result) => {}
+            Some("SKIPPED")
+                if lane_result["reason"].as_str()
+                    == Some("accepted Stop or current idle delivery unavailable")
+                    && terminal_completion(program, lane, lane_result) => {}
             Some("SKIPPED") => {
                 return failure(
                     observations,
@@ -144,7 +150,16 @@ fn inspect_capture(program: &str, lane: &str, path: &Path) -> CheckResult {
                 return failure(
                     observations,
                     format!(
-                        "line {} lacks Codex wake registration evidence",
+                        "line {} lacks matching Codex wake registration evidence",
+                        line_number + 1
+                    ),
+                );
+            }
+            Some("QUEUED" | "DUPLICATE" | "REFUSED") => {
+                return failure(
+                    observations,
+                    format!(
+                        "line {} lacks a matching completed Codex wake envelope",
                         line_number + 1
                     ),
                 );
@@ -186,6 +201,37 @@ fn inspect_capture(program: &str, lane: &str, path: &Path) -> CheckResult {
             reason: None,
         }
     }
+}
+
+fn terminal_completion(program: &str, lane: &str, row: &Value) -> bool {
+    let Some(ticket) = row["ticket"].as_str().filter(|ticket| !ticket.is_empty()) else {
+        return false;
+    };
+    if row["action"].as_str().is_none() {
+        return false;
+    }
+    let wake = &row["codex_wake"];
+    wake.is_object()
+        && wake["completion"].is_object()
+        && wake["request"]["program"].as_str() == Some(program)
+        && wake["request"]["lane"].as_str() == Some(lane)
+        && wake["request"]["ticket"].as_str() == Some(ticket)
+}
+
+fn registered_wait(program: &str, lane: &str, row: &Value) -> bool {
+    let Some(ticket) = row["ticket"].as_str().filter(|ticket| !ticket.is_empty()) else {
+        return false;
+    };
+    if row["action"].as_str().is_none() {
+        return false;
+    }
+    let wake = &row["codex_wake"];
+    wake["wake"]
+        .as_str()
+        .is_some_and(|value| value.starts_with("codex-wake-v2:"))
+        && wake["request"]["program"].as_str() == Some(program)
+        && wake["request"]["lane"].as_str() == Some(lane)
+        && wake["request"]["ticket"].as_str() == Some(ticket)
 }
 
 fn reason(row: &Value, field: &str) -> String {
@@ -316,21 +362,66 @@ mod tests {
 
     #[test]
     fn registered_wait_needs_its_registration_evidence() {
-        let frame = |codex_wake: Value| {
-            serde_json::json!({
+        let registered = serde_json::json!({
+            "wake": "codex-wake-v2:test",
+            "request": {"program": PROGRAM, "lane": LANE, "ticket": "SWM-TEST"}
+        });
+        let mut valid_frame = serde_json::json!({
+            "program": PROGRAM,
+            "complete": true,
+            "recovery": [{
+                "lane": LANE,
+                "outcome": "WAIT_REGISTERED",
+                "ticket": "SWM-TEST",
+                "action": "review",
+                "codex_wake": registered
+            }]
+        });
+        let (_directory, path) = capture(&format!("{}\n", valid_frame));
+        assert!(inspect_capture(PROGRAM, LANE, &path).passed);
+        valid_frame["recovery"][0]["codex_wake"] = Value::Null;
+        fs::write(&path, format!("{}\n", valid_frame)).unwrap();
+        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+    }
+
+    #[test]
+    fn terminal_delivery_outcomes_need_a_matching_completion_envelope() {
+        let completed = |outcome: &str, reason: Option<&str>, request_ticket: &str| {
+            let mut row = serde_json::json!({
                 "program": PROGRAM,
                 "complete": true,
                 "recovery": [{
                     "lane": LANE,
-                    "outcome": "WAIT_REGISTERED",
-                    "codex_wake": codex_wake
+                    "outcome": outcome,
+                    "ticket": "SWM-TEST",
+                    "action": "review",
+                    "reason": reason,
+                    "codex_wake": {
+                        "request": {
+                            "program": PROGRAM,
+                            "lane": LANE,
+                            "ticket": request_ticket
+                        },
+                        "completion": {"state": "succeeded"}
+                    }
                 }]
-            })
-            .to_string()
+            });
+            row.to_string()
         };
-        let (_directory, path) = capture(&format!("{}\n", frame(serde_json::json!({"wake":"x"}))));
-        assert!(inspect_capture(PROGRAM, LANE, &path).passed);
-        fs::write(&path, format!("{}\n", frame(Value::Null))).unwrap();
+        for (outcome, reason) in [
+            ("QUEUED", None),
+            ("DUPLICATE", None),
+            ("REFUSED", None),
+            (
+                "SKIPPED",
+                Some("accepted Stop or current idle delivery unavailable"),
+            ),
+        ] {
+            let (_directory, path) =
+                capture(&format!("{}\n", completed(outcome, reason, "SWM-TEST")));
+            assert!(inspect_capture(PROGRAM, LANE, &path).passed, "{outcome}");
+        }
+        let (_directory, path) = capture(&format!("{}\n", completed("QUEUED", None, "SWM-OTHER")));
         assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
     }
 

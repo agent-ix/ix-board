@@ -17,6 +17,9 @@ unsuccessfully if any supplied capture has no scoped sample or contains
 incomplete, malformed, unscoped, mismatched, or `UNKNOWN` watcher evidence. A
 scoped `SKIPPED` result is healthy only when its reason is `no attributed
 running build`; `WAIT_REGISTERED` must include Codex wake registration evidence.
+Terminal `QUEUED`, `DUPLICATE`, `REFUSED`, and the corresponding delivery
+`SKIPPED` result must include a completion envelope whose program, lane, and
+ticket match the outer watcher row.
 Blank lines and plain `ix-board:` diagnostics are ignored.
 
 Captures are read-only inputs. Keep one unmodified file per lane and include
