@@ -12,7 +12,7 @@ use std::{
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -184,6 +184,7 @@ fn await_authorization(socket: &Path) -> Result<UnixStream, String> {
     Ok(control)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_owned(mut command: Command, mut control: UnixStream) -> Result<(), String> {
     command.process_group(0);
     #[cfg(target_os = "linux")]
@@ -224,42 +225,78 @@ fn run_owned(mut command: Command, mut control: UnixStream) -> Result<(), String
                     ) => {}
                 Err(error) => break Err(format!("private native watcher control lost: {error}")),
             }
-            match child.try_wait() {
+            match exited(&child) {
                 Ok(Some(exit)) => {
-                    return Err(format!(
-                        "native Board watcher exited before teardown ({exit})"
+                    break Err(format!(
+                        "native Board watcher exited before teardown ({exit:?})"
                     ));
                 }
-                Ok(None) => {}
+                Ok(None) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => break Err(format!("inspect private Board watcher: {error}")),
             }
         }
     };
 
-    // The child has not been reaped. Its PID is still reserved and identifies
-    // the process group formed for this one invocation.
-    let _ = rustix::process::kill_process_group(
+    // Confirm the leader is still ours even when it exited or inspection failed.
+    // The non-reaping wait keeps its PID reserved until we signal the group.
+    if let Err(error) = exited(&child) {
+        return result.and(Err(format!(
+            "verify ownership of the private Board watcher: {error}"
+        )));
+    }
+    let group_cleanup = match rustix::process::kill_process_group(
         rustix::process::Pid::from_child(&child),
         rustix::process::Signal::KILL,
-    );
+    ) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(format!(
+            "stop the owned native Board watcher group: {error}"
+        )),
+    };
     let _ = child.kill();
     let deadline = Instant::now() + CLEANUP_BOUND;
     loop {
-        if child
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
-            control
-                .write_all(&[REAPED])
-                .map_err(|error| error.to_string())?;
-            return result;
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let receipt = group_cleanup.and_then(|()| {
+                    control
+                        .write_all(&[REAPED])
+                        .map_err(|error| error.to_string())
+                });
+                return result.and(receipt);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return result.and(Err(format!("reap the private Board watcher: {error}")));
+            }
         }
         if Instant::now() >= deadline {
-            return Err("owned native Board watcher exceeded its cleanup bound".into());
+            return result.and(Err(
+                "owned native Board watcher exceeded its cleanup bound".into()
+            ));
         }
         thread::sleep(POLL);
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exited(child: &Child) -> rustix::io::Result<Option<rustix::process::WaitIdStatus>> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let deadline = Instant::now() + POLL;
+    loop {
+        match waitid(
+            WaitId::Pid(Pid::from_child(child)),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Err(rustix::io::Errno::INTR) if Instant::now() < deadline => continue,
+            result => return result,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn run_owned(_: Command, _: UnixStream) -> Result<(), String> {
+    Err("native watcher supervision requires non-reaping process inspection".into())
 }
 
 #[cfg(test)]
@@ -315,5 +352,74 @@ mod tests {
     #[test]
     fn failed_fixture_drop_reaps_native_watcher_then_removes_scratch() {
         fixture(Err("fixture failed"), false);
+    }
+
+    #[cfg(target_os = "linux")]
+    const DESCENDANT_RECORD: &str = "IX_BOARD_TEST_NATIVE_WATCHER_DESCENDANT_RECORD";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::zombie_processes)] // The test supervisor must kill the inherited process group.
+    fn early_watcher_leader_fixture() {
+        let Some(record) = std::env::var_os(DESCENDANT_RECORD) else {
+            return;
+        };
+        let descendant = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        std::fs::write(record, descendant.id().to_string()).unwrap();
+        // Return so the leader exits without waiting for its descendant.
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn early_watcher_leader_exit_stops_its_live_descendant() {
+        let mut watcher = NativeWatcher::prepare().unwrap();
+        let scratch = watcher.scratch().to_owned();
+        let record = scratch.join("descendant");
+        let socket = watcher.socket();
+        let observer = record.clone();
+        let supervisor = thread::spawn(move || {
+            let control = await_authorization(&socket).unwrap();
+            let module = module_path!().split_once("::").unwrap().1;
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    &format!("{module}::early_watcher_leader_fixture"),
+                    "--nocapture",
+                ])
+                .env(DESCENDANT_RECORD, observer)
+                .stdout(Stdio::null());
+            run_owned(command, control)
+        });
+        watcher.authorize(Duration::from_secs(5)).unwrap();
+        let error = supervisor.join().unwrap().unwrap_err();
+        assert!(
+            error.contains("native Board watcher exited before teardown"),
+            "{error}"
+        );
+        let pid = std::fs::read_to_string(record)
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
+        let process = PathBuf::from("/proc").join(pid.to_string()).join("stat");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match std::fs::read_to_string(&process) {
+                Ok(stat)
+                    if stat
+                        .rsplit_once(") ")
+                        .is_some_and(|(_, fields)| fields.starts_with("Z ")) =>
+                {
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => panic!("inspect fixture descendant {pid}: {error}"),
+                _ if Instant::now() < deadline => thread::sleep(POLL),
+                _ => panic!("watcher left fixture descendant {pid} alive"),
+            }
+        }
+        watcher.stop().unwrap();
+        drop(watcher);
+        assert!(!scratch.exists());
     }
 }
