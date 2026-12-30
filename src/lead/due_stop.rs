@@ -190,7 +190,7 @@ fn record_verified_refusal(
     let scope_versions = epochs::scope_versions_key(&prefix);
     let program_key = format!("{prefix}program:{}", target.program);
     redis::cmd("WATCH")
-        .arg([
+        .arg(&[
             format!("{prefix}lane:scope"),
             scope_versions.clone(),
             program_key.clone(),

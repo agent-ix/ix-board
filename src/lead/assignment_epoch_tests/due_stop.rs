@@ -320,7 +320,7 @@ fn latest_stop(connection: &mut redis::Connection) -> Value {
             "{PREFIX}board:halt:events:v1:{}",
             PROGRAM.to_lowercase()
         ))
-        .arg(["+", "-", "COUNT", "4"])
+        .arg(&["+", "-", "COUNT", "4"])
         .query(connection)
         .unwrap();
     rows.into_iter()
