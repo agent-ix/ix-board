@@ -963,6 +963,147 @@ fn declared_build_readback_routes_only_a_verified_recipient_task() {
 
 #[test]
 #[trace("FR-058-AC-5")]
+fn explicit_readback_samples_the_local_source_without_a_fleet_row_or_halt() {
+    use crate::{
+        fleet::activity::{Policy, parse_wake_builds},
+        lead::{
+            attach_explicit_wake_source, decide_with_source, evidence,
+            sources::tests::status_payload_for,
+        },
+    };
+
+    let fixture = Fixture::delivery(None);
+    let running = fixture.classify("running");
+    let lease = fixture.register(&running);
+    let accepted = accepted_wait(&stop_record(&running, &lease), &running).unwrap();
+    let payload = status_payload_for(LANE, TICKET, "succeeded", NOW - 2000, ORIGINAL);
+    let parse = |payload: &serde_json::Value, binding: &Binding| {
+        parse_wake_builds(
+            &payload.to_string(),
+            &binding.address,
+            &Policy::default(),
+            NOW,
+        )
+        .ok()
+        .map(|builds| builds.tickets)
+    };
+    let classify = |work: &Snapshot, payload: &serde_json::Value| {
+        let mut sample = native::fixture(work, vec![]);
+        attach_explicit_wake_source(
+            EvaluationMode::BuildWake,
+            None,
+            work,
+            None,
+            Some(&mut sample),
+            NOW,
+            |binding| {
+                assert_eq!(binding, &work.binding);
+                parse(payload, binding)
+            },
+        )?;
+        decide_with_source(
+            LANE,
+            &fixture.program,
+            work,
+            None,
+            NOW,
+            (&evidence::Pulls::new(), &reviews::Records::default()),
+            Some(&sample),
+            EvaluationMode::BuildWake,
+        )
+    };
+    let report = classify(&fixture.work, &payload).unwrap();
+    let terminal = completion_for(report.builds.as_deref().unwrap(), &lease, NOW).unwrap();
+    let task = terminal_duty(&lease, &terminal);
+    let claim = recovery::wake_request(&report, &task.ticket, task.action, &task.subject)
+        .unwrap()
+        .claim;
+    let read = |report: &Report| {
+        exact_recipient_task(report, &accepted, &lease.id, |report, wait| {
+            Ok(recipient_task(
+                report,
+                &lease,
+                wait,
+                &lease.recipient,
+                report.builds.as_deref().unwrap(),
+                std::slice::from_ref(&claim),
+                NOW,
+            ))
+        })
+    };
+    assert_eq!(read(&report).unwrap().ticket, TICKET);
+
+    for timestamp in [
+        serde_json::Value::Null,
+        json!(NOW - SOURCE_AGE_MS),
+        json!(NOW + 1),
+    ] {
+        let mut unavailable = payload.clone();
+        unavailable["observed_at_ms"] = timestamp;
+        assert_eq!(
+            classify(&fixture.work, &unavailable).unwrap_err(),
+            "fresh local build status unavailable for explicit wake readback"
+        );
+    }
+    let mut foreign = payload.clone();
+    foreign["requests"][0]["owner"] = json!("draco:foreign:other");
+    assert!(read(&classify(&fixture.work, &foreign).unwrap()).is_err());
+
+    let mut conflicting = payload.clone();
+    conflicting["requests"]
+        .as_array_mut()
+        .unwrap()
+        .push(foreign["requests"][0].clone());
+    assert_eq!(
+        classify(&fixture.work, &conflicting).unwrap_err(),
+        "fresh local build status unavailable for explicit wake readback"
+    );
+    conflicting["requests"][1]["request_id"] = json!("different-foreign-attempt");
+    assert_eq!(
+        read(&classify(&fixture.work, &conflicting).unwrap())
+            .unwrap()
+            .ticket,
+        TICKET
+    );
+
+    let mut impossible_finish = payload.clone();
+    impossible_finish["observed_at_ms"] = json!(NOW - 600);
+    assert_eq!(
+        classify(&fixture.work, &impossible_finish).unwrap_err(),
+        "fresh local build status unavailable for explicit wake readback"
+    );
+    impossible_finish["observed_at_ms"] = json!(NOW - 500);
+    assert_eq!(
+        read(&classify(&fixture.work, &impossible_finish).unwrap())
+            .unwrap()
+            .ticket,
+        TICKET
+    );
+
+    let mut different_attempt = payload.clone();
+    different_attempt["requests"][0]["request_id"] = json!("another-attempt");
+    assert!(read(&classify(&fixture.work, &different_attempt).unwrap()).is_err());
+
+    let mut reassigned = fixture.work.clone();
+    reassigned.scope.as_mut().unwrap().set_at_ms += 1;
+    assert!(read(&classify(&reassigned, &payload).unwrap()).is_err());
+
+    assert!(
+        attach_explicit_wake_source(
+            EvaluationMode::BuildWake,
+            None,
+            &fixture.work,
+            None,
+            None,
+            NOW,
+            |_| panic!("local readback source requires verified native evidence"),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
 fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry() {
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
         return;

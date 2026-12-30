@@ -1516,9 +1516,18 @@ fn read_recipient_wait(
             declared_case_for_delivery(report, accepted, &lease)?;
         }
     }
-    let builds =
-        super::sources::local_builds(&report.lane, Instant::now() + Duration::from_millis(500))
-            .ok_or("attributed build inventory unavailable")?;
+    let local_builds;
+    let builds = if report.declared_build_route {
+        report
+            .builds
+            .as_deref()
+            .ok_or("attributed build inventory unavailable")?
+    } else {
+        local_builds =
+            super::sources::local_builds(&report.lane, Instant::now() + Duration::from_millis(500))
+                .ok_or("attributed build inventory unavailable")?;
+        &local_builds
+    };
     let spent = relay
         .recovery_spent(&report.lane)
         .map_err(|_| "Codex wake delivery claim unavailable")?;
@@ -1527,7 +1536,7 @@ fn read_recipient_wait(
         &lease,
         accepted,
         &caller,
-        &builds,
+        builds,
         &spent,
         crate::work_scope::now_ms(),
     ))

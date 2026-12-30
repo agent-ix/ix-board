@@ -72,6 +72,10 @@ ticket duties. Legacy shared reminders use their existing lead check.
 Show the exact already-prompted build candidate only while the original
 assignment and lease remain current, the terminal attempt is locally verified,
 and relay records the same spent claim. Other tickets retain their own decisions.
+The explicit declared recipient check obtains one bounded, fresh local ix-build
+status observation for the verified recipient lane. It uses that observation
+to select the scoped ticket and verify the terminal attempt without a Fleet
+watch sample or native Stop event.
 
 For the declared Codex build-only route, registration, renewal, terminal wake
 and matching recipient readback use the current protected case, Relay
