@@ -182,15 +182,22 @@ impl Process {
     }
 
     fn confirm_reaped(&mut self) -> Result<()> {
-        if self.child.try_wait()?.is_some() {
-            Ok(())
-        } else {
-            Err(format!(
-                "owned {} process {} left its supervised group",
-                self.label,
-                self.id()
-            )
-            .into())
+        // A process can disappear from the live group scan before its status is waitable.
+        // Wait only on the owned child. Do not signal any PID from the now-empty group.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if self.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "owned {} process {} left its supervised group",
+                    self.label,
+                    self.id()
+                )
+                .into());
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -535,6 +542,22 @@ mod tests {
             Ok((executable.ends_with("sleep") && !has_marker(provider.id(), &root)).then_some(()))
         })
         .unwrap();
+        provider.finish().unwrap();
+        verify_cleanup(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn empty_group_confirmation_waits_for_the_owned_child_exit_status() {
+        let root = test_root("retire-child-status-race");
+        let mut provider = Process::spawn(
+            &root,
+            "fixture",
+            &mut Command::new("/usr/bin/sleep").arg("0.05"),
+        )
+        .unwrap();
+        provider.confirm_reaped().unwrap();
+        assert!(!provider.running().unwrap());
         provider.finish().unwrap();
         verify_cleanup(&root).unwrap();
         fs::remove_dir_all(root).unwrap();
