@@ -9,6 +9,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
+use relay_core::{CodexWakeCompletion, CodexWakeRequest, work::WorkBinding};
 use serde_json::Value;
 
 const DEFAULT_PROGRAM: &str = "AIDLC";
@@ -127,8 +128,7 @@ fn inspect_capture(program: &str, lane: &str, path: &Path) -> CheckResult {
             );
         }
         match outcome {
-            Some("SKIPPED")
-                if lane_result["reason"].as_str() == Some("no attributed running build") => {}
+            Some("SKIPPED") if empty_inventory_skip(lane_result) => {}
             Some("WAIT_REGISTERED") if registered_wait(program, lane, lane_result) => {}
             Some("QUEUED" | "DUPLICATE" | "REFUSED")
                 if terminal_completion(program, lane, lane_result) => {}
@@ -208,25 +208,22 @@ fn terminal_completion(program: &str, lane: &str, row: &Value) -> bool {
         return false;
     };
     let wake = &row["codex_wake"];
-    let Some((lease_id, attempt)) = registered_identity(wake, program, lane, ticket) else {
+    let Some((lease_id, request)) = registered_identity(wake, program, lane, ticket) else {
         return false;
     };
-    let completion = &wake["completion"];
-    let finished = completion["finished_at_ms"].as_i64();
-    let terminal_state = completion["terminal_state"].as_str();
-    let expected_action = match terminal_state {
-        Some("succeeded") => "CHECK_WORK",
-        Some("failed" | "timed_out" | "cancelled" | "refused" | "supervisor_lost") => "CHECK_BUILD",
+    let Ok(completion) = serde_json::from_value::<CodexWakeCompletion>(wake["completion"].clone())
+    else {
+        return false;
+    };
+    let expected_action = match completion.terminal_state.as_str() {
+        "succeeded" => "CHECK_WORK",
+        "failed" | "timed_out" | "cancelled" | "refused" | "supervisor_lost" => "CHECK_BUILD",
         _ => return false,
     };
-    completion["lease_id"].as_str() == Some(lease_id)
-        && completion["attempt_sha256"].as_str() == Some(attempt)
-        && finished.is_some_and(|at| {
-            at > 0
-                && wake["request"]["running_at_ms"]
-                    .as_i64()
-                    .is_some_and(|running| at >= running)
-        })
+    completion.lease_id == lease_id
+        && completion.attempt_sha256 == request.attempt_sha256
+        && completion.finished_at_ms > 0
+        && completion.finished_at_ms >= request.running_at_ms
         && row["action"].as_str() == Some(expected_action)
 }
 
@@ -237,44 +234,47 @@ fn registered_wait(program: &str, lane: &str, row: &Value) -> bool {
     let wake = &row["codex_wake"];
     row.get("action") == Some(&Value::Null)
         && registered_identity(wake, program, lane, ticket).is_some()
-        && wake["completion"].is_null()
+        && wake.get("completion").is_none()
 }
 
-fn registered_identity<'a>(
-    wake: &'a Value,
+fn registered_identity(
+    wake: &Value,
     program: &str,
     lane: &str,
     ticket: &str,
-) -> Option<(&'a str, &'a str)> {
-    let lease_id = lease_id(wake["wake"].as_str()?)?;
+) -> Option<(String, CodexWakeRequest)> {
+    let lease_id = lease_id(wake["wake"].as_str()?)?.to_owned();
     let attempt = wake["attempt_sha256"].as_str()?;
+    let request: CodexWakeRequest = serde_json::from_value(wake["request"].clone()).ok()?;
+    let watcher: WorkBinding = serde_json::from_value(wake["watcher"].clone()).ok()?;
+    let recipient: WorkBinding = serde_json::from_value(wake["recipient"].clone()).ok()?;
     (wake.is_object()
         && wake["job"].as_str() == attempt.get(..16)
         && valid_sha256(attempt)
         && wake["expires_at_ms"]
             .as_i64()
             .is_some_and(|expires| expires > 0)
-        && request_matches(&wake["request"], program, lane, ticket, attempt)
-        && wake["watcher"].is_object()
-        && wake["recipient"].is_object()
-        && wake["recipient"]["address"].as_str() == Some(lane)
-        && wake["recipient"]["kind"].as_str() == Some("codex")
+        && request.version == 1
+        && request.program == program
+        && request.lane == lane
+        && request.ticket == ticket
+        && request.attempt_sha256 == attempt
+        && request.scope_set_at_ms > 0
+        && (1..=request.scope_set_at_ms).contains(&request.ticket_epoch_ms)
+        && request.ticket_epoch_ms <= request.queued_at_ms
+        && request.queued_at_ms <= request.running_at_ms
+        && request.running_at_ms <= request.observed_at_ms
+        && recipient.address == lane
+        && recipient.kind == "codex"
         && wake["scope_revision"].as_u64().is_some())
-    .then_some((lease_id, attempt))
+    .then_some((lease_id, request))
 }
 
-fn request_matches(
-    request: &Value,
-    program: &str,
-    lane: &str,
-    ticket: &str,
-    attempt: &str,
-) -> bool {
-    request["version"].as_u64() == Some(1)
-        && request["program"].as_str() == Some(program)
-        && request["lane"].as_str() == Some(lane)
-        && request["ticket"].as_str() == Some(ticket)
-        && request["attempt_sha256"].as_str() == Some(attempt)
+fn empty_inventory_skip(row: &Value) -> bool {
+    row["reason"].as_str() == Some("no attributed running build")
+        && row.get("ticket") == Some(&Value::Null)
+        && row.get("action") == Some(&Value::Null)
+        && row.get("codex_wake").is_none()
 }
 
 fn lease_id(wake: &str) -> Option<&str> {
@@ -386,7 +386,13 @@ mod tests {
         serde_json::json!({
             "program": PROGRAM,
             "complete": complete,
-            "recovery": [{"lane": LANE, "outcome": outcome, "reason": reason}]
+            "recovery": [{
+                "lane": LANE,
+                "outcome": outcome,
+                "ticket": null,
+                "action": null,
+                "reason": reason
+            }]
         })
         .to_string()
     }
@@ -419,6 +425,14 @@ mod tests {
                 reason: None,
             }
         );
+        let mut assigned = serde_json::from_str::<Value>(&line).unwrap();
+        assigned["recovery"][0]["ticket"] = serde_json::json!("SWM-TEST");
+        let (_directory, path) = capture(&format!("{assigned}\n"));
+        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+        let mut with_wake = serde_json::from_str::<Value>(&line).unwrap();
+        with_wake["recovery"][0]["codex_wake"] = Value::Null;
+        let (_directory, path) = capture(&format!("{with_wake}\n"));
+        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
     }
 
     #[test]
@@ -430,6 +444,16 @@ mod tests {
         invalid_frame["recovery"][0]["codex_wake"]["request"]["lane"] =
             serde_json::json!("other:workspace:lead");
         fs::write(&path, format!("{}\n", invalid_frame)).unwrap();
+        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+        let mut incomplete_binding = watcher_row("WAIT_REGISTERED", "SWM-TEST", Value::Null, None);
+        incomplete_binding["recovery"][0]["codex_wake"]["recipient"] =
+            serde_json::json!({"address": LANE});
+        fs::write(&path, format!("{}\n", incomplete_binding)).unwrap();
+        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+        let mut incomplete_request = watcher_row("WAIT_REGISTERED", "SWM-TEST", Value::Null, None);
+        incomplete_request["recovery"][0]["codex_wake"]["request"] =
+            serde_json::json!({"program": PROGRAM, "lane": LANE, "ticket": "SWM-TEST"});
+        fs::write(&path, format!("{}\n", incomplete_request)).unwrap();
         assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
     }
 
@@ -506,13 +530,32 @@ mod tests {
                     "request": {
                         "version": 1,
                         "program": PROGRAM,
+                        "program_revision": 1,
                         "lane": LANE,
+                        "scope_set_at_ms": 1100,
                         "ticket": ticket,
                         "attempt_sha256": ATTEMPT,
-                        "running_at_ms": 1233
+                        "ticket_epoch_ms": 1000,
+                        "queued_at_ms": 1100,
+                        "running_at_ms": 1233,
+                        "observed_at_ms": 1234
                     },
-                    "watcher": {},
-                    "recipient": {"address": LANE, "kind": "codex"},
+                    "watcher": {
+                        "machine": "test-machine",
+                        "pane": "w1:p2",
+                        "session": "watcher-session",
+                        "process_id": 2,
+                        "kind": "codex",
+                        "address": "test:workspace:watcher"
+                    },
+                    "recipient": {
+                        "machine": "test-machine",
+                        "pane": "w1:p1",
+                        "session": "lead-session",
+                        "process_id": 1,
+                        "kind": "codex",
+                        "address": LANE
+                    },
                     "scope_revision": 1,
                     "completion": completion
                 }
