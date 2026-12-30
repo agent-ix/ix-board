@@ -5,6 +5,8 @@
 
 use std::{
     env, fs,
+    io::Read,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -144,6 +146,8 @@ impl Enrollment {
         board: &Path,
         program: &str,
         lane: &str,
+        control: &mut UnixStream,
+        bootstrap_reaped: &mut bool,
     ) -> Result<Self, String> {
         let plan: Plan = serde_json::from_slice(
             &fs::read(root.join(PLAN))
@@ -209,28 +213,41 @@ impl Enrollment {
             })
             .and_then(|queue| queue["approval_id"].as_str())
             .ok_or("Board did not approve the exact private single-ticket ready queue")?;
-        let enrollment = read(
-            board,
-            &[
-                "lead",
-                "recover",
-                "--program",
-                program,
-                "--lane",
-                lane,
-                "--replenish",
-                "--json",
-            ],
+        let frames = root.join("declared-wait-enrollment.jsonl");
+        let output = fs::File::create_new(&frames)
+            .map_err(|error| format!("create native enrollment frames: {error}"))?;
+        let diagnostics = fs::File::create_new(root.join("declared-wait-enrollment.stderr"))
+            .map_err(|error| format!("create native enrollment diagnostics: {error}"))?;
+        let mut bootstrap = super::native_watcher::board_recovery(board, program, lane, true);
+        bootstrap.stdout(output).stderr(diagnostics);
+        let enrollment = super::native_watcher::enroll_with_owned_watcher(
+            bootstrap,
+            control,
+            bootstrap_reaped,
+            || read_append_frames(&frames, program, lane),
+            |pid| {
+                retain(
+                    root,
+                    "declared-wait-enrollment-reaped.json",
+                    &json!({
+                        "pid":pid, "program":program, "lane":lane, "reaped":true,
+                        "observed_at_ms": ix_board::work_scope::now_ms()
+                    }),
+                )
+            },
         )?;
         retain(root, "declared-wait-enrollment.json", &enrollment)?;
         let work = read_work(&relay, lane, &plan)?;
+        retain(root, "declared-wait-work.json", &work)?;
         let epoch = read_epoch(&plan, lane)?;
-        verify_enrollment(program, lane, &enrollment, &work, &epoch)?;
+        retain(root, "declared-wait-epoch.json", &epoch)?;
         if work["binding"] != unassigned["binding"] {
             return Err("native lead binding changed during ready-queue enrollment".into());
         }
-        retain(root, "declared-wait-work.json", &work)?;
-        retain(root, "declared-wait-epoch.json", &epoch)?;
+        if work["scope"]["set_by"] != plan.coordinator {
+            return Err("enrolled scope does not name the authorized native coordinator".into());
+        }
+        verify_enrollment(program, lane, &enrollment, &work, &epoch)?;
         Ok(Self {
             root: root.to_owned(),
             board: board.to_owned(),
@@ -482,12 +499,67 @@ fn read_epoch(plan: &Plan, lane: &str) -> Result<Value, String> {
     connection
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|error| error.to_string())?;
-    let raw: String = redis::cmd("HGET")
+    let raw: Option<String> = redis::cmd("HGET")
         .arg(format!("{}lane:scope-versions", plan.relay_prefix))
         .arg(format!("epoch:{lane}"))
         .query(&mut connection)
         .map_err(|error| format!("read private assignment epoch: {error}"))?;
-    serde_json::from_str(&raw).map_err(|error| format!("decode private assignment epoch: {error}"))
+    serde_json::from_str(
+        &raw.ok_or("private assignment epoch is missing after the exact ready-queue append")?,
+    )
+    .map_err(|error| format!("decode private assignment epoch: {error}"))
+}
+
+fn read_append_frames(path: &Path, program: &str, lane: &str) -> Result<Option<Value>, String> {
+    const MAX_ENROLLMENT_BYTES: u64 = 1024 * 1024;
+    let mut raw = Vec::new();
+    let bytes = fs::File::open(path)
+        .and_then(|file| file.take(MAX_ENROLLMENT_BYTES + 1).read_to_end(&mut raw))
+        .map_err(|error| format!("read native enrollment frames: {error}"))?;
+    if bytes as u64 > MAX_ENROLLMENT_BYTES {
+        return Err("native enrollment exceeded its bounded frame history".into());
+    }
+    let complete = raw
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    let text = std::str::from_utf8(&raw[..complete])
+        .map_err(|error| format!("decode native enrollment frames: {error}"))?;
+    select_append(program, lane, text)
+}
+
+fn select_append(program: &str, lane: &str, frames: &str) -> Result<Option<Value>, String> {
+    let mut appended = None;
+    for line in frames.lines() {
+        let frame: Value = serde_json::from_str(line)
+            .map_err(|error| format!("decode native enrollment frame: {error}"))?;
+        if append_epoch(program, lane, &frame).is_some() && appended.replace(frame).is_some() {
+            return Err("native enrollment watcher emitted competing exact append frames".into());
+        }
+    }
+    Ok(appended)
+}
+
+fn append_epoch(program: &str, lane: &str, frame: &Value) -> Option<i64> {
+    if frame["program"] != program || frame["automation"]["complete"] != true {
+        return None;
+    }
+    let [queue] = frame["automation"]["queues"].as_array()?.as_slice() else {
+        return None;
+    };
+    let [row] = queue["lanes"].as_array()?.as_slice() else {
+        return None;
+    };
+    if queue["queue"] != QUEUE
+        || row["lane"] != lane
+        || row["effect"] != "appended"
+        || row["target"] != 1
+        || !row["suppressed"].is_null()
+        || row["inventory"]["append"] != json!([DECLARED_WAIT_TICKET])
+    {
+        return None;
+    }
+    row["scope_set_at_ms"].as_i64().filter(|at| *at > 0)
 }
 
 fn verify_enrollment(
@@ -499,23 +571,8 @@ fn verify_enrollment(
 ) -> Result<(), String> {
     let scope = &work["scope"];
     let set_at = scope["set_at_ms"].as_i64().filter(|at| *at > 0);
-    let effect = enrollment["automation"]["queues"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|queue| queue["queue"] == QUEUE)
-        .flat_map(|queue| queue["lanes"].as_array().into_iter().flatten())
-        .filter(|row| {
-            row["lane"] == lane
-                && row["effect"] == "appended"
-                && row["inventory"]["append"] == json!([DECLARED_WAIT_TICKET])
-                && row["scope_set_at_ms"].as_i64() == set_at
-        })
-        .count();
-    if enrollment["program"] != program
-        || enrollment["automation"]["complete"] != true
-        || effect != 1
-        || set_at.is_none()
+    if set_at.is_none()
+        || append_epoch(program, lane, enrollment) != set_at
         || epoch["set_at_ms"].as_i64() != set_at
         || epoch["revision"]
             .as_str()
@@ -554,12 +611,28 @@ mod tests {
         let program = "AIDLC_SW1500_TEST";
         let lane = "titan:swm1500-test:lead";
         let enrollment = json!({"program":program,"automation":{"complete":true,"queues":[
-            {"queue":QUEUE,"lanes":[{"lane":lane,"effect":"appended","inventory":{"append":[DECLARED_WAIT_TICKET]},"scope_set_at_ms":20}]}
+            {"queue":QUEUE,"lanes":[{"lane":lane,"effect":"appended","target":1,"inventory":{"append":[DECLARED_WAIT_TICKET]},"scope_set_at_ms":20}]}
         ]}});
         let work =
             json!({"scope":{"refs":[{"kind":"ticket","id":DECLARED_WAIT_TICKET}],"set_at_ms":20}});
         let epoch = json!({"revision":"1","tickets":{DECLARED_WAIT_TICKET:20},"set_at_ms":20});
         assert!(verify_enrollment(program, lane, &enrollment, &work, &epoch).is_ok());
+        assert!(verify_enrollment(program, lane, &enrollment, &work, &Value::Null).is_err());
+        let mut observed = enrollment.clone();
+        observed["automation"]["queues"][0]["lanes"][0]["effect"] = json!("observe");
+        observed["automation"]["queues"][0]["lanes"][0]["suppressed"] =
+            json!("incomplete lane evidence");
+        assert!(
+            select_append(program, lane, &observed.to_string())
+                .unwrap()
+                .is_none()
+        );
+        assert!(verify_enrollment(program, lane, &observed, &work, &epoch).is_err());
+        assert_eq!(
+            select_append(program, lane, &format!("{observed}\n{enrollment}")).unwrap(),
+            Some(enrollment.clone())
+        );
+        assert!(select_append(program, lane, &format!("{enrollment}\n{enrollment}")).is_err());
         let mut wrong = epoch.clone();
         wrong["tickets"][DECLARED_WAIT_TICKET] = json!(21);
         assert!(verify_enrollment(program, lane, &enrollment, &work, &wrong).is_err());
