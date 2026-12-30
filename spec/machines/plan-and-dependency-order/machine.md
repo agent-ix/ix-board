@@ -30,6 +30,8 @@ relationships:
     target: ix://agent-ix/ix-board/E326
   - type: consumes
     target: ix://agent-ix/ix-board/E327
+  - type: consumes
+    target: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
   - type: raises
     target: ix://agent-ix/ix-board/E038
   - type: raises
@@ -144,28 +146,28 @@ operating_contract:
       event: ix://agent-ix/ix-board/E030
       actor: planner_or_authorized_controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E329]
+      emitted_events: []
     - id: M04-T10
       operation: m04_t10
       guard_mode: clause
       event: ix://agent-ix/ix-board/E030
       actor: planner_or_authorized_controller
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E329]
+      emitted_events: []
     - id: M04-T11-01
       operation: m04_t11_01
       guard_mode: clause
       event: ix://agent-ix/ix-board/E030
       actor: planner_authorized_controller_or_the_named_release_event
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E038]
+      emitted_events: []
     - id: M04-T11-02
       operation: m04_t11_02
       guard_mode: clause
       event: ix://agent-ix/ix-board/E030
       actor: planner_authorized_controller_or_the_named_release_event
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E038]
+      emitted_events: []
     - id: M04-T12
       operation: m04_t12
       guard_mode: clause
@@ -214,14 +216,14 @@ operating_contract:
       event: ix://agent-ix/ix-board/E205
       actor: linear_adapter
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E038]
+      emitted_events: []
     - id: M04-T15-02
       operation: m04_t15_02
       guard_mode: clause
       event: ix://agent-ix/ix-board/E048
       actor: authorized_case_owner
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E038]
+      emitted_events: []
     - id: M04-T16
       operation: m04_t16
       guard_mode: clause
@@ -254,31 +256,108 @@ operating_contract:
       operation: m04_t18_01
       guard_mode: clause
       event: ix://agent-ix/ix-board/E327
-      actor: planner
+      actor: board_planning_controller
       permitted_effects: []
       emitted_events: []
+    - id: M04-T18-01-Unready
+      operation: m04_t18_01_unready
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/E327
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E329]
     - id: M04-T18-02
       operation: m04_t18_02
       guard_mode: clause
       event: ix://agent-ix/ix-board/E327
-      actor: planner
+      actor: board_planning_controller
       permitted_effects: []
       emitted_events: []
+    - id: M04-T18-02-Unready
+      operation: m04_t18_02_unready
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/E327
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E329]
     - id: M04-T20-01
       operation: m04_t20_01
       guard_mode: clause
       event: ix://agent-ix/dev-team/E001
       actor: linear_adapter
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E038, ix://agent-ix/ix-board/E329]
+      emitted_events: []
     - id: M04-T20-02
       operation: m04_t20_02
       guard_mode: clause
       event: ix://agent-ix/dev-team/E001
       actor: linear_adapter
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/E038, ix://agent-ix/ix-board/E329]
+      emitted_events: []
+    - id: M04-Readiness-Committed-Ready
+      operation: m04_readiness_committed_ready
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E038]
+    - id: M04-Readiness-Committed-Unready
+      operation: m04_readiness_committed_unready
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E329]
+    - id: M04-Readiness-Committed-Unchanged
+      operation: m04_readiness_committed_unchanged
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: []
+    - id: M04-Readiness-Held-Ready
+      operation: m04_readiness_held_ready
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E038]
+    - id: M04-Readiness-Held-Unready
+      operation: m04_readiness_held_unready
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-board/E329]
+    - id: M04-Readiness-Held-Unchanged
+      operation: m04_readiness_held_unchanged
+      guard_mode: clause
+      event: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+      actor: board_planning_controller
+      permitted_effects: []
+      emitted_events: []
   guards:
+    - clause: M04ReadinessReady
+      evidence:
+        - fact: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
+      on_unknown: wait-for-evidence
+    - clause: M04ReadinessUnready
+      evidence:
+        - fact: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
+      on_unknown: wait-for-evidence
+    - clause: M04ReadinessUnchanged
+      evidence:
+        - fact: ix://agent-ix/ix-board/M04-ReadinessEvaluationRequested
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
+      on_unknown: wait-for-evidence
     - clause: M04Guard02
       evidence:
         - fact: ix://agent-ix/ix-board/E026
@@ -446,12 +525,30 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E327
           authority: ix://agent-ix/ix-board/M04-planner
           freshness_rule: ix://agent-ix/ix-board/M04-T18-01-evidence
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
+      on_unknown: wait-for-evidence
+    - clause: M04Guard18Unready1
+      evidence:
+        - fact: ix://agent-ix/ix-board/E327
+          authority: ix://agent-ix/ix-board/M04-planner
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: M04Guard18Branch2
       evidence:
         - fact: ix://agent-ix/ix-board/E327
           authority: ix://agent-ix/ix-board/M04-planner
           freshness_rule: ix://agent-ix/ix-board/M04-T18-02-evidence
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
+      on_unknown: wait-for-evidence
+    - clause: M04Guard18Unready2
+      evidence:
+        - fact: ix://agent-ix/ix-board/E327
+          authority: ix://agent-ix/ix-board/M04-planner
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: M04Guard20Branch1
       evidence:
@@ -543,8 +640,12 @@ stateDiagram-v2
 | m04_t17_03_verified | Boolean | 0..1 |  |
 | m04_t18_01_verified | Boolean | 0..1 |  |
 | m04_t18_02_verified | Boolean | 0..1 |  |
+| cancellation_readiness_outbox_nonempty | Boolean | 0..1 |  |
 | m04_t20_01_verified | Boolean | 0..1 |  |
 | m04_t20_02_verified | Boolean | 0..1 |  |
+| readiness_ready_verified | Boolean | 0..1 |  |
+| readiness_unready_verified | Boolean | 0..1 |  |
+| readiness_unchanged_verified | Boolean | 0..1 |  |
 
 An optional projected guard field is present only after the named owner has normalized the entire branch condition against one exact immutable evidence snapshot. Verified false and absence remain distinct. A field is never a caller-supplied permission. If required evidence is missing, stale or contradictory, the FR-020 selector evaluates the guard as unknown before checking its Boolean projection.
 
@@ -768,18 +869,34 @@ self.m04_t17_03_verified = true
 
 ### M04Guard18Branch1
 
-G04-planner and G04-member-disposition for all nonterminal members.
+Verify the exact original Planner cancellation and complete per-member disposition with current authority. The Board planning-controller compare and qualified original M06 member readbacks prove that the E329 outbox is empty.
 
 ```filament
-self.m04_t18_01_verified = true
+self.m04_t18_01_verified = true and self.cancellation_readiness_outbox_nonempty = false
+```
+
+### M04Guard18Unready1
+
+Verify the same exact cancellation, member dispositions and source pins under the planning-controller compare. The qualified member readbacks prove that the E329 outbox is nonempty. Each published case independently satisfies the retained Ready loss rule at the owning cancellation boundary.
+
+```filament
+self.m04_t18_01_verified = true and self.cancellation_readiness_outbox_nonempty = true
 ```
 
 ### M04Guard18Branch2
 
-G04-planner and G04-member-disposition for all nonterminal members.
+Verify the exact original Planner cancellation and complete per-member disposition with current authority. The Board planning-controller compare and qualified original M06 member readbacks prove that the E329 outbox is empty.
 
 ```filament
-self.m04_t18_02_verified = true
+self.m04_t18_02_verified = true and self.cancellation_readiness_outbox_nonempty = false
+```
+
+### M04Guard18Unready2
+
+Verify the same exact cancellation, member dispositions and source pins under the planning-controller compare. The qualified member readbacks prove that the E329 outbox is nonempty. Each published case independently satisfies the retained Ready loss rule at the owning cancellation boundary.
+
+```filament
+self.m04_t18_02_verified = true and self.cancellation_readiness_outbox_nonempty = true
 ```
 
 ### M04Guard20Branch1
@@ -796,6 +913,30 @@ E001 carries an exact attributable tracker blocker set/change for a current plan
 
 ```filament
 self.m04_t20_02_verified = true
+```
+
+### M04ReadinessReady
+
+The original cause permits a readiness gain, the exact current M06 case is Planned and the planning controller verifies every currently required G06-start operand for this case on one immutable cut. It retains the exact eligibility decision and the attributable approvals. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
+
+```filament
+self.readiness_ready_verified = true
+```
+
+### M04ReadinessUnready
+
+The original cause permits a readiness loss, the exact current M06 case is Ready and the planning controller verifies a named, applicable G06-start rule is now false for that case. It retains the declared rule and authoritative evidence of its failure. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
+
+```filament
+self.readiness_unready_verified = true
+```
+
+### M04ReadinessUnchanged
+
+Authoritative current evidence proves no readiness movement for this exact request. This includes verified inapplicability for the permitted direction, a case independently verified outside the Planned/Ready routes, a Planned case with a verified ineligible result, or a Ready case whose readiness is verified to hold. An unresolved case state, missing rule evidence needed to decide, stale scope or conflicting evidence is unknown. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
+
+```filament
+self.readiness_unchanged_verified = true
 ```
 
 ## Operations
@@ -964,15 +1105,27 @@ Pre: M04Guard17Branch3
 
 ### m04_t18_01
 
-M04-T18-01 consumes E327 and conditionally records Cancelled under the declared Board authority.
+Commit the original authorized cancellation for the exact Committed plan revision with all member dispositions and a verified empty readiness outbox. Replay reads the original disposition.
 
 Pre: M04Guard18Branch1
 
+### m04_t18_01_unready
+
+Commit the same cancellation with the verified nonempty per-member E329 outbox under the original protected cancellation compare. Replay reads the original disposition and existing event identities.
+
+Pre: M04Guard18Unready1
+
 ### m04_t18_02
 
-M04-T18-02 consumes E327 and conditionally records Cancelled under the declared Board authority.
+Commit the original authorized cancellation for the exact Held plan revision with all member dispositions and a verified empty readiness outbox. Replay reads the original disposition.
 
 Pre: M04Guard18Branch2
+
+### m04_t18_02_unready
+
+Commit the same cancellation with the verified nonempty per-member E329 outbox under the original protected cancellation compare. Replay reads the original disposition and existing event identities.
+
+Pre: M04Guard18Unready2
 
 ### m04_t20_01
 
@@ -985,6 +1138,47 @@ Pre: M04Guard20Branch1
 M04-T20-02 consumes E001 and conditionally records Held under the declared Board authority.
 
 Pre: M04Guard20Branch2
+
+### m04_readiness_committed_ready
+
+Commit the exact protected ready disposition under the owning readiness boundary for the original affected case while its governing plan remains Committed. Journal one original E038 in the same disposition. An already settled original lookup returns the stored disposition and publication identity, if any.
+
+Pre: M04ReadinessReady
+
+
+### m04_readiness_committed_unready
+
+Commit the exact protected unready disposition under the owning readiness boundary for the original affected case while its governing plan remains Committed. Journal one original E329 in the same disposition. An already settled original lookup returns the stored disposition and publication identity, if any.
+
+Pre: M04ReadinessUnready
+
+
+### m04_readiness_committed_unchanged
+
+Commit the exact protected unchanged disposition under the owning readiness boundary for the original affected case while its governing plan remains Committed. Record completed no publication. An already settled original lookup returns the stored disposition and publication identity, if any.
+
+Pre: M04ReadinessUnchanged
+
+
+### m04_readiness_held_ready
+
+Commit the exact protected ready disposition under the owning readiness boundary for the original affected case while its governing plan remains Held. Journal one original E038 in the same disposition. An already settled original lookup returns the stored disposition and publication identity, if any.
+
+Pre: M04ReadinessReady
+
+
+### m04_readiness_held_unready
+
+Commit the exact protected unready disposition under the owning readiness boundary for the original affected case while its governing plan remains Held. Journal one original E329 in the same disposition. An already settled original lookup returns the stored disposition and publication identity, if any.
+
+Pre: M04ReadinessUnready
+
+
+### m04_readiness_held_unchanged
+
+Commit the exact protected unchanged disposition under the owning readiness boundary for the original affected case while its governing plan remains Held. Record completed no publication. An already settled original lookup returns the stored disposition and publication identity, if any.
+
+Pre: M04ReadinessUnchanged
 
 ## States
 
@@ -1031,13 +1225,35 @@ Pre: M04Guard20Branch2
 | Ordered | Cancelled | m04_t17_02 | M04Guard17Branch2 |  |
 | Validated | Cancelled | m04_t17_03 | M04Guard17Branch3 |  |
 | Committed | Cancelled | m04_t18_01 | M04Guard18Branch1 |  |
+| Committed | Cancelled | m04_t18_01_unready | M04Guard18Unready1 |  |
 | Held | Cancelled | m04_t18_02 | M04Guard18Branch2 |  |
+| Held | Cancelled | m04_t18_02_unready | M04Guard18Unready2 |  |
 | Committed | Committed | m04_t20_01 | M04Guard20Branch1 |  |
 | Held | Held | m04_t20_02 | M04Guard20Branch2 |  |
+| Committed | Committed | m04_readiness_committed_ready | M04ReadinessReady |  |
+| Committed | Committed | m04_readiness_committed_unready | M04ReadinessUnready |  |
+| Committed | Committed | m04_readiness_committed_unchanged | M04ReadinessUnchanged |  |
+| Held | Held | m04_readiness_held_ready | M04ReadinessReady |  |
+| Held | Held | m04_readiness_held_unready | M04ReadinessUnready |  |
+| Held | Held | m04_readiness_held_unchanged | M04ReadinessUnchanged |  |
 
 ## Operating row ledger
 
-**Owning compare-and-swap.** M04-CommitGoverningPlan accepts the authorized Board planning-controller commit request against the pinned validated candidate. Check G04-validated-current and G04-predecessor against the exact compare-and-set inputs. Install the validated successor as governing and mark the exact predecessor Superseded in the same protected transaction or qualified recoverable operation with one disposition. Retain holds, member outcomes and prior grant consumption. E029 is the journaled commit fact. An E031 informs T13 only when it correlates to that durable successor and predecessor receipt and cannot substitute for it. A planner E031 proposal can stage Draft but cannot publish a governing revision. E038 remains a separate readiness authorization under its owner. T08 and T13 only read those already-committed results.
+**Owning cancellation compare.** T18 requires the exact original authorized Planner E327 and complete protected dispositions for all nonterminal members. The Board planning controller compares the exact still-governing Committed or Held predecessor, its revision and membership, and current member authority. It derives readiness applicability separately from the planner's member outcome labels. With authoritative M06 readback, a retained, still-Ready case qualifies E329 only when the original cancellation demonstrably removes its governing prerequisite and the protected governing readback establishes that no successor covers that case. The cited failed rule is the exact G06-start governing prerequisite. Missing case, membership, disposition or governing coverage evidence, or a conflicting current revision, cannot establish an empty or nonempty outbox. A verified unaffected member, a member with its own E048 cancellation route, or a member covered by a governing successor supplies no old E329. E048 remains the case owner's separate original decision and is never produced by this boundary.
+
+Choose verified empty or verified nonempty from the one complete applicability cut. In the same protected cancellation commit, record the original E327 lookup, exact predecessor, Cancelled result, each member's disposition and one stable E329 outbox identity for each applicable retained Ready case. The outbox identities use the same original attributed cause, case revision and predecessor plan revision as the readiness boundary. A superseded predecessor or changed case membership cannot commit a stale outbox. Cancelled has no new protected move. Reconcile a lost reply and unfinished delivery from the original committed cancellation and its existing outbox; no new evaluation on the terminal plan creates an event.
+
+**Owning readiness decision.** The Board planning controller is the sole authority to record and publish E038 or E329 through the typed readiness rows and the original governing-cancellation boundary below. A normal scoped reassessment chooses one of the three mutually exclusive decisions for a single original affected case. The input is a local invocation backed by the original attributed cause and a protected case and governing-plan lookup. A source observation may establish eligibility for evaluation and record plan or evidence changes under its own guard. It supplies no readiness decision. Route exact cases under T09/T10, T11, T15 and T20 only after the originating plan/evidence operation is qualified. Evaluation may also be requested for a current governing member when a qualified M06-T03 observation reaches the same owner. Routing the same original cause through either machine resolves the same lookup.
+
+Before selection, bind the issuer-qualified original cause, exact case and case revision, governing plan and immutable revision, affected membership, and original scoped operation. Re-read the authoritative M06 state and current applicable G06-start evidence. A held plan does not make an unaffected member ineligible. For a readiness decision, use the exact holds, predecessors, grants, layer, case and other G06-start rules that this member actually depends on. A blocker addition or removal is independently attributed evidence. It cannot edit the governing plan or alone qualify E038 or E329. Verified contradictions may route the separate plan-inconsistency obligation without authorizing either readiness event.
+
+Classify permitted directions by the original qualified cause, preserving the source operation's limits under either routing machine. T09/T10 hold-set evidence permits only readiness loss. T11 release, T15 qualified dependent eligibility evidence, and the other declared readiness-gain requests from the governing commit or M06-T03 permit only readiness gain. An E030 or E205 that is routed through both machines keeps the direction established by its original operation. T20 may justify either direction for the exact affected case. A case without a permissible change may yield verified unchanged only on known inapplicability. An unresolved cause or unknown effect on that case leaves the readiness decision unresolved. Independent later evidence of a different change retains its own original cause.
+
+The owner records at most one durable readiness disposition for the exact original cause and affected case on the pinned revision. The stable lookup is based on the original attributed cause, case identity and revision, and governing revision. The ingress row, retry count and selected event kind never enter that key. Compare the current owner, plan, case revision and affected membership at commit. Commit the verified disposition and its one applicable outbox identity together, or commit the verified unchanged receipt with no publication. An unknown or conflicting result commits no readiness disposition or outbox, retains the original cause and reports the missing evidence and owner. The original invocation may be reconciled against newly available authoritative evidence while its exact pins are still current. Stale pins authorize neither publication nor final unchanged on that invocation. Recover a lost return or unpublished committed event by original lookup and stable outbox identity. A fresh evaluation at a later revision requires its own applicable scope and cannot rewrite the original decision.
+
+For a Planned case, only a verified all-true G06-start proof can create E038. For a Ready case, one independently proved named false rule can create E329. If further evidence is needed to establish applicability or the cited false rule, no selection is made. Verified unchanged completes without an event. Absence never substitutes for verified false or verified unchanged. Other case phases have no readiness-state projection from this decision. The owning M06 T02/T04 read the exact event, independently revalidate their guard and then write case state. Only the applicable assignment/custody lifecycle can alter active work.
+
+**Owning compare-and-swap.** M04-CommitGoverningPlan accepts the authorized Board planning-controller commit request against the pinned validated candidate. Check G04-validated-current and G04-predecessor against the exact compare-and-set inputs. Install the validated successor as governing and mark the exact predecessor Superseded in the same protected transaction or qualified recoverable operation with one disposition. Retain holds, member outcomes and prior grant consumption. E029 is the journaled commit fact. An E031 informs T13 only when it correlates to that durable successor and predecessor receipt and cannot substitute for it. A planner E031 proposal can stage Draft but cannot publish a governing revision. The governing commit can route exact current affected members to the owning readiness decision. T08 and T13 only read the already-committed governing results.
 
 M04-CommitSatisfaction is owned by the Board planning controller. At the exact current governing Committed revision, it verifies G04-all-terminal against the pinned member set and the authoritative M06 outcome for each member. The protected commit records Satisfied, the original receipt bound to that evidence and request, and the matching E326 journal entry as one disposition. A stale plan, changed membership or a missing or unverified outcome yields no Satisfied commit and no E326. Racing or repeated requests resolve against the original decision. T15 can request this boundary after recording member evidence. T16 only reads the receipt and its event, even if mutable member inputs would give a different answer later.
 
@@ -1054,26 +1270,28 @@ M04-CommitSatisfaction is owned by the Board planning controller. At the exact c
 | M04-T07-02 | Validated | E027 `plan.order_set` | Planner | `M04Guard07Branch2`. G04-planner | Ordered | the validation result is discarded | None. |
 | M04-T07-03 | Validated | E028 `plan.constraints_set` | Planner | `M04Guard07Branch3`. G04-planner | Ordered | the validation result is discarded | None. |
 | M04-T08 | Validated | E029 `plan.committed` | Board projection reader | `M04Guard08`. Verify the original recorded E029 identity and exact protected commit receipt. Its recorded source was Validated and its recorded target was Committed. | Committed | Read-only projection of the original commit. | None. |
-| M04-T09 | Committed | E030 `plan.hold_changed` | Planner or authorized controller | `M04Guard09`. E030 set, G04-hold-authority, and exact cause, release event and affected membership named | Held | affected members lose readiness | E329 per affected Ready case only from the planning authority after a named prerequisite has become false. |
-| M04-T10 | Held | E030 `plan.hold_changed` | Planner or authorized controller | `M04Guard10`. E030 set an additional nonduplicate hold, same authority/scope checks as T09 | Held | add the hold | E329 where a new hold independently proves unready. |
-| M04-T11-01 | Held | E030 `plan.hold_changed` | Planner, authorized controller, or the named release event | `M04Guard11Branch1`. E030 release, G04-hold-authority, and exact hold and configured release evidence match Another verified hold remains. | Held | readiness re-evaluated | E038 only for independently qualified readiness. |
-| M04-T11-02 | Held | E030 `plan.hold_changed` | Planner, authorized controller, or the named release event | `M04Guard11Branch2`. E030 release, G04-hold-authority, and exact hold and configured release evidence match No other hold remains. | Committed | readiness re-evaluated | E038 only for independently qualified readiness. |
+| M04-T09 | Committed | E030 `plan.hold_changed` | Planner or authorized controller | `M04Guard09`. E030 set, G04-hold-authority, and exact cause, release event and affected membership named | Held | Record the verified hold and its affected members | Route the affected cases to the owning readiness decision. E329 requires a current Ready case and a verified named false prerequisite. |
+| M04-T10 | Held | E030 `plan.hold_changed` | Planner or authorized controller | `M04Guard10`. E030 set an additional nonduplicate hold, same authority/scope checks as T09 | Held | add the hold | Route the exact cases affected by the additional hold to the owning readiness decision. E329 requires a current Ready case and a verified named false prerequisite. |
+| M04-T11-01 | Held | E030 `plan.hold_changed` | Planner, authorized controller, or the named release event | `M04Guard11Branch1`. E030 release, G04-hold-authority, and exact hold and configured release evidence match Another verified hold remains. | Held | readiness re-evaluated | Route cases affected by that release to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
+| M04-T11-02 | Held | E030 `plan.hold_changed` | Planner, authorized controller, or the named release event | `M04Guard11Branch2`. E030 release, G04-hold-authority, and exact hold and configured release evidence match No other hold remains. | Committed | readiness re-evaluated | Route cases affected by that release to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
 | M04-T12 | Held | E085 `intervention.due` | Board clock | `M04Guard12`. E085 matches the current exact hold and deadline; the hold remains active | Held | Record the due obligation and route it to M14. Preserve the original E085 identity and leave the hold in force. | None. |
 | M04-T13-01 | Committed | E031 `plan.revised` | Board projection reader | `M04Guard13Branch1`. Verify E031 correlates to the exact durable successor commit and predecessor disposition; a proposed revision cannot qualify. Its recorded source was Committed and its recorded target was Superseded. | Superseded | Read-only projection of the original commit. | None. |
 | M04-T13-02 | Held | E031 `plan.revised` | Board projection reader | `M04Guard13Branch2`. Verify E031 correlates to the exact durable successor commit and predecessor disposition; a proposed revision cannot qualify. Its recorded source was Held and its recorded target was Superseded. | Superseded | Read-only projection of the original commit. | None. |
 | M04-T14-01 | Committed | E026 `plan.item_added` | Planner | `M04Guard14Branch1`. Planner and exact current revision are verified and the requested item, ordering or constraint change is a distinct proposal | Committed | Stage a Draft successor without rewriting the governing revision. | None. |
 | M04-T14-02 | Committed | E027 `plan.order_set` | Planner | `M04Guard14Branch2`. Planner and exact current revision are verified and the requested item, ordering or constraint change is a distinct proposal | Committed | Stage a Draft successor without rewriting the governing revision. | None. |
 | M04-T14-03 | Committed | E028 `plan.constraints_set` | Planner | `M04Guard14Branch3`. Planner and exact current revision are verified and the requested item, ordering or constraint change is a distinct proposal | Committed | Stage a Draft successor without rewriting the governing revision. | None. |
-| M04-T15-01 | Committed | E205 `tracker.ticket_closed` | Linear adapter | `M04Guard15Branch1`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate dependent eligibility and route satisfaction qualification to M04-CommitSatisfaction. | E038 only for qualified eligibility. |
-| M04-T15-02 | Committed | E048 `change.cancelled` | Authorized case owner | `M04Guard15Branch2`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate dependent eligibility and route satisfaction qualification to M04-CommitSatisfaction. | E038 only for qualified eligibility. |
+| M04-T15-01 | Committed | E205 `tracker.ticket_closed` | Linear adapter | `M04Guard15Branch1`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate dependent eligibility and route satisfaction qualification to M04-CommitSatisfaction. | Route exact affected dependents to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
+| M04-T15-02 | Committed | E048 `change.cancelled` | Authorized case owner | `M04Guard15Branch2`. Event pins a verified terminal M06 member outcome (a tracker closure alone cannot qualify) | Committed | Re-evaluate dependent eligibility and route satisfaction qualification to M04-CommitSatisfaction. | Route exact affected dependents to the owning readiness decision. E038 requires a Planned case with independently verified start rules. |
 | M04-T16 | Committed | E326 `plan.satisfied` | Board plan projection reader | `M04Guard16`. Exact E326 identity and original M04-CommitSatisfaction receipt bind this plan revision, member outcomes and Committed to Satisfied result. | Satisfied | Project the recorded result. | None. |
 | M04-T17-01 | Draft | E327 `plan.cancelled` | Planner | `M04Guard17Branch1`. G04-planner, reason | Cancelled | none | None. |
 | M04-T17-02 | Ordered | E327 `plan.cancelled` | Planner | `M04Guard17Branch2`. G04-planner, reason | Cancelled | none | None. |
 | M04-T17-03 | Validated | E327 `plan.cancelled` | Planner | `M04Guard17Branch3`. G04-planner, reason | Cancelled | none | None. |
-| M04-T18-01 | Committed | E327 `plan.cancelled` | Planner | `M04Guard18Branch1`. G04-planner and G04-member-disposition for all nonterminal members | Cancelled | each non-terminal member gets its recorded disposition | E048 belongs to the exact case cancellation route. E329 may follow a qualified change to readiness. |
-| M04-T18-02 | Held | E327 `plan.cancelled` | Planner | `M04Guard18Branch2`. G04-planner and G04-member-disposition for all nonterminal members | Cancelled | each non-terminal member gets its recorded disposition | E048 belongs to the exact case cancellation route. E329 may follow a qualified change to readiness. |
-| M04-T20-01 | Committed | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch1`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Committed | Record blocker evidence without changing the governing order. Reconcile plan inconsistency as a named obligation. | E329 or E038 only after independent prerequisite evaluation. E084 is a separately attributed observation of the discrepancy. |
-| M04-T20-02 | Held | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch2`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Held | Record blocker evidence without changing the governing order. Reconcile plan inconsistency as a named obligation. | E329 or E038 only after independent prerequisite evaluation. E084 is a separately attributed observation of the discrepancy. |
+| M04-T18-01 | Committed | E327 `plan.cancelled` | Board planning controller | `M04Guard18Branch1`. Exact Planner authority and complete member dispositions with verified empty readiness outbox | Cancelled | Record the original protected cancellation and every member disposition | No E329. E048 belongs to the independent case route. |
+| M04-T18-01-Unready | Committed | E327 `plan.cancelled` | Board planning controller | `M04Guard18Unready1`. Same exact cancellation and complete member readbacks with verified nonempty readiness outbox | Cancelled | Journal each qualifying retained Ready loss in the original protected cancellation commit | One E329 per qualified case. E048 belongs to the independent case route. |
+| M04-T18-02 | Held | E327 `plan.cancelled` | Board planning controller | `M04Guard18Branch2`. Exact Planner authority and complete member dispositions with verified empty readiness outbox | Cancelled | Record the original protected cancellation and every member disposition | No E329. E048 belongs to the independent case route. |
+| M04-T18-02-Unready | Held | E327 `plan.cancelled` | Board planning controller | `M04Guard18Unready2`. Same exact cancellation and complete member readbacks with verified nonempty readiness outbox | Cancelled | Journal each qualifying retained Ready loss in the original protected cancellation commit | One E329 per qualified case. E048 belongs to the independent case route. |
+| M04-T20-01 | Committed | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch1`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Committed | Record blocker evidence without changing the governing order. Reconcile plan inconsistency as a named obligation. | Route the exact affected case to the owning readiness decision. It may record E038, E329 or verified unchanged according to current proof. E084 remains separately attributed. |
+| M04-T20-02 | Held | E001 `evidence.observed` | Linear adapter | `M04Guard20Branch2`. E001 carries an exact attributable tracker blocker set/change for a current plan member | Held | Record blocker evidence without changing the governing order. Reconcile plan inconsistency as a named obligation. | Route the exact affected case to the owning readiness decision. It may record E038, E329 or verified unchanged according to current proof. E084 remains separately attributed. |
 
 Provider operations listed here are routed through the exact owning adapter. An operation that needs protected authority reserves it, dispatches once or reconciles the original, and verifies the provider readback before committing; the row description never bypasses that check. For a source row with several alternatives, the named event discriminator and verified current predicates identify one branch. Resolve bare event names to their issuer-qualified catalogue identities before comparison.
 
@@ -1191,7 +1409,7 @@ The [terminal receipt model](terminal-receipts.fsl) checks that a stale governin
 | M04-T15 | M04-T15-01, M04-T15-02 | Qualified member evidence can request M04-CommitSatisfaction. Only the owning commit journals E326. |
 | M04-T16 | M04-T16 | Read-only projection of the original M04-CommitSatisfaction receipt. |
 | M04-T17 | M04-T17-01, M04-T17-02, M04-T17-03 | Split into explicit source, catalogue kind and/or outcome choices; bindings remain scoped. |
-| M04-T18 | M04-T18-01, M04-T18-02 | Split into explicit source, catalogue kind and/or outcome choices; bindings remain scoped. |
+| M04-T18 | M04-T18-01/-01-Unready, M04-T18-02/-02-Unready | Committed and Held each choose verified empty or nonempty in the same original cancellation boundary. |
 | M04-T19 | Diagnostic only | A verified missing member disposition refuses cancellation. Missing disposition evidence leaves authority unknown. |
 | M04-T20 | M04-T20-01, M04-T20-02 | Split into explicit source, catalogue kind and/or outcome choices; bindings remain scoped. |
 

@@ -2531,7 +2531,7 @@ self.m06_t52_verified = true
 
 ### m06_t02
 
-M06-T02 consumes E038 and conditionally records Ready under the declared Board authority.
+M06-T02 reads the original M04 Board planning-controller E038 and its exact readiness disposition for this case and revision. Recheck G06-start before recording Ready.
 
 Pre: M06Guard02
 
@@ -2573,7 +2573,7 @@ Pre: M06Guard03Branch6
 
 ### m06_t04
 
-M06-T04 consumes E329 and conditionally records Planned under the declared Board authority.
+M06-T04 reads the original M04 Board planning-controller E329 and its exact readiness disposition for this case and revision. Recheck the cited named false G06-start rule before recording Planned. For a governing-cancellation disposition, verify the original protected M04 cancellation and its per-case outbox identity, and independently verify current loss of governing coverage. An unreadable governing record or a successor now covering the case cannot establish that loss.
 
 Pre: M06Guard04
 
@@ -3285,12 +3285,12 @@ For E205, T03 observes only a named predecessor's tracker closure and still requ
 | Row | From | Recorded event | Actor role | Guard and qualified evidence | To | Permitted effect or recorded observation | Event disposition |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | M06-T02 | Planned | E038 `change.ready` | Board planning controller | `M06Guard02`. G06-start (all of T3 section 7.1 items 1 to 9 and 12) | Ready | none | None. |
-| M06-T03-01 | Planned | E012 `work.accepted` | Planner | `M06Guard03Branch1`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | E038 is emitted only when all G06-start inputs have been re-evaluated by the planning controller. |
-| M06-T03-02 | Planned | E018 `design.approved` | Authorized design owner | `M06Guard03Branch2`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | E038 is emitted only when all G06-start inputs have been re-evaluated by the planning controller. |
-| M06-T03-03 | Planned | E033 `grant.approved` | Planner | `M06Guard03Branch3`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | E038 is emitted only when all G06-start inputs have been re-evaluated by the planning controller. |
-| M06-T03-04 | Planned | E029 `plan.committed` | Board planning controller | `M06Guard03Branch4`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | E038 is emitted only when all G06-start inputs have been re-evaluated by the planning controller. |
-| M06-T03-05 | Planned | E030 `plan.hold_changed` | Planner or authorized controller | `M06Guard03Branch5`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | E038 is emitted only when all G06-start inputs have been re-evaluated by the planning controller. |
-| M06-T03-06 | Planned | E205 `tracker.ticket_closed` | Linear adapter | `M06Guard03Branch6`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | E038 is emitted only when all G06-start inputs have been re-evaluated by the planning controller. |
+| M06-T03-01 | Planned | E012 `work.accepted` | Planner | `M06Guard03Branch1`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
+| M06-T03-02 | Planned | E018 `design.approved` | Authorized design owner | `M06Guard03Branch2`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
+| M06-T03-03 | Planned | E033 `grant.approved` | Planner | `M06Guard03Branch3`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
+| M06-T03-04 | Planned | E029 `plan.committed` | Board planning controller | `M06Guard03Branch4`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
+| M06-T03-05 | Planned | E030 `plan.hold_changed` | Planner or authorized controller | `M06Guard03Branch5`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
+| M06-T03-06 | Planned | E205 `tracker.ticket_closed` | Linear adapter | `M06Guard03Branch6`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T04 | Ready | E329 `change.unready` | Board planning controller | `M06Guard04`. one named G06-start condition is now false | Planned | none | None. |
 | M06-T05 | Ready | E039 `change.assigned` | Board assignment controller | `M06Guard05`. G06-start still true, G06-lane, G06-grant-claimed, G06-no-competing | Assigned | set `assignment_epoch` | None. |
 | M06-T07 | Assigned | E040 `change.started` | Board projection reader | `M06Guard07`. Exact committed E040 for Assigned to Building, verified against the original receipt | Building | Project the committed Building revision. Do not commit, execute or publish. | None. |
