@@ -505,7 +505,9 @@ pub(super) fn codex_tracker_snapshot(selected: &[&LaneRow]) -> Option<crate::Wor
             deadline: Duration::from_secs(15),
         })
         .ok()
-        .filter(|snapshot| tracker_snapshot_is_suitable(snapshot, newest, crate::coordinator::now_ms()));
+        .filter(|snapshot| {
+            tracker_snapshot_is_suitable(snapshot, newest, crate::coordinator::now_ms())
+        });
     if refreshed.is_some() {
         return refreshed;
     }
