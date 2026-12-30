@@ -45,6 +45,7 @@ struct Launch {
     e1_evidence: bool,
     #[serde(default)]
     legacy_blocked_tables: bool,
+    legacy_blocked_observation: Option<BlockedObservation>,
     fleet_case_input: Option<PathBuf>,
     tickets: Vec<String>,
     checkout: PathBuf,
@@ -54,6 +55,13 @@ struct Launch {
     policy_sha256: String,
     relay_pins: Option<RelayPins>,
     lead_role: Option<LeadRole>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockedObservation {
+    samples: u8,
+    interval_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]

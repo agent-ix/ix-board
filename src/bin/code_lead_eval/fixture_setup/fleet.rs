@@ -32,7 +32,7 @@ pub(super) fn delivery_chain<'a>(
     export: &'a Value,
     original: &OriginalProof,
     coordinator: &str,
-) -> Result<Option<Chain<'a>>, String> {
+) -> std::result::Result<Option<Chain<'a>>, String> {
     let events = export["events"]
         .as_array()
         .ok_or("Fleet receipt export has no events")?;
@@ -125,7 +125,7 @@ pub(super) fn settlement(
     original: &OriginalProof,
     session: &str,
     chain: &Chain<'_>,
-) -> Result<Option<Settlement>, String> {
+) -> std::result::Result<Option<Settlement>, String> {
     if receipt.is_null() {
         return Ok(None);
     }
@@ -418,8 +418,9 @@ mod tests {
                 "recipient":recipient,"session":session,"revision":1,"digest":format!("{claim:x}")},
             "_relay":{"original":original,"recipient":recipient},
         });
-        let verify =
-            |entry| verify_original(temp.path(), entry, &authority, lane, coordinator, &tickets);
+        let verify = |entry: &Value| {
+            verify_original(temp.path(), entry, &authority, lane, coordinator, &tickets)
+        };
         let proof = verify(&entry).unwrap();
         assert_eq!(
             (proof.sent_at_ms, proof.assigned_at_ms),

@@ -3,8 +3,8 @@
 
 use super::super::live::hook_trust::VerifiedHookTrust;
 use super::{
-    LEAD_MODEL, Launch, MeasuredFixture, Opener, REPO, Result, Scenario, WRITABLE_FIXTURE_PURPOSE,
-    coord, e1, evidence, fleet,
+    BlockedObservation, LEAD_MODEL, Launch, MeasuredFixture, Opener, REPO, Result, Scenario,
+    WRITABLE_FIXTURE_PURPOSE, coord, d2, e1, evidence, fleet,
     preflight::{self, Precondition, PreflightChecks},
     review,
     runtime::{self, Process},
@@ -45,7 +45,7 @@ pub(in crate::code_lead_eval) struct NativeRun {
     lead_grants: Vec<String>,
     lead_model: String,
     e1_evidence: bool,
-    legacy_blocked_tables: bool,
+    legacy_blocked_observation: Option<BlockedObservation>,
     fleet_dry_only: bool,
     measured_fixture: Option<MeasuredFixture>,
     scenario: Scenario,
@@ -1145,11 +1145,17 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
             "native wait fixture needs exactly SWM-1510 and real Assigned case evidence".into(),
         );
     }
-    if launch.legacy_blocked_tables
-        && (launch.scenario != Scenario::Blocked || launch.wait.is_some())
+    if launch.legacy_blocked_tables != launch.legacy_blocked_observation.is_some()
+        || launch.legacy_blocked_observation.is_some_and(|bounds| {
+            launch.scenario != Scenario::Blocked
+                || launch.wait.is_some()
+                || !(1..=60).contains(&bounds.samples)
+                || !(100..=10_000).contains(&bounds.interval_ms)
+        })
     {
         return Err(
-            "legacy blocked tables require the exact preflight-verified blocked fixture".into(),
+            "legacy blocked tables require the exact blocked fixture and bounded Stop observation"
+                .into(),
         );
     }
     let user_home = PathBuf::from(env::var_os("HOME").ok_or("HOME unavailable")?).canonicalize()?;
@@ -1366,7 +1372,7 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
     let relay = artifacts.join("agent-msg");
     let relay_watcher = artifacts.join("relay-watcher");
     let helper = artifacts.join("herdr-agent-state.sh");
-    let launcher_sha256 = "287635b648dfb342983e2c1486bdda0abc9498225e4ba40b2719e8403f792e0d";
+    let launcher_sha256 = preflight::APPROVED_STOCK_LAUNCHER_SHA256;
     for (source, target, sha256) in [
         (&board_source, &board, launch.board_sha256.as_str()),
         (&launcher_source, &launcher, launcher_sha256),
@@ -1445,7 +1451,7 @@ pub(super) fn start_launch(mut launch: Launch, mode: &str) -> Result<()> {
         lead_grants,
         lead_model,
         e1_evidence: launch.e1_evidence,
-        legacy_blocked_tables: launch.legacy_blocked_tables,
+        legacy_blocked_observation: launch.legacy_blocked_observation,
         fleet_dry_only: launch.fleet_dry_only,
         measured_fixture: launch.measured_fixture,
         scenario: launch.scenario,
@@ -1899,7 +1905,9 @@ impl NativeRun {
                 } else {
                     None
                 };
-                let observed = if let Some(collector) = e1 {
+                let observed = if let Some(bounds) = self.legacy_blocked_observation {
+                    d2::observe_legacy_blocked(&prepared, &self.tickets, bounds)
+                } else if let Some(collector) = e1 {
                     collector.observe(&turn)
                 } else {
                     self.observe_turn(rollout, &turn)
@@ -1910,7 +1918,7 @@ impl NativeRun {
                             Ok((!observer.running()?).then_some(()))
                         });
                 }
-                if self.legacy_blocked_tables {
+                if self.legacy_blocked_observation.is_some() {
                     let tables = wait_measure::report_legacy_blocked(&prepared);
                     return match (observed, tables) {
                         (Err(primary), Err(tables)) => {

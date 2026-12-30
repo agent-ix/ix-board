@@ -19,6 +19,17 @@ use ix_trace_rs::implements;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(super) const APPROVED_STOCK_LAUNCHER_SHA256: &str =
+    "287635b648dfb342983e2c1486bdda0abc9498225e4ba40b2719e8403f792e0d";
+
+pub(super) struct ApprovedWaitWriter<'a> {
+    pub(super) board_sha256: &'a str,
+    pub(super) evidence_sha256: &'a str,
+}
+
+// Add a pair only after owner-approved native qualification of the product writer.
+pub(super) const APPROVED_WAIT_WRITERS: &[ApprovedWaitWriter<'static>] = &[];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Precondition {
     ExecutablePins,

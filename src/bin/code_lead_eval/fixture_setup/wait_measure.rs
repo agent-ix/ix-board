@@ -15,7 +15,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{run::PreparedNative, run_legacy_config};
+use super::{
+    preflight::{APPROVED_WAIT_WRITERS, ApprovedWaitWriter},
+    run::PreparedNative,
+    run_legacy_config,
+};
 use crate::code_lead_eval::{
     live::{
         self, DECLARED_WAIT_TICKET, declared_wait,
@@ -35,6 +39,15 @@ pub(crate) fn wait_writer_gate(
     dry: bool,
     verified_board_sha256: &str,
 ) -> Result<(), String> {
+    verify_approved_writer(options, dry, verified_board_sha256, APPROVED_WAIT_WRITERS)
+}
+
+fn verify_approved_writer(
+    options: &WaitOptions,
+    dry: bool,
+    verified_board_sha256: &str,
+    approved_writers: &[ApprovedWaitWriter<'_>],
+) -> Result<(), String> {
     if dry || !options.declared() {
         return Ok(());
     }
@@ -44,7 +57,16 @@ pub(crate) fn wait_writer_gate(
     let evidence = options.writer_evidence.as_ref().ok_or(
         "C measurement requires approved native writer evidence for the exact Board pin (SWM-1389)",
     )?;
-    evidence.verify(verified_board_sha256)
+    let approval = approved_writers
+        .iter()
+        .find(|approval| {
+            approval.board_sha256 == verified_board_sha256
+                && approval.evidence_sha256 == evidence.sha256
+        })
+        .ok_or(
+            "C measurement requires a registered Board and native writer evidence pair (SWM-1389)",
+        )?;
+    evidence.verify(approval)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -55,7 +77,7 @@ pub(crate) struct WriterEvidencePin {
 }
 
 impl WriterEvidencePin {
-    fn verify(&self, board_sha256: &str) -> Result<(), String> {
+    fn verify(&self, approval: &ApprovedWaitWriter<'_>) -> Result<(), String> {
         const MAX_BYTES: u64 = 16 * 1024 * 1024;
         let mut raw = Vec::new();
         if !self.path.is_absolute() {
@@ -71,12 +93,14 @@ impl WriterEvidencePin {
                 file.take(MAX_BYTES + 1).read_to_end(&mut raw)
             })
             .map_err(|error| format!("read approved native writer evidence: {error}"))?;
-        if raw.len() as u64 > MAX_BYTES || format!("{:x}", Sha256::digest(&raw)) != self.sha256 {
+        if raw.len() as u64 > MAX_BYTES
+            || format!("{:x}", Sha256::digest(&raw)) != approval.evidence_sha256
+        {
             return Err("approved native writer evidence digest or length changed".into());
         }
         let proof: Value = serde_json::from_slice(&raw)
             .map_err(|error| format!("decode approved native writer evidence: {error}"))?;
-        verify_writer_observation(&proof, board_sha256)
+        verify_writer_observation(&proof, approval.board_sha256)
     }
 }
 
@@ -247,6 +271,9 @@ pub(super) fn run_legacy_live(args: live::LiveArgs) -> Result<(), String> {
             if config["scenario"] == "blocked" && config["wait"].is_null() =>
         {
             config["legacy_blocked_tables"] = json!(true);
+            config["legacy_blocked_observation"] = json!({
+                "samples":args.samples,"interval_ms":args.interval_ms,
+            });
         }
         _ => {
             return Err(
@@ -790,8 +817,6 @@ pub(super) fn report_legacy_blocked(prepared: &PreparedNative<'_>) -> Result<(),
                 runtime.program(),
                 "--lane",
                 runtime.lane(),
-                "--only",
-                check,
             ])
             .env("PATH", &path)
             .output();
@@ -958,12 +983,38 @@ mod tests {
         let path = directory.path().join("retained-qualification.json");
         let native = serde_json::to_vec(&proof).unwrap();
         fs::write(&path, &native).unwrap();
+        let evidence_sha256 = format!("{:x}", Sha256::digest(&native));
         options.writer_evidence = Some(WriterEvidencePin {
             path: path.clone(),
-            sha256: format!("{:x}", Sha256::digest(&native)),
+            sha256: evidence_sha256.clone(),
         });
-        assert!(wait_writer_gate(&options, false, &pin).is_ok());
-        assert!(wait_writer_gate(&options, false, &"02".repeat(32)).is_err());
+        assert!(verify_writer_observation(&proof, &pin).is_ok());
+        assert!(
+            wait_writer_gate(&options, false, &pin)
+                .unwrap_err()
+                .contains("registered")
+        );
+        let different_board = "02".repeat(32);
+        let different_evidence = "03".repeat(32);
+        let split_approvals = [
+            ApprovedWaitWriter {
+                board_sha256: &pin,
+                evidence_sha256: &different_evidence,
+            },
+            ApprovedWaitWriter {
+                board_sha256: &different_board,
+                evidence_sha256: &evidence_sha256,
+            },
+        ];
+        assert!(verify_approved_writer(&options, false, &pin, &split_approvals).is_err());
+        let registered_pair = [ApprovedWaitWriter {
+            board_sha256: &pin,
+            evidence_sha256: &evidence_sha256,
+        }];
+        assert!(verify_approved_writer(&options, false, &pin, &registered_pair).is_ok());
+        assert!(
+            verify_approved_writer(&options, false, &different_board, &registered_pair).is_err()
+        );
         assert!(wait_writer_gate(&options, false, INCOMPATIBLE_WRITER_BOARD).is_err());
         let mut substituted = proof.clone();
         substituted["building"]["revision"] = json!(3);
@@ -976,7 +1027,7 @@ mod tests {
         assert!(verify_writer_observation(&substituted, &pin).is_err());
         fs::write(path, serde_json::to_vec(&substituted).unwrap()).unwrap();
         assert!(
-            wait_writer_gate(&options, false, &pin)
+            verify_approved_writer(&options, false, &pin, &registered_pair)
                 .unwrap_err()
                 .contains("digest")
         );

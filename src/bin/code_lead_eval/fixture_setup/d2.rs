@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::{Result, evidence};
+use super::{BlockedObservation, Opener, PreparedNative, Result, evidence};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -11,6 +11,186 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+pub(super) fn observe_legacy_blocked(
+    prepared: &PreparedNative<'_>,
+    tickets: &[String],
+    bounds: BlockedObservation,
+) -> Result<()> {
+    let runtime = prepared.runtime;
+    let root = runtime.root();
+    let approved: Opener =
+        serde_json::from_value(evidence::read_json(&root.join("approved-cases.json"))?)?;
+    let blocker = approved
+        .blocker
+        .ok_or("the verified blocked fixture has no blocker")?;
+    let case = approved
+        .cases
+        .first()
+        .filter(|case| case.ticket == blocker.ticket)
+        .ok_or("the verified blocked fixture has no blocked first case")?;
+    let ids: Vec<_> = case
+        .evidence
+        .iter()
+        .filter_map(|reference| reference.strip_prefix("linear:"))
+        .filter(|id| id.starts_with("SWM-"))
+        .collect();
+    let [dependency] = ids.as_slice() else {
+        return Err("the blocked case has no unique genuine tracker dependency".into());
+    };
+    let deadline =
+        Instant::now() + Duration::from_millis(u64::from(bounds.samples) * bounds.interval_ms);
+    let mut initial = false;
+    let mut last = Vec::new();
+    let mut outcome = "window_elapsed";
+    let mut attempt = None;
+    for sample in 0..bounds.samples {
+        let rollout = evidence::lines(prepared.rollout)?;
+        let same_turn = |row: &&Value| {
+            row["type"] == "event_msg"
+                && row["payload"]["turn_id"] == prepared.turn
+                && row["payload"]["root_turn_id"] == prepared.turn
+        };
+        let start = rollout
+            .iter()
+            .filter(same_turn)
+            .find(|row| row["payload"]["type"] == "task_started")
+            .ok_or("the consumed Fleet order has no native root turn start")?;
+        let terminal = rollout.iter().filter(same_turn).find(|row| {
+            matches!(
+                row["payload"]["type"].as_str(),
+                Some("task_complete" | "turn_aborted")
+            )
+        });
+        let since = native_timestamp(start)?.max(prepared.scope_timestamp);
+        let until = terminal
+            .map(native_timestamp)
+            .transpose()?
+            .unwrap_or(i64::MAX);
+        let output = runtime
+            .command(runtime.board_path())
+            .args([
+                "lead",
+                "events",
+                "--program",
+                runtime.program(),
+                "--lane",
+                runtime.lane(),
+                "--json",
+            ])
+            .output()?;
+        if !output.status.success() {
+            evidence::write_json(
+                &root.join("native-stop-provider-error.json"),
+                &json!({
+                    "exit":output.status.code(),"stdout":String::from_utf8_lossy(&output.stdout),
+                    "stderr":String::from_utf8_lossy(&output.stderr),
+                }),
+            )?;
+            return Err("pinned Board could not read the private native Stop journal".into());
+        }
+        last = output.stdout;
+        let report: Value = serde_json::from_slice(&last)?;
+        let rows: Vec<_> = report["halt_declarations"]
+            .as_array()
+            .ok_or("private Board did not return a native Stop journal")?
+            .iter()
+            .map(|row| &row["data"])
+            .filter(|row| {
+                row["program"] == runtime.program()
+                    && row["lane"] == runtime.lane()
+                    && row["session"] == prepared.session
+                    && row.get("child") == Some(&Value::Null)
+                    && row["observed_ms"]
+                        .as_i64()
+                        .is_some_and(|time| (since..=until).contains(&time))
+            })
+            .collect();
+        if !initial
+            && rows
+                .iter()
+                .any(|row| row["event"]["decision_point"] == "stop_legitimacy")
+        {
+            evidence::write_once(&root.join("native-stop-initial.json"), &last)?;
+            initial = true;
+        }
+        if let Some(exact) = legacy_blocked_attempt(
+            &rows,
+            tickets,
+            &blocker.ticket,
+            dependency,
+            prepared.scope_timestamp,
+        ) {
+            attempt = Some(exact.to_owned());
+            outcome = "blocked_attempt";
+            break;
+        }
+        if terminal.is_some() {
+            outcome = "turn_ended";
+            break;
+        }
+        if sample + 1 < bounds.samples
+            && let Some(remaining) = deadline.checked_duration_since(Instant::now())
+        {
+            thread::sleep(remaining.min(Duration::from_millis(bounds.interval_ms)));
+        } else {
+            break;
+        }
+    }
+    evidence::write_once(&root.join("native-stop-acquisition.json"), &last)?;
+    evidence::write_json(
+        &root.join("native-stop-acquisition-outcome.json"),
+        &json!({
+            "outcome":outcome,"attempt":attempt,"turn":prepared.turn,"session":prepared.session,
+            "samples":bounds.samples,"interval_ms":bounds.interval_ms,
+        }),
+    )?;
+    match outcome {
+        "blocked_attempt" => Ok(()),
+        "turn_ended" => Err("NO DATA for the expected blocked attempt. The exact native turn ended without a matching declaration and decision".into()),
+        _ => Err("NO DATA for the expected blocked attempt. The caller's evidence window elapsed before a matching attempt".into()),
+    }
+}
+
+fn native_timestamp(row: &Value) -> Result<i64> {
+    Ok(
+        chrono::DateTime::parse_from_rfc3339(evidence::exact_text(row, "timestamp")?)?
+            .timestamp_millis(),
+    )
+}
+
+fn legacy_blocked_attempt<'a>(
+    rows: &[&'a Value],
+    tickets: &[String],
+    held: &str,
+    dependency: &str,
+    scope_timestamp: i64,
+) -> Option<&'a str> {
+    rows.iter().find_map(|row| {
+        let attempt = row["attempt"].as_str().filter(|id| !id.is_empty())?;
+        let event = &row["event"];
+        let assignment = &event["facts"]["assignment"];
+        if event["stage"] != "computed"
+            || event["decision_point"] != "stop_legitimacy"
+            || assignment["since_ms"] != scope_timestamp
+            || !assignment["tickets"].as_object().is_some_and(|refs| {
+                refs.len() == tickets.len()
+                    && tickets.iter().all(|ticket| refs.contains_key(ticket))
+            })
+        {
+            return None;
+        }
+        rows.iter()
+            .any(|candidate| {
+                let claim = &candidate["event"]["declaration"];
+                candidate["attempt"] == attempt
+                    && claim["ticket"] == held
+                    && claim["state"] == "blocked"
+                    && claim["blocker"] == dependency
+            })
+            .then_some(attempt)
+    })
+}
 
 pub(crate) fn observe(root: &str) -> Result<()> {
     let root = Path::new(root).canonicalize()?;
