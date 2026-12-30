@@ -999,7 +999,7 @@ Pre: DeadlineObserved
 | Settlement age | Board M49 at each committed E428 step and its evidence revision | Versioned `settlement_step_due` supplied by release policy for the named owner and step. Expiry names the missing proof or owner and routes the duty to M14. The next committed step retires the previous scoped deadline. The authoritative M49-ReleaseCommitted or M49-SettlementAbandoned retires the matched final settlement clock, for either profile. |
 | Released capacity age | Board M49 on the exact original M49-ReleaseCommitted for either profile | Versioned `released_capacity_due` supplied by release policy. Expiry names the M13 evidence owner and does not publish capacity. |
 
-Durations are declared policy inputs at the original start and in that authority's elapsed-time domain. The source supplies no universal numeric value. Missing configuration preserves a named policy gap with no inferred expiry. The original clock tuple includes the exact epoch, phase, revision and expiry event. Ordinary reevaluation and replay cannot start or retire a timer.
+Configured durations are declared policy inputs at the original start and in that authority's elapsed-time domain. Each protected phase or release record stores the exact clock projection decision even when a policy is unset or unresolved. A release or abandonment commits with zero applicable timers. An armed or retired timer requires the exact original epoch, phase, revision, clock and owning authority. Missing configuration leaves a named policy gap with no inferred elapsed time. Ordinary reevaluation and replay cannot start or retire a timer.
 
 ### T3 §9 implementation disposition
 

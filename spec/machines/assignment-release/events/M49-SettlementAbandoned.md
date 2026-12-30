@@ -9,7 +9,7 @@ relationships:
 ---
 # [M49-SettlementAbandoned] Exact unsettled release abandoned
 
-An authoritative still-unreleased Board commit confirms the exact current tracker reopen and aborts the original settlement evaluation while retaining prior independent dispositions. It retires only the current matched settlement clock. Unqualified or late provider observations cannot cancel the clock.
+An authoritative still-unreleased Board commit confirms the exact current tracker reopen and aborts the original settlement evaluation while retaining prior independent dispositions. The `clock_record_ref` accounts for the matched armed settlement clock or records that there is none or that the owning reference remains unverified. Only a verified matching armed instance retires. The original abandonment and dispositions remain recorded independently.
 
 This is a Board-local committed result. It has no numbered catalogue allocation or public wire contract. Its occurrence projects the original common-envelope Timestamp; the owning reader compares the exact clock and authority in its referenced record.
 
