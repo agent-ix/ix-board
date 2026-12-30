@@ -27,6 +27,42 @@ const FLEET_DELIVERED: u8 = 7;
 const POLL: Duration = Duration::from_millis(50);
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 
+pub(super) struct OwnedProvider(Option<Child>);
+
+impl OwnedProvider {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn spawn(command: Command) -> Result<Self, String> {
+        spawn_owned(command).map(|child| Self(Some(child)))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn spawn(_: Command) -> Result<Self, String> {
+        Err("private Fleet provider supervision requires non-reaping process inspection".into())
+    }
+
+    pub(super) fn id(&self) -> u32 {
+        self.0.as_ref().expect("owned provider is live").id()
+    }
+
+    pub(super) fn stop(mut self) -> Result<(), String> {
+        self.stop_once()
+    }
+
+    fn stop_once(&mut self) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(mut child) = self.0.take() {
+            return retire_owned(&mut child);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedProvider {
+    fn drop(&mut self) {
+        let _ = self.stop_once();
+    }
+}
+
 pub(super) struct NativeWatcher {
     scratch: Option<tempfile::TempDir>,
     socket: PathBuf,

@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::{
-    PrivateHerdr, PrivateRedis, PrivateWatcher, output_json, path_arg, require_fixture_proof,
+    PrivateHerdr, PrivateRedis, native_watcher::OwnedProvider, output_json, path_arg,
+    require_fixture_proof,
 };
 use super::{FleetOriginal, ORIGINAL, Plan, read_inbox, retain, verify_binding};
 
@@ -31,7 +32,7 @@ pub(in super::super) fn start_app_server(
     home: &Path,
     checkout: &Path,
     envs: &[(&str, String)],
-) -> Result<PrivateWatcher, String> {
+) -> Result<OwnedProvider, String> {
     let control = home.join("app-server-control");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -41,7 +42,8 @@ pub(in super::super) fn start_app_server(
     let uri = format!("unix://{}", path_arg(&socket)?);
     let log = File::create_new(root.join("fleet-app-server.stderr"))
         .map_err(|error| format!("create private Codex Fleet app-server diagnostics: {error}"))?;
-    let server = Command::new("codex")
+    let mut command = Command::new("codex");
+    command
         .envs(envs.iter().map(|(name, value)| (*name, value)))
         .env_remove("CODEX_THREAD_ID")
         .env("CODEX_HOME", home)
@@ -50,9 +52,8 @@ pub(in super::super) fn start_app_server(
         .args(["app-server", "--listen", &uri])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(log)
-        .spawn()
-        .map(PrivateWatcher)
+        .stderr(log);
+    let server = OwnedProvider::spawn(command)
         .map_err(|error| format!("start private stock Codex Fleet app-server: {error}"))?;
     let ready = poll(
         Duration::from_secs(12),
@@ -63,12 +64,12 @@ pub(in super::super) fn start_app_server(
         retain(
             root,
             "fleet-app-server.json",
-            &json!({"socket":socket,"home":home,"pid":server.0.id()}),
+            &json!({"socket":socket,"home":home,"pid":server.id()}),
         )
     });
     if let Err(error) = ready {
-        return Err(match server.retire() {
-            Ok(_) => error,
+        return Err(match server.stop() {
+            Ok(()) => error,
             Err(cleanup) => format!("{error}. {cleanup}"),
         });
     }
@@ -332,7 +333,30 @@ fn verify_assignment_turn(
                 .into(),
         );
     }
-    Ok(closed_turn(rows, turn)?.map(|close| ((*user).clone(), close.clone())))
+    let Some(close) = closed_turn(rows, turn)? else {
+        return Ok(None);
+    };
+    check_user_in_turn(rows, user, close, turn)?;
+    Ok(Some(((*user).clone(), close.clone())))
+}
+
+fn check_user_in_turn(
+    rows: &[Value],
+    user: &Value,
+    close: &Value,
+    turn: &str,
+) -> Result<(), String> {
+    let inside = rows
+        .iter()
+        .skip_while(|row| !event(row, "task_started") || row["payload"]["turn_id"] != turn)
+        .take_while(|row| !std::ptr::eq(*row, close))
+        .any(|row| std::ptr::eq(row, user));
+    if !inside {
+        return Err(
+            "the exact native user item falls outside its started and completed turn".into(),
+        );
+    }
+    Ok(())
 }
 
 fn read(redis: &PrivateRedis, tool: &Path, args: &[&str]) -> Result<Value, String> {
@@ -568,6 +592,9 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        let mut changed = receipt.clone();
+        changed["consumed"]["client_message"] = json!(SESSION);
+        assert!(settlement(&changed, &original, SESSION, &chain).is_err());
 
         let mut competing = export.clone();
         competing["events"][3]["event"]["attempt_id"] = json!("claim/other/1");
@@ -602,6 +629,9 @@ mod tests {
         let verify = |rows: &[Value]| verify_assignment_turn(rows, &original(), SENDER, &state);
         assert!(verify(&rows).unwrap().is_some());
         assert!(verify(&rows[..2]).unwrap().is_none());
+        rows.swap(1, 2);
+        assert!(verify(&rows).is_err());
+        rows.swap(1, 2);
         rows[1]["payload"]["item"]["client_id"] = json!(SESSION);
         assert!(verify(&rows).is_err());
         rows[1]["payload"]["item"]["client_id"] = json!(CLIENT);
@@ -661,6 +691,24 @@ impl Delivery {
                     );
                 }
                 let complete = closed_turn(&rows, turn)?;
+                if let Some(close) = complete {
+                    check_user_in_turn(&rows, user, close, turn)?;
+                    if rows
+                        .iter()
+                        .skip_while(|row| !std::ptr::eq(*row, close))
+                        .skip(1)
+                        .any(|row| {
+                            event(row, "task_started")
+                                || event(row, "turn_aborted")
+                                || event(row, "task_complete")
+                        })
+                    {
+                        return Err(
+                            "another native interaction followed the neutral turn before Fleet"
+                                .into(),
+                        );
+                    }
+                }
                 Ok(complete.map(|close| (raw, turn.to_owned(), close.clone())))
             },
         )?;
@@ -759,12 +807,16 @@ impl Delivery {
             }
             Err(error) => return require_fixture_proof([Err(error), evidence]),
         };
+        let mut next_build_read = Instant::now();
         let (user, complete) = poll(
             SETUP_BOUND,
             "protected Fleet native setup turn did not close naturally",
             || {
                 let raw = read_rollout(&self.rollout)?;
-                verify_no_fixture_request()?;
+                if Instant::now() >= next_build_read {
+                    verify_no_fixture_request()?;
+                    next_build_read = Instant::now() + Duration::from_secs(2);
+                }
                 self.assignment_turn(&raw, &plan, &original, &settled)
             },
         )?;

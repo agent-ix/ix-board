@@ -1217,7 +1217,7 @@ fn run_fixture_providers(
         },
     };
     let native_cleanup = owned_native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::stop);
-    let fleet_cleanup = fleet_app_server.map_or(Ok(()), |server| server.retire().map(drop));
+    let fleet_cleanup = fleet_app_server.map_or(Ok(()), native_watcher::OwnedProvider::stop);
     let result = require_fixture_proof([
         fixture,
         if declared_wait {
