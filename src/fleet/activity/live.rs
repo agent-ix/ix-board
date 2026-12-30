@@ -340,6 +340,7 @@ fn refresh_exact_build_status(
     // made its timestamp unusable, using the remaining overall host deadline.
     host.read(&["ix-build", "status"])
         .and_then(|text| build_status(&text))
+        .or(status)
 }
 
 #[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4", "FR-062-AC-2")]
@@ -1565,6 +1566,7 @@ mod tests {
 
     struct BuildStatusRefreshReader {
         status: String,
+        fail: bool,
         reads: std::sync::Mutex<usize>,
     }
 
@@ -1572,6 +1574,9 @@ mod tests {
         fn read(&self, _: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
             assert_eq!(argv, ["ix-build", "status"]);
             *self.reads.lock().unwrap() += 1;
+            if self.fail {
+                return Err("fixture refresh unavailable".into());
+            }
             Ok(self.status.clone())
         }
     }
@@ -1581,6 +1586,7 @@ mod tests {
     fn exact_lane_refreshes_build_status_aging_during_native_probe() {
         let reader = BuildStatusRefreshReader {
             status: r#"{"observed_at_ms":109000,"requests":[]}"#.into(),
+            fail: false,
             reads: std::sync::Mutex::new(0),
         };
         let host = HostRead {
@@ -1597,6 +1603,21 @@ mod tests {
         let unchanged = refresh_exact_build_status(&host, missing_clock, 109000).unwrap();
         assert_eq!(unchanged.observed_at_ms, None);
         assert_eq!(*reader.reads.lock().unwrap(), 1);
+
+        let unavailable = BuildStatusRefreshReader {
+            status: String::new(),
+            fail: true,
+            reads: std::sync::Mutex::new(0),
+        };
+        let host = HostRead {
+            reader: &unavailable,
+            target: None,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let aging = build_status(r#"{"observed_at_ms":101000,"requests":[]}"#);
+        let retained = refresh_exact_build_status(&host, aging, 109000).unwrap();
+        assert_eq!(retained.observed_at_ms, Some(101000));
+        assert_eq!(*unavailable.reads.lock().unwrap(), 1);
     }
 
     #[test]
