@@ -1,0 +1,52 @@
+// M46. D-007/D-008 and exact durable terminal/carry clock guards.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum FindingClock { Unanswered, Verification }
+enum Receipt { Raw195, Raw196, Raw420, LeadRead, StillOpen, Terminal, Carried, Discharged }
+enum ArmProof { OpenCommitted, VerificationCommitted, RawFinding, RawVerification }
+enum Qualification { Missing, Foreign, Verified }
+record Scope { finding: Integer; review: Integer; originKey: Integer; policy: Integer; }
+record Arm { kind: FindingClock; boundScope: Scope; ordinal: Integer; }
+
+function sameScope using v(a: Scope, b: Scope): Boolean pure {
+  a.finding = b.finding and a.review = b.review and a.originKey = b.originKey and a.policy = b.policy
+}
+function mayArm using v(kind: FindingClock, proof: ArmProof, priorActive: Boolean): Boolean pure {
+  priorActive = false and ((kind = FindingClock::Unanswered and proof = ArmProof::OpenCommitted)
+    or (kind = FindingClock::Verification and proof = ArmProof::VerificationCommitted))
+}
+function mayCancel using v(active: Arm, observed: Arm, receipt: Receipt, q: Qualification): Boolean pure {
+  active.kind = observed.kind and sameScope(active.boundScope, observed.boundScope) and active.ordinal = observed.ordinal
+    and q = Qualification::Verified
+    and (receipt = Receipt::Terminal or receipt = Receipt::Carried or receipt = Receipt::Discharged)
+}
+function retainedOrdinal using v(active: Arm, shouldCancel: Boolean): Integer pure {
+  if shouldCancel then 0 else active.ordinal
+}
+function checkM46Clocks using v(): Boolean pure {
+  let kinds: Sequence<FindingClock>[2, 2] = sequence[FindingClock::Unanswered, FindingClock::Verification] in
+  let receipts: Sequence<Receipt>[8, 8] = sequence[Receipt::Raw195, Receipt::Raw196, Receipt::Raw420, Receipt::LeadRead,
+    Receipt::StillOpen, Receipt::Terminal, Receipt::Carried, Receipt::Discharged] in
+  let proofs: Sequence<ArmProof>[4, 4] = sequence[ArmProof::OpenCommitted, ArmProof::VerificationCommitted,
+    ArmProof::RawFinding, ArmProof::RawVerification] in
+  let values: Sequence<Integer>[2, 2] = sequence[1, 2] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  let qualifiers: Sequence<Qualification>[3, 3] = sequence[Qualification::Missing, Qualification::Foreign, Qualification::Verified] in
+  let boundScope: Scope = Scope { finding: 1, review: 1, originKey: 1, policy: 1 } in
+  let active: Arm = Arm { kind: FindingClock::Unanswered, boundScope: boundScope, ordinal: 1 } in
+  forall(kind in kinds: forall(proof in proofs: forall(priorActive in flags:
+    mayArm(kind, proof, priorActive) =
+      (priorActive = false and ((kind = FindingClock::Unanswered and proof = ArmProof::OpenCommitted)
+        or (kind = FindingClock::Verification and proof = ArmProof::VerificationCommitted))))))
+  and forall(kind in kinds: forall(receipt in receipts: forall(q in qualifiers: forall(finding in values:
+    forall(review in values: forall(originKey in values: forall(policy in values: forall(ordinal in values:
+      let proposed: Scope = Scope { finding: finding, review: review, originKey: originKey, policy: policy } in
+      let observed: Arm = Arm { kind: kind, boundScope: proposed, ordinal: ordinal } in
+      let ends: Boolean = mayCancel(active, observed, receipt, q) in
+      (ends = (kind = FindingClock::Unanswered and finding = 1 and review = 1 and originKey = 1 and policy = 1
+        and ordinal = 1 and q = Qualification::Verified
+        and (receipt = Receipt::Terminal or receipt = Receipt::Carried or receipt = Receipt::Discharged)))
+      and ((ends = false) implies retainedOrdinal(active, ends) = 1)
+  ))))))))
+}

@@ -20,8 +20,6 @@ relationships:
     target: ix://agent-ix/ix-board/E196
   - type: consumes
     target: ix://agent-ix/ix-board/E420
-  - type: references
-    target: ix://agent-ix/ix-board/E085
   - type: raises
     target: ix://agent-ix/ix-board/E192
   - type: raises
@@ -30,6 +28,12 @@ relationships:
     target: ix://agent-ix/ix-board/E194
   - type: raises
     target: ix://agent-ix/ix-board/E195
+  - type: raises
+    target: ix://agent-ix/ix-board/M46-FindingUnansweredArmed
+  - type: raises
+    target: ix://agent-ix/ix-board/M46-FindingVerificationArmed
+  - type: raises
+    target: ix://agent-ix/ix-board/M46-FindingSettled
 operating_contract:
   owner: ix://agent-ix/ix-board/M46
   subject: ix://agent-ix/ix-board/M46
@@ -237,28 +241,28 @@ operating_contract:
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
     - id: M46-T028
       operation: m46_t028
       event: ix://agent-ix/ix-board/E194
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
     - id: M46-T029
       operation: m46_t029
       event: ix://agent-ix/ix-board/E194
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
     - id: M46-T030
       operation: m46_t030
       event: ix://agent-ix/ix-board/E194
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
     - id: M46-T031
       operation: m46_t031
       event: ix://agent-ix/ix-board/E194
@@ -272,28 +276,28 @@ operating_contract:
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T033
       operation: m46_t033
       event: ix://agent-ix/ix-board/E195
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T034
       operation: m46_t034
       event: ix://agent-ix/ix-board/E195
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T035
       operation: m46_t035
       event: ix://agent-ix/ix-board/E195
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T036
       operation: m46_t036
       event: ix://agent-ix/ix-board/E195
@@ -321,7 +325,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T040
       operation: m46_t040
       event: ix://agent-ix/ix-board/E196
@@ -335,7 +339,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T042
       operation: m46_t042
       event: ix://agent-ix/ix-board/E420
@@ -349,7 +353,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T044
       operation: m46_t044
       event: ix://agent-ix/ix-board/E196
@@ -363,7 +367,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T046
       operation: m46_t046
       event: ix://agent-ix/ix-board/E420
@@ -377,7 +381,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T048
       operation: m46_t048
       event: ix://agent-ix/ix-board/E196
@@ -391,7 +395,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T050
       operation: m46_t050
       event: ix://agent-ix/ix-board/E420
@@ -405,7 +409,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T052
       operation: m46_t052
       event: ix://agent-ix/ix-board/E196
@@ -419,7 +423,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T054
       operation: m46_t054
       event: ix://agent-ix/ix-board/E420
@@ -433,7 +437,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T056
       operation: m46_t056
       event: ix://agent-ix/ix-board/E196
@@ -447,7 +451,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T058
       operation: m46_t058
       event: ix://agent-ix/ix-board/E420
@@ -461,7 +465,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T060
       operation: m46_t060
       event: ix://agent-ix/ix-board/E196
@@ -475,7 +479,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T062
       operation: m46_t062
       event: ix://agent-ix/ix-board/E420
@@ -489,7 +493,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T064
       operation: m46_t064
       event: ix://agent-ix/ix-board/E196
@@ -503,7 +507,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: []
+      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: M46-T066
       operation: m46_t066
       event: ix://agent-ix/ix-board/E420
@@ -514,347 +518,479 @@ operating_contract:
   guards:
     - clause: GateT001
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T001-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT002
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T002-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT003
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T003-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT004
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T004-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT005
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T005-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT006
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T006-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT007
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T007-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT008
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T008-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT009
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T009-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT010
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T010-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT011
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T011-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT012
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T012-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT013
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T013-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT014
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T014-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT015
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T015-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT016
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T016-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT017
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T017-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT018
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T018-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT019
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T019-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT020
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T020-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT021
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T021-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT022
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T022-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT023
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T023-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT024
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T024-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT025
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T025-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT026
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T026-fact-1
+        - fact: ix://agent-ix/ix-board/E193
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT027
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T027-fact-1
+        - fact: ix://agent-ix/ix-board/E194
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT028
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T028-fact-1
+        - fact: ix://agent-ix/ix-board/E194
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT029
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T029-fact-1
+        - fact: ix://agent-ix/ix-board/E194
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT030
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T030-fact-1
+        - fact: ix://agent-ix/ix-board/E194
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT031
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T031-fact-1
+        - fact: ix://agent-ix/ix-board/E194
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT032
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T032-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT033
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T033-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT034
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T034-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT035
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T035-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT036
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T036-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT037
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T037-fact-1
+        - fact: ix://agent-ix/ix-board/E195
+          authority: ix://agent-ix/ix-board/M46
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M46
       on_unknown: wait-for-evidence
     - clause: GateT038
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T038-fact-1
+        - fact: ix://agent-ix/ix-board/E187
+          authority: ix://agent-ix/ix-board/M43
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M43
       on_unknown: wait-for-evidence
     - clause: GateT039
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T039-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT040
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T040-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT041
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T041-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT042
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T042-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT043
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T043-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT044
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T044-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT045
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T045-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT046
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T046-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT047
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T047-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT048
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T048-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT049
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T049-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT050
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T050-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT051
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T051-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT052
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T052-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT053
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T053-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT054
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T054-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT055
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T055-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT056
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T056-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT057
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T057-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT058
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T058-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT059
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T059-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT060
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T060-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT061
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T061-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT062
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T062-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT063
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T063-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT064
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T064-fact-1
+        - fact: ix://agent-ix/ix-board/E196
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT065
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T065-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
     - clause: GateT066
       evidence:
-        - fact: ix://agent-ix/ix-board/M46-T066-fact-1
+        - fact: ix://agent-ix/ix-board/E420
+          authority: ix://agent-ix/ix-board/M45
+        - fact: ix://agent-ix/ix-board/M46-FindingGuardEvidence
           authority: ix://agent-ix/ix-board/M45
       on_unknown: wait-for-evidence
   clocks:
     - id: finding_unanswered
       authority: ix://agent-ix/ix-board/M14
-      starts_on: ix://agent-ix/ix-board/E192
+      starts_on: ix://agent-ix/ix-board/M46-FindingUnansweredArmed
       expires_as: ix://agent-ix/ix-board/E085
-      duration_rule: ix://agent-ix/ix-board/M46-unanswered-policy
-      cancel_on: [ix://agent-ix/ix-board/E195, ix://agent-ix/ix-board/E196, ix://agent-ix/ix-board/E420]
+      duration_rule: ix://agent-ix/ix-board/M46-FindingClockPolicy
+      cancel_on: [ix://agent-ix/ix-board/M46-FindingSettled]
     - id: finding_verification
       authority: ix://agent-ix/ix-board/M14
-      starts_on: ix://agent-ix/ix-board/E194
+      starts_on: ix://agent-ix/ix-board/M46-FindingVerificationArmed
       expires_as: ix://agent-ix/ix-board/E085
-      duration_rule: ix://agent-ix/ix-board/M46-verification-policy
-      cancel_on: [ix://agent-ix/ix-board/E195, ix://agent-ix/ix-board/E196, ix://agent-ix/ix-board/E420]
+      duration_rule: ix://agent-ix/ix-board/M46-FindingClockPolicy
+      cancel_on: [ix://agent-ix/ix-board/M46-FindingSettled]
 ---
 # [M46] Review finding and disposition
 
@@ -1833,7 +1969,7 @@ E421 retirement was recorded on dev-team `ffb2132acaa24be1be8c1a476dce228d046e6d
 
 ### Clocks and scope
 
-M14 owns unanswered and verification duty deadlines. Configured values and revisioned absolute deadlines follow the exact finding and proposal; durations are declared unset, with no default. Cancellation is conditional: E195 stops the matching duty only on an independently verified terminal disposition, or advances the existing duty on StillOpen without resetting unanswered age. E196/E420 stop the matching duty only on qualified carry/discharge. The M45 reviewer assignment clock and M14 reconciliation use their own origin. Exact expiry asks M14 for the E085 ResolveFindings or ObtainReview duty and is read back independently; no configured duration means no timed expiry.
+M14 owns the original unanswered and verification duty clocks. The typed M46-FindingClockPolicy declares the source domains and unset duration values. M46-FindingUnansweredArmed projects only the committed Open admission; M46-FindingVerificationArmed projects only a qualified E194 that has durably committed the exact AwaitingVerification scope and a fresh configured clock. Neither a staged source receipt nor a retry replaces the original age. M46-FindingSettled is emitted only by a verified terminal disposition or durable successor/carry discharge commit, for each exact matching original armed kind and instance. StillOpen, a lead read receipt, unrelated or stale E195/E196/E420, and an unverified carry leave the original deadline intact. The M45 reviewer assignment clock and original M14 duty retain their own sources. Exact expiry is read from M14's E085 ResolveFindings or ObtainReview duty, without an added subscription.
 
 ### T3 §9 dispositions and joined boundaries
 
