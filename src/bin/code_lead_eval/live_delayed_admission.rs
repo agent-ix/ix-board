@@ -13,11 +13,10 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::{
-    FIXTURE_TICKET, LiveArgs, find_executable, lane_parts, output_json, read_text, wait_driver,
-    write_once,
+    DECLARED_WAIT_TICKET, FIXTURE_TICKET, LiveArgs, find_executable, lane_parts, output_json,
+    read_text, wait_driver, write_once,
 };
 use crate::code_lead_eval::{c1, live_lane, live_wait::fixture_build};
 use relay_work_wire::Snapshot;
@@ -35,6 +34,7 @@ pub(super) struct PrivateQueue {
     config: PathBuf,
     machine: String,
     lane: String,
+    ticket: String,
     sentinel_owner: String,
     sentinel: Option<String>,
     supervisor: Option<Child>,
@@ -47,7 +47,12 @@ pub(super) fn private_paths(run: &Path) -> (PathBuf, PathBuf) {
 }
 
 impl PrivateQueue {
-    pub(super) fn new(run: &Path, runtime: &Path, lane: &str) -> Result<Self, String> {
+    pub(super) fn new(
+        run: &Path,
+        runtime: &Path,
+        lane: &str,
+        ticket: &str,
+    ) -> Result<Self, String> {
         let parts = lane_parts(lane)?;
         let run = run
             .canonicalize()
@@ -84,6 +89,7 @@ impl PrivateQueue {
             config,
             machine: parts[0].into(),
             lane: lane.into(),
+            ticket: ticket.into(),
             sentinel_owner: format!("{}:{}:admission-slot", parts[0], parts[1]),
             sentinel: None,
             supervisor: None,
@@ -99,11 +105,12 @@ impl PrivateQueue {
         Ok(queue)
     }
 
-    pub(super) fn env(&self) -> [(&'static str, String); 3] {
+    pub(super) fn env(&self) -> [(&'static str, String); 4] {
         [
             ("IX_BUILD_STATE", self.state.display().to_string()),
             ("IX_BUILD_CONFIG", self.config.display().to_string()),
             ("IX_BUILD_QUEUE", "off".into()),
+            ("IX_SW1500_FIXTURE_TICKET", self.ticket.clone()),
         ]
     }
 
@@ -196,7 +203,7 @@ impl PrivateQueue {
                 "--owner",
                 &self.sentinel_owner,
                 "--ticket",
-                FIXTURE_TICKET,
+                &self.ticket,
                 "--class",
                 "point",
                 "--units",
@@ -262,7 +269,7 @@ impl PrivateQueue {
             .sentinel
             .as_deref()
             .ok_or("private slot sentinel was not submitted")?;
-        let row = c1::attributed_build(status, id, &self.sentinel_owner, FIXTURE_TICKET)?;
+        let row = c1::attributed_build(status, id, &self.sentinel_owner, &self.ticket)?;
         Ok(row.is_some_and(|row| {
             row["lifecycle_state"] == "running"
                 && row["units"] == SLOT_UNITS
@@ -319,7 +326,7 @@ impl PrivateQueue {
             .into_iter()
             .flatten()
             .filter(|row| {
-                row["ticket"] == FIXTURE_TICKET
+                row["ticket"] == self.ticket
                     && (row["owner"] == self.lane || row["owner"] == self.sentinel_owner)
                     && matches!(
                         row["lifecycle_state"].as_str(),
@@ -444,6 +451,10 @@ pub(in super::super) fn verify_private_build_queue(lane: &str) -> Result<Value, 
 
 pub(crate) fn fixture_queue_check(lane: &str) -> Result<Value, String> {
     let status = fixture_queue_status(lane)?;
+    let ticket = env::var("IX_SW1500_FIXTURE_TICKET")
+        .ok()
+        .filter(|ticket| matches!(ticket.as_str(), FIXTURE_TICKET | DECLARED_WAIT_TICKET))
+        .ok_or("private queue has no exact fixture ticket")?;
     let parts = lane_parts(lane)?;
     let owner = format!("{}:{}:admission-slot", parts[0], parts[1]);
     let mut occupied = status["requests"]
@@ -452,7 +463,7 @@ pub(crate) fn fixture_queue_check(lane: &str) -> Result<Value, String> {
         .flatten()
         .filter(|row| {
             row["owner"] == owner
-                && row["ticket"] == FIXTURE_TICKET
+                && row["ticket"] == ticket
                 && row["units"] == SLOT_UNITS
                 && row["lifecycle_state"] == "running"
                 && row["suspect"] == false
@@ -563,16 +574,17 @@ pub(super) fn observe(
             }
             retain(run, "delayed-queued-first.json", &status)?;
         }
-        let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
         let frames = read_text(watcher, "private enforcing Board watcher log")?;
         if let Some(candidate) = wait_driver::exact_queued_registration(
             wait_driver::whole_lines(&frames),
             &args.program,
             work,
-            &digest,
+            request,
             queued,
-        )? && let Some(wait) =
-            c1::completed_wait_for_job(rollout, session, since, &digest[..16])?.0
+        )? && (args.ticket != DECLARED_WAIT_TICKET
+            || wait_driver::v2_provider_matches(&candidate, &status))
+            && let Some(job) = candidate["job"].as_str()
+            && let Some(wait) = c1::completed_wait_for_job(rollout, session, since, job)?.0
             && wait.ticket == args.ticket
             && wait.wake == candidate["wake"]
         {
@@ -615,7 +627,6 @@ pub(super) fn observe(
         .as_ref()
         .map_or("unavailable", |turn| turn.turn_id.as_str());
     let result = if accepted.is_some() && terminal.is_some() {
-        let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
         let deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline {
             let frames = read_text(watcher, "private enforcing Board watcher log")?;
@@ -623,7 +634,7 @@ pub(super) fn observe(
             let state = terminal
                 .and_then(|build| build["lifecycle_state"].as_str())
                 .unwrap_or_default();
-            if wait_driver::terminal_time(&frames, args, session, since, state, Some(&digest))
+            if wait_driver::terminal_time(&frames, args, session, since, state, Some(&request))
                 .is_some_and(|finished| wait_driver::continuation_input(&current, finished))
             {
                 break;

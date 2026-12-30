@@ -21,6 +21,8 @@ use super::lifecycle::{
     FULL_ACCESS_MODE, NO_APPROVALS, recorded_permission_profile, verify_permission_argv,
 };
 
+#[path = "live_declared_wait.rs"]
+mod declared_wait;
 #[path = "live_delayed_admission.rs"]
 mod delayed_admission;
 #[path = "native_plan.rs"]
@@ -43,6 +45,7 @@ const FIXTURE_TICKET: &str = "SWM-1500";
 const BLOCKED_TICKET: &str = "SWM-1446";
 const OPEN_BLOCKER: &str = "SWM-1502";
 const RUNNABLE_TICKET: &str = "SWM-1510";
+pub(super) const DECLARED_WAIT_TICKET: &str = RUNNABLE_TICKET;
 const TICKET_REPOSITORY: &str = "agent-ix/ix-board";
 const FIXTURE_HEAD: &str = "4dee6d381c8b794bf4b653ea91a53c5aac4eebd7";
 const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
@@ -544,6 +547,7 @@ fn run_fixture_providers(
     }
     let model = args.model.as_deref().ok_or("live scenario has no model")?;
     let rollout_wait = is_rollout_wait(args);
+    let declared_wait = is_declared_wait(args);
     let (launcher_source, launcher_pin) = role_launcher(rollout_wait)?;
     let launcher = runtime::stage_launcher(&launcher_source, &launcher_pin, runtime_dir)?;
     let pins = args.relay_pins()?;
@@ -603,13 +607,20 @@ fn run_fixture_providers(
     }
 
     let mut build_queue = (args.wait_check == wait_driver::Check::DelayedAdmission)
-        .then(|| delayed_admission::PrivateQueue::new(root, runtime_dir, &args.lane))
+        .then(|| delayed_admission::PrivateQueue::new(root, runtime_dir, &args.lane, &args.ticket))
         .transpose()?;
     let mut build_env = Vec::new();
     if let Some(queue) = &build_queue {
         build_env.extend(queue.env());
     }
     build_env.push(("TMPDIR", path_arg(&runtime_dir.join("scratch"))?.into()));
+    if declared_wait {
+        build_env.push((
+            "IX_BOARD_LEDGER_PATH",
+            path_arg(&declared_wait::ledger(root))?.into(),
+        ));
+        build_env.push(("IX_RELAY_CODEX_WAKE_ROUTE", "scoped".into()));
+    }
     let redis = PrivateRedis::start(socket_dir, &args.session)?;
     let herdr = PrivateHerdr::start(root, socket_dir, &args.session, &redis, &build_env)?;
     let _relay_watcher = PrivateWatcher::relay(&relay_watcher, root, &herdr, &redis, &build_env)?;
@@ -640,9 +651,14 @@ fn run_fixture_providers(
     } else {
         None
     };
-    write_role_definition(&args.role_definition, &args.program, &args.lane)?;
+    write_role_definition(
+        &args.role_definition,
+        &args.program,
+        &args.lane,
+        declared_wait,
+    )?;
     let observer_definition = root.join("observer-role.json");
-    write_role_definition(&observer_definition, &args.program, &watcher_lane)?;
+    write_role_definition(&observer_definition, &args.program, &watcher_lane, false)?;
 
     let helper = home_path(".codex/herdr-agent-state.sh")?;
     let host_codex_home = host_codex_home()?;
@@ -697,6 +713,7 @@ fn run_fixture_providers(
         &launcher,
         &args.program,
         &args.lane,
+        declared_wait,
     )?;
     verify_generated_hooks(
         &watcher_home,
@@ -706,6 +723,7 @@ fn run_fixture_providers(
         &launcher,
         &args.program,
         &watcher_lane,
+        false,
     )?;
 
     wait_for_shell(&herdr, &redis, &lead_layout.pane_id)?;
@@ -775,6 +793,19 @@ fn run_fixture_providers(
         if let Some(queue) = build_queue.as_ref() {
             queue.verify_native_environment(&process)?;
         }
+        if declared_wait {
+            let lead_session =
+                register_unassigned_lead(args, &herdr, &redis, &lead_layout.pane_id, &lead_name)?;
+            declared_wait::Plan::write(
+                root,
+                &watcher_lane,
+                &watcher_layout.pane_id,
+                &lead_layout.pane_id,
+                &lead_session,
+                &redis,
+                build_queue.is_some(),
+            )?;
+        }
         if blocked_case {
             board_observer = Some(PrivateWatcher::board_observer(
                 args,
@@ -817,9 +848,14 @@ fn run_fixture_providers(
             );
             write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
             prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
-            watcher.authorize(Duration::from_millis(
-                u64::from(args.samples) * args.interval_ms,
-            ))?;
+            let timeout = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
+            if declared_wait {
+                watcher
+                    .authorize_declared(timeout)
+                    .map_err(|error| declared_wait::setup_error(root, error))?;
+            } else {
+                watcher.authorize(timeout)?;
+            }
         }
         if !blocked_case
             && !wait_for_watcher(
@@ -834,6 +870,9 @@ fn run_fixture_providers(
                 "native observer did not expose the scoped `lead recover --watch` evidence".into(),
             );
         }
+        if declared_wait {
+            declared_wait::wait_for_scoped_consumer(root)?;
+        }
 
         if let Some(queue) = build_queue.as_mut() {
             queue.occupy()?;
@@ -847,6 +886,9 @@ fn run_fixture_providers(
             wait_driver::prompt(args, &board_command, &shell_word(path_arg(&evaluator)?))
         };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
+        if declared_wait {
+            declared_wait::begin(root, started)?;
+        }
         prompt_agent(&herdr, &redis, &lead_name, &worker_prompt)?;
 
         let native_session = wait_for_native_session(
@@ -1082,6 +1124,11 @@ fn run_fixture_providers(
     let native_cleanup = owned_native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::stop);
     let result = require_fixture_proof([
         fixture,
+        if declared_wait {
+            declared_wait::outcome(root)
+        } else {
+            Ok(())
+        },
         saved,
         tables,
         retained,
@@ -1103,6 +1150,10 @@ fn is_rollout_wait(args: &LiveArgs) -> bool {
             args.wait_check,
             wait_driver::Check::Short | wait_driver::Check::DelayedAdmission
         )
+}
+
+fn is_declared_wait(args: &LiveArgs) -> bool {
+    is_rollout_wait(args) && args.ticket == DECLARED_WAIT_TICKET
 }
 
 fn verify_native_config_home(process: &Value) -> Result<(), String> {
@@ -1207,7 +1258,7 @@ fn validate_args(args: &LiveArgs) -> Result<(), String> {
         return Err("program must be a private ix-board program name".into());
     }
     let expected = args.scenario.tickets()[0];
-    if args.ticket != expected {
+    if args.ticket != expected && !is_declared_wait(args) {
         return Err(format!(
             "the selected live scenario is restricted to the exact {expected} fixture ticket"
         ));
@@ -1448,13 +1499,38 @@ fn seed_private_program(
             &envs,
         )?;
     }
-    let lane_scope = (args.scenario != Scenario::DeclaredPlan).then_some(("--lane", &args.lane));
+    let declared = is_declared_wait(args);
+    if declared {
+        run_checked(
+            board,
+            [
+                "program",
+                "set",
+                &args.program,
+                "--orchestrator",
+                coordinator,
+                "--planner",
+                coordinator,
+            ]
+            .into_iter()
+            .map(str::to_owned),
+            &envs,
+        )?;
+    }
+    let declared_tickets = [DECLARED_WAIT_TICKET];
+    let tickets = if declared {
+        &declared_tickets
+    } else {
+        args.scenario.tickets()
+    };
+    let lane_scope =
+        (args.scenario != Scenario::DeclaredPlan && !declared).then_some(("--lane", &args.lane));
     for (selector, owner) in std::iter::once(("--program", &args.program)).chain(lane_scope) {
         run_checked(
             board,
             ["scope", "set", selector, owner.as_str()]
                 .into_iter()
-                .chain(args.scenario.tickets().iter().copied())
+                .chain(tickets.iter().copied())
                 .map(str::to_owned),
             &envs,
         )?;
@@ -1553,12 +1629,21 @@ fn read_case_scope(args: &LiveArgs, board: &Path, relay: &PrivateRedis) -> Resul
     Ok(view)
 }
 
-fn write_role_definition(path: &Path, program: &str, lane: &str) -> Result<(), String> {
+fn write_role_definition(
+    path: &Path,
+    program: &str,
+    lane: &str,
+    declared: bool,
+) -> Result<(), String> {
+    let mut hooks = vec!["board_stop", "herdr_session", "relay"];
+    if declared {
+        hooks.push("child_dispatch");
+    }
     let bytes = serde_json::to_vec_pretty(&json!({
         "role": "code_lead",
         "program": program,
         "lane": lane,
-        "hooks": ["board_stop", "herdr_session", "relay"]
+        "hooks": hooks
     }))
     .map_err(|error| format!("encode exact role definition: {error}"))?;
     write_once(path, &bytes)
@@ -1572,6 +1657,7 @@ fn verify_generated_hooks(
     launcher: &Path,
     program: &str,
     lane: &str,
+    declared: bool,
 ) -> Result<(), String> {
     let hooks_path = home.join("hooks.json");
     let hooks: Value = serde_json::from_slice(
@@ -1581,7 +1667,7 @@ fn verify_generated_hooks(
     let events = hooks["hooks"]
         .as_object()
         .ok_or("generated hooks map is malformed")?;
-    if events.len() != 4
+    if events.len() != 4 + usize::from(declared)
         || ["Stop", "SessionStart", "UserPromptSubmit", "PostToolUse"]
             .iter()
             .any(|name| !events.contains_key(*name))
@@ -1615,7 +1701,7 @@ fn verify_generated_hooks(
     for event in ["UserPromptSubmit", "PostToolUse"] {
         let groups = hooks["hooks"][event]
             .as_array()
-            .filter(|groups| groups.len() == 1)
+            .filter(|groups| groups.len() == 1 + usize::from(declared && event == "PostToolUse"))
             .ok_or("generated Relay hook group is malformed")?;
         let commands = groups[0]["hooks"]
             .as_array()
@@ -1623,6 +1709,17 @@ fn verify_generated_hooks(
             .ok_or("generated Relay hook is malformed")?;
         if commands[0]["command"].as_str() != Some(relay_command) {
             return Err(format!("unexpected generated {event} Relay command"));
+        }
+    }
+    if declared {
+        let expected = json!({"matcher":"spawn_agent","hooks":[{"type":"command","timeout":8,
+            "command":format!("{} lead child-hook --program {program} --lane {}", shell_word(path_arg(board)?), shell_word(lane))}]});
+        if hooks["hooks"]["PreToolUse"] != json!([&expected])
+            || hooks["hooks"]["PostToolUse"][1] != expected
+        {
+            return Err(
+                "declared child dispatch hooks are outside the exact Board and lane".into(),
+            );
         }
     }
     let command = commands[1]["command"]
@@ -2076,6 +2173,43 @@ fn prompt_agent(
             .output()
             .map_err(|error| format!("prompt native role: {error}"))?,
     )
+}
+
+fn register_unassigned_lead(
+    args: &LiveArgs,
+    herdr: &PrivateHerdr,
+    relay: &PrivateRedis,
+    pane: &str,
+    name: &str,
+) -> Result<String, String> {
+    const REGISTRATION: &str = "You are the code lead for this lane. Your assignment follows.";
+    prompt_agent(herdr, relay, name, REGISTRATION)?;
+    let session = wait_for_native_session(herdr, relay, pane, args.samples, args.interval_ms)?;
+    let read_agent = || {
+        herdr
+            .call(relay, ["agent", "get", pane])?
+            .ok_or_else(|| "neutral registration could not inspect the native lead".to_owned())
+    };
+    if read_agent()?["result"]["agent"]["agent_status"] == "working" {
+        let interrupted = herdr
+            .command(relay)
+            .args(["pane", "send-keys", pane, "esc"])
+            .output()
+            .map_err(|error| format!("end neutral registration: {error}"))?;
+        require_success("end neutral registration", &interrupted)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        let observed = read_agent()?;
+        let agent = &observed["result"]["agent"];
+        if agent["agent_session"]["value"] == session
+            && matches!(agent["agent_status"].as_str(), Some("idle" | "done"))
+        {
+            return Ok(session);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Err("neutral registration did not leave the exact native lead idle".into())
 }
 
 fn wait_for_watcher(
