@@ -13,6 +13,8 @@ relationships:
     type: traces_to
   - target: "ix://agent-ix/ix-board/FR-101"
     type: traces_to
+  - target: "ix://agent-ix/ix-board/FR-102"
+    type: traces_to
 ---
 # US-013: Plan by what is delivered and see what is left before a release
 

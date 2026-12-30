@@ -749,6 +749,64 @@ fn a_resource_that_does_not_help_names_what_holds_the_work_instead() {
     assert!(told.adding.is_empty());
 }
 
+/// The same work with a worker that the schedule knows, and without one.
+#[test]
+#[trace("FR-102-AC-1", "FR-102-AC-5", "FR-102-AC-6")]
+fn a_forecast_says_where_its_inputs_come_from_and_waits_once_for_a_worker() {
+    use super::forecast::{Basis, Finish, Issued, forecast};
+    use super::model::{Coverage, LaneName};
+
+    let (mut fixture, mut facts) = open_tickets(1, None);
+    fixture.plan.changes.last_mut().unwrap().status.state = "Ready".into();
+    let input = Replay {
+        rules: &fixture.rules,
+        plan: &fixture.plan,
+        program: "P",
+        plan_revision: 10,
+        runner: &Guards,
+    };
+    let lane = Subject::Lane(LaneName::new("h:s:w").unwrap());
+    let quiet = Payload::LaneWentQuiet(super::event::Empty {});
+    facts.push(event("lane:quiet", 19, lane, quiet));
+    let lanes: Vec<crate::program_review::LaneRef> = serde_json::from_value(json!([
+        {"address":"h:s:w", "slots":2}, {"address":"h:s:gone"}, {"address":"other:s:w"}
+    ]))
+    .unwrap();
+    let run =
+        |lanes: &[_]| forecast(&input, lanes, &facts, secs(20), 17, 1000, (&[], None)).unwrap();
+    let end = |record: &Issued| match &record.items[&ItemId::new("W-1").unwrap()] {
+        Finish::Range { range, .. } => range.median_ms,
+        other @ Finish::NoEstimate { .. } => panic!("{other:?}"),
+    };
+    let (with, without) = (run(&lanes), run(&[]));
+    // The samples waited one, two and three seconds before a worker took them.
+    assert_eq!(end(&without) - end(&with), 2000);
+
+    let workers = with.workers.as_ref().unwrap();
+    assert_eq!((workers.roster, workers.seen), (3, 1));
+    assert_eq!(workers.left_out, ["h:s:gone"]);
+    assert_eq!(without.workers, None);
+    let basis = |name: &str| {
+        let row = with.resources.iter().find(|row| row.name == name);
+        row.and_then(|row| row.basis)
+    };
+    assert_eq!(basis("h:s:w"), Some(Basis::Measured));
+    assert_eq!(basis("other:s:w"), Some(Basis::Set));
+    assert_eq!(basis("h:s:gone"), None);
+    for row in with.resources.iter().chain(&without.resources) {
+        let unknown = row.coverage == Coverage::Unknown;
+        assert_eq!(row.basis == Some(Basis::Unknown), unknown, "{row:?}");
+    }
+
+    let mut old = serde_json::to_value(&with).unwrap();
+    old.as_object_mut().unwrap().remove("workers");
+    for row in old["resources"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("basis");
+    }
+    let old: Issued = serde_json::from_value(old).unwrap();
+    assert!(old.workers.is_none() && old.resources.iter().all(|row| row.basis.is_none()));
+}
+
 impl World {
     fn replay(&self, events: &[Event]) -> ReplayReport {
         self.replay_cut(events, Cut::default())

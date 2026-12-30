@@ -3,11 +3,11 @@
 
 //! Derive the stage reservations once, before the bootstrap runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
-use super::{Availability, Constraint};
+use super::{Availability, Basis, Constraint, measured::Seen};
 use crate::{
     factory::{
         error::FactoryError,
@@ -18,7 +18,7 @@ use crate::{
     program_review::{DutyRole, LaneRef},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Demand {
     pub index: usize,
     pub amount: u64,
@@ -46,9 +46,11 @@ pub(super) struct Resources {
     sizes: BTreeMap<String, (u64, Option<u64>)>,
     targets: BTreeMap<String, Build>,
     tokens: Vec<String>,
+    /// The lanes that the log shows.
+    seen: BTreeSet<String>,
 }
 
-fn targets_of(batch: &Batch) -> impl Iterator<Item = &String> {
+pub(super) fn targets_of(batch: &Batch) -> impl Iterator<Item = &String> {
     batch
         .verification
         .iter()
@@ -144,11 +146,30 @@ impl Resources {
         source: &str,
         amount: u64,
     ) -> Vec<Demand> {
+        let basis = match (capacity, resource) {
+            (None, _) => Basis::Unknown,
+            (_, Resource::HostUnits | Resource::HostMemory) => Basis::Measured,
+            (_, Resource::Lane) if self.seen.contains(name) => Basis::Measured,
+            _ => Basis::Set,
+        };
+        self.demand_on(basis, resource, name, capacity, source, amount)
+    }
+
+    fn demand_on(
+        &mut self,
+        basis: Basis,
+        resource: Resource,
+        name: &str,
+        capacity: Option<u64>,
+        source: &str,
+        amount: u64,
+    ) -> Vec<Demand> {
         let entry = Availability {
             resource,
             name: name.into(),
             coverage: capacity.map_or(Coverage::Unknown, Coverage::Known),
             source: source.into(),
+            basis: Some(basis),
         };
         let index = self
             .report
@@ -178,8 +199,14 @@ impl Resources {
             .collect()
     }
 
-    pub(super) fn environment(&mut self, name: &str, capacity: Option<u64>) -> Vec<Demand> {
-        self.demand(
+    pub(super) fn environment(
+        &mut self,
+        basis: Basis,
+        name: &str,
+        capacity: Option<u64>,
+    ) -> Vec<Demand> {
+        self.demand_on(
+            basis,
             Resource::Environment,
             name,
             capacity,
@@ -214,8 +241,17 @@ impl Resources {
         for (lane, slots) in &scenario.lane_slots {
             if let Some(current) = self.lanes.get_mut(lane) {
                 *current = u64::from(*slots);
+                self.seen.remove(lane);
             }
         }
+    }
+
+    /// Take the lanes that the log shows as measured, and leave out those that are gone.
+    pub(super) fn observe(&mut self, seen: Seen) {
+        for lane in &seen.workers.left_out {
+            self.lanes.remove(lane);
+        }
+        self.seen = seen.lanes;
     }
 
     /// Capacity that nobody has yet. An added worker takes any work that no lane has; an added build
@@ -294,12 +330,10 @@ impl Resources {
         lane: Option<&str>,
         repo: &str,
     ) -> Choices {
+        let checks = is_check(state);
         let state = state.to_ascii_lowercase();
-        let landing = state.contains("landing")
-            || state.contains("mergetest")
-            || state.contains("merge_test");
-        if landing
-            || state.contains("test")
+        let landing = is_landing(&state);
+        if checks
             || state.contains("build") && batch.is_some_and(|b| targets_of(b).next().is_some())
         {
             let mut choices = self.build(batch);
@@ -314,6 +348,17 @@ impl Resources {
                 for demands in &mut choices {
                     demands.extend_from_slice(&slot);
                 }
+            } else if !checks {
+                // A worker builds in the course of the work.
+                let workers = self.worker(lane);
+                choices = workers
+                    .iter()
+                    .flat_map(|worker| {
+                        choices
+                            .iter()
+                            .map(move |machine| [&worker[..], machine].concat())
+                    })
+                    .collect();
             }
             return choices;
         }
@@ -338,33 +383,45 @@ impl Resources {
         .iter()
         .any(|word| state.contains(word))
         {
-            if let Some(name) = lane {
-                return vec![self.demand(
-                    Resource::Lane,
-                    name,
-                    self.lanes.get(name).copied(),
-                    "lane roster",
-                    1,
-                )];
-            }
-            if self.lanes.is_empty() {
-                return vec![self.demand(
-                    Resource::Lane,
-                    "unassigned",
-                    None,
-                    "no coding roster",
-                    1,
-                )];
-            }
-            return self
-                .lanes
-                .clone()
-                .into_iter()
-                .map(|(name, capacity)| {
-                    self.demand(Resource::Lane, &name, Some(capacity), "lane roster", 1)
-                })
-                .collect();
+            return self.worker(lane);
         }
         vec![Vec::new()]
     }
+
+    fn worker(&mut self, lane: Option<&str>) -> Choices {
+        if let Some(name) = lane {
+            let mut known = self.lanes.keys();
+            let known = known.find(|known| known.eq_ignore_ascii_case(name));
+            let name = &known.cloned().unwrap_or_else(|| name.to_owned());
+            return vec![self.demand(
+                Resource::Lane,
+                name,
+                self.lanes.get(name).copied(),
+                "lane roster",
+                1,
+            )];
+        }
+        if self.lanes.is_empty() {
+            return vec![self.demand(Resource::Lane, "unassigned", None, "no coding roster", 1)];
+        }
+        self.lanes
+            .clone()
+            .into_iter()
+            .map(|(name, capacity)| {
+                self.demand(Resource::Lane, &name, Some(capacity), "lane roster", 1)
+            })
+            .collect()
+    }
+}
+
+fn is_landing(state: &str) -> bool {
+    ["landing", "mergetest", "merge_test"]
+        .iter()
+        .any(|word| state.contains(word))
+}
+
+/// A state in which a machine works and no worker.
+pub(super) fn is_check(state: &str) -> bool {
+    let state = state.to_ascii_lowercase();
+    is_landing(&state) || state.contains("test")
 }

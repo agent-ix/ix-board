@@ -263,6 +263,7 @@ mod tests {
                 name: "code".into(),
                 coverage: Coverage::Known(1),
                 source: "test".into(),
+                basis: None,
             }],
             order: vec![item.clone()],
             items: BTreeMap::from([(
@@ -280,6 +281,8 @@ mod tests {
             chain: vec![],
             operations: vec![],
             starts: BTreeMap::new(),
+            workers: None,
+            build_times: Vec::new(),
             goals: vec![],
             targets: vec![],
             scenario: None,

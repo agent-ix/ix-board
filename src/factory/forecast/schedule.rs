@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use ix_trace_rs::implements;
@@ -14,9 +15,10 @@ use ix_trace_rs::implements;
 use super::{
     Binding, Constraint, Finish,
     archive::Span,
-    durations::{History, missing},
+    durations::{History, Stage, missing},
     invalid,
-    resources::{Choices, Demand, Resources},
+    measured::Measures,
+    resources::{Choices, Demand, Resources, is_check},
 };
 use crate::{
     factory::{
@@ -33,9 +35,125 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Step {
     pub ms: i64,
-    pub choices: Choices,
+    pub choices: Arc<Choices>,
     /// Time in a queue, before anybody works on the item.
     pub queue: bool,
+    /// The runs of builds in it, beside `ms`. The build machine is held for these alone, and all else
+    /// for the whole step. Without them the machine is held for the whole step.
+    pub runs: Vec<BuildRun>,
+}
+
+/// One run of a build.
+#[derive(Clone, Debug)]
+pub(super) struct BuildRun {
+    ms: i64,
+    /// Measured times to draw from in place of `ms`.
+    measured: Arc<[i64]>,
+}
+
+/// How long a step holds what it needs.
+#[derive(Clone, Copy, Debug)]
+struct Length {
+    whole: i64,
+    machine: i64,
+}
+
+impl Length {
+    #[cfg(test)]
+    fn all(ms: i64) -> Self {
+        Self {
+            whole: ms,
+            machine: ms,
+        }
+    }
+
+    fn of(self, demand: &Demand) -> i64 {
+        if demand.kind == Constraint::Host {
+            self.machine
+        } else {
+            self.whole
+        }
+    }
+}
+
+impl Step {
+    fn hold(&self, seed: &mut u64) -> Option<Length> {
+        let mut machine = 0_i64;
+        for run in &self.runs {
+            let ms = match run.measured.len() {
+                0 => run.ms,
+                count => run.measured[draw(seed, count)],
+            };
+            machine = machine.checked_add(ms)?;
+        }
+        let whole = self.ms.checked_add(machine)?;
+        Some(Length {
+            whole,
+            machine: if self.runs.is_empty() { whole } else { machine },
+        })
+    }
+}
+
+/// The steps of one sampled journey. The schedule places the waits for a worker and a machine, so
+/// they are left out of the samples where it knows the capacity.
+#[implements("FR-102-AC-1", "FR-102-AC-2", "FR-102-AC-3")]
+pub(super) fn steps(path: Vec<(Stage, Arc<Choices>)>, measures: &Measures) -> Vec<Step> {
+    let needs = |choices: &Choices, kind| choices.iter().flatten().any(|d| d.kind == kind);
+    let last = path
+        .iter()
+        .rposition(|(_, choices)| needs(choices, Constraint::Lane));
+    let machine = path
+        .iter()
+        .rposition(|(_, choices)| needs(choices, Constraint::Host));
+    path.into_iter()
+        .enumerate()
+        .map(|(index, (stage, mut choices))| {
+            let queue = is_queue(&stage.name);
+            let (mut ms, mut runs) = (stage.ms, Vec::new());
+            if queue && last.is_some_and(|last| index <= last) {
+                ms = 0;
+            } else if queue && machine.is_some_and(|machine| index < machine) {
+                ms -= stage.builds.waited;
+            } else if needs(&choices, Constraint::Host) {
+                ms -= stage.builds.waited;
+                if stage.builds.runs.is_empty() {
+                    if !is_check(&stage.name) {
+                        // The work of a worker, in which no build is known.
+                        choices = Arc::new(without_machine(&choices));
+                    }
+                } else {
+                    ms -= stage.builds.runs.iter().map(|run| run.ms).sum::<i64>();
+                    runs = stage
+                        .builds
+                        .runs
+                        .iter()
+                        .map(|run| BuildRun {
+                            ms: run.ms,
+                            measured: measures.of(run),
+                        })
+                        .collect();
+                }
+            }
+            Step {
+                ms,
+                choices,
+                queue,
+                runs,
+            }
+        })
+        .collect()
+}
+
+fn without_machine(choices: &Choices) -> Choices {
+    let mut rest = Choices::new();
+    for choice in choices {
+        let other = choice.iter().filter(|d| d.kind != Constraint::Host);
+        let other: Vec<_> = other.cloned().collect();
+        if !rest.contains(&other) {
+            rest.push(other);
+        }
+    }
+    rest
 }
 
 /// The states of an item that nobody works on yet.
@@ -216,19 +334,23 @@ pub(super) fn jobs(
             })
         });
         // A batch reserves its own remaining stages after its open members.
+        let measures = history.builds.measures(batch);
+        let mut needs = BTreeMap::<String, Arc<Choices>>::new();
         let (mut after, paths) = match predecessors_with(plan, &id, &evidence) {
             Ok(required) => {
                 let paths = history.samples(&id, status).map(|draws| {
                     draws
                         .into_iter()
                         .map(|path| {
-                            path.into_iter()
-                                .map(|stage| Step {
-                                    ms: stage.ms,
-                                    choices: pool.stage(&stage.name, batch, lane, repo),
-                                    queue: is_queue(&stage.name),
-                                })
-                                .collect()
+                            let path = path.into_iter().map(|stage| {
+                                let choices =
+                                    needs.entry(stage.name.clone()).or_insert_with_key(|name| {
+                                        Arc::new(pool.stage(name, batch, lane, repo))
+                                    });
+                                let choices = choices.clone();
+                                (stage, choices)
+                            });
+                            steps(path.collect(), &measures)
                         })
                         .collect()
                 });
@@ -529,13 +651,53 @@ fn first_fit<'c, 'a>(
     })
 }
 
+/// The choice that can start first, and of equal ones the first.
+///
+/// A worker beside a machine gives a choice for each pair. No pair starts before either of the two
+/// could alone, which leaves few pairs to search.
+fn first<'d>(
+    calendar: &Calendar<'_>,
+    item: &ItemId,
+    ready: &End,
+    hold: Length,
+    choices: &'d Choices,
+) -> Option<(End, &'d Vec<Demand>)> {
+    let mut alone = BTreeMap::<(usize, u64), Option<i64>>::new();
+    let mut best: Option<(End, &Vec<Demand>)> = None;
+    for choice in choices.iter() {
+        if let Some((best, _)) = &best {
+            if best.at <= ready.at {
+                break;
+            }
+            let late = choice.len() > 1
+                && choice.iter().any(|demand| {
+                    alone
+                        .entry((demand.index, demand.amount))
+                        .or_insert_with(|| {
+                            let one = std::slice::from_ref(demand);
+                            earliest(calendar, item, ready, hold, one).map(|start| start.at)
+                        })
+                        .is_none_or(|at| at >= best.at)
+                });
+            if late {
+                continue;
+            }
+        }
+        let start = earliest(calendar, item, ready, hold, choice);
+        if let Some(start) = start.filter(|s| best.as_ref().is_none_or(|(b, _)| s.at < b.at)) {
+            best = Some((start, choice));
+        }
+    }
+    best
+}
+
 // Usage can increase only at the requested start or at another reservation's start.
 // On a violation, advance to the first release and recheck every simultaneous demand.
 fn earliest(
     calendar: &Calendar<'_>,
     item: &ItemId,
     ready: &End,
-    ms: i64,
+    hold: Length,
     demands: &[Demand],
 ) -> Option<End> {
     let mut start = ready.clone();
@@ -551,7 +713,7 @@ fn earliest(
                 continue;
             };
             if std::mem::take(&mut at_once) {
-                match first_fit(slots, item, start.at, ms, demand)? {
+                match first_fit(slots, item, start.at, hold.of(demand), demand)? {
                     Fit::Now => break 'search,
                     Fit::After(on) => {
                         last = Some((on, demand));
@@ -560,7 +722,7 @@ fn earliest(
                     Fit::Several => {}
                 }
             }
-            if let Some(on) = blocker(slots, item, start.at, ms, demand)? {
+            if let Some(on) = blocker(slots, item, start.at, hold.of(demand), demand)? {
                 start.at = on.end.at;
                 last = Some((on, demand));
                 continue 'search;
@@ -614,6 +776,7 @@ fn place<'a>(
     now: i64,
     done: &Run<'_>,
     calendar: &mut Calendar<'a>,
+    seed: &mut u64,
 ) -> Result<End, Finish> {
     let mut end = End {
         at: now,
@@ -629,6 +792,8 @@ fn place<'a>(
     }
     let mut landing = job.landing_after.as_deref();
     for stage in path {
+        let hold = stage.hold(seed);
+        let hold = hold.ok_or_else(|| missing("finish out of range", 0, 1))?;
         if stage
             .choices
             .iter()
@@ -638,19 +803,13 @@ fn place<'a>(
         {
             depend(&mut end, &job.id, on, Constraint::Dependency, done)?;
         }
-        let (mut start, demands) = stage
-            .choices
-            .iter()
-            .filter_map(|choice| {
-                earliest(calendar, &job.id, &end, stage.ms, choice).map(|start| (start, choice))
-            })
-            .min_by_key(|(start, _)| start.at)
+        let (mut start, demands) = first(calendar, &job.id, &end, hold, &stage.choices)
             .ok_or_else(|| missing("insufficient observed capacity", 0, 1))?;
         let at = start.at;
         start.placed = Some(end.placed.unwrap_or(at));
         start.begun = end.begun.or((!stage.queue).then_some(at));
         start.at = at
-            .checked_add(stage.ms)
+            .checked_add(hold.whole)
             .ok_or_else(|| missing("finish out of range", 0, 1))?;
         if job.window.is_some_and(|(_, until)| start.at > until) {
             return Err(missing(
@@ -661,9 +820,11 @@ fn place<'a>(
         }
         end = start;
         for demand in demands {
+            let mut end = end.clone();
+            end.at = at + hold.of(demand);
             calendar.entry(demand.index).or_default().book(Booking {
                 start: at,
-                end: end.clone(),
+                end,
                 owner: &job.id,
                 amount: demand.amount,
                 turn: 0,
@@ -713,7 +874,7 @@ pub(super) fn unlimited(mut jobs: Vec<Job>) -> Vec<Job> {
         .filter_map(|job| job.paths.as_mut().ok())
         .flatten()
         .flatten();
-    for choice in steps.flat_map(|step| &mut step.choices) {
+    for choice in steps.flat_map(|step| Arc::make_mut(&mut step.choices)) {
         choice.retain(|demand| {
             !matches!(
                 demand.kind,
@@ -822,7 +983,7 @@ pub(super) fn simulate_reserved(
                     } else {
                         &paths[draw(&mut seed, paths.len())][..]
                     };
-                    place(job, path, now, &done, &mut calendar).map(|mut end| {
+                    place(job, path, now, &done, &mut calendar, &mut seed).map(|mut end| {
                         // An item with parts begins with the first of them.
                         end.begun = job
                             .members
@@ -989,7 +1150,7 @@ mod tests {
                 at,
                 ..End::default()
             };
-            let found = earliest(&calendar, &item, &ready, ms, &demands).unwrap();
+            let found = earliest(&calendar, &item, &ready, Length::all(ms), &demands).unwrap();
             let (start, last) = plain(&slots, at, ms, &demands);
             let wait = last.map(|(nth, slot)| Binding {
                 item: item.clone(),
@@ -1022,5 +1183,65 @@ mod tests {
         };
         let long = (0..300_000).fold(Chain::default(), |chain, _| chain.then(link.clone()));
         assert_eq!(long.back().count(), 300_000);
+    }
+
+    #[test]
+    #[trace("FR-091-AC-3", "FR-102-AC-2")]
+    fn the_first_pair_of_a_worker_and_a_machine_is_that_of_a_full_search() {
+        let mut seed = 9;
+        let mut number = |high: usize| i64::try_from(draw(&mut seed, high + 1)).unwrap();
+        let item = ItemId::new("item").unwrap();
+        let other = ItemId::new("other").unwrap();
+        for _ in 0..3_000 {
+            let mut calendar = Calendar::new();
+            for resource in 0..7 {
+                let mut free = 0;
+                for _ in 0..number(5) {
+                    let start = free + number(3);
+                    free = start + number(9);
+                    calendar.entry(resource).or_default().book(Booking {
+                        start,
+                        end: End {
+                            at: free,
+                            ..End::default()
+                        },
+                        owner: &other,
+                        amount: 1,
+                        turn: 0,
+                    });
+                }
+            }
+            let need = |index: usize, kind| Demand {
+                index,
+                amount: 1,
+                capacity: 1,
+                kind,
+                name: index.to_string(),
+            };
+            let choices: Choices = (0..4)
+                .flat_map(|worker| (4..7).map(move |machine| (worker, machine)))
+                .map(|(worker, machine)| {
+                    vec![
+                        need(worker, Constraint::Lane),
+                        need(machine, Constraint::Host),
+                    ]
+                })
+                .collect();
+            let machine = number(5);
+            let hold = Length {
+                whole: machine + number(5),
+                machine,
+            };
+            let ready = End {
+                at: number(20),
+                ..End::default()
+            };
+            let all = choices.iter().filter_map(|choice| {
+                earliest(&calendar, &item, &ready, hold, choice).map(|start| (start.at, choice))
+            });
+            let full = all.min_by_key(|(at, _)| *at);
+            let found = first(&calendar, &item, &ready, hold, &choices);
+            assert_eq!(found.map(|(start, choice)| (start.at, choice)), full);
+        }
     }
 }

@@ -130,8 +130,9 @@ fn work(name: &str, choices: Vec<Vec<Demand>>) -> Job {
         paths: Ok(vec![
             vec![Step {
                 ms: 10,
-                choices,
-                queue: false
+                choices: std::sync::Arc::new(choices),
+                queue: false,
+                runs: Vec::new(),
             }];
             3
         ]),
@@ -160,7 +161,7 @@ fn handoff_capacity_scenario_retains_the_booked_calendar() {
     };
     for capacity in [1, 2] {
         let mut pool = Resources::default();
-        let demand = pool.environment("lab", Some(capacity));
+        let demand = pool.environment(super::Basis::Set, "lab", Some(capacity));
         let mut blocked = work("held", vec![demand.clone()]);
         blocked.paths = Err(held.clone());
         let jobs = [work("independent", vec![demand.clone()]), blocked];
@@ -657,8 +658,9 @@ fn distinct_journeys_give_a_repeatable_distribution() {
         .map(|ms| {
             vec![Step {
                 ms,
-                choices: vec![vec![]],
+                choices: std::sync::Arc::new(vec![vec![]]),
                 queue: false,
+                runs: Vec::new(),
             }]
         })
         .to_vec());
@@ -699,8 +701,9 @@ fn varied(name: &str, lengths: &[i64], choices: &[Vec<Demand>]) -> Job {
             .map(|ms| {
                 vec![Step {
                     ms: *ms,
-                    choices: choices.to_vec(),
+                    choices: std::sync::Arc::new(choices.to_vec()),
                     queue: false,
+                    runs: Vec::new(),
                 }]
             })
             .collect()),
@@ -967,8 +970,9 @@ fn a_batch_begins_with_the_first_of_its_members() {
     // It could be taken at once, and nobody works on it while it is queued.
     let queued = Step {
         ms: 4,
-        choices: vec![vec![]],
+        choices: std::sync::Arc::new(vec![vec![]]),
         queue: true,
+        runs: Vec::new(),
     };
     first.paths = first.paths.map(|paths| {
         let with = |path: Vec<Step>| [vec![queued.clone()], path].concat();
