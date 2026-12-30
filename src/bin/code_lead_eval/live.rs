@@ -25,6 +25,8 @@ use super::lifecycle::{
 mod declared_wait;
 #[path = "live_delayed_admission.rs"]
 mod delayed_admission;
+#[path = "live_hook_trust.rs"]
+mod hook_trust;
 #[path = "native_plan.rs"]
 mod native_plan;
 #[path = "live_native_watcher.rs"]
@@ -37,6 +39,7 @@ mod runtime;
 mod wait_driver;
 pub(super) use delayed_admission::verify_private_build_queue;
 pub(crate) use delayed_admission::{fixture_queue_check, hold_slot};
+use hook_trust::VerifiedHookTrust;
 pub(crate) use native_watcher::run as run_native_watcher;
 pub(crate) use runtime::worker as run_worker;
 pub(crate) use wait_driver::fixture_wait;
@@ -1665,10 +1668,9 @@ fn verify_generated_hooks(
     declared: bool,
 ) -> Result<VerifiedHookTrust, String> {
     let hooks_path = home.join("hooks.json");
-    let hooks: Value = serde_json::from_slice(
-        &fs::read(&hooks_path).map_err(|e| format!("read generated hooks: {e}"))?,
-    )
-    .map_err(|error| format!("parse generated hooks: {error}"))?;
+    let raw = fs::read(&hooks_path).map_err(|error| format!("read generated hooks: {error}"))?;
+    let hooks: Value =
+        serde_json::from_slice(&raw).map_err(|error| format!("parse generated hooks: {error}"))?;
     let events = hooks["hooks"]
         .as_object()
         .ok_or("generated hooks map is malformed")?;
@@ -1759,10 +1761,7 @@ fn verify_generated_hooks(
             "generated SessionStart does not use the approved Herdr and Relay helpers".into(),
         );
     }
-    Ok(VerifiedHookTrust::for_profile(
-        path_arg(&hooks_path)?,
-        declared,
-    ))
+    VerifiedHookTrust::for_profile(&hooks_path, raw, &hooks, declared)
 }
 
 fn wait_for_shell(herdr: &PrivateHerdr, relay: &PrivateRedis, pane: &str) -> Result<(), String> {
@@ -1983,50 +1982,6 @@ fn configure_private_checkout_trust(home: &Path, checkout: &Path) -> Result<(), 
         .map_err(|error| format!("configure trust for the private checkout: {error}"))
 }
 
-struct VerifiedHookTrust {
-    ids: Vec<String>,
-}
-
-impl VerifiedHookTrust {
-    fn for_profile(hook_path: &str, declared: bool) -> Self {
-        let legacy = [
-            "session_start:0:0",
-            "user_prompt_submit:0:0",
-            "post_tool_use:0:0",
-            "stop:0:0",
-            "stop:0:1",
-        ];
-        let child_dispatch = ["pre_tool_use:0:0", "post_tool_use:1:0"];
-        let ids = legacy
-            .into_iter()
-            .chain(declared.then_some(child_dispatch).into_iter().flatten())
-            .map(|handler| format!("{hook_path}:{handler}"))
-            .collect();
-        Self { ids }
-    }
-
-    fn matches_review_count(&self, terminal: &str) -> bool {
-        let expected = format!("{} hooks are new or changed.", self.ids.len());
-        terminal.match_indices(&expected).any(|(index, _)| {
-            terminal[..index]
-                .chars()
-                .next_back()
-                .is_none_or(|left| !left.is_ascii_digit())
-        })
-    }
-
-    fn matches_state(&self, config: &toml::Value) -> bool {
-        config
-            .get("hooks")
-            .and_then(|hooks| hooks.get("state"))
-            .and_then(toml::Value::as_table)
-            .is_some_and(|trusted| {
-                trusted.len() == self.ids.len()
-                    && self.ids.iter().all(|name| trusted.contains_key(name))
-            })
-    }
-}
-
 fn read_launch_screen(
     herdr: &PrivateHerdr,
     relay: &PrivateRedis,
@@ -2073,6 +2028,7 @@ fn trust_configured_role(
         format!("resolve the approved private checkout for native trust: {error}")
     })?;
     let deadline = Instant::now() + Duration::from_secs(45);
+    let mut inventory = None;
     while Instant::now() < deadline {
         let mut get = herdr.command(relay);
         get.args(["agent", "get", pane]);
@@ -2114,7 +2070,31 @@ fn trust_configured_role(
             None
         };
         if let Some(key) = key {
-            verify_foreground_checkout(herdr, relay, pane, &checkout)?;
+            let process = verify_foreground_checkout(herdr, relay, pane, &checkout)?;
+            match &inventory {
+                None => {
+                    let approved = hooks.read_before_approval(home, &checkout, &process)?;
+                    let current = verify_foreground_checkout(herdr, relay, pane, &checkout)?;
+                    if current["pid"] != process["pid"]
+                        || current["argv"] != process["argv"]
+                        || read_launch_screen(herdr, relay, pane)? != screen
+                    {
+                        return Err(
+                            "native hook review changed during read-only inventory verification"
+                                .into(),
+                        );
+                    }
+                    inventory = Some((process["pid"].clone(), approved));
+                }
+                Some((pid, _)) if process["pid"] != *pid => {
+                    return Err(
+                        "native hook approval no longer targets the inspected foreground process"
+                            .into(),
+                    );
+                }
+                Some(_) => {}
+            }
+            hooks.verify_file()?;
             let mut send = herdr.command(relay);
             send.args(["pane", "send-keys", pane, key]);
             require_success(
@@ -2127,7 +2107,9 @@ fn trust_configured_role(
             let config = read_text(&home.join("config.toml"), "generated role config")?;
             let config: toml::Value = toml::from_str(&config)
                 .map_err(|error| format!("read native hook trust state: {error}"))?;
-            if hooks.matches_state(&config)
+            if inventory
+                .as_ref()
+                .is_some_and(|(_, approved)| approved.matches_state(&config))
                 && matches!(agent["agent_status"].as_str(), Some("idle" | "done"))
             {
                 return Ok(());
@@ -3152,12 +3134,12 @@ mod tests {
         let launcher = Path::new("/approved/codex-role-lane");
         let program = "AIDLC_SW1500_TEST";
         let lane = "titan:swm1500-test:lead";
-        let relay_hook = json!({"hooks":[{"command":"'/approved/agent-msg' hook codex"}]});
+        let relay_hook = json!({"hooks":[{"type":"command","timeout":2,"command":"'/approved/agent-msg' hook codex"}]});
         let child_hook = json!({"matcher":"spawn_agent","hooks":[{"type":"command","timeout":8,
             "command":format!("'/approved/ix-board' lead child-hook --program {program} --lane '{lane}'")}]});
         let mut source = json!({"hooks":{
-            "Stop":[{"hooks":[relay_hook["hooks"][0],{"command":format!("'/approved/ix-board' lead stop --program {program} --lane '{lane}' --enforce --require-halt --role-state code_lead")}]}],
-            "SessionStart":[{"hooks":[{"command":"bash '/approved/codex-role-lane' session-start '/approved/association' '/approved/agent-msg'"}]}],
+            "Stop":[{"hooks":[relay_hook["hooks"][0],{"type":"command","timeout":8,"command":format!("'/approved/ix-board' lead stop --program {program} --lane '{lane}' --enforce --require-halt --role-state code_lead")}]}],
+            "SessionStart":[{"hooks":[{"type":"command","timeout":7,"command":"bash '/approved/codex-role-lane' session-start '/approved/association' '/approved/agent-msg'"}]}],
             "UserPromptSubmit":[relay_hook],"PostToolUse":[relay_hook]
         }});
         let verify = |source: &Value, declared| {
@@ -3178,23 +3160,6 @@ mod tests {
         assert!(verify(&source, false).is_err());
         source["hooks"]["PostToolUse"][1]["matcher"] = json!("read_file");
         assert!(verify(&source, true).is_err());
-
-        let state: toml::Table = declared
-            .ids
-            .iter()
-            .map(|id| (id.clone(), toml::Value::Table(toml::Table::new())))
-            .collect();
-        let parse_state = |state| toml::Value::try_from(json!({"hooks":{"state":state}})).unwrap();
-        assert!(declared.matches_state(&parse_state(state.clone())));
-        assert!(!legacy.matches_state(&parse_state(state.clone())));
-        let mut foreign = state;
-        let missing = format!("{}:post_tool_use:1:0", hooks_path.display());
-        foreign.remove(&missing).unwrap();
-        foreign.insert(
-            "/foreign/hooks.json:post_tool_use:1:0".into(),
-            toml::Value::Table(toml::Table::new()),
-        );
-        assert!(!declared.matches_state(&parse_state(foreign)));
     }
 
     #[test]
