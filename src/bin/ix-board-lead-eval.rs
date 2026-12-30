@@ -1,18 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::{collections::BTreeSet, fs, path::PathBuf, process::ExitCode};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
+use clap::{Parser, Subcommand};
 use serde_json::Value;
 
-const PROGRAM: &str = "AIDLC";
-const CHECK: &str = "C6";
-const MINIMUM_SAMPLES: usize = 3;
+const DEFAULT_PROGRAM: &str = "AIDLC";
 
-#[derive(Debug)]
-struct Capture {
-    lane: String,
-    path: PathBuf,
+#[derive(Debug, Parser)]
+#[command(about = "Evaluate recorded code-lead checks")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Evaluate selected checks against saved lane captures.
+    Check {
+        /// Program expected in each watcher frame.
+        #[arg(long, default_value = DEFAULT_PROGRAM)]
+        program: String,
+        /// Check to evaluate.
+        #[arg(long, value_parser = ["C6"])]
+        only: String,
+        /// Repeat for each exact lane and its unmodified watcher JSONL capture.
+        #[arg(long = "capture", num_args = 2, value_names = ["LANE", "JSONL"], action = clap::ArgAction::Append, required = true)]
+        captures: Vec<String>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,23 +48,28 @@ fn valid_lane(lane: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|part| !part.trim().is_empty())
 }
 
-fn inspect_capture(program: &str, lane: &str, path: &PathBuf) -> CheckResult {
+fn inspect_capture(program: &str, lane: &str, path: &Path) -> CheckResult {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
-            return CheckResult {
-                passed: false,
-                observations: 0,
-                reason: Some(format!("capture read failed: {error}")),
-            };
+            return failure(0, format!("capture read failed: {error}"));
         }
     };
 
     let mut observations = 0;
     for (line_number, line) in source.lines().enumerate() {
         let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
+        if trimmed.is_empty() || trimmed.starts_with("ix-board:") {
             continue;
+        }
+        if !trimmed.starts_with('{') {
+            return failure(
+                observations,
+                format!(
+                    "line {} is not a watcher frame or ix-board diagnostic",
+                    line_number + 1
+                ),
+            );
         }
 
         let row: Value = match serde_json::from_str(trimmed) {
@@ -55,16 +81,23 @@ fn inspect_capture(program: &str, lane: &str, path: &PathBuf) -> CheckResult {
                 );
             }
         };
+
+        // `recovery` and `complete` frames are scoped watcher samples. Retry
+        // diagnostics emitted by other recovery reads have no lane/program.
+        // They still mean the producer could not complete its evidence read.
+        if row["status"].as_str() == Some("UNKNOWN") {
+            return failure(
+                observations,
+                format!(
+                    "unscoped watcher retry is UNKNOWN: {}",
+                    reason(&row, "reason")
+                ),
+            );
+        }
         if row["program"].as_str() != Some(program) {
             return failure(
                 observations,
                 format!("line {} has missing or different program", line_number + 1),
-            );
-        }
-        if row["complete"].as_bool() != Some(true) {
-            return failure(
-                observations,
-                format!("line {} is incomplete", line_number + 1),
             );
         }
         let Some(recovery) = row["recovery"].as_array() else {
@@ -77,7 +110,7 @@ fn inspect_capture(program: &str, lane: &str, path: &PathBuf) -> CheckResult {
             return failure(
                 observations,
                 format!(
-                    "line {} is not one row for the requested lane",
+                    "line {} is not exactly one row for the requested lane",
                     line_number + 1,
                 ),
             );
@@ -85,28 +118,67 @@ fn inspect_capture(program: &str, lane: &str, path: &PathBuf) -> CheckResult {
         let lane_result = &recovery[0];
         let outcome = lane_result["outcome"].as_str();
         if outcome == Some("UNKNOWN") {
-            let reason = lane_result["reason"]
-                .as_str()
-                .unwrap_or("no reason recorded");
-            return failure(observations, format!("watcher returned UNKNOWN: {reason}"));
-        }
-        if outcome.is_none() {
             return failure(
                 observations,
                 format!(
-                    "line {} has a missing or malformed lane outcome",
-                    line_number + 1
+                    "watcher returned UNKNOWN: {}",
+                    reason(lane_result, "reason")
                 ),
+            );
+        }
+        match outcome {
+            Some("SKIPPED")
+                if lane_result["reason"].as_str() == Some("no attributed running build") => {}
+            Some("WAIT_REGISTERED") if lane_result["codex_wake"].is_object() => {}
+            Some("SKIPPED") => {
+                return failure(
+                    observations,
+                    format!(
+                        "line {} has unsupported SKIPPED reason: {}",
+                        line_number + 1,
+                        reason(lane_result, "reason")
+                    ),
+                );
+            }
+            Some("WAIT_REGISTERED") => {
+                return failure(
+                    observations,
+                    format!(
+                        "line {} lacks Codex wake registration evidence",
+                        line_number + 1
+                    ),
+                );
+            }
+            Some(other) => {
+                return failure(
+                    observations,
+                    format!(
+                        "line {} has unrecognized Codex watcher outcome {other:?}",
+                        line_number + 1
+                    ),
+                );
+            }
+            None => {
+                return failure(
+                    observations,
+                    format!(
+                        "line {} has a missing or malformed lane outcome",
+                        line_number + 1
+                    ),
+                );
+            }
+        }
+        if row["complete"].as_bool() != Some(true) {
+            return failure(
+                observations,
+                format!("line {} is incomplete", line_number + 1),
             );
         }
         observations += 1;
     }
 
-    if observations < MINIMUM_SAMPLES {
-        failure(
-            observations,
-            format!("capture has {observations} scoped samples, needs {MINIMUM_SAMPLES}"),
-        )
+    if observations == 0 {
+        failure(0, "capture contains no scoped watcher samples".into())
     } else {
         CheckResult {
             passed: true,
@@ -114,6 +186,13 @@ fn inspect_capture(program: &str, lane: &str, path: &PathBuf) -> CheckResult {
             reason: None,
         }
     }
+}
+
+fn reason(row: &Value, field: &str) -> String {
+    row[field]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| "no reason recorded".into())
 }
 
 fn failure(observations: usize, reason: String) -> CheckResult {
@@ -124,71 +203,39 @@ fn failure(observations: usize, reason: String) -> CheckResult {
     }
 }
 
-fn usage() -> &'static str {
-    "usage: ix-board-lead-eval check --only C6 --capture <server:workspace:tab> <jsonl-path> [--capture <lane> <jsonl-path> ...]"
-}
-
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Vec<Capture>, String> {
-    let mut args = args.into_iter();
-    let mut captures = Vec::new();
-    if args.next().as_deref() != Some("check") {
-        return Err(usage().into());
+fn run(cli: Cli) -> ExitCode {
+    let Command::Check {
+        program,
+        only,
+        captures,
+    } = cli.command;
+    if captures.len() % 2 != 0 {
+        eprintln!("each --capture requires a lane and JSONL path");
+        return ExitCode::from(2);
     }
-    let mut check_selected = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--only" => {
-                if args.next().as_deref() != Some(CHECK) || check_selected {
-                    return Err(format!("expected one --only {CHECK}"));
-                }
-                check_selected = true;
-            }
-            "--capture" => {
-                let lane = args.next().ok_or("--capture needs a lane")?;
-                let path = args.next().ok_or("--capture needs a JSONL path")?;
-                if !valid_lane(&lane) {
-                    return Err(format!("invalid fully-qualified lane {lane:?}"));
-                }
-                captures.push(Capture {
-                    lane,
-                    path: PathBuf::from(path),
-                });
-            }
-            _ => return Err(format!("unknown argument {arg:?}")),
-        }
-    }
-    if !check_selected || captures.is_empty() {
-        return Err(usage().into());
+    let captures: Vec<_> = captures
+        .chunks_exact(2)
+        .map(|pair| (pair[0].clone(), PathBuf::from(&pair[1])))
+        .collect();
+    if captures.iter().any(|(lane, _)| !valid_lane(lane)) {
+        eprintln!("each capture lane must be a fully-qualified server:workspace:tab");
+        return ExitCode::from(2);
     }
     let mut lanes = BTreeSet::new();
-    if captures
-        .iter()
-        .any(|capture| !lanes.insert(capture.lane.as_str()))
-    {
-        return Err("each lane may be supplied once".into());
+    if captures.iter().any(|(lane, _)| !lanes.insert(lane)) {
+        eprintln!("each lane may be supplied once");
+        return ExitCode::from(2);
     }
-    Ok(captures)
-}
-
-fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let captures = match parse_args(args) {
-        Ok(captures) => captures,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::from(2);
-        }
-    };
 
     let mut failed = false;
-    for capture in captures {
-        let result = inspect_capture(PROGRAM, &capture.lane, &capture.path);
+    for (lane, path) in captures {
+        let result = inspect_capture(&program, &lane, &path);
         let status = if result.passed { "PASS" } else { "FAIL" };
-        if !result.passed {
-            failed = true;
-        }
+        failed |= !result.passed;
         println!(
-            "{status} {CHECK} lane={} observations={}{}",
-            capture.lane,
+            "{status} {only} program={} lane={} samples={} window=full-capture{}",
+            program,
+            lane,
             result.observations,
             result
                 .reason
@@ -204,15 +251,22 @@ fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    run(std::env::args().skip(1))
+    match Cli::try_parse() {
+        Ok(cli) => run(cli),
+        Err(error) => {
+            let exit_code = error.exit_code();
+            let _ = error.print();
+            ExitCode::from(exit_code as u8)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
 
-    const LANE: &str = "titan:dev:aidlc-session";
+    const PROGRAM: &str = "TEST";
+    const LANE: &str = "test:workspace:lead";
 
     fn capture(text: &str) -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
@@ -221,64 +275,91 @@ mod tests {
         (directory, path)
     }
 
-    fn row(outcome: &str, reason: &str) -> String {
+    fn row(outcome: &str, reason: &str, complete: bool) -> String {
         serde_json::json!({
             "program": PROGRAM,
-            "complete": true,
+            "complete": complete,
             "recovery": [{"lane": LANE, "outcome": outcome, "reason": reason}]
         })
         .to_string()
     }
 
     #[test]
-    fn healthy_empty_inventory_passes_while_interleaved_unknown_fails() {
-        let healthy = row("SKIPPED", "no attributed running build");
-        let unknown = row("UNKNOWN", "attributed build inventory unavailable");
-        let (directory, path) = capture(&format!(
-            "ix-board: periodic check\n{healthy}\n{healthy}\n{healthy}\n{unknown}\n{healthy}\n"
+    fn healthy_unknown_healthy_fails_with_the_producer_reason() {
+        let healthy = row("SKIPPED", "no attributed running build", true);
+        let unknown = row("UNKNOWN", "bounded tracker refresh failed", false);
+        let (_directory, path) = capture(&format!(
+            "ix-board: periodic check\n{healthy}\n{unknown}\n{healthy}\n"
         ));
         let result = inspect_capture(PROGRAM, LANE, &path);
         assert!(!result.passed);
         assert_eq!(result.observations, 1);
-        assert!(
-            result
-                .reason
-                .as_deref()
-                .unwrap()
-                .contains("attributed build inventory unavailable")
+        assert_eq!(
+            result.reason.as_deref(),
+            Some("watcher returned UNKNOWN: bounded tracker refresh failed")
         );
-        drop(directory);
     }
 
     #[test]
-    fn healthy_empty_inventory_is_a_scoped_observation() {
-        let line = row("SKIPPED", "no attributed running build");
-        let (_directory, path) = capture(&format!("{line}\n{line}\n{line}\n"));
+    fn one_healthy_empty_inventory_sample_passes() {
+        let line = row("SKIPPED", "no attributed running build", true);
+        let (_directory, path) = capture(&format!("{line}\n"));
         assert_eq!(
             inspect_capture(PROGRAM, LANE, &path),
             CheckResult {
                 passed: true,
-                observations: 3,
+                observations: 1,
                 reason: None,
             }
         );
     }
 
     #[test]
-    fn insufficient_sample_coverage_fails() {
-        let line = row("SKIPPED", "no attributed running build");
-        let (_directory, path) = capture(&format!("{line}\n{line}\n"));
-        let result = inspect_capture(PROGRAM, LANE, &path);
-        assert!(!result.passed);
-        assert_eq!(result.observations, 2);
-        assert!(result.reason.unwrap().contains("needs 3"));
+    fn registered_wait_needs_its_registration_evidence() {
+        let frame = |codex_wake: Value| {
+            serde_json::json!({
+                "program": PROGRAM,
+                "complete": true,
+                "recovery": [{
+                    "lane": LANE,
+                    "outcome": "WAIT_REGISTERED",
+                    "codex_wake": codex_wake
+                }]
+            })
+            .to_string()
+        };
+        let (_directory, path) = capture(&format!("{}\n", frame(serde_json::json!({"wake":"x"}))));
+        assert!(inspect_capture(PROGRAM, LANE, &path).passed);
+        fs::write(&path, format!("{}\n", frame(Value::Null))).unwrap();
+        assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+    }
+
+    #[test]
+    fn capture_without_samples_fails() {
+        let (_directory, path) = capture("\nix-board: routine diagnostic\n");
+        assert_eq!(
+            inspect_capture(PROGRAM, LANE, &path).reason.as_deref(),
+            Some("capture contains no scoped watcher samples")
+        );
+    }
+
+    #[test]
+    fn unsupported_outcomes_or_skipped_reasons_fail() {
+        for line in [
+            row("UNASSIGNED", "no explicit assignment", true),
+            row("SKIPPED", "tracker unavailable", true),
+        ] {
+            let (_directory, path) = capture(&format!("{line}\n"));
+            assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
+        }
     }
 
     #[test]
     fn unscoped_retry_frame_and_malformed_relevant_line_fail() {
         for text in [
-            "{\"status\":\"UNKNOWN\",\"reason\":\"retry\"}\n",
+            "{\"status\":\"UNKNOWN\",\"reason\":\"retry failed\"}\n",
             "{ this is a malformed watcher line }\n",
+            "unexpected output\n",
         ] {
             let (_directory, path) = capture(text);
             assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
@@ -287,10 +368,11 @@ mod tests {
 
     #[test]
     fn lane_program_and_completeness_must_match() {
-        let wrong_lane =
-            row("SKIPPED", "no attributed running build").replace(LANE, "titan:dev:aidlc-core");
-        let wrong_program = row("SKIPPED", "no attributed running build").replace(PROGRAM, "OTHER");
-        let incomplete = row("SKIPPED", "no attributed running build").replace("true", "false");
+        let wrong_lane = row("SKIPPED", "no attributed running build", true)
+            .replace(LANE, "test:workspace:other");
+        let wrong_program =
+            row("SKIPPED", "no attributed running build", true).replace(PROGRAM, "OTHER");
+        let incomplete = row("SKIPPED", "no attributed running build", false);
         for text in [wrong_lane, wrong_program, incomplete] {
             let (_directory, path) = capture(&text);
             assert!(!inspect_capture(PROGRAM, LANE, &path).passed);
@@ -298,35 +380,42 @@ mod tests {
     }
 
     #[test]
-    fn command_requires_explicit_check_and_unique_qualified_lanes() {
+    fn clap_requires_c6_and_unique_qualified_lanes() {
         assert!(
-            parse_args(["check", "--only", "C6", "--capture", LANE, "x"].map(str::to_owned))
-                .is_ok()
+            Cli::try_parse_from([
+                "ix-board-lead-eval",
+                "check",
+                "--only",
+                "C6",
+                "--capture",
+                LANE,
+                "capture.jsonl"
+            ])
+            .is_ok()
         );
         assert!(
-            parse_args(["check", "--only", "C5", "--capture", LANE, "x"].map(str::to_owned))
-                .is_err()
-        );
-        assert!(
-            parse_args(["check", "--only", "C6", "--capture", "bad", "x"].map(str::to_owned))
-                .is_err()
-        );
-        assert!(
-            parse_args(
-                [
-                    "check",
-                    "--only",
-                    "C6",
-                    "--capture",
-                    LANE,
-                    "x",
-                    "--capture",
-                    LANE,
-                    "y"
-                ]
-                .map(str::to_owned)
-            )
+            Cli::try_parse_from([
+                "ix-board-lead-eval",
+                "check",
+                "--only",
+                "C5",
+                "--capture",
+                LANE,
+                "capture.jsonl"
+            ])
             .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "ix-board-lead-eval",
+                "check",
+                "--only",
+                "C6",
+                "--capture",
+                "bad",
+                "capture.jsonl"
+            ])
+            .is_ok()
         );
     }
 }

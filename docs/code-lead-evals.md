@@ -1,20 +1,23 @@
 # Code lead checks
 
-Run the read-only build watcher check against one saved `ix-board lead recover`
-watch capture per lane. The lane argument binds each file to the exact
-`server:workspace:tab` address that the capture must contain.
+Run the read-only build watcher check against saved `ix-board lead recover`
+watch captures. Each `--capture` pairs one exact `server:workspace:tab` lane with
+its unmodified JSONL file. The program defaults to `AIDLC` and may be selected
+explicitly for an isolated fixture program.
 
 ```sh
 ix-board-lead-eval check --only C6 \
-  --capture titan:dev:aidlc-session /path/to/aidlc-session-watch.jsonl \
-  --capture titan:dev:aidlc-core /path/to/aidlc-core-watch.jsonl
+  --capture test:workspace:lead /path/to/lead-watch.jsonl \
+  --capture test:workspace:reviewer /path/to/reviewer-watch.jsonl
 ```
 
-The command prints one `PASS` or `FAIL` line per requested lane and exits
-unsuccessfully if any lane has incomplete, malformed, unscoped, mismatched, or
-`UNKNOWN` watcher evidence. A scoped `SKIPPED` result with `no attributed
-running build` is valid evidence that the watcher read an empty inventory.
-Lines that are plain text diagnostics are ignored.
+The command prints one `PASS` or `FAIL` line per requested lane, including the
+number of scoped samples and that the full capture was read. It exits
+unsuccessfully if any supplied capture has no scoped sample or contains
+incomplete, malformed, unscoped, mismatched, or `UNKNOWN` watcher evidence. A
+scoped `SKIPPED` result is healthy only when its reason is `no attributed
+running build`; `WAIT_REGISTERED` must include Codex wake registration evidence.
+Blank lines and plain `ix-board:` diagnostics are ignored.
 
 Captures are read-only inputs. Keep one unmodified file per lane and include
 the real watcher output rather than manually authored results.
