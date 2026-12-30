@@ -65,7 +65,10 @@ registration or wake. Verify build freshness from the time ix-build status was
 read, including when the status sample and fleet report have different
 observation times.
 
-The verified native recipient can read this continuation through `lead check`.
+The scoped wake names an explicit `lead check --build-wake` receipt. The
+verified native recipient can use that lease ID to select this continuation on
+single-ticket and multi-ticket assignments. Ordinary lead checks retain their
+ticket duties. Legacy shared reminders use their existing lead check.
 Show the exact already-prompted build candidate only while the original
 assignment and lease remain current, the terminal attempt is locally verified,
 and relay records the same spent claim. Other tickets retain their own decisions.
@@ -101,6 +104,14 @@ changes only the recipient PID across consecutive replacements, that a
 refused or expired lease cannot wake, and that replay preserves the original
 expiry and delivery claim. The native end-to-end gate independently verifies
 the genuine Herdr attachment, one delivered wake, and recipient readback.
+
+When the selected declared local Codex pane has no native session report,
+verify the protected native shell completion for its exact live process,
+role, lane, socket and pane. The completion must match the command prepared
+from the protected rollout and the execution proof from inside that Codex
+process. An absent, ambiguous or conflicting association cannot authorize
+rebind or delivery. Fresh verification of this proof supplies the same thread
+and PID to Relay and the exact-lane Board watch.
 
 ## Dependencies
 
