@@ -11,13 +11,17 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::fleet::contract::ixbuild::{RequestObservation, RequestPhase};
-use crate::lead::declared_policy::{self, Input, RequestBuildIdentity, Resolution};
+use crate::lead::{
+    declared_policy::{self, Input, RequestBuildIdentity, Resolution},
+    epochs::AssignmentRevision,
+};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StopEvidence {
     pub(crate) lease: CodexWakeLeaseV2,
     observation: RequestObservation,
+    assignment: AssignmentRevision,
     policy_sha256: String,
     case_state: String,
 }
@@ -188,6 +192,7 @@ pub(crate) struct StopRequest<'a> {
     pub(crate) recipient: &'a Binding,
     pub(crate) case: &'a CaseRecord,
     pub(crate) source: &'a RequestObservation,
+    pub(crate) assignment: &'a AssignmentRevision,
     pub(crate) now: i64,
 }
 
@@ -222,6 +227,9 @@ pub(crate) fn verify_stop(
         || work_binding(expected.recipient).as_ref() != Some(&lease.recipient)
         || work_binding(&case.binding).as_ref() != Some(&lease.recipient)
         || !lease_matches_case(&lease, case)
+        || expected.assignment.revision != case.scope_revision
+        || expected.assignment.set_at_ms != case.scope_set_at_ms
+        || expected.assignment.tickets.get(&case.ticket) != Some(&case.assignment_epoch_ms)
         || lease.expires_at_ms <= expected.now
         || !fresh_ms(expected.now, source.observed_at_ms, SOURCE_AGE_MS)
         || !same_source(&lease.request, source)
@@ -238,6 +246,7 @@ pub(crate) fn verify_stop(
         StopEvidence {
             lease,
             observation: source.clone(),
+            assignment: expected.assignment.clone(),
             policy_sha256: declared_policy::embedded_sha256()?.into(),
             case_state: case.state.clone(),
         },
@@ -257,7 +266,7 @@ fn lease_matches_case(lease: &CodexWakeLeaseV2, case: &CaseRecord) -> bool {
         && lease.recipient.session.as_str() == case.binding.session
 }
 
-pub(super) fn accepted_evidence(
+pub(crate) fn accepted_evidence(
     audit: &serde_json::Value,
     scope: i64,
 ) -> Option<(&str, StopEvidence)> {
@@ -306,6 +315,90 @@ impl StopEvidence {
                 .eq_ignore_ascii_case(context.lane)
             && self.lease.recipient.session.as_str() == context.session
             && (self.observation.observed_at_ms..self.lease.expires_at_ms).contains(&observed_at_ms)
+    }
+}
+
+/// Fence the accepted request and full assignment on the journal connection before EXEC.
+#[implements("FR-057-AC-18", "FR-058-AC-5")]
+pub(crate) fn fence_journal<'a>(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    event: &'a serde_json::Value,
+    context: &StopContext<'_>,
+    observed: i64,
+) -> Result<Option<(i64, &'a str, i64)>, &'static str> {
+    if event["action"] != "allow"
+        || !event["facts"]["source_evidence"]
+            .as_array()
+            .is_some_and(|sources| {
+                sources.iter().any(|source| {
+                    source["source_evidence"]["registry"]
+                        .get("codex_request")
+                        .is_some()
+                })
+            })
+    {
+        return Ok(None);
+    }
+    let scope = event["facts"]["assignment"]["since_ms"]
+        .as_i64()
+        .ok_or("declared request Stop assignment unavailable")?;
+    let (id, proof) = accepted_evidence(event, scope)
+        .filter(|(_, proof)| proof.journal_matches(context, observed))
+        .ok_or("declared request Stop receipt is incomplete, conflicting or expired")?;
+    proof.watch_current(connection, prefix)?;
+    Ok(Some((scope, id, proof.lease.expires_at_ms)))
+}
+
+impl StopEvidence {
+    fn watch_current(
+        &self,
+        connection: &mut redis::Connection,
+        prefix: &str,
+    ) -> Result<(), &'static str> {
+        use crate::lead::epochs::{read_scope_version, scope_versions_key};
+
+        let request = &self.lease.request;
+        let lane = request.lane.to_lowercase();
+        let lease_key = format!("{prefix}codex-wake:{lane}");
+        let scope_key = scope_versions_key(prefix);
+        let program_key = format!("{prefix}program:{}", request.program);
+        let pause_key = format!("{prefix}lane:pause");
+        let unavailable = |_| "declared request Stop authority fence unavailable";
+        redis::cmd("WATCH")
+            .arg(&lease_key)
+            .arg(&scope_key)
+            .arg(&program_key)
+            .arg(&pause_key)
+            .exec(connection)
+            .map_err(unavailable)?;
+        let (revision, assignment) =
+            read_scope_version(connection, &scope_key, &lane).map_err(unavailable)?;
+        let (stored, program_revision, paused): (Option<String>, Option<u64>, bool) = redis::pipe()
+            .get(&lease_key)
+            .hget(&program_key, "revision")
+            .cmd("HEXISTS")
+            .arg(&pause_key)
+            .arg(&lane)
+            .query(connection)
+            .map_err(unavailable)?;
+        let current = stored
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|mut raw| {
+                serde_json::from_value::<CodexWakeLeaseV2>(raw["scoped"].take()).ok()
+            });
+        if current.as_ref() != Some(&self.lease)
+            || program_revision != Some(request.program_revision)
+            || paused
+            || !self
+                .assignment
+                .matches_scope_version(revision.as_deref(), assignment.as_deref())
+        {
+            return Err(
+                "declared request Stop registration, program or scope changed before commit",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -976,6 +1069,11 @@ mod tests {
                     claim: "b".repeat(64),
                 },
                 observation: source,
+                assignment: AssignmentRevision {
+                    revision: "3".into(),
+                    set_at_ms: 1_500,
+                    tickets: std::collections::BTreeMap::from([("SWM-1389".into(), 1_500)]),
+                },
                 policy_sha256: "pinned-policy".into(),
                 case_state: "Building".into(),
             },
@@ -1060,5 +1158,142 @@ mod tests {
         assert_eq!(wake.accepted_nonterminal_next_event_sequence, 42);
         lease.recipient.session = "foreign-thread".parse().unwrap();
         assert!(terminal_completion(&lease, &original, &completed, 5_400).is_none());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-058-AC-5")]
+    fn queued_stop_journal_fences_live_request_and_assignment_at_commit() {
+        use serde_json::json;
+        let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+            return;
+        };
+        let client = redis::Client::open(url.as_str()).unwrap();
+        let mut journal = client.get_connection().unwrap();
+        let mut writer = client.get_connection().unwrap();
+        let waiting = accepted(queued());
+        let proof = &waiting.proof;
+        let registry = &proof.lease;
+        let request = &registry.request;
+        let prefix = format!(
+            "test:request-stop:{}:{}:",
+            std::process::id(),
+            crate::work_scope::now_ms()
+        );
+        let lease_key = format!("{prefix}codex-wake:{}", request.lane);
+        let epoch_key = crate::lead::epochs::scope_versions_key(&prefix);
+        let program_key = format!("{prefix}program:{}", request.program);
+        let context = StopContext {
+            program: &request.program,
+            lane: &request.lane,
+            session: registry.recipient.session.as_str(),
+            child: None,
+        };
+        let audit = json!({
+            "outcome":"allowed", "action":"allow", "facts": {
+                "assignment":{"since_ms":request.scope_set_at_ms},
+                "source_evidence":[{
+                    "ticket":request.ticket,"source_evidence":{
+                        "kind":"wake","verified":true,"job":{"id":request.request_id,"live":true},
+                        "registry":{"available":true,"requested_id":format!("{ID_PREFIX}{}", registry.id),
+                            "codex_request":proof}
+                    }
+                }]
+            }
+        });
+        redis::pipe()
+            .atomic()
+            .set(&lease_key, json!({"scoped":registry}).to_string())
+            .ignore()
+            .hset(&epoch_key, &request.lane, &proof.assignment.revision)
+            .ignore()
+            .hset(
+                &epoch_key,
+                format!("epoch:{}", request.lane),
+                json!(proof.assignment).to_string(),
+            )
+            .ignore()
+            .hset(&program_key, "revision", request.program_revision)
+            .ignore()
+            .exec(&mut writer)
+            .unwrap();
+        let indexed = (
+            request.scope_set_at_ms,
+            registry.id.as_str(),
+            registry.expires_at_ms,
+        );
+        assert_eq!(
+            fence_journal(
+                &mut journal,
+                &prefix,
+                &audit,
+                &context,
+                waiting.stop.observed_at_ms
+            )
+            .unwrap(),
+            Some(indexed)
+        );
+        let receipt = format!("{prefix}receipt");
+        assert_eq!(
+            redis::pipe()
+                .atomic()
+                .set(&receipt, "accepted")
+                .ignore()
+                .query::<Option<()>>(&mut journal)
+                .unwrap(),
+            Some(())
+        );
+        assert!(
+            fence_journal(
+                &mut journal,
+                &prefix,
+                &audit,
+                &context,
+                registry.expires_at_ms
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fence_journal(
+                &mut journal,
+                &prefix,
+                &audit,
+                &context,
+                waiting.stop.observed_at_ms
+            )
+            .unwrap(),
+            Some(indexed)
+        );
+        redis::cmd("HSET")
+            .arg(&epoch_key)
+            .arg(&request.lane)
+            .arg("4")
+            .exec(&mut writer)
+            .unwrap();
+        assert_eq!(
+            redis::pipe()
+                .atomic()
+                .set(&receipt, "stale")
+                .ignore()
+                .query::<Option<()>>(&mut journal)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            redis::cmd("GET")
+                .arg(&receipt)
+                .query::<String>(&mut writer)
+                .unwrap(),
+            "accepted"
+        );
+        assert!(
+            fence_journal(
+                &mut journal,
+                &prefix,
+                &audit,
+                &context,
+                waiting.stop.observed_at_ms
+            )
+            .is_err()
+        );
     }
 }

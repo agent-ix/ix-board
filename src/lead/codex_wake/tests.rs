@@ -1133,7 +1133,7 @@ fn exercise_scoped_rebound_wait(settle: bool) {
         return;
     }
     let prefix = format!(
-        "test:board-resume:{}:{}:",
+        "test:board-resume:{}:{}:{settle}:",
         std::process::id(),
         crate::work_scope::now_ms()
     );

@@ -1245,6 +1245,7 @@ fn append_to(
     );
     let mut pipe = redis::pipe();
     pipe.atomic();
+    let mut fenced_request_stop = false;
     for event in events {
         let index = stream_family == "board:halt:events:v1"
             && context.child.is_none()
@@ -1256,8 +1257,19 @@ fn append_to(
             "observed_ms":observed_at_ms,"event":event})
         .to_string();
         if index {
-            let declared =
-                crate::lead::codex_wake::declared_stop_index(&event, context, observed_at_ms);
+            let request = codex_wake::request::fence_journal(
+                &mut connection,
+                &prefix,
+                &event,
+                context,
+                observed_at_ms,
+            )?;
+            if let Some(request) = request {
+                wait_journal::fence_request_index(&mut connection, &prefix, context, request)?;
+            }
+            fenced_request_stop |= request.is_some();
+            let declared = request
+                .or_else(|| codex_wake::declared_stop_index(&event, context, observed_at_ms));
             wait_journal::append(&mut pipe, &stream, &prefix, context, &payload, declared);
             continue;
         }
@@ -1270,6 +1282,12 @@ fn append_to(
             .arg("data")
             .arg(payload)
             .ignore();
+    }
+    if fenced_request_stop {
+        return pipe
+            .query::<Option<()>>(&mut connection)
+            .map_err(|_| "halt event journal unavailable")?
+            .ok_or("declared request Stop registration or scope changed during commit");
     }
     pipe.query(&mut connection)
         .map_err(|_| "halt journal unavailable")

@@ -1640,6 +1640,7 @@ fn attach_declared_evaluation(
             recipient: &work.binding,
             case,
             source,
+            assignment: assignment.as_ref()?,
             now: now_ms,
         };
         codex_wake::request::read_stop(&wake, expected).ok()?

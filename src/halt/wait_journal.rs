@@ -85,6 +85,45 @@ struct Latest {
     data: String,
 }
 
+/// Reserve the protected index for the original accepted request Stop.
+#[implements("FR-057-AC-18", "FR-058-AC-5")]
+pub(super) fn fence_request_index(
+    connection: &mut redis::Connection,
+    prefix: &str,
+    context: &Context<'_>,
+    (scope, lease, expires): (i64, &str, i64),
+) -> Result<(), &'static str> {
+    #[derive(Deserialize)]
+    struct Prior {
+        lease: String,
+        expires_at_ms: i64,
+    }
+    let key = declared_key(prefix, context, scope);
+    redis::cmd("WATCH")
+        .arg(&key)
+        .exec(connection)
+        .map_err(|_| "declared request Stop index fence unavailable")?;
+    let prior: Option<String> = redis::cmd("GET")
+        .arg(&key)
+        .query(connection)
+        .map_err(|_| "declared request Stop index fence unavailable")?;
+    let Some(raw) = prior else { return Ok(()) };
+    let prior: Prior =
+        serde_json::from_str(&raw).map_err(|_| "existing declared wait index is inconsistent")?;
+    if prior.lease == lease {
+        let stop = decode_stop(Some(raw), context)?
+            .ok_or("original accepted request Stop is unavailable")?;
+        let (id, _) = crate::lead::codex_wake::request::accepted_evidence(&stop.decision, scope)
+            .ok_or("original accepted request Stop does not match the index")?;
+        if id == lease {
+            return Ok(());
+        }
+    } else if prior.expires_at_ms < expires {
+        return Ok(());
+    }
+    Err("the protected Stop index belongs to a different live wait")
+}
+
 #[implements("FR-058-AC-2")]
 pub(super) fn read(
     connection: &mut redis::Connection,
