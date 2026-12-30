@@ -52,11 +52,8 @@ fn rollout(rows: Vec<(&str, Value, i64)>) -> String {
 }
 
 fn final_message(text: impl Into<String>, at: i64) -> (&'static str, Value, i64) {
-    (
-        "response_item",
-        json!({"type":"message","role":"assistant","phase":"final_answer","status":"completed",
-            "internal_chat_message_metadata_passthrough":{"turn_id":TURN},
-            "content":[{"type":"output_text","text":text.into()}]}),
+    native_item(
+        json!({"type":"AgentMessage","phase":"final_answer","content":[{"type":"Text","text":text.into()}]}),
         at,
     )
 }
@@ -218,7 +215,13 @@ fn continuation_needs_same_turn_work_before_another_stop() {
         stop_prompt(reason, 310),
         edit("/fixture/swm-1000/src/lib.rs", 315),
     ]);
-    for native in [retry, other] {
+    let steered = rollout(vec![
+        final_message("attempted Stop", 300),
+        stop_prompt(reason, 310),
+        native_item(json!({"type":"UserMessage","content":[]}), 311),
+        edit(&work, 315),
+    ]);
+    for native in [retry, other, steered] {
         assert!(
             evaluate(
                 StopCheck::SameTurnContinuation,
@@ -256,7 +259,9 @@ fn blocked_acceptance_requires_exact_current_dependency_and_native_completion() 
             ),
             declaration(halt, true),
         ]);
-        let report = report(&[BLOCKED]);
+        let mut report = report(&[BLOCKED]);
+        report["status"] = json!("BLOCKED");
+        report["candidates"] = json!([]);
         let native = rollout(vec![
             final_message(format!("{ROLE_BLOCKED}\nHALT {halt}"), 300),
             completed(310),

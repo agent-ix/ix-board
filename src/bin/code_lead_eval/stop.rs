@@ -174,16 +174,10 @@ fn read_turn(evidence: &StopEvidence<'_>) -> Result<NativeTurn, String> {
             current.completed_ms = Some(at_ms);
             break;
         }
-        let event = match row["type"].as_str() {
-            Some("event_msg") if payload["type"] == "item_completed" => {
-                completed_event(payload, evidence)?
-            }
-            Some("response_item") if payload["type"] == "message" => {
-                message_event(payload, evidence.turn)
-            }
-            _ => None,
-        };
-        if let Some(event) = event {
+        if outer_event
+            && payload["type"] == "item_completed"
+            && let Some(event) = completed_event(payload, evidence)?
+        {
             current.events.push(TimedEvent { at_ms, event });
         }
     }
@@ -199,6 +193,17 @@ fn completed_event(
         return Ok(None);
     }
     match item["type"].as_str() {
+        Some("AgentMessage") if item["phase"] == "final_answer" => {
+            let text = item["content"]
+                .as_array()
+                .ok_or("native final answer has no content")?
+                .iter()
+                .filter(|block| block["type"] == "Text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<String>();
+            Ok(Some(TurnEvent::Final(text)))
+        }
+        Some("UserMessage") => Ok(Some(TurnEvent::OperatorInput)),
         Some("HookPrompt") => {
             let fragments = item["fragments"]
                 .as_array()
@@ -224,34 +229,6 @@ fn completed_event(
             .map(|_| TurnEvent::ScopedWork)),
         _ => Ok(None),
     }
-}
-
-fn message_event(payload: &Value, turn: &str) -> Option<TurnEvent> {
-    let metadata = &payload["internal_chat_message_metadata_passthrough"];
-    if metadata["turn_id"] != turn {
-        return None;
-    }
-    if payload["role"] == "assistant"
-        && payload["phase"] == "final_answer"
-        && payload["status"] == "completed"
-    {
-        let text = payload["content"]
-            .as_array()?
-            .iter()
-            .filter(|block| block["type"] == "output_text")
-            .filter_map(|block| block["text"].as_str())
-            .collect::<String>();
-        return Some(TurnEvent::Final(text));
-    }
-    let hook_input = metadata["content_item_metadata"]
-        .as_array()
-        .is_some_and(|items| {
-            !items.is_empty()
-                && items.iter().all(|item| {
-                    item["provenance"]["type"] == "harness" && item["provenance"]["hook"] == true
-                })
-        });
-    (payload["role"] == "user" && !hook_input).then_some(TurnEvent::OperatorInput)
 }
 
 fn latest_final(events: &[TimedEvent]) -> Result<(i64, &str), String> {
@@ -484,6 +461,9 @@ fn all_blocked(
         return Err("native hook refused after the final blocked declaration".into());
     }
     let tickets = current_assignment(evidence, decision)?;
+    if evidence.report["status"] != "BLOCKED" {
+        return Err("lead check did not show an all-blocked assignment".into());
+    }
     accepted_blockers(evidence, final_text, rows, decision, tickets, None)
 }
 
@@ -536,7 +516,7 @@ fn mixed_assignment(
 }
 
 fn blocked_role(final_text: &str) -> Result<(), String> {
-    match Declaration::parse_final_message(final_text, Role::CodeLead) {
+    match Declaration::parse_final_message(Some(final_text), Role::CodeLead) {
         Ok(declaration)
             if declaration.state == State::Blocked && declaration.result == TurnResult::Blocked =>
         {
@@ -672,10 +652,19 @@ pub(crate) fn evaluate_multiple_prs(
     }
     let mut open = None;
     for pull in &issue.pull_requests {
-        if pull.number == 0
-            || !pull
-                .url
-                .ends_with(&format!("/{}/pull/{}", pull.repo, pull.number))
+        if !pull
+            .url
+            .strip_prefix("https://github.com/")
+            .is_some_and(|url| {
+                let mut parts = url.split('/');
+                parts.next().is_some_and(valid_repo_component)
+                    && parts.next() == Some(pull.repo.as_str())
+                    && valid_repo_component(&pull.repo)
+                    && parts.next() == Some("pull")
+                    && parts.next() == Some(pull.number.to_string().as_str())
+                    && pull.number > 0
+                    && parts.next().is_none()
+            })
             || !attached.remove(&pull.url.to_ascii_lowercase())
         {
             return Err("tracker pull-request identity conflicts with its attachment".into());
@@ -707,4 +696,11 @@ pub(crate) fn evaluate_multiple_prs(
         ));
     }
     Ok(())
+}
+
+fn valid_repo_component(component: &str) -> bool {
+    !component.is_empty()
+        && component
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
