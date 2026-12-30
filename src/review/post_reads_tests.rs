@@ -13,11 +13,16 @@ struct State {
     requests: usize,
     posts: usize,
     race: Option<MarkerComment>,
+    label_present: bool,
+    refuse_next: bool,
 }
 
 impl GraphQl for History {
     fn call(&self, query: &str, variables: Value) -> Result<Value, String> {
         let mut state = self.0.borrow_mut();
+        if std::mem::take(&mut state.refuse_next) {
+            return Err("tracker request budget is held".into());
+        }
         state.requests += 1;
         if query.contains("query ReviewTicket(") || query.contains("query ReviewPostTicket(") {
             let filtered = query.contains("filter: {body: {contains: \"reviewer\"}}");
@@ -37,7 +42,7 @@ impl GraphQl for History {
             let more = next < comments.len();
             return Ok(json!({"issue": {
                 "id": "issue-1", "identifier": "EX-7", "team": {"id": "team-1"},
-                "labels": {"nodes": [{"name": "has-review"}]},
+                "labels": {"nodes": if state.label_present {vec![json!({"name":"has-review"})]} else {vec![]}},
                 "comments": {"nodes": nodes, "pageInfo": {
                     "hasNextPage": more, "endCursor": more.then(|| next.to_string())
                 }}
@@ -65,6 +70,13 @@ impl GraphQl for History {
                 .find(|comment| comment.id.as_deref() == Some(id))
                 .unwrap();
             return Ok(json!({"comment": {"id": id, "body": comment.body}}));
+        }
+        if query.contains("query ReviewLabel(") {
+            return Ok(json!({"issueLabels":{"nodes":[{"id":"review-label","team":null}]}}));
+        }
+        if query.contains("mutation ReviewLabelAdd(") {
+            state.label_present = true;
+            return Ok(json!({"issueAddLabel":{"success":true}}));
         }
         panic!("unexpected review-post operation: {query}")
     }
@@ -123,6 +135,8 @@ fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
             requests: 0,
             posts: 0,
             race: None,
+            label_present: true,
+            refuse_next: false,
         })));
         let mut ids = Vec::new();
         for index in 0..6 {
@@ -193,6 +207,8 @@ fn filtered_live_history_detects_concurrent_sr_collision_and_refuses_repost_dupl
         requests: 0,
         posts: 0,
         race: Some(comment("earlier", 0, &race.body)),
+        label_present: true,
+        refuse_next: false,
     })));
     let request = review_request("code-review", 'a');
     let first = post(&request, &clean("SR-001"), &LinearTracker(history.clone())).unwrap();
@@ -204,4 +220,74 @@ fn filtered_live_history_detects_concurrent_sr_collision_and_refuses_repost_dupl
     let third = post(&request, &clean("SR-001"), &LinearTracker(history.clone())).unwrap_err();
     assert_eq!(third.code, Code::Duplicate);
     assert_eq!(history.0.borrow().posts, 2);
+}
+
+#[test]
+#[trace("FR-066-AC-4", "FR-066-AC-5", "FR-066-AC-7", "FR-066-AC-14")]
+fn small_reviewer_workflow_keeps_budget_retry_duplicate_and_disposition_counts() {
+    fn workload(filtered: bool) -> usize {
+        let history = History(Rc::new(RefCell::new(State {
+            comments: vec![comment("operation", 0, "build finished")],
+            requests: 0,
+            posts: 0,
+            race: None,
+            label_present: false,
+            refuse_next: true,
+        })));
+        let request = review_request("code-review", 'a');
+        let file = with_findings("SR-001", vec![finding("FND-001", Severity::High)]);
+        let invoke = |request: &PostRequest, file: &SrFile| {
+            let tracker = LinearTracker(history.clone());
+            let original = Unfiltered(&tracker);
+            post(request, file, if filtered { &tracker } else { &original })
+        };
+        assert_eq!(invoke(&request, &file).unwrap_err().code, Code::Tracker);
+        assert_eq!(
+            history.0.borrow().requests,
+            0,
+            "held admission sends no provider request"
+        );
+        assert_eq!(invoke(&request, &file).unwrap().sr_id, "SR-001");
+        assert_eq!(
+            history.0.borrow().requests,
+            6,
+            "first post also finds and adds the review label"
+        );
+        assert_eq!(invoke(&request, &file).unwrap_err().code, Code::Duplicate);
+        assert_eq!(
+            invoke(&review_request("gap-analysis", 'a'), &clean("SR-001"))
+                .unwrap()
+                .sr_id,
+            "SR-002"
+        );
+        for round in 1..=3 {
+            let outcomes = DispositionData {
+                dispositions: vec![if round < 3 {
+                    open("FND-001")
+                } else {
+                    fixed("FND-001")
+                }],
+                new_findings: vec![],
+            };
+            let file = dispositions_sr("SR-001", round, &outcomes, "");
+            let request = round_request("code-review", 'b', round, round == 3);
+            assert_eq!(invoke(&request, &file).unwrap().round, Some(round));
+            if round == 3 {
+                assert_eq!(invoke(&request, &file).unwrap_err().code, Code::Duplicate);
+            }
+        }
+        let state = history.0.borrow();
+        assert_eq!(state.posts, 5);
+        state.requests
+    }
+    assert_eq!(
+        workload(false),
+        21,
+        "measured small-ticket baseline workflow shape"
+    );
+    assert_eq!(
+        workload(true),
+        21,
+        "filtering cannot reduce an already single-page history"
+    );
 }

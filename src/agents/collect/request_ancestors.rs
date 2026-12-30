@@ -192,4 +192,32 @@ mod tests {
         }
         assert!(codex_request_root(home.path(), "thread-0").is_err());
     }
+
+    #[test]
+    #[trace("FR-066-AC-13")]
+    fn native_fork_first_header_owns_identity_before_copied_parent_metadata() {
+        let home = tempfile::tempdir().unwrap();
+        let child = "00000000-0000-7000-8000-000000000002";
+        let root = "00000000-0000-7000-8000-000000000001";
+        write(home.path(), root, root, None, None);
+        let copied_parent = std::fs::read_to_string(
+            home.path()
+                .join(format!(".codex/sessions/rollout-{root}.jsonl")),
+        )
+        .unwrap();
+        let fork = json!({"timestamp":"2026-12-30T09:37:00Z","type":"session_meta","payload":{
+            "id":child,"parent_thread_id":root,"cwd":"/workspace/review",
+            "originator":"codex_cli_rs","cli_version":"fixture","model_provider":"openai",
+            "source":{"subagent":{"thread_spawn":{"parent_thread_id":root,
+                "depth":1,"agent_path":"/root/review_7045_api"}}}
+        }});
+        std::fs::write(
+            home.path()
+                .join(format!(".codex/sessions/rollout-{child}.jsonl")),
+            format!("{fork}\n{copied_parent}"),
+        )
+        .unwrap();
+        assert_eq!(codex_request_root(home.path(), child), Ok(root.into()));
+        assert!(codex_request_root(home.path(), "unknown-session").is_err());
+    }
 }
