@@ -402,9 +402,11 @@ impl CodexTerminalCache {
         }
         let key = ticket_binding_key(parent, child);
         if let Some(previous) = self.ticket_bindings.get(&key) {
-            if previous.verified_at > binding.verified_at
-                || (previous.verified_at == binding.verified_at
-                    && previous.ticket == binding.ticket)
+            if previous.rollout_dev == binding.rollout_dev
+                && previous.rollout_ino == binding.rollout_ino
+                && (previous.verified_at > binding.verified_at
+                    || (previous.verified_at == binding.verified_at
+                        && previous.ticket == binding.ticket))
             {
                 return;
             }
@@ -708,6 +710,18 @@ mod tests {
         assert_eq!(
             reloaded.ticket_binding_matches_file("parent-1", "child-1", &replacement),
             Some(false)
+        );
+        reloaded.remember_ticket_binding(
+            "parent-1",
+            "child-1",
+            "SWM-1388",
+            1_800_000_000,
+            &replacement,
+        );
+        assert_eq!(
+            reloaded.ticket_binding_matches_file("parent-1", "child-1", &replacement),
+            Some(true),
+            "fresh evidence can establish the replacement in the same second"
         );
         assert_eq!(reloaded.ticket_binding("parent-2", "child-1", &stamp), None);
         reloaded.forget_ticket_binding("parent-1", "child-1");

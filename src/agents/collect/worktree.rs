@@ -112,9 +112,12 @@ fn ticket_in_generation(
     if generation.directories.is_empty() {
         return None;
     }
+    if generation.directories.len() > 4 {
+        return Some(TicketBindingEvidence::Conflict);
+    }
     let mut found: Option<(Attribution, String, u64)> = None;
     for directory in &generation.directories {
-        let attribution = match ticket_attribution(&BTreeSet::from([directory.clone()]), budget) {
+        let attribution = match linked_attribution(directory, budget) {
             Ok(Some(attribution)) => attribution,
             Ok(None) => continue,
             Err(()) => return Some(TicketBindingEvidence::Conflict),
@@ -157,36 +160,24 @@ fn ticket_in_generation(
 }
 
 #[implements("FR-057-AC-12")]
-fn ticket_attribution(
-    dirs: &BTreeSet<String>,
-    budget: &mut Budget,
-) -> Result<Option<Attribution>, ()> {
-    if dirs.len() > 4 {
+fn linked_attribution(dir: &str, budget: &mut Budget) -> Result<Option<Attribution>, ()> {
+    budget.check().map_err(|_| ())?;
+    let Some(worktree) = root(dir)? else {
+        return Ok(None);
+    };
+    if fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(None);
+    }
+    let attribution = verified(worktree, budget).ok_or(())?;
+    if attribution
+        .dir_ticket
+        .as_ref()
+        .zip(attribution.branch_ticket.as_ref())
+        .is_some_and(|(dir, branch)| dir != branch)
+    {
         return Err(());
     }
-    let mut found = None;
-    for dir in dirs {
-        budget.check().map_err(|_| ())?;
-        let worktree = root(dir)?;
-        let Some(worktree) = worktree else {
-            continue;
-        };
-        if fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir()) {
-            continue;
-        }
-        let attribution = verified(worktree, budget).ok_or(())?;
-        if attribution
-            .dir_ticket
-            .as_ref()
-            .zip(attribution.branch_ticket.as_ref())
-            .is_some_and(|(dir, branch)| dir != branch)
-            || found.as_ref().is_some_and(|old| old != &attribution)
-        {
-            return Err(());
-        }
-        found = Some(attribution);
-    }
-    Ok(found)
+    Ok(Some(attribution))
 }
 
 impl Attribution {
@@ -254,7 +245,11 @@ fn linked_branch(root: &Path, budget: &mut Budget) -> Option<String> {
 /// The attribution every Git directory of the current generation agrees on; none when a
 /// directory fails the link check, attributes nothing, or disagrees with another.
 #[implements("FR-057-AC-12")]
-pub(super) fn attribution(dirs: &BTreeSet<String>, budget: &mut Budget) -> Option<Attribution> {
+pub(super) fn attribution(
+    dirs: &BTreeSet<String>,
+    budget: &mut Budget,
+    skip_main_checkout: bool,
+) -> Option<Attribution> {
     if dirs.len() > 4 {
         return None;
     }
@@ -264,7 +259,9 @@ pub(super) fn attribution(dirs: &BTreeSet<String>, budget: &mut Budget) -> Optio
         let Some(worktree) = root(dir).ok()? else {
             continue;
         };
-        if fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir()) {
+        if skip_main_checkout
+            && fs::symlink_metadata(worktree.join(".git")).is_ok_and(|meta| meta.is_dir())
+        {
             continue;
         }
         let attribution = verified(worktree, budget).filter(|a| !a.is_empty())?;
@@ -284,7 +281,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn ticket_of(dirs: &BTreeSet<String>, budget: &mut Budget) -> Option<String> {
-        attribution(dirs, budget).and_then(|a| a.ticket)
+        attribution(dirs, budget, false).and_then(|a| a.ticket)
     }
 
     fn budget() -> Budget {
@@ -320,19 +317,22 @@ mod tests {
     fn a_block_branch_attributes_its_block_whatever_the_directory_name() {
         let root = tempfile::tempdir().unwrap();
         let plain = linked(root.path(), "limits-work", "block/limits/tidy");
-        let found = attribution(&BTreeSet::from([plain]), &mut budget()).unwrap();
+        let found = attribution(&BTreeSet::from([plain]), &mut budget(), false).unwrap();
         assert_eq!(found.block.as_deref(), Some("limits"));
         assert_eq!(found.ticket, None);
         assert_eq!(found.provenance(), ["worktree_block:limits"]);
 
         let both = linked(root.path(), "ix-qsl-11", "dev/qsl-12-next");
-        let found = attribution(&BTreeSet::from([both]), &mut budget()).unwrap();
+        let found = attribution(&BTreeSet::from([both]), &mut budget(), false).unwrap();
         assert_eq!(found.ticket, None);
         assert_eq!(found.dir_ticket.as_deref(), Some("QSL-11"));
         assert_eq!(found.branch_ticket.as_deref(), Some("QSL-12"));
 
         let neutral = linked(root.path(), "scratch", "main");
-        assert_eq!(attribution(&BTreeSet::from([neutral]), &mut budget()), None);
+        assert_eq!(
+            attribution(&BTreeSet::from([neutral]), &mut budget(), false),
+            None
+        );
     }
 
     #[test]
@@ -362,13 +362,15 @@ mod tests {
             Some("QSL-4419")
         );
         assert_eq!(
-            ticket_of(
+            attribution(
                 &BTreeSet::from([
                     root.path().to_string_lossy().into_owned(),
                     dir.to_string_lossy().into_owned(),
                 ]),
-                &mut budget(),
+                &mut budget,
+                true,
             )
+            .and_then(|value| value.ticket)
             .as_deref(),
             Some("QSL-4419"),
             "the linked ticket worktree remains attributable beside the neutral repository root"
@@ -485,6 +487,18 @@ mod tests {
                 verified_at: 1_800_000_100,
                 carried: false,
             } if ticket == "SWM-1387"
+        ));
+        let mut over_limit = current.clone();
+        for number in 0..4 {
+            let directory = root.path().join(format!("lab-{number}"));
+            fs::create_dir(&directory).unwrap();
+            over_limit
+                .directories
+                .insert(directory.to_string_lossy().into_owned());
+        }
+        assert!(matches!(
+            ticket_binding(&[over_limit], &root_only, true, &mut budget()),
+            TicketBindingEvidence::Conflict
         ));
 
         let block = linked(root.path(), "limits-work", "block/limits/tidy");

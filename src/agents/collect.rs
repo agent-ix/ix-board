@@ -963,7 +963,8 @@ fn observation(
     carried_binding: Option<(String, u64)>,
 ) -> WorkerObservation {
     let mut provenance = vec!["structured_transcript".into()];
-    if let Some(attribution) = worktree::attribution(&life.tool_directories, budget) {
+    let active_codex = adapter.evidence_source() == EvidenceSource::Codex && life.state.is_active();
+    if let Some(attribution) = worktree::attribution(&life.tool_directories, budget, active_codex) {
         provenance.extend(attribution.provenance());
         if let Some(start) = life.execution_started_at {
             provenance.push(format!("assignment_start:{start}"));
@@ -1350,13 +1351,18 @@ fn collect_codex(
             .zip(after_stamp.as_ref())
             .filter(|(before, after)| before.same_file(after))
             .map(|(_, after)| after);
-        let carried_binding = codex_ticket_binding(
-            id,
-            &life,
-            terminal_cache.as_deref_mut(),
-            binding_stamp,
-            budget,
-        );
+        let carried_binding =
+            if binding_stamp.is_none() && (stamp.is_some() || after_stamp.is_some()) {
+                None
+            } else {
+                codex_ticket_binding(
+                    id,
+                    &life,
+                    terminal_cache.as_deref_mut(),
+                    binding_stamp,
+                    budget,
+                )
+            };
         let mut worker = observation(id.clone(), &life, adapter, budget, carried_binding);
         worker.descendants_complete = transcript_complete;
         files.workers.push(worker);
