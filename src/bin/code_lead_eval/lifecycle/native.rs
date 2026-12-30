@@ -45,9 +45,18 @@ pub(super) struct Work {
 
 impl Native {
     pub(super) fn read(source: &str, session: &str) -> Result<Self, String> {
+        Self::read_range(source, session, false)
+    }
+
+    pub(super) fn validate_retained_suffix(source: &str, session: &str) -> Result<(), String> {
+        Self::read_range(source, session, true).map(|_| ())
+    }
+
+    fn read_range(source: &str, session: &str, prefix_omitted: bool) -> Result<Self, String> {
         let mut result = Self::default();
         let mut last_ordinal = None::<u64>;
         let mut cursor = None::<usize>;
+        let mut allow_prefix_gap = prefix_omitted;
         for (index, line) in source.lines().enumerate() {
             if line.is_empty() {
                 continue;
@@ -63,7 +72,14 @@ impl Native {
                 .map(|time| time.timestamp_millis())
                 .ok_or("native rollout has no valid timestamp")?;
             if let Some(last) = last_ordinal {
-                if last.checked_add(1) != Some(ordinal) || at_ms < result.last_ms {
+                // The live adapter retains the original header and a byte-bounded
+                // suffix. Only the boundary between them can skip ordinals.
+                let ordered = if std::mem::take(&mut allow_prefix_gap) {
+                    ordinal > last
+                } else {
+                    last.checked_add(1) == Some(ordinal)
+                };
+                if !ordered || at_ms < result.last_ms {
                     return Err("native rollout has a gap or reordered record".into());
                 }
             } else if row["type"] != "session_meta" || ordinal != 0 {

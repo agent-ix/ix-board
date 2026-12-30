@@ -18,6 +18,14 @@ pub(crate) struct RoleHomeScope {
 }
 
 impl RoleHomeScope {
+    pub(crate) fn verified_environment(role_home: PathBuf, socket: PathBuf, lane: String) -> Self {
+        Self {
+            role_home,
+            socket,
+            lane,
+        }
+    }
+
     pub(crate) fn from_env(lane_key: &str) -> Option<Self> {
         Some(Self {
             role_home: std::env::var_os("CODEX_HOME")?.into(),
@@ -45,7 +53,7 @@ impl RoleHomeScope {
         Self::matches_home(&owner_home, &scope)
     }
 
-    fn matches_home(owner_home: &Path, scope: &Self) -> bool {
+    pub(crate) fn matches_home(owner_home: &Path, scope: &Self) -> bool {
         if !scope.role_home.is_absolute() || !scope.socket.is_absolute() {
             return false;
         }

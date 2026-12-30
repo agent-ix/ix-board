@@ -1,5 +1,28 @@
 # Code lead checks
 
+Run the table on the configured lead's Linux Herdr host.
+
+```sh
+ix-board-lead-eval run --program AIDLC --lane titan:dev:aidlc-process
+```
+
+The table reads the lane's verified role process, native rollout, Board
+decisions and scope, relay receipts, and ix-build records. C6 samples the
+existing watcher and independently brackets its rows with central queue
+observations. Use `--samples` for more samples or `--interval-ms` to set a
+watcher poll interval from 100 through 10000 milliseconds. Use
+`--watcher-log` when a unique local watcher cannot be discovered.
+
+B4 reads the Board judgment from the executable pinned by the lane's generated
+Stop hook and checks the attachment inventory for the whole assignment.
+
+Every check returns `PASS`, `FAIL`, or `NO DATA` with its evidence or missing
+observation. The command exits successfully only if every selected check
+passes. A lane without a currently observed qualifying scenario can report
+`NO DATA`, for example when no restart occurred during the sample or no
+retained native hook inventory is available. To inspect C5 alone, add
+`--only C5`.
+
 ## Build watcher
 
 Collect fresh samples from an existing `ix-board lead recover` watcher log.

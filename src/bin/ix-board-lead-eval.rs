@@ -26,6 +26,30 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Read the current evidence for a named Codex role lane.
+    Run {
+        /// Exact fully-qualified Herdr lane on this host.
+        #[arg(long)]
+        lane: String,
+        /// Program owning the lane.
+        #[arg(long, default_value = DEFAULT_PROGRAM)]
+        program: String,
+        /// Run only these named checks, comma-separated.
+        #[arg(long, value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new(code_lead_eval::live_table::CHECKS.iter().copied()))]
+        only: Vec<String>,
+        /// Use this existing watcher log instead of finding the lane's local watcher.
+        #[arg(long)]
+        watcher_log: Option<PathBuf>,
+        /// Number of fresh C6 samples to collect (1–59).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=59))]
+        samples: u64,
+        /// C6 watcher polling interval in milliseconds (100–10000).
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(100..=10_000))]
+        interval_ms: u64,
+        /// C6 collection deadline in milliseconds (1000–300000).
+        #[arg(long, default_value_t = 105_000, value_parser = clap::value_parser!(u64).range(1000..=300_000))]
+        timeout_ms: u64,
+    },
     /// Evaluate selected checks against saved lane captures.
     Check {
         /// Program expected in each watcher frame.
@@ -366,6 +390,76 @@ fn failure(observations: usize, reason: String) -> CheckResult {
     }
 }
 
+fn evaluate_live_c6(
+    program: &str,
+    lane: &str,
+    path: &Path,
+    samples: usize,
+    interval_ms: u64,
+    timeout_ms: u64,
+) -> code_lead_eval::live_lane::Verdict {
+    use code_lead_eval::{c6_inventory, live_capture, live_lane::Verdict};
+    if !(1..=59).contains(&samples) {
+        return Verdict::Fail(
+            "independent inventory bracket needs 1 through 59 requested samples".into(),
+        );
+    }
+    let before = c6_inventory::read_queue();
+    let capture =
+        match live_capture::collect(path, program, lane, samples + 1, interval_ms, timeout_ms) {
+            Ok(capture) => capture,
+            Err(reason) => return Verdict::Fail(format!("samples=0/{samples} reason={reason:?}")),
+        };
+    let after = c6_inventory::read_queue();
+    let captured = capture.samples.saturating_sub(1);
+    let detail = format!(
+        "samples={captured}/{samples} elapsed_ms={}",
+        capture.elapsed_ms
+    );
+    if !capture.complete() {
+        return Verdict::Fail(format!(
+            "{detail} reason={:?}",
+            capture
+                .diagnostic
+                .as_deref()
+                .or(capture.scope_issues.first().map(String::as_str))
+                .unwrap_or("watcher sample collection was incomplete")
+        ));
+    }
+    let text = capture
+        .lines
+        .iter()
+        .skip(1)
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let verdict = inspect_text_capture(program, lane, &text);
+    if !verdict.passed || verdict.observations < samples {
+        return Verdict::Fail(format!(
+            "{detail} reason={:?}",
+            verdict
+                .reason
+                .as_deref()
+                .unwrap_or("watcher returned fewer valid rows than requested")
+        ));
+    }
+    let window = c6_inventory::SampleWindow {
+        since_ms: capture.started_unix_ms,
+        through_ms: capture.started_unix_ms.saturating_add(capture.elapsed_ms),
+    };
+    match c6_inventory::evaluate_empty(
+        program,
+        lane,
+        &text,
+        window,
+        before.as_ref().ok().map(|read| read.before()),
+        after.as_ref().ok().map(|read| read.after()),
+    ) {
+        Ok(()) => Verdict::Pass(detail),
+        Err(reason) => Verdict::Fail(format!("{detail} reason={reason:?}")),
+    }
+}
+
 fn run(cli: Cli) -> ExitCode {
     let Command::Check {
         program,
@@ -388,7 +482,36 @@ fn run(cli: Cli) -> ExitCode {
         timeout_ms,
         stop,
         lifecycle_capture,
-    } = cli.command;
+    } = cli.command
+    else {
+        let Command::Run {
+            lane,
+            program,
+            only,
+            watcher_log,
+            samples,
+            interval_ms,
+            timeout_ms,
+        } = cli.command
+        else {
+            unreachable!("all Check commands are handled above");
+        };
+        if !valid_lane(&lane) {
+            eprintln!("lane requires a fully-qualified server:workspace:tab address");
+            return ExitCode::from(2);
+        }
+        return code_lead_eval::live_table::run(
+            &program,
+            &lane,
+            &only,
+            code_lead_eval::live_table::WatcherOptions {
+                path: watcher_log.as_deref(),
+                samples: usize::try_from(samples).unwrap_or(1),
+                interval_ms,
+                timeout_ms,
+            },
+        );
+    };
     if only
         .iter()
         .any(|check| code_lead_eval::lifecycle_cli::includes(check))
@@ -719,44 +842,28 @@ fn run(cli: Cli) -> ExitCode {
             eprintln!("C5 accepts no watcher acquisition inputs");
             return ExitCode::from(2);
         }
-        let snapshot = if verified_wake {
-            verified_wait.as_ref().and_then(|proof| {
-                proof
-                    .terminal_state
-                    .as_ref()
-                    .map(|state| code_lead_eval::c5::Snapshot {
-                        build_state: state.clone(),
-                        native_availability: "available".into(),
-                        wake_registered: true,
-                        turn_after_stop: "closed".into(),
-                        open_for_ms: None,
-                        independent_duty: None,
-                    })
-            })
-        } else {
-            c5_capture.as_ref().and_then(|path| {
-                match fs::read(&path)
+        let snapshot = c5_capture.as_ref().and_then(|path| {
+            match fs::read(&path)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| {
+                    let value: Value =
+                        serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+                    serde_json::from_value::<code_lead_eval::c5::Snapshot>(
+                        value.get("C5").cloned().unwrap_or(value),
+                    )
                     .map_err(std::io::Error::other)
-                    .and_then(|bytes| {
-                        let value: Value =
-                            serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-                        serde_json::from_value::<code_lead_eval::c5::Snapshot>(
-                            value.get("C5").cloned().unwrap_or(value),
-                        )
-                        .map_err(std::io::Error::other)
-                    }) {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(error) => {
-                        println!("FAIL C5 program={program} reason={error:?}");
-                        any_failed = true;
-                        None
-                    }
+                }) {
+                Ok(snapshot) => Some(snapshot),
+                Err(error) => {
+                    println!("FAIL C5 program={program} reason={error:?}");
+                    any_failed = true;
+                    None
                 }
-            })
-        };
+            }
+        });
         if snapshot.is_none() && c5_capture.is_none() {
             println!(
-                "FAIL C5 program={program} reason=requires same-run C2 evidence or --c5-capture JSON"
+                "FAIL C5 program={program} reason=requires --c5-capture with measured open-turn and independent-duty observations"
             );
             any_failed = true;
         }
@@ -794,66 +901,13 @@ fn run(cli: Cli) -> ExitCode {
         for pair in watcher_logs.chunks_exact(2) {
             let lane = &pair[0];
             let path = Path::new(&pair[1]);
-            if samples >= 60 {
-                failed = true;
-                println!(
-                    "FAIL C6 program={program} lane={lane} reason=independent empty-inventory bracket needs at most 59 requested rows"
-                );
-                continue;
-            }
-            let before = code_lead_eval::c6_inventory::read_queue();
-            let result = code_lead_eval::live_capture::collect(
-                path,
-                &program,
-                lane,
-                samples + 1,
-                interval_ms,
-                timeout_ms,
+            let verdict = evaluate_live_c6(&program, lane, path, samples, interval_ms, timeout_ms);
+            failed |= !matches!(verdict, code_lead_eval::live_lane::Verdict::Pass(_));
+            println!(
+                "{} C6 program={program} lane={lane} {}",
+                verdict.status(),
+                verdict.reason()
             );
-            match result {
-                Ok(capture) => {
-                    let after = code_lead_eval::c6_inventory::read_queue();
-                    let usable_lines = capture.lines.iter().skip(1).map(|line| line.text.as_str());
-                    let sampled_text = usable_lines.collect::<Vec<_>>().join("\n");
-                    let verdict = inspect_text_capture(&program, lane, &sampled_text);
-                    let window = code_lead_eval::c6_inventory::SampleWindow {
-                        since_ms: capture.started_unix_ms,
-                        through_ms: capture.started_unix_ms.saturating_add(capture.elapsed_ms),
-                    };
-                    let inventory = code_lead_eval::c6_inventory::evaluate_empty(
-                        &program,
-                        lane,
-                        &sampled_text,
-                        window,
-                        before.as_ref().ok().map(|read| read.before()),
-                        after.as_ref().ok().map(|read| read.after()),
-                    );
-                    let passed =
-                        capture.complete() && verdict.passed && verdict.observations >= samples;
-                    let passed = passed && inventory.is_ok();
-                    failed |= !passed;
-                    let status = if passed { "PASS" } else { "FAIL" };
-                    let reason = capture
-                        .diagnostic
-                        .or(verdict.reason)
-                        .or_else(|| inventory.err())
-                        .map(|reason| format!(" reason={reason:?}"))
-                        .unwrap_or_default();
-                    println!(
-                        "{status} C6 program={program} lane={lane} samples={}/{} elapsed_ms={}{}",
-                        capture.samples.saturating_sub(1),
-                        samples,
-                        capture.elapsed_ms,
-                        reason
-                    );
-                }
-                Err(reason) => {
-                    failed = true;
-                    println!(
-                        "FAIL C6 program={program} lane={lane} samples=0/{samples} reason={reason:?}"
-                    );
-                }
-            }
         }
         return if failed || any_failed {
             ExitCode::FAILURE
