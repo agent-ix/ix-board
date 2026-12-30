@@ -851,7 +851,10 @@ fn the_relay_holds_the_sent_message_and_the_ordered_list() {
     assert_eq!(replacement.session, original.session);
     assert_eq!(replacement.revision, revision + 1);
     assert_ne!(replacement.digest, original.digest);
-    assert_eq!(relay.lane_scope(&addr).unwrap().unwrap().refs[0].id, "SWM-213");
+    assert_eq!(
+        relay.lane_scope(&addr).unwrap().unwrap().refs[0].id,
+        "SWM-213"
+    );
     assert_eq!(ledger.rows().len(), 2);
     assert_ne!(report.delivery_claim, next.delivery_claim);
     let replay = assign(
@@ -896,13 +899,20 @@ fn assert_retro_peek(
             "--test-threads=4",
         ])
         .env("IX_BOARD_RELAY_PEEK_PROBE", address)
-        .env("IX_BOARD_RELAY_PEEK_EXPECTED", serde_json::to_string(&expected).unwrap());
+        .env(
+            "IX_BOARD_RELAY_PEEK_EXPECTED",
+            serde_json::to_string(&expected).unwrap(),
+        );
     fixture.env(&mut command);
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("1 passed"), "{stdout}");
-    assert_eq!(relay_namespace(fixture), before, "peek must change no relay record");
+    assert_eq!(
+        relay_namespace(fixture),
+        before,
+        "peek must change no relay record"
+    );
     eprintln!("retro peek child executed: {expected:?}; namespace unchanged");
 }
 
@@ -943,7 +953,11 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
     assert_eq!(peek.messages.len(), 2);
     assert!(peek.messages[0].assignment.is_some());
     assert!(peek.messages[1].assignment.is_none());
-    let expected = peek.messages.iter().map(|message| message.sent_at_ms).collect();
+    let expected = peek
+        .messages
+        .iter()
+        .map(|message| message.sent_at_ms)
+        .collect();
     assert_retro_peek(&fixture, &address, Ok(expected));
 
     let mut raw = redis::Client::open(fixture.url.as_str())
@@ -953,16 +967,25 @@ fn retro_peek_reads_legacy_and_managed_envelopes_without_settlement() {
     let inbox = format!("{}inbox:{name}", fixture.prefix);
     let stored: String = raw.lindex(&inbox, 0).unwrap();
     let valid: serde_json::Value = serde_json::from_str(&stored).unwrap();
-    for corruption in ["missing_time", "invalid_time", "unknown_stamp_field", "unknown_schema"] {
+    for corruption in [
+        "missing_time",
+        "invalid_time",
+        "unknown_stamp_field",
+        "unknown_schema",
+    ] {
         let mut malformed = valid.clone();
         match corruption {
-            "missing_time" => { malformed.as_object_mut().unwrap().remove("sent_at_ms"); }
+            "missing_time" => {
+                malformed.as_object_mut().unwrap().remove("sent_at_ms");
+            }
             "invalid_time" => malformed["sent_at_ms"] = "yesterday".into(),
             "unknown_stamp_field" => malformed["assignment"]["unknown"] = true.into(),
             "unknown_schema" => malformed["assignment"]["schema"] = "future_schema".into(),
             _ => unreachable!(),
         }
-        let _: () = raw.lset(&inbox, 0, serde_json::to_string(&malformed).unwrap()).unwrap();
+        let _: () = raw
+            .lset(&inbox, 0, serde_json::to_string(&malformed).unwrap())
+            .unwrap();
         assert_retro_peek(
             &fixture,
             &address,
