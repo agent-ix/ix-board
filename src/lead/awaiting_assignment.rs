@@ -119,10 +119,16 @@ fn exact_empty_work(target: &Target, work: &Snapshot) -> Result<(), &'static str
         || work.binding.address != target.lane
         || work.binding.kind != "codex"
         || work.scope.is_some()
-        || work.paused.is_some()
-        || !work.assignments.is_empty()
     {
-        return Err("current native lane has unverified or existing work authority");
+        return Err("protected Relay lane and assignment evidence is unavailable or changed");
+    }
+    use relay_work_wire::AssignmentStatus::{Running, Waiting};
+    if work
+        .assignments
+        .iter()
+        .any(|assignment| matches!(assignment.status, Running | Waiting))
+    {
+        return Err("protected Relay managed work operation is active");
     }
     Ok(())
 }
@@ -135,8 +141,6 @@ fn verify_and_commit(
     policy: &declared_policy::Policy,
 ) -> Result<(), &'static str> {
     exact_empty_work(target, work)?;
-    let binding = super::codex_wake::work_binding(&work.binding)
-        .ok_or("native Relay work binding is invalid")?;
     let (callback, spawn_granted) = lead_eval::lead_stop_caller(&target.program, &work.binding)?;
     let native = authenticated_native_stop(target, work, event, &callback, spawn_granted)?;
     let settings = crate::settings_value().map_err(|_| "fleet settings unavailable")?;
@@ -184,20 +188,42 @@ fn verify_and_commit(
             &selected,
             || {
                 exact_unassigned(&mut relay, &target.lane)?;
-                let fresh = recheck_work(&mut relay, target, &binding)?;
-                if fresh.binding != native.origin.binding
-                    || authenticated_native_stop(target, &fresh, event, &callback, spawn_granted)?
-                        != native
-                    || Instant::now() >= deadline
-                {
-                    return Err("native Stop proof changed or expired before commit");
+                let fresh = super::read_work_with_timeout(target, Some(event), IO_TIMEOUT)?;
+                exact_empty_work(target, &fresh)?;
+                let now = relay
+                    .relay_now_ms()
+                    .map_err(|_| "protected Relay clock unavailable")?;
+                let registered = relay
+                    .agents()
+                    .map_err(|_| "current Relay registration unavailable")?;
+                if !super::declared_execution::native_registration_matches(
+                    &registered.registrations,
+                    &fresh.binding,
+                    now,
+                ) {
+                    return Err("native Stop has no exact fresh Relay registration");
                 }
+                let current =
+                    authenticated_native_stop(target, &fresh, event, &callback, spawn_granted)?;
+                compare_native_stop(&native, &current, deadline)?;
                 callback.check_current()
             },
         )
     })
 }
 
+fn compare_native_stop(
+    expected: &NativeProof,
+    current: &NativeProof,
+    deadline: Instant,
+) -> Result<(), &'static str> {
+    if current != expected || Instant::now() >= deadline {
+        return Err("native Stop proof changed or expired before commit");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn recheck_work(
     relay: &mut relay_core::Relay,
     target: &Target,
@@ -234,7 +260,7 @@ fn commit(
     revision: u64,
     proof: &NativeProof,
     selected: &Decision,
-    recheck: impl FnOnce() -> Result<(), &'static str>,
+    mut recheck: impl FnMut() -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let unavailable = |_| "protected Stop journal unavailable";
     let scope = format!("{prefix}lane:scope");
@@ -246,8 +272,8 @@ fn commit(
     // Exact source keys from Relay's work_snapshot, including both pause producers.
     let incarnation = proof.origin.binding.key();
     let work = format!("{prefix}work:{incarnation}");
-    let activity = format!("{prefix}work-activity:{incarnation}");
-    let operator_pause = format!("{prefix}lane:pause");
+    let wake = format!("{prefix}codex-wake:{}", target.lane.to_lowercase());
+    let registrations = format!("{prefix}agents");
     let child = format!("{prefix}board:declared-child:v2:{program}:{lane}:{session}");
     let initial_key =
         format!("{prefix}board:halt:awaiting-assignment:v1:{program}:{lane}:{session}");
@@ -258,8 +284,8 @@ fn commit(
             &scope,
             &scope_versions,
             &work,
-            &activity,
-            &operator_pause,
+            &wake,
+            &registrations,
             &program_key,
             &child,
             &initial_key,
@@ -268,9 +294,18 @@ fn commit(
         ])
         .exec(conn)
         .map_err(unavailable)?;
-    let (actual_revision, (epoch_revision, epoch), child_exists, initial, prior, stream_type): (
+    let (
+        actual_revision,
+        (epoch_revision, epoch),
+        child_exists,
+        wake_exists,
+        initial,
+        prior,
+        stream_type,
+    ): (
         Option<u64>,
         (Option<String>, Option<String>),
+        bool,
         bool,
         Option<String>,
         Option<String>,
@@ -282,21 +317,27 @@ fn commit(
         .arg(target.lane.to_lowercase())
         .arg(format!("epoch:{}", target.lane.to_lowercase()))
         .exists(&child)
+        .exists(&wake)
         .get(&initial_key)
         .get(&turn_key)
         .cmd("TYPE")
         .arg(&stream)
         .query(conn)
         .map_err(unavailable)?;
-    if actual_revision != Some(revision)
-        || epoch_revision.is_some()
-        || epoch.is_some()
-        || child_exists
-        || !matches!(stream_type.as_str(), "none" | "stream")
-    {
-        return Err(
-            "program, scope, or structured native work authority changed before Stop commit",
-        );
+    if actual_revision != Some(revision) {
+        return Err("protected Relay program revision changed before Stop commit");
+    }
+    if epoch_revision.is_some() || epoch.is_some() {
+        return Err("protected Relay lane assignment changed before Stop commit");
+    }
+    if child_exists {
+        return Err("protected structured child journal requires its governed reader");
+    }
+    if wake_exists {
+        return Err("protected Relay managed build-wait source is occupied");
+    }
+    if !matches!(stream_type.as_str(), "none" | "stream") {
+        return Err("protected Stop journal has an unexpected type");
     }
     let initial = initial
         .as_deref()
@@ -346,9 +387,17 @@ fn commit(
         }
     }
     recheck()?;
-    pipe.query::<Option<()>>(conn)
+    if pipe
+        .query::<Option<()>>(conn)
         .map_err(unavailable)?
-        .ok_or("assignment or protected Stop authority changed during commit")
+        .is_some()
+    {
+        return Ok(());
+    }
+    // A WATCH conflict always refuses. Read the protected sources again only
+    // to name a changed source the fresh evidence can independently establish.
+    recheck()?;
+    Err("protected Relay evidence changed during Stop commit")
 }
 
 fn initial_admits(initial: Option<&Origin>, current: &NativeProof) -> bool {
@@ -417,7 +466,7 @@ fn authenticated_native_stop(
         .last_assistant_message()
         .filter(|message| !message.is_empty())
         .ok_or("native final assistant message unavailable")?;
-    let files = super::eval_sources::role_files(binding)
+    let files = super::eval_sources::parent_files(binding)
         .map_err(|_| "verified native parent rollout unavailable")?;
     if binding.session != event.session_id
         || event
@@ -427,7 +476,6 @@ fn authenticated_native_stop(
             .map(Path::new)
             != Some(files.parent.as_path())
         || !relay_core::scope::is_uuid(&binding.session)
-        || !files.children.is_empty()
     {
         return Err("native Stop parent or complete initial history is unverified");
     }
@@ -435,7 +483,7 @@ fn authenticated_native_stop(
     let (records, rollout) = native_history(&files.parent)?;
     let (first_model_turn, assistant_item_id) =
         verified_turn(&records, &binding.session, turn, message)
-            .ok_or("native Stop or complete empty work evidence is unverified")?;
+            .ok_or("protected native main Stop or exact last tool outcome is unverified")?;
     callback.check_current()?;
     Ok(NativeProof {
         origin: Origin {
@@ -531,6 +579,17 @@ fn verify_generated_hooks(
     Ok(())
 }
 
+enum LastInvocation<'a> {
+    Pending {
+        call_id: &'a str,
+        output_kind: &'static str,
+    },
+    Complete {
+        call_id: &'a str,
+    },
+    Unverified,
+}
+
 fn verified_turn(
     records: &[Value],
     session: &str,
@@ -548,7 +607,7 @@ fn verified_turn(
     let mut first_model = None;
     let mut model = false;
     let mut user_input = false;
-    let mut pending = BTreeMap::new();
+    let mut last = None;
     let mut assistant = None;
     for record in &records[1..] {
         let payload = &record["payload"];
@@ -561,6 +620,7 @@ fn verified_turn(
                 current = Some(payload["turn_id"].as_str()?);
                 model = false;
                 user_input = false;
+                last = None;
                 assistant = None;
             }
             ("turn_context", _) => {
@@ -582,34 +642,70 @@ fn verified_turn(
                 assistant = None;
             }
             ("response_item", Some(kind @ ("function_call" | "custom_tool_call"))) => {
-                let expected = if kind == "function_call" {
+                let output_kind = if kind == "function_call" {
                     "function_call_output"
                 } else {
                     "custom_tool_call_output"
                 };
-                if !model
-                    || payload["namespace"] == "multi_agent_v1"
-                    || matches!(
-                        payload["name"].as_str(),
-                        Some("spawn_agent" | "resume_agent" | "send_input" | "close_agent")
-                    )
-                    || pending
-                        .insert(payload["call_id"].as_str()?, expected)
-                        .is_some()
-                {
-                    return None;
-                }
+                let turn = &payload["internal_chat_message_metadata_passthrough"]["turn_id"];
+                let call_id = payload["call_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 256);
+                last = Some(match call_id {
+                    Some(call_id)
+                        if model
+                            && (turn.is_null() || turn.as_str() == current)
+                            && payload["name"]
+                                .as_str()
+                                .is_some_and(|name| !name.is_empty()) =>
+                    {
+                        LastInvocation::Pending {
+                            call_id,
+                            output_kind,
+                        }
+                    }
+                    _ => LastInvocation::Unverified,
+                });
                 assistant = None;
             }
             (
                 "response_item",
                 Some(kind @ ("function_call_output" | "custom_tool_call_output")),
             ) => {
-                if pending.remove(payload["call_id"].as_str()?) != Some(kind)
-                    || !text_tool_output(&payload["output"])
-                {
-                    return None;
+                let turn = &payload["internal_chat_message_metadata_passthrough"]["turn_id"];
+                match last {
+                    Some(LastInvocation::Pending {
+                        call_id,
+                        output_kind,
+                    }) if payload["call_id"] == call_id => {
+                        last = Some(
+                            if kind == output_kind
+                                && (turn.is_null() || turn.as_str() == current)
+                                && text_tool_output(&payload["output"])
+                            {
+                                LastInvocation::Complete { call_id }
+                            } else {
+                                LastInvocation::Unverified
+                            },
+                        );
+                    }
+                    Some(LastInvocation::Complete { call_id }) if payload["call_id"] == call_id => {
+                        last = Some(LastInvocation::Unverified);
+                    }
+                    _ => {}
                 }
+            }
+            (
+                "response_item",
+                Some(
+                    "local_shell_call"
+                    | "tool_search_call"
+                    | "web_search_call"
+                    | "image_generation_call",
+                ),
+            ) => {
+                last = Some(LastInvocation::Unverified);
+                assistant = None;
             }
             ("response_item", Some("message"))
                 if payload["role"] == "assistant"
@@ -639,10 +735,7 @@ fn verified_turn(
                 "event_msg",
                 Some("task_complete" | "turn_complete" | "turn_aborted" | "task_cancelled"),
             ) => {
-                if current.is_none()
-                    || current != payload["turn_id"].as_str()
-                    || !pending.is_empty()
-                {
+                if current.is_none() || current != payload["turn_id"].as_str() {
                     return None;
                 }
                 current = None;
@@ -650,8 +743,11 @@ fn verified_turn(
             _ => {}
         }
     }
-    (current == Some(target) && model && user_input && pending.is_empty())
-        .then_some((first_model?.to_owned(), assistant?.to_owned()))
+    (current == Some(target)
+        && model
+        && user_input
+        && matches!(last, None | Some(LastInvocation::Complete { .. })))
+    .then_some((first_model?.to_owned(), assistant?.to_owned()))
 }
 
 /// The stock textual result forms observed in native lead tool settlement.
@@ -681,6 +777,97 @@ mod tests {
             panic!("an unavailable work snapshot cannot reach the Stop commit");
         });
         assert_eq!(outcome, Some(refusal("work snapshot unavailable")));
+    }
+
+    #[cfg(feature = "declared-lead-policy")]
+    #[test]
+    #[trace("FR-057-AC-25")]
+    fn scoped_stop_entry_refuses_the_first_unavailable_work_source() {
+        use std::{
+            fs::{self, File, FileTimes, Permissions},
+            io::Write,
+            os::unix::fs::{PermissionsExt, symlink},
+            process::{Command, Stdio},
+            time::UNIX_EPOCH,
+        };
+
+        const CHILD: &str = "IX_BOARD_AWAITING_NATIVE_WORKER_TEST";
+        const LANE: &str = "test:workspace:lead";
+        let policy = declared_policy::embedded().unwrap();
+        if !policy.rule_ids().any(|id| id == RULE) {
+            return;
+        }
+        if std::env::var_os(CHILD).is_some() {
+            let target = Target {
+                program: "TST".into(),
+                lane: LANE.into(),
+            };
+            let stop = super::super::ScopedStop {
+                target: &target,
+                authority: None,
+                assignment_file: None,
+                assignment_harness: None,
+                role: Some(Role::CodeLead),
+            };
+            assert!(stop.managed_code_lead());
+            assert_eq!(
+                stop.worker(Instant::now() + Duration::from_secs(7)),
+                refusal("work snapshot unavailable")
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let role = root.path().join("role");
+        let bin = root.path().join("bin");
+        for directory in [&role, &bin] {
+            fs::create_dir(directory).unwrap();
+            fs::set_permissions(directory, Permissions::from_mode(0o700)).unwrap();
+        }
+        let socket = root.path().join("herdr.sock");
+        let manifest = role.join(".codex-role-lane.json");
+        fs::write(&manifest, json!({"lane":LANE,"socket":socket}).to_string()).unwrap();
+        fs::set_permissions(&manifest, Permissions::from_mode(0o600)).unwrap();
+        symlink("/usr/bin/false", bin.join("agent-msg")).unwrap();
+        let cache = root.path().join("tracker-cache.sqlite3");
+        fs::write(&cache, b"tracker must not read this file").unwrap();
+        let file = File::open(&cache).unwrap();
+        file.set_times(FileTimes::new().set_accessed(UNIX_EPOCH))
+            .unwrap();
+        let atime = file.metadata().unwrap().accessed().unwrap();
+
+        let mut worker = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lead::awaiting_assignment::tests::scoped_stop_entry_refuses_the_first_unavailable_work_source"])
+            .env(CHILD, "1")
+            .env("HOME", root.path())
+            .env("CODEX_HOME", role)
+            .env("HERDR_SOCKET_PATH", socket)
+            .env("HERDR_PANE_ID", "workspace:pane")
+            .env("PATH", bin)
+            .env("IX_BOARD_CACHE_PATH", &cache)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn().unwrap();
+        worker
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                json!({
+                    "hook_event_name":"Stop", "stop_hook_active":false, "session_id":"fixture",
+                    "last_assistant_message":"Awaiting assignment"
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+        let response = worker.wait_with_output().unwrap();
+        assert!(
+            response.status.success(),
+            "{}",
+            String::from_utf8_lossy(&response.stdout)
+        );
+        assert_eq!(file.metadata().unwrap().accessed().unwrap(), atime);
     }
 
     #[test]
@@ -751,6 +938,12 @@ mod tests {
             verified_turn(&records, "root", "model", "Awaiting assignment"),
             Some(("model".into(), "final".into()))
         );
+        let mut no_call = records.clone();
+        no_call.drain(7..9);
+        assert_eq!(
+            verified_turn(&no_call, "root", "model", "Awaiting assignment"),
+            Some(("model".into(), "final".into()))
+        );
         assert_eq!(
             verified_turn(&records, "root", "startup", "Awaiting assignment"),
             None
@@ -777,12 +970,27 @@ mod tests {
             None
         );
         records[8]["payload"]["type"] = json!("custom_tool_call_output");
-        records[7]["payload"]["name"] = json!("spawn_agent");
+        records[8]["payload"]["internal_chat_message_metadata_passthrough"] =
+            json!({"turn_id":"startup"});
         assert_eq!(
             verified_turn(&records, "root", "model", "Awaiting assignment"),
             None
         );
-        records[7]["payload"]["name"] = json!("exec");
+        records[8]["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("internal_chat_message_metadata_passthrough");
+        records.insert(
+            7,
+            r(
+                "response_item",
+                json!({"type":"custom_tool_call","name":"exec","call_id":"older"}),
+            ),
+        );
+        assert_eq!(
+            verified_turn(&records, "root", "model", "Awaiting assignment"),
+            Some(("model".into(), "final".into()))
+        );
         records.push(r(
             "event_msg",
             json!({"type":"item_completed","turn_id":"model","item":{"type":"HookPrompt"}}),
@@ -876,7 +1084,7 @@ mod tests {
         });
         assert_eq!(
             rejected,
-            Err("assignment or protected Stop authority changed during commit")
+            Err("Relay lane assignment is present or its empty generation is no longer initial")
         );
         assert_eq!(length(&mut writer), 0);
         assert!(exact_unassigned(&mut assignment_source, &target.lane).is_err());
@@ -885,15 +1093,45 @@ mod tests {
             program: "TST".into(),
             lane: "test:workspace:other".into(),
         };
-        let proof = native_proof(&target.lane, "first");
-        assert!(
+        let mut proof = native_proof(&target.lane, "first");
+        let mut rollout = tempfile::NamedTempFile::new().unwrap();
+        use std::io::Write;
+        writeln!(
+            rollout,
+            "{}",
+            json!({"type":"session_meta","payload":{"id":"session"}})
+        )
+        .unwrap();
+        proof.rollout = native_history(rollout.path()).unwrap().1;
+        assert_eq!(
             commit(&mut conn, prefix, &target, 2, &proof, &result, || {
-                Err("native authority changed")
-            })
-            .is_err()
+                writeln!(
+                    rollout,
+                    "{}",
+                    json!({"type":"event_msg","payload":{"type":"token_count"}})
+                )
+                .unwrap();
+                let mut current = native_proof(&target.lane, "first");
+                current.rollout = native_history(rollout.path())?.1;
+                compare_native_stop(&proof, &current, Instant::now() + Duration::from_secs(1))
+            }),
+            Err("native Stop proof changed or expired before commit")
         );
         assert_eq!(length(&mut writer), 0);
         // A stopped hook process closes its unwritten connection before a new callback.
+        let mut conn = client.get_connection().unwrap();
+        let wake = format!("{prefix}codex-wake:{}", target.lane);
+        redis::cmd("SET")
+            .arg(&wake)
+            .arg("unreadable protected wait")
+            .exec(&mut writer)
+            .unwrap();
+        assert_eq!(
+            commit(&mut conn, prefix, &target, 2, &proof, &result, || Ok(())),
+            Err("protected Relay managed build-wait source is occupied")
+        );
+        assert_eq!(length(&mut writer), 0);
+        redis::cmd("DEL").arg(wake).exec(&mut writer).unwrap();
         let mut conn = client.get_connection().unwrap();
         let recheck = || exact_unassigned(&mut assignment_source, &target.lane);
         commit(&mut conn, prefix, &target, 2, &proof, &result, recheck).unwrap();
@@ -905,7 +1143,7 @@ mod tests {
     #[cfg(feature = "declared-lead-policy")]
     #[test]
     #[trace("FR-057-AC-25")]
-    fn work_and_both_pause_producers_veto_the_stop_after_the_final_snapshot() {
+    fn active_managed_work_vetoes_commit_and_scheduling_pauses_do_not() {
         use relay_core::{
             LanePause, LaneWriter, PauseEnd,
             work::{AgentWork, WorkStatus},
@@ -949,11 +1187,32 @@ mod tests {
             let mut proof = native_proof(lane, "first");
             proof.origin.binding.process_id += u32::try_from(index).unwrap();
             let binding = super::super::codex_wake::work_binding(&proof.origin.binding).unwrap();
+            match index {
+                1 => writer
+                    .report_work_activity(
+                        &binding,
+                        Some(&LanePause {
+                            until_ms: None,
+                            reason: None,
+                            by: lane.into(),
+                            at_ms: observed,
+                        }),
+                    )
+                    .unwrap(),
+                2 => {
+                    let operator = LaneWriter::new(&binding.machine, None);
+                    writer
+                        .pause_lane(&operator, lane, PauseEnd::After(60_000), "fixture pause")
+                        .unwrap();
+                }
+                _ => {}
+            }
             let mut conn = client.get_connection().unwrap();
             let result = commit(&mut conn, prefix, &target, 2, &proof, &selected, || {
-                recheck_work(&mut reader, &target, &binding)?;
-                match index {
-                    0 => writer
+                let verified = recheck_work(&mut reader, &target, &binding)?;
+                assert_eq!(verified.paused.is_some(), index != 0);
+                if index == 0 {
+                    writer
                         .report_work_agent(
                             &binding,
                             &AgentWork {
@@ -967,41 +1226,28 @@ mod tests {
                                 reported_at_ms: observed,
                             },
                         )
-                        .unwrap(),
-                    1 => writer
-                        .report_work_activity(
-                            &binding,
-                            Some(&LanePause {
-                                until_ms: None,
-                                reason: None,
-                                by: lane.into(),
-                                at_ms: observed,
-                            }),
-                        )
-                        .unwrap(),
-                    _ => {
-                        let operator = LaneWriter::new(&binding.machine, None);
-                        writer
-                            .pause_lane(&operator, lane, PauseEnd::After(60_000), "fixture pause")
-                            .unwrap();
-                    }
+                        .unwrap();
                 }
-                assert!(recheck_work(&mut reader, &target, &binding).is_err());
                 Ok(())
             });
             assert_eq!(
                 result,
-                Err("assignment or protected Stop authority changed during commit"),
+                if index == 0 {
+                    Err("protected Relay managed work operation is active")
+                } else {
+                    Ok(())
+                },
                 "{lane}"
             );
-            assert!(
-                !redis::cmd("EXISTS")
+            assert_eq!(
+                redis::cmd("EXISTS")
                     .arg(format!(
                         "{prefix}board:halt:awaiting-assignment:v1:tst:{lane}:{}:first",
                         binding.session
                     ))
                     .query::<bool>(&mut observer)
-                    .unwrap()
+                    .unwrap(),
+                index != 0
             );
         }
         assert_eq!(
@@ -1009,7 +1255,7 @@ mod tests {
                 .arg(format!("{prefix}board:halt:events:v1:tst"))
                 .query::<u32>(&mut observer)
                 .unwrap(),
-            0
+            2
         );
     }
 }

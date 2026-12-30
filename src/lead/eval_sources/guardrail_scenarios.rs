@@ -132,6 +132,16 @@ fn empty_lane_scenarios(rule: &Rule, siblings: &[&Rule]) -> Result<Vec<ScenarioR
             "lane_native_stop_verified",
             "native_journal",
         ),
+        (
+            "managed-operation-unknown",
+            "lane_native_stop_verified",
+            "protected_managed_operations",
+        ),
+        (
+            "last-native-invocation-incomplete",
+            "lane_native_stop_verified",
+            "native_tool_invocation",
+        ),
     ] {
         let mut input = accepted.clone();
         input["facts"]["lane_authority_missing"] = json!(true);
