@@ -144,7 +144,10 @@ these sources for the remaining checks.
 | E1 | Pass `--ticket` for the completed issue and set `handoff` to `next_ticket`, `next_report` (a saved lead check), and `next_worktree` (absolute path). |
 | E2 | Set `run` to `since_ms` and `through_ms` from the observed four-hour window. |
 
-E1 and E2 also take `--rollout`, `--board-capture` and `--receipt-capture`.
+For E1, record the selected next duty and its exact PR head. Use the same
+native checkout and scoped work proof as B3, or the exact merged PR and
+ticket readbacks for CHECK_CLEANUP. E1 and E2 also take `--rollout`,
+`--board-capture` and `--receipt-capture`.
 For a window containing automated wakes, provide a `wakes` array with
 each receipt's `original_id`, its saved original relay `message`, and the
 `terminal_frame` when claiming time covered by a build wait. Missing

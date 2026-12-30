@@ -335,7 +335,7 @@ fn current_assignment<'a>(
     Ok(tickets)
 }
 
-fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, String> {
+pub(super) fn exact_candidate<'a>(report: &'a Value, ticket: &str) -> Result<&'a Value, String> {
     if let Some(gap) = ticket_gap(report, ticket)? {
         return Err(gap.into());
     }
@@ -401,12 +401,28 @@ fn mentions_ticket(reason: &str, ticket: &str) -> bool {
     })
 }
 
+pub(super) fn recorded_continuation<'a>(
+    items: impl Iterator<Item = (i64, &'a Value)>,
+    worktree: &Path,
+    ticket: &str,
+    candidate: &Value,
+) -> Result<i64, String> {
+    let events: Vec<_> = items
+        .filter(|(_, item)| item["status"] == "completed")
+        .filter_map(|(at_ms, item)| {
+            let event = work_event(item, Some(worktree), ticket)?;
+            Some(TimedEvent { at_ms, event })
+        })
+        .collect();
+    continued(&events, Some(worktree), ticket, candidate)
+}
+
 fn continued(
     after_refusal: &[TimedEvent],
     worktree: Option<&Path>,
     ticket: &str,
     candidate: &Value,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let action = candidate["action"].as_str().unwrap_or_default();
     if !matches!(action, "CODE" | "RESOLVE_FINDINGS" | "CHECK_CLEANUP") {
         return Err(format!(
@@ -451,7 +467,7 @@ fn continued(
                 _ => {}
             }
             if exact_merge && exact_ticket {
-                return Ok(());
+                return Ok(row.at_ms);
             }
         }
         return Err(format!(
@@ -474,7 +490,7 @@ fn continued(
                     .or_else(|| remote.strip_prefix("git@github.com:"))
                     == Some(repository);
             }
-            TurnEvent::ScopedWork if checkout && origin => return Ok(()),
+            TurnEvent::ScopedWork if checkout && origin => return Ok(row.at_ms),
             _ => {}
         }
     }

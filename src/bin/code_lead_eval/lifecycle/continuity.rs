@@ -10,6 +10,8 @@ use relay_work_wire::Binding;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::super::stop;
+
 use super::native::{Native, Text, safe_absolute};
 
 const MAX_IDLE_MS: i64 = 600_000;
@@ -109,30 +111,36 @@ pub(crate) fn evaluate_handoff(
                 progress.completed_ticket
             )
         })?;
-    let work = native
-        .work
+    let candidate = stop::exact_candidate(report, progress.next_ticket)?;
+    let work_at = native
+        .turns
         .iter()
-        .find(|work| {
-            work.at_ms >= observed
-                && work
-                    .paths
+        .find_map(|turn| {
+            stop::recorded_continuation(
+                turn.work
                     .iter()
-                    .all(|path| safe_absolute(path) && path.starts_with(progress.next_worktree))
+                    .filter(|work| work.at_ms >= observed)
+                    .map(|work| (work.at_ms, &work.item)),
+                progress.next_worktree,
+                progress.next_ticket,
+                candidate,
+            )
+            .ok()
         })
         .ok_or_else(|| {
             format!(
-                "{}: no native work was taken after the next-duty decision",
+                "{}: no native work in a verified ticket and candidate checkout after the next-duty decision",
                 progress.next_ticket
             )
         })?;
     if native
         .uncertain_turns
         .iter()
-        .any(|at| (end..=work.at_ms).contains(at))
+        .any(|at| (end..=work_at).contains(at))
     {
         return Err("native turn lifecycle is incomplete between completion and next work".into());
     }
-    verified_inputs(evidence, &native, end, work.at_ms)?;
+    verified_inputs(evidence, &native, end, work_at)?;
     Ok(())
 }
 

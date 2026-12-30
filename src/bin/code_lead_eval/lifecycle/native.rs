@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use chrono::DateTime;
 use serde_json::Value;
@@ -17,7 +17,6 @@ pub(super) struct Native {
     pub(super) inputs: Vec<Text>,
     pub(super) turns: Vec<Turn>,
     pub(super) activity: Vec<(i64, i64)>,
-    pub(super) work: Vec<Work>,
 }
 
 pub(super) struct Setting {
@@ -36,11 +35,12 @@ pub(super) struct Turn {
     pub(super) end: Option<i64>,
     pub(super) completed: bool,
     pub(super) final_message: Option<Text>,
+    pub(super) work: Vec<Work>,
 }
 
 pub(super) struct Work {
     pub(super) at_ms: i64,
-    pub(super) paths: Vec<PathBuf>,
+    pub(super) item: Value,
 }
 
 impl Native {
@@ -118,6 +118,7 @@ impl Native {
                     end: None,
                     completed: false,
                     final_message: None,
+                    work: Vec::new(),
                 });
                 *cursor = Some(self.turns.len() - 1);
             }
@@ -215,10 +216,10 @@ impl Native {
                     .unwrap_or(at_ms);
                 self.activity.push((start, at_ms));
                 if item["status"] == "completed" {
-                    let paths = work_paths(item);
-                    if !paths.is_empty() {
-                        self.work.push(Work { at_ms, paths });
-                    }
+                    self.turns[index].work.push(Work {
+                        at_ms,
+                        item: item.clone(),
+                    });
                 }
             }
             _ => {}
@@ -235,47 +236,6 @@ fn text(item: &Value) -> Result<String, String> {
         .iter()
         .filter_map(|part| part["text"].as_str())
         .collect::<String>())
-}
-
-fn work_paths(item: &Value) -> Vec<PathBuf> {
-    if item["type"] == "FileChange" {
-        return item["changes"]
-            .as_object()
-            .into_iter()
-            .flat_map(|paths| paths.keys())
-            .map(PathBuf::from)
-            .collect();
-    }
-    if item["exit_code"] != 0 {
-        return Vec::new();
-    }
-    let cwd = item["cwd"].as_str().and_then(|cwd| {
-        if cwd.starts_with("file:") {
-            reqwest::Url::parse(cwd).ok()?.to_file_path().ok()
-        } else {
-            Some(PathBuf::from(cwd))
-        }
-    });
-    let Some(cwd) = cwd.filter(|cwd| safe_absolute(cwd)) else {
-        return Vec::new();
-    };
-    item["parsed_cmd"]
-        .as_array()
-        .and_then(|commands| {
-            commands
-                .iter()
-                .map(|cmd| {
-                    if !matches!(cmd["type"].as_str(), Some("read" | "search" | "list_files")) {
-                        return None;
-                    }
-                    cmd["path"]
-                        .as_str()
-                        .filter(|path| !path.is_empty())
-                        .map(|path| cwd.join(path))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 pub(super) fn safe_absolute(path: &Path) -> bool {

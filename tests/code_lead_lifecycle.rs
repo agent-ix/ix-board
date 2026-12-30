@@ -3,6 +3,9 @@
 
 #[path = "../src/bin/code_lead_eval/lifecycle/mod.rs"]
 mod lifecycle;
+#[path = "../src/bin/code_lead_eval/stop.rs"]
+#[allow(dead_code)]
+mod stop;
 
 use std::path::Path;
 
@@ -367,8 +370,11 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         serde_json::from_value(json!({"set_by":"titan:dev:coordinator","set_at_ms":120,
         "refs":[{"kind":"ticket","id":FIRST},{"kind":"ticket","id":NEXT}]}))
         .unwrap();
+    let next_head = "2".repeat(40);
     let report = json!({"program":PROGRAM,"lane":LANE,"role":"code-lead","native_complete":true,
-        "scope_set_at_ms":120,"next":NEXT,"status":"CONTINUE","action":"CODE","observed_at_ms":440});
+        "scope_set_at_ms":120,"next":NEXT,"status":"CONTINUE","action":"RESOLVE_FINDINGS","observed_at_ms":440,
+        "gaps":[],"candidates":[{"ticket":NEXT,"action":"RESOLVE_FINDINGS","already_prompted":false,
+            "subject":format!("https://github.com/agent-ix/fixture/pull/5@{next_head}")}]});
     let progress = Progress {
         scope: &scope,
         completed_ticket: FIRST,
@@ -383,21 +389,50 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
         message: &message,
         terminal_frame: None,
     }];
-    let build = |text: &str| {
-        rollout(vec![
+    let work_rows = |turn: &str, path: &str, branch: &str| {
+        let command = |at_ms, argv: &[&str], output: &str| {
+            item(
+                turn,
+                at_ms,
+                json!({"type":"CommandExecution","status":"completed","exit_code":0,
+                    "cwd":path,"command":argv,"aggregated_output":output}),
+            )
+        };
+        [
+            command(
+                450,
+                &["git", "worktree", "list", "--porcelain"],
+                &format!("worktree {path}\nHEAD {next_head}\nbranch refs/heads/{branch}\n\n"),
+            ),
+            command(
+                460,
+                &["git", "remote", "get-url", "origin"],
+                "https://github.com/agent-ix/fixture.git",
+            ),
+            item(
+                turn,
+                480,
+                json!({"type":"FileChange","status":"completed",
+                    "changes":{(format!("{path}/code.rs")):{"type":"update","unified_diff":"-old\n+new"}}}),
+            ),
+        ]
+    };
+    let build = |text: &str, path: &str, branch: &str| {
+        let mut events = vec![
             task("task_started", "first", 200),
             output("first", 350, "final_answer", &latest),
             task("task_complete", "first", 400),
             task("task_started", "next", 420),
             input("next", 430, text),
-            item(
-                "next",
-                480,
-                json!({"type":"FileChange","status":"completed","changes":{"/fixture/swm-101/code.rs":{}}}),
-            ),
-        ])
+        ];
+        events.extend(work_rows("next", path, branch));
+        rollout(events)
     };
-    let run = |native: &str| {
+    let run = |native: &str, worktree: &Path| {
+        let progress = Progress {
+            next_worktree: worktree,
+            ..progress
+        };
         evaluate_handoff(
             &Continuity {
                 program: PROGRAM,
@@ -410,25 +445,39 @@ fn handoff_requires_accepted_completion_then_native_next_work_without_operator_s
             &progress,
         )
     };
-    assert_eq!(run(&build(&message.render_from("unverified"))), Ok(()));
+    let recovery = message.render_from("unverified");
+    assert_eq!(
+        run(
+            &build(&recovery, WORKTREE, "swm-101-next"),
+            Path::new(WORKTREE)
+        ),
+        Ok(())
+    );
+    let wrong_checkout = "/fixture/swm-999";
     assert!(
-        run(&build("Operator: start the next ticket"))
-            .unwrap_err()
-            .contains("operator input")
+        run(
+            &build(&recovery, wrong_checkout, "swm-999-unrelated"),
+            Path::new(wrong_checkout)
+        )
+        .unwrap_err()
+        .contains("no native work in a verified ticket and candidate checkout")
+    );
+    assert!(
+        run(
+            &build("Operator: start the next ticket", WORKTREE, "swm-101-next"),
+            Path::new(WORKTREE)
+        )
+        .unwrap_err()
+        .contains("operator input")
     );
     let snapshot = |at, state| {
         json!({"lane":LANE,"observed_ms":at,"data":{
         "scope_set_at_ms":120,"tickets":{(FIRST):{"tracker":state},(NEXT):{"tracker":"started"}}}})
     };
     let observed = json!({"program":PROGRAM,"observations":[snapshot(380,"completed"),snapshot(310,"started")]});
-    let same_turn = rollout(vec![
-        task("task_started", "first", 200),
-        item(
-            "first",
-            480,
-            json!({"type":"FileChange","status":"completed","changes":{"/fixture/swm-101/code.rs":{}}}),
-        ),
-    ]);
+    let mut same_turn = vec![task("task_started", "first", 200)];
+    same_turn.extend(work_rows("first", WORKTREE, "swm-101-next"));
+    let same_turn = rollout(same_turn);
     let coverage = json!({"complete":true,"has_more":false,"covered_since_ms":300,
         "covered_until_ms":500,"events":[]});
     assert_eq!(
