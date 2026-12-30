@@ -693,6 +693,40 @@ impl Input {
             .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
     }
 
+    pub(crate) fn has_ticket_declaration(&self) -> bool {
+        self.declarations()
+            .any(|declaration| crate::work_scope::is_ticket_identifier(&declaration.ticket))
+    }
+
+    #[implements("FR-057-AC-26")]
+    pub(crate) fn scoped_declaration_refusal_event(
+        &self,
+        assignment: Option<Value>,
+        decision: Option<&crate::lead::declared_policy::Decision>,
+        reason: &str,
+    ) -> Value {
+        let decision_inputs = StopDecisionFacts {
+            refusal_present: true,
+            evidence_unavailable: assignment.is_none(),
+        };
+        let source_evidence = self
+            .declarations()
+            .map(|declaration| {
+                json!({"ticket":bounded(&declaration.ticket, 128),
+                    "source_evidence":SourceEvidence::Declaration { parsed: true }})
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "decision_point":"stop_legitimacy",
+            "facts":{"decision_inputs":decision_inputs,"assignment":assignment,
+                "source_evidence":source_evidence,"halt_verification":"skipped",
+                "scoped_declaration_decision":decision,"tracker_read":"none"},
+            "answer":STOP_DECIDER(&decision_inputs),"action":"refuse","stage":"computed",
+            "reason":reason,"decider":{"id":"ix_board_stop","tier":"deterministic","version":env!("CARGO_PKG_VERSION")},
+            "outcome":"blocked","later_outcome":null
+        })
+    }
+
     /// Verify the one current HALT declaration for a ticket without writing its journal row.
     /// Callers use this during declared-policy selection; accepted rows are written only after
     /// the lane policy has permitted the Stop.
@@ -1233,6 +1267,32 @@ fn append_to(
     context: &Context<'_>,
     events: Vec<Value>,
 ) -> Result<(), &'static str> {
+    let (prefix, mut connection) = connect()?;
+    append_connected(stream_family, context, events, &prefix, &mut connection, false)
+}
+
+/// Append a scoped refusal using the connection that watches its protected authority.
+pub(crate) fn append_scoped_refusal(
+    context: &Context<'_>,
+    event: Value,
+    fence: Option<(&str, &mut redis::Connection)>,
+) -> Result<(), &'static str> {
+    match fence {
+        Some((prefix, connection)) => {
+            append_connected("board:halt:events:v1", context, vec![event], prefix, connection, true)
+        }
+        None => append(context, vec![event]),
+    }
+}
+
+fn append_connected(
+    stream_family: &str,
+    context: &Context<'_>,
+    events: Vec<Value>,
+    prefix: &str,
+    connection: &mut redis::Connection,
+    fenced_scope: bool,
+) -> Result<(), &'static str> {
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let attempt = ATTEMPT.get_or_init(|| {
         let host = relay_core::machine_name()
@@ -1243,7 +1303,6 @@ fn append_to(
             crate::coordinator::now_ms()
         )
     });
-    let (prefix, mut connection) = connect()?;
     let stream = format!(
         "{prefix}{stream_family}:{}",
         context.program.to_ascii_lowercase()
@@ -1263,19 +1322,19 @@ fn append_to(
         .to_string();
         if index {
             let request = codex_wake::request::fence_journal(
-                &mut connection,
-                &prefix,
+                connection,
+                prefix,
                 &event,
                 context,
                 observed_at_ms,
             )?;
             if let Some(request) = request {
-                wait_journal::fence_request_index(&mut connection, &prefix, context, request)?;
+                wait_journal::fence_request_index(connection, prefix, context, request)?;
             }
             fenced_request_stop |= request.is_some();
             let declared = request
                 .or_else(|| codex_wake::declared_stop_index(&event, context, observed_at_ms));
-            wait_journal::append(&mut pipe, &stream, &prefix, context, &payload, declared);
+            wait_journal::append(&mut pipe, &stream, prefix, context, &payload, declared);
             continue;
         }
         pipe.cmd("XADD")
@@ -1288,13 +1347,18 @@ fn append_to(
             .arg(payload)
             .ignore();
     }
-    if fenced_request_stop {
+    if fenced_request_stop || fenced_scope {
+        let changed = if fenced_scope {
+            "protected Relay assignment or registration changed while recording refusal"
+        } else {
+            "declared request Stop registration or scope changed during commit"
+        };
         return pipe
-            .query::<Option<()>>(&mut connection)
+            .query::<Option<()>>(connection)
             .map_err(|_| "halt event journal unavailable")?
-            .ok_or("declared request Stop registration or scope changed during commit");
+            .ok_or(changed);
     }
-    pipe.query(&mut connection)
+    pipe.query(connection)
         .map_err(|_| "halt journal unavailable")
 }
 

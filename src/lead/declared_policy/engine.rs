@@ -386,6 +386,7 @@ impl Policy {
             case_moves,
             missing_case_evidence,
             missing_halt,
+            due_stop_tickets,
             missing_lane_source,
         } = input
         else {
@@ -394,10 +395,12 @@ impl Policy {
         verify_ids(scope)?;
         verify_ids(unbound_children)?;
         verify_ids(missing_halt)?;
+        verify_ids(due_stop_tickets)?;
         if case_moves
             .keys()
             .chain(missing_case_evidence.keys())
             .chain(missing_halt)
+            .chain(due_stop_tickets)
             .any(|ticket| !scope.contains(ticket))
         {
             return Err(PolicyError::InvalidInput(
@@ -444,9 +447,13 @@ impl Policy {
                         None
                     };
                     if let Some(conflict) = conflict {
-                        let authority = self.lane_rules.first().ok_or(
-                            PolicyError::InvalidPolicy("empty lane decision has no authority rule"),
-                        )?;
+                        let authority = self
+                            .lane_rules
+                            .iter()
+                            .find(|rule| rule.id == "LaneAuthorityRequired")
+                            .ok_or(PolicyError::InvalidPolicy(
+                                "empty lane decision has no authority rule",
+                            ))?;
                         let hold = authority
                             .branches
                             .first()
@@ -478,6 +485,7 @@ impl Policy {
             case_moves,
             missing_case_evidence,
             missing_halt,
+            due_stop_tickets,
             ..
         } = input
         else {
@@ -494,6 +502,7 @@ impl Policy {
                     missing_case_evidence.contains_key(ticket.as_str())
                 }
                 Some(Instruction::DeclareHalt) => missing_halt.contains(ticket),
+                Some(Instruction::CorrectStopDeclaration) => due_stop_tickets.contains(ticket),
                 _ => false,
             })
             .ok_or(PolicyError::InvalidInput(

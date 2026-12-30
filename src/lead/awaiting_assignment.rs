@@ -43,7 +43,7 @@ struct Origin {
 }
 
 #[derive(Eq, PartialEq)]
-struct NativeProof {
+pub(super) struct NativeProof {
     origin: Origin,
     first_model_turn: String,
     rollout: RolloutRevision,
@@ -445,6 +445,7 @@ fn decision(policy: &declared_policy::Policy) -> Result<Decision, &'static str> 
         case_moves: BTreeMap::new(),
         missing_case_evidence: BTreeMap::new(),
         missing_halt: vec![],
+        due_stop_tickets: vec![],
         missing_lane_source: None,
     };
     let result = policy
@@ -466,6 +467,27 @@ fn authenticated_native_stop(
     event: &Event,
     callback: &NativeChildHookCaller,
     spawn_granted: bool,
+) -> Result<NativeProof, &'static str> {
+    native_stop_proof(target, work, event, callback, spawn_granted, true)
+}
+
+pub(super) fn scoped_native_stop(
+    target: &Target,
+    work: &Snapshot,
+    event: &Event,
+    callback: &NativeChildHookCaller,
+    spawn_granted: bool,
+) -> Result<NativeProof, &'static str> {
+    native_stop_proof(target, work, event, callback, spawn_granted, false)
+}
+
+fn native_stop_proof(
+    target: &Target,
+    work: &Snapshot,
+    event: &Event,
+    callback: &NativeChildHookCaller,
+    spawn_granted: bool,
+    require_last_tool_outcome: bool,
 ) -> Result<NativeProof, &'static str> {
     let binding = &work.binding;
     let turn = event
@@ -494,9 +516,18 @@ fn authenticated_native_stop(
     }
     verify_generated_hooks(&files.home, target, spawn_granted)?;
     let (records, rollout) = native_history(&files.parent)?;
-    let (first_model_turn, assistant_item_id) =
-        verified_turn(&records, &binding.session, turn, message)
-            .ok_or("protected native main Stop or exact last tool outcome is unverified")?;
+    let (first_model_turn, assistant_item_id) = verified_turn_with_tool_check(
+        &records,
+        &binding.session,
+        turn,
+        message,
+        require_last_tool_outcome,
+    )
+    .ok_or(if require_last_tool_outcome {
+        "protected native main Stop or exact last tool outcome is unverified"
+    } else {
+        "protected native main Stop is unverified"
+    })?;
     callback.check_current()?;
     Ok(NativeProof {
         origin: Origin {
@@ -603,11 +634,22 @@ enum LastInvocation<'a> {
     Unverified,
 }
 
+#[cfg(test)]
 fn verified_turn(
     records: &[Value],
     session: &str,
     target: &str,
     message: &str,
+) -> Option<(String, String)> {
+    verified_turn_with_tool_check(records, session, target, message, true)
+}
+
+fn verified_turn_with_tool_check(
+    records: &[Value],
+    session: &str,
+    target: &str,
+    message: &str,
+    require_last_tool_outcome: bool,
 ) -> Option<(String, String)> {
     let header = records.first()?;
     if header["type"] != "session_meta"
@@ -763,7 +805,8 @@ fn verified_turn(
     (current == Some(target)
         && model
         && user_input
-        && matches!(last, None | Some(LastInvocation::Complete { .. })))
+        && (!require_last_tool_outcome
+            || matches!(last, None | Some(LastInvocation::Complete { .. }))))
     .then_some((first_model?.to_owned(), assistant?.to_owned()))
 }
 

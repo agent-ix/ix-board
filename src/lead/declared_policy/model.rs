@@ -32,6 +32,8 @@ pub(crate) enum Input {
         #[serde(default)]
         missing_halt: Vec<String>,
         #[serde(default)]
+        due_stop_tickets: Vec<String>,
+        #[serde(default)]
         missing_lane_source: Option<String>,
     },
     Build {
@@ -159,6 +161,7 @@ wire_enum!(Instruction {
     SelectedCaseMove,
     VerifyCaseEvidence,
     DeclareHalt,
+    CorrectStopDeclaration,
     InspectBuildResult,
 });
 wire_enum!(Disposition {

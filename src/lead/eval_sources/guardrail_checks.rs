@@ -165,9 +165,16 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
         .lane_rules
         .iter()
         .any(|rule| rule.id == guardrail_scenarios::AWAITING_ASSIGNMENT_RULE);
+    let stop_declarations = policy
+        .lane_rules
+        .iter()
+        .any(|rule| rule.id == guardrail_scenarios::STOP_DECLARATION_RULE);
     let registry: Vec<_> = case_ids
         .into_iter()
-        .chain(guardrail_scenarios::rule_ids(format, awaiting_assignment).map(str::to_owned))
+        .chain(
+            guardrail_scenarios::rule_ids(format, awaiting_assignment, stop_declarations)
+                .map(str::to_owned),
+        )
         .collect();
     let groups = policy.groups();
     let declared = groups

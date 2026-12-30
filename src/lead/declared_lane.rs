@@ -207,6 +207,7 @@ pub(crate) fn evaluate(
         case_moves,
         missing_case_evidence: missing,
         missing_halt,
+        due_stop_tickets: Vec::new(),
         missing_lane_source: authority_gap,
     })?;
     count(&mut counts, &lane);
