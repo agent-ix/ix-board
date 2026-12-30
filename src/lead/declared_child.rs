@@ -657,7 +657,7 @@ fn verify_role_manifest(
 }
 
 #[cfg(target_os = "linux")]
-fn read_role_manifest(path: &Path) -> Result<Value, &'static str> {
+pub(super) fn read_role_manifest(path: &Path) -> Result<Value, &'static str> {
     use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
 
@@ -808,7 +808,7 @@ fn matching_parent_call(
     }
 }
 
-fn read_parent_records(path: &Path) -> Result<Vec<Value>, &'static str> {
+pub(super) fn read_parent_records(path: &Path) -> Result<Vec<Value>, &'static str> {
     use rustix::fs::{Mode, OFlags, open};
     use std::{fs::File, os::unix::fs::MetadataExt};
 

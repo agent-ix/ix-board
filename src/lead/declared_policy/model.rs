@@ -141,6 +141,7 @@ wire_enum!(BuildPhase {
     Wake
 });
 wire_enum!(EffectResult {
+    AwaitAssignment,
     Unassigned,
     Hold,
     Move,
@@ -187,6 +188,7 @@ wire_enum!(IdentityField {
     RequestId
 });
 wire_enum!(Selector {
+    VerifiedEmptyLane,
     MissingLaneSource,
     NativeChildIdByteOrder,
     ScopeTicketOrder

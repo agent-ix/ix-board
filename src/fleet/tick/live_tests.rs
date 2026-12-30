@@ -209,8 +209,8 @@ impl PromQuery for CannedProm {
 struct TickSourcesWithReady<'a>(&'a LiveSources);
 
 impl TickSources for TickSourcesWithReady<'_> {
-    fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
-        Ok(BTreeMap::new())
+    fn assignments(&self) -> Result<super::super::AssignmentRead, Unread> {
+        Ok(Default::default())
     }
 
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
@@ -840,5 +840,46 @@ fn hosts_are_read_concurrently_in_order() {
         started.elapsed() < Duration::from_millis(800),
         "hosts were read one after another: {:?}",
         started.elapsed()
+    );
+}
+
+/// The report's scope read can succeed and the later assignment read lose a record: the lane's
+/// queue is then unknown, not empty.
+#[test]
+#[trace("FR-034-AC-54", "FR-038-AC-20")]
+fn a_scope_lost_only_in_the_assignment_read_routes_no_idle_lane() {
+    use super::super::{ActionKind, AssignmentRead};
+    let route = |read: AssignmentRead| {
+        let mut facts = TickFacts::default();
+        facts.take_assignments(read);
+        let mut report = idle_delivery_report();
+        reconcile_assignments(&mut facts, &mut report, Ok(BTreeMap::new()));
+        let routed = plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &TickSettings::default(),
+            interval_ms: 300_000,
+            facts: &facts,
+            capacity: &Capacity::default(),
+            orders: &StandingOrders::Missing,
+            open: &[],
+        })
+        .actions
+        .into_iter()
+        .any(|a| a.action.kind == ActionKind::RouteIdleLane);
+        (routed, facts)
+    };
+    assert!(route(AssignmentRead::default()).0);
+    let (routed, facts) = route(AssignmentRead {
+        lists: BTreeMap::new(),
+        unread: BTreeMap::from([("h:w:code".into(), "did not decode".into())]),
+    });
+    assert!(!routed);
+    assert_eq!(facts.remaining_count("h:w:code"), None);
+    assert!(
+        facts
+            .unavailable
+            .iter()
+            .any(|u| u.source == "relay.lane_scope")
     );
 }

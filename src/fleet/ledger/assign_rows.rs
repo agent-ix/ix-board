@@ -8,6 +8,7 @@
 use super::{Ledger, LedgerError, resolve_path};
 use crate::fleet::FleetConfig;
 use crate::fleet::assign::{AssignBus, AssignLedger, AssignReport, RegistryView};
+use crate::fleet::live::recording_gap_bounds;
 use crate::fleet::tick::TickSettings;
 use ix_trace_rs::implements;
 use rusqlite::{OptionalExtension, params};
@@ -147,8 +148,9 @@ impl AssignLedger for AssignSink {
 ///
 /// # Errors
 ///
-/// A ledger or relay read failure, or receipt history with a coverage gap other than retention
-/// (see [`unrecoverable_gaps`]).
+/// A ledger or relay read failure, a coverage gap that hides the whole history (see
+/// [`unrecoverable_gaps`]), or a recording gap that may hide the send of an action still unsent
+/// after the other receipts were recorded.
 #[implements("FR-039-AC-13")]
 pub fn record_action_sends(
     config: &FleetConfig,
@@ -166,13 +168,39 @@ pub fn record_action_sends(
     drop(ledger);
     let registry = bus.registry()?;
     let (receipts, gaps) = bus.receipt_history(since.saturating_sub(1_000))?;
-    let lost = unrecoverable_gaps(&gaps);
-    if !lost.is_empty() {
-        return Err(format!("receipt history is partial: {}", lost.join("; ")));
+    let mut recording = Vec::new();
+    let mut fatal = Vec::new();
+    for gap in unrecoverable_gaps(&gaps) {
+        match recording_gap_bounds(gap) {
+            Some(bounds) => recording.push(bounds),
+            None => fatal.push(gap),
+        }
+    }
+    if !fatal.is_empty() {
+        return Err(format!("receipt history is partial: {}", fatal.join("; ")));
     }
     let ledger = Ledger::open(&path, config).map_err(|e| e.to_string())?;
-    write_action_sends(&ledger.connection, settings, &registry, &receipts)
-        .map_err(|e| e.to_string())
+    let recorded = write_action_sends(
+        &ledger.connection,
+        settings,
+        &registry,
+        &receipts,
+        &recording,
+    )
+    .map_err(|e| e.to_string())?;
+    // A recording gap hides only the sends inside it. The sends outside it are recorded above;
+    // the read is lost only for an action that is still unsent and old enough to be inside.
+    let Some(&(start, end)) = recording.iter().max_by_key(|(_, end)| *end) else {
+        return Ok(recorded);
+    };
+    match oldest_unsent_action(&ledger).map_err(|e| e.to_string())? {
+        Some(oldest) if oldest <= end => Err(format!(
+            "relay recorded no complete receipts between relay ms {start} and {end}; {recorded} \
+             send(s) from the other receipts were recorded; an open action emitted before the \
+             gap ended may have been sent without a record"
+        )),
+        _ => Ok(recorded),
+    }
 }
 
 /// The coverage gaps that fail the read. A retention gap does not: it says the relay holds no
@@ -202,13 +230,15 @@ fn oldest_unsent_action(ledger: &Ledger) -> Result<Option<i64>, LedgerError> {
 }
 
 /// Matches each retained minder or orchestrator send to at most one action row in emission
-/// order.
+/// order. A send recorded after a recording gap is not matched to an action emitted before the
+/// gap ended: that action's own send may be the one the gap lost.
 #[implements("FR-039-AC-13")]
 fn write_action_sends(
     connection: &rusqlite::Connection,
     settings: &TickSettings,
     registry: &RegistryView,
     receipts: &[relay_core::receipts::ReceiptEvent],
+    recording_gaps: &[(i64, i64)],
 ) -> Result<usize, LedgerError> {
     let mut recorded = 0;
     for receipt in receipts
@@ -237,14 +267,21 @@ fn write_action_sends(
         } else {
             continue;
         };
+        let after_gap = recording_gaps
+            .iter()
+            .map(|&(_, end)| end)
+            .filter(|&end| end < sent_at)
+            .max()
+            .unwrap_or(i64::MIN);
         let action: Option<i64> = connection
             .query_row(
                 "SELECT a.id FROM action a WHERE a.target_addr=?1 AND a.emitted_at <= ?2
+                   AND a.emitted_at > ?4
                    AND a.resolved_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.action_id = a.id)
                    AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.receipt_id = ?3)
                  ORDER BY COALESCE(a.rung,0), a.emitted_at, a.id LIMIT 1",
-                params![recipient_addr, sent_at, receipt.original_id],
+                params![recipient_addr, sent_at, receipt.original_id, after_gap],
                 |row| row.get(0),
             )
             .optional()?;
@@ -297,6 +334,7 @@ mod tests {
     /// send of the orchestrator to it, with the coverage gaps the test chooses.
     struct GapBus {
         gaps: Vec<String>,
+        sent_at: i64,
     }
 
     const SENDER: &str = "test-server:test-workspace:test-orchestrator";
@@ -324,8 +362,8 @@ mod tests {
                 outcome: ReceiptOutcome::Queued,
                 sender: SENDER.to_owned(),
                 target: QUEUE.to_owned(),
-                event_time_ms: Some(3),
-                observed_at_ms: 3,
+                event_time_ms: Some(self.sent_at),
+                observed_at_ms: self.sent_at,
                 evidence: None,
                 reason: None,
                 handoff: None,
@@ -338,15 +376,35 @@ mod tests {
     }
 
     fn sends_after_reading_with(gaps: Vec<String>) -> (Result<usize, String>, i64) {
+        sends_after_reading(1, gaps)
+    }
+
+    fn sends_after_reading(actions: usize, gaps: Vec<String>) -> (Result<usize, String>, i64) {
+        let (result, sent) = sent_actions(&vec![2; actions], 3, gaps);
+        (result, i64::try_from(sent.len()).unwrap())
+    }
+
+    /// Reads one send at `sent_at` over one action per emission time; returns the emission
+    /// times of the actions that got a send.
+    fn sent_actions(
+        emitted: &[i64],
+        sent_at: i64,
+        gaps: Vec<String>,
+    ) -> (Result<usize, String>, Vec<i64>) {
         let (_directory, path) = test_ledger();
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "INSERT INTO tick(started_at,committed_at) VALUES(0,0);
-                 INSERT INTO action(tick_id,kind,lane,emitted_at,target_role,target_addr)
-                   VALUES(1,'need_ready_tickets',NULL,2,'planner','planner:one');",
-            )
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("INSERT INTO tick(started_at,committed_at) VALUES(0,0);")
             .unwrap();
+        for at in emitted {
+            connection
+                .execute(
+                    "INSERT INTO action(tick_id,kind,lane,emitted_at,target_role,target_addr)
+                       VALUES(1,'need_ready_tickets',NULL,?1,'planner','planner:one')",
+                    [at],
+                )
+                .unwrap();
+        }
         let config = FleetConfig {
             ledger_path: Some(path.clone()),
             ..FleetConfig::default()
@@ -355,12 +413,19 @@ mod tests {
             orchestrator: Some(SENDER.to_owned()),
             ..TickSettings::default()
         };
-        let result = record_action_sends(&config, &settings, &mut GapBus { gaps });
-        let rows = rusqlite::Connection::open(&path)
+        let result = record_action_sends(&config, &settings, &mut GapBus { gaps, sent_at });
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let sent = connection
+            .prepare(
+                "SELECT a.emitted_at FROM action_send s JOIN action a ON a.id=s.action_id
+                 ORDER BY a.emitted_at",
+            )
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM action_send", [], |row| row.get(0))
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        (result, rows)
+        (result, sent)
     }
 
     #[test]
@@ -390,19 +455,54 @@ mod tests {
         assert_eq!(rows, 0);
     }
 
+    /// The gap text `collect_receipts` gives the relay's merged recording-gap interval.
+    fn recording_gap(start: i64, end: i64) -> String {
+        format!(
+            "recording_gap: start_ms=Some({start}), end_ms=Some({end}); inspect interrupted receipt writes; do not mark missing observations complete"
+        )
+    }
+
+    /// One interrupted delivery leaves a recording gap in the relay for as long as the
+    /// receipts around it are retained; the sends recorded outside it still answer actions.
     #[test]
     #[trace("FR-039-AC-13")]
-    fn any_other_gap_fails_the_read_and_records_nothing() {
-        let (result, rows) = sends_after_reading_with(vec![
-            crate::fleet::live::retention_gap_text(1, 2),
-            "recording_gap: start_ms=Some(1), end_ms=Some(2)".to_owned(),
-        ]);
-        let error = result.expect_err("a recording gap fails the read");
-        assert!(
-            error.starts_with("receipt history is partial: recording_gap"),
-            "{error}"
+    fn a_recording_gap_still_records_the_sends_outside_it() {
+        assert_eq!(
+            sends_after_reading_with(vec![recording_gap(0, 1)]),
+            (Ok(1), 1)
         );
-        assert!(!error.contains("retention"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn a_recording_gap_over_a_still_unsent_action_is_named_after_recording() {
+        // Two actions to one recipient and one send recorded before the gap ended: the second
+        // stays unsent and is old enough for its send to be inside the gap.
+        let (result, rows) = sends_after_reading(2, vec![recording_gap(3, 4)]);
+        let error = result.expect_err("the unsent action depends on the gap");
+        assert!(error.contains("between relay ms 3 and 4"), "{error}");
+        assert_eq!(rows, 1, "the readable send is recorded all the same");
+    }
+
+    /// A send lost in the gap does not take the next send to the same recipient.
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn a_send_after_the_gap_answers_the_action_emitted_after_it() {
+        let (result, sent) = sent_actions(&[2, 5], 6, vec![recording_gap(3, 4)]);
+        assert_eq!(sent, [5], "{result:?}");
+        let error = result.expect_err("the older action's send may be in the gap");
+        assert!(error.contains("between relay ms 3 and 4"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn a_gap_that_hides_the_whole_history_fails_the_read_and_records_nothing() {
+        let (result, rows) = sends_after_reading_with(vec![
+            recording_gap(1, 2),
+            "no_instrumentation_start: requested_since_ms=1".to_owned(),
+        ]);
+        let error = result.expect_err("no instrumentation fails the read");
+        assert!(error.contains("no_instrumentation_start"), "{error}");
         assert_eq!(rows, 0);
     }
 
@@ -458,6 +558,7 @@ mod tests {
                 &settings,
                 &registry,
                 std::slice::from_ref(&receipt),
+                &[],
             )
             .unwrap()
         };

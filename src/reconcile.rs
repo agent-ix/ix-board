@@ -149,8 +149,11 @@ pub fn collect_github_evidence(
     search_unproven_branches(&repositories, issues, &mut evidence, &|arguments| {
         let mut command = Command::new("gh");
         command.args(arguments);
-        github_output(&mut command, "branch search", "branch search")
-            .map_err(|error| error.to_string())
+        github_output(&mut command, "branch search", "branch search").map_err(|error| match error {
+            // The search names the repository and operation itself.
+            ReconcileError::Github { message, .. } => message,
+            other => other.to_string(),
+        })
     });
     Ok(evidence)
 }
@@ -1126,19 +1129,78 @@ mod bounded_collection_tests {
     #[test]
     #[trace("FR-021-AC-6")]
     fn a_failed_branch_search_withholds_only_the_missing_branch_finding() {
-        let (mut issues, _) = super::tests::recorded_evidence();
-        issues.truncate(1);
-        issues[0].state_type = WorkflowStateType::Started;
-        issues[0].state_name = "In Progress".into();
-        issues[0].attachment_urls.clear();
-        issues[0].attachments_complete = true;
+        let (issues, recorded) = super::tests::recorded_evidence();
+        let project = crate::Project {
+            id: issues[0].project_id.clone().expect("fixture project"),
+            identifier: Some("SWM".into()),
+            name: "Program Review".into(),
+            updated_at: None,
+            description: String::new(),
+            content: None,
+            status: "Started".into(),
+            status_name: None,
+            status_category: Default::default(),
+            priority: 0,
+            sort_order: 0.0,
+            target_date: None,
+            team_keys: Vec::new(),
+            milestones: Vec::new(),
+            initiatives: Vec::new(),
+        };
+        let started = |identifier: &str| {
+            let mut issue = issues[0].clone();
+            issue.identifier = identifier.into();
+            issue.state_type = WorkflowStateType::Started;
+            issue.state_name = "In Progress".into();
+            issue.pull_requests.clear();
+            issue.attachment_urls.clear();
+            issue.attachments_complete = true;
+            issue.updated_at = Some("2026-01-01T00:00:00Z".into());
+            issue
+        };
+        let mut with_pull_request = recorded.pull_requests["agent-ix/reconcile-demo"][0].clone();
+        with_pull_request.head_ref_name = "me/swm-903".into();
+        let started_issues = [started("SWM-901"), started("SWM-902"), started("SWM-903")];
         let repositories = BTreeSet::from(["agent-ix/demo".to_owned()]);
-        let mut evidence = ReconcileEvidence::default();
-        search_unproven_branches(&repositories, &issues, &mut evidence, &|_| {
-            Err("did not finish within 1s".into())
-        });
-        let reason = &evidence.unsearched[&issues[0].identifier];
-        assert!(reason.contains("agent-ix/demo") && reason.contains("did not finish within"));
+        let mut evidence = ReconcileEvidence {
+            pull_requests: BTreeMap::from([("agent-ix/demo".to_owned(), vec![with_pull_request])]),
+            ..ReconcileEvidence::default()
+        };
+        search_unproven_branches(
+            &repositories,
+            &started_issues,
+            &mut evidence,
+            &|arguments| {
+                let query = arguments.join(" ");
+                assert!(!query.contains("SWM-903"), "it has a pull request: {query}");
+                Ok(br#"{"data":{"repository":{
+                "t0":{"nodes":[],"pageInfo":{"hasNextPage":true}},
+                "t1":{"nodes":[],"pageInfo":{"hasNextPage":false}}
+            }}}"#
+                    .to_vec())
+            },
+        );
+        let report = evaluate_reconcile(
+            &project,
+            &started_issues,
+            &evidence,
+            repositories.into_iter().collect(),
+            7,
+            1_800_000_000.0,
+        )
+        .expect("report");
+        assert_eq!(
+            report
+                .findings
+                .in_progress_without_pr_or_branch
+                .iter()
+                .map(|finding| finding.identifier.as_str())
+                .collect::<Vec<_>>(),
+            ["SWM-902"]
+        );
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("SWM-901"));
+        assert!(report.warnings[0].contains("agent-ix/demo"));
     }
 
     #[test]

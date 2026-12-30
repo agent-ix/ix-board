@@ -16,9 +16,7 @@ use crate::fleet::observed::Observed;
 use crate::fleet::pr_identity::contains_ticket;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, Sources, live};
 use crate::program_review::ProgramScope;
-use crate::reconcile::{
-    GithubCommand, ReconcileEvidence, ReconcilePullRequest, RepositoryReads, TicketBranches,
-};
+use crate::reconcile::{ReconcileEvidence, ReconcilePullRequest, RepositoryReads, TicketBranches};
 use crate::{LinearGraphQlSource, ReadPolicy, ReadService, WorkflowStateType};
 
 use super::{Binding, GuardError, Inventory, LaneObservation, Observation, Program};
@@ -208,6 +206,7 @@ pub(super) fn collect(
     let pauses = relay_snapshot
         .as_ref()
         .map_or_else(|_| BTreeMap::new(), |snapshot| snapshot.lane_pauses.clone());
+    let unread_scopes = unread_scopes(relay_snapshot.as_ref().ok());
     // Ownership comes only from the explicit ticket references of the lane scopes (FR-055).
     let scopes: Result<BTreeMap<String, crate::work_scope::Scope>, String> =
         match relay_snapshot.as_ref() {
@@ -280,7 +279,7 @@ pub(super) fn collect(
             let stage = Instant::now();
             let result = inventory(
                 scope,
-                assignments.as_ref(),
+                complete_ownership(assignments.as_ref(), &unread_scopes),
                 source_timeout(started, timeout, config.host_timeout)?,
             );
             timing("inventory", stage.elapsed());
@@ -348,6 +347,7 @@ pub(super) fn collect(
         (&pauses, &scopes),
         &mut faults,
     );
+    mark_unread_scopes(&mut lanes, &unread_scopes, &mut faults);
     let mut github_faults = BTreeMap::new();
     let inventory = match inventory_result {
         Ok(read) => {
@@ -367,8 +367,8 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
-    // Each GitHub repository that could not be read is its own named source; `inventory` holds
-    // the other reasons.
+    // Each gap in GitHub ownership evidence is its own named source; `inventory` holds the
+    // other reasons.
     let other_reasons = inventory
         .unavailable
         .iter()
@@ -624,6 +624,46 @@ fn lane_observations(
         .collect()
 }
 
+/// The lanes whose scope record the relay read could not decode, with why.
+#[implements("FR-054-AC-4", "FR-034-AC-54")]
+fn unread_scopes(snapshot: Option<&crate::fleet::RelaySnapshot>) -> BTreeMap<String, String> {
+    snapshot
+        .into_iter()
+        .flat_map(|snapshot| &snapshot.lane_errors)
+        .filter(|((_, source), _)| source == "relay.lane_scope")
+        .map(|((lane, _), error)| (lane.clone(), error.clone()))
+        .collect()
+}
+
+/// The assignment lists as the whole of who owns what: with any scope unread a ticket may be
+/// held by that lane, so ownership is not known and no ticket is unowned.
+#[implements("FR-054-AC-4", "FR-034-AC-54")]
+fn complete_ownership<'a>(
+    assignments: Option<&'a BTreeMap<String, Vec<String>>>,
+    unread: &BTreeMap<String, String>,
+) -> Option<&'a BTreeMap<String, Vec<String>>> {
+    assignments.filter(|_| unread.is_empty())
+}
+
+/// A lane with an unread scope holds an unknown queue, never an empty one. It is named as a
+/// fault whether or not it is paused or on the roster.
+#[implements("FR-054-AC-4", "FR-034-AC-54")]
+fn mark_unread_scopes(
+    lanes: &mut [LaneObservation],
+    unread: &BTreeMap<String, String>,
+    faults: &mut BTreeMap<String, String>,
+) {
+    for lane in lanes
+        .iter_mut()
+        .filter(|lane| unread.contains_key(&lane.lane))
+    {
+        lane.assignments = None;
+    }
+    for (lane, error) in unread {
+        faults.insert(format!("relay.lane_scope:{lane}"), bounded(error, 1000));
+    }
+}
+
 pub(super) fn connect(timeout: Duration) -> Result<Relay, GuardError> {
     let settings =
         load_core(CoreFlags::default()).map_err(|error| GuardError::Source(error.to_string()))?;
@@ -638,7 +678,8 @@ pub(super) fn connect(timeout: Duration) -> Result<Relay, GuardError> {
 struct GithubOwnership {
     evidence: ReconcileEvidence,
     /// Missing evidence by fault source, `github.pulls:<repository>` or
-    /// `github.branches:<repository>`, with the reason.
+    /// `github.branches:<repository>`, or `github.ownership:<ticket>` for a candidate whose
+    /// owner is unproven, with the reason.
     faults: BTreeMap<String, String>,
     /// A repository could not be read, so no candidate is proven unowned.
     unread_repository: bool,
@@ -701,10 +742,27 @@ fn inventory(
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
 ) -> Result<InventoryRead, GuardError> {
-    let deadline = Instant::now() + timeout;
-    inventory_with_sources(scope, assignments, timeout, &read_workspace, &|arguments| {
-        crate::reconcile::github_command_until(arguments, deadline)
-    })
+    inventory_with_sources(
+        scope,
+        assignments,
+        timeout,
+        &read_workspace,
+        &crate::reconcile::github_command_until,
+    )
+}
+
+/// Runs one `gh` invocation that is killed at the given deadline.
+type DeadlinedGithub<'a> = dyn Fn(&[String], Instant) -> Result<Vec<u8>, String> + Sync + 'a;
+
+/// The GitHub reads of one stage: each request has its own limit, and none outlives the stage.
+/// A hung repository therefore frees its reader and leaves the later stages their time.
+#[implements("FR-054-AC-8", "FR-054-AC-27")]
+fn github_stage<'a>(
+    github: &'a DeadlinedGithub<'a>,
+    stage_end: Instant,
+    per_request: Duration,
+) -> impl Fn(&[String]) -> Result<Vec<u8>, String> + Sync + 'a {
+    move |arguments| github(arguments, stage_end.min(Instant::now() + per_request))
 }
 
 /// Lists open pull requests while the workspace is read, then searches branches for the ready
@@ -715,13 +773,16 @@ fn inventory_with_sources(
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
     workspace_read: &(impl Fn(Duration) -> Result<crate::WorkspaceSnapshot, GuardError> + Sync),
-    github: &GithubCommand<'_>,
+    github: &DeadlinedGithub<'_>,
 ) -> Result<InventoryRead, GuardError> {
     let started = Instant::now();
     let repositories: BTreeSet<String> = scope.repos.iter().map(|repo| repo.name.clone()).collect();
+    // Pull requests may use half the window. The branch search follows with a quarter of its
+    // own, and the reads after the inventory keep what is left.
+    let listing = github_stage(github, started + timeout / 2, timeout / 4);
     let (snapshot, pull_requests) = std::thread::scope(|workers| {
         let pull_read = workers.spawn(|| {
-            let result = crate::reconcile::read_open_pull_requests(&repositories, github);
+            let result = crate::reconcile::read_open_pull_requests(&repositories, &listing);
             timing("github_pull_requests", started.elapsed());
             result
         });
@@ -733,10 +794,19 @@ fn inventory_with_sources(
         Ok::<_, GuardError>((workspace?, pull_requests))
     })?;
     let candidates = branch_candidates(scope, &snapshot, assignments, &pull_requests.read);
-    let branches = crate::reconcile::search_ticket_branches(&repositories, &candidates, github);
+    // A slow workspace read delays the search but does not take its time.
+    let search_end = (Instant::now() + timeout / 4).min(started + timeout);
+    let search = github_stage(github, search_end, timeout / 8);
+    let branches = crate::reconcile::search_ticket_branches(&repositories, &candidates, &search);
     timing("github_branches", started.elapsed());
-    let ownership = GithubOwnership::new(pull_requests, branches);
-    let inventory = evaluate_inventory(scope, &snapshot, assignments, &ownership, super::now_ms())?;
+    let mut ownership = GithubOwnership::new(pull_requests, branches);
+    let inventory = evaluate_inventory(
+        scope,
+        &snapshot,
+        assignments,
+        &mut ownership,
+        super::now_ms(),
+    )?;
     Ok(InventoryRead {
         inventory,
         snapshot,
@@ -859,7 +929,7 @@ fn evaluate_inventory(
     scope: &ProgramScope,
     snapshot: &crate::WorkspaceSnapshot,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
-    github: &GithubOwnership,
+    github: &mut GithubOwnership,
     now: i64,
 ) -> Result<Inventory, GuardError> {
     let observed_ms = snapshot.fetched_at.saturating_mul(1000);
@@ -944,7 +1014,15 @@ fn evaluate_inventory(
                 .iter()
                 .any(|pr| pr.status == crate::PullRequestStatus::Unknown)
         {
-            unavailable.push(format!("{} has unresolved branch/PR ownership; a branch alone does not prove a live worker", issue.identifier));
+            let reason = format!(
+                "{} has unresolved branch/PR ownership; a branch alone does not prove a live worker",
+                issue.identifier
+            );
+            github.faults.insert(
+                format!("github.ownership:{}", issue.identifier.to_lowercase()),
+                reason.clone(),
+            );
+            unavailable.push(reason);
             continue;
         }
         // An unread repository may hold the candidate's branch or pull request.
@@ -1002,7 +1080,7 @@ fn bounded(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coordinator::{Config, ResultKind};
+    use crate::coordinator::ResultKind;
     use crate::program_review::RepositoryRef;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
     use ix_trace_rs::trace;
@@ -1212,6 +1290,65 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-054-AC-4", "FR-034-AC-54")]
+    fn one_unread_scope_of_eleven_leaves_no_ticket_unowned_and_no_queue_empty() {
+        let (scope, snapshot, _) = fixture();
+        let names: BTreeSet<String> = (1..=11).map(|n| format!("draco:qsl:{n}")).collect();
+        let held: BTreeMap<String, Vec<String>> = names
+            .iter()
+            .filter(|name| *name != "draco:qsl:3")
+            .map(|name| (name.clone(), Vec::new()))
+            .collect();
+        let relay = crate::fleet::RelaySnapshot {
+            lane_errors: ["draco:qsl:3", "draco:other:paused"]
+                .into_iter()
+                .map(|lane| {
+                    (
+                        (lane.to_owned(), "relay.lane_scope".to_owned()),
+                        "did not decode".to_owned(),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let unread = unread_scopes(Some(&relay));
+        let ready = |assignments| {
+            let inventory = evaluate_inventory(
+                &scope,
+                &snapshot,
+                assignments,
+                &mut GithubOwnership::default(),
+                1_000_000,
+            )
+            .expect("inventory");
+            (inventory.ready, inventory.evidence_complete)
+        };
+        assert_eq!(ready(Some(&held)), (vec!["SWM-101".to_owned()], true));
+        assert_eq!(
+            ready(complete_ownership(Some(&held), &unread)),
+            (Vec::new(), false)
+        );
+        let mut faults = BTreeMap::new();
+        let mut lanes = lane_observations(
+            &lane_report(ClassKind::Idle, 1_000),
+            &names,
+            Some(&held),
+            &BTreeMap::new(),
+            (&BTreeMap::new(), &BTreeMap::new()),
+            &mut faults,
+        );
+        mark_unread_scopes(&mut lanes, &unread, &mut faults);
+        let unknown: Vec<&str> = lanes
+            .iter()
+            .filter(|lane| lane.assignments.is_none())
+            .map(|lane| lane.lane.as_str())
+            .collect();
+        assert_eq!(unknown, ["draco:qsl:3"]);
+        assert!(faults.contains_key("relay.lane_scope:draco:qsl:3"));
+        assert!(faults.contains_key("relay.lane_scope:draco:other:paused"));
+    }
+
+    #[test]
     #[trace("FR-054-AC-22")]
     fn coordinator_separates_authorized_starts_from_started_duties() {
         for (name, state, project, actionable, start) in [
@@ -1255,7 +1392,7 @@ mod tests {
                 &scope,
                 &snapshot,
                 Some(&assignments),
-                &GithubOwnership::default(),
+                &mut GithubOwnership::default(),
                 1_000_000,
             )
             .expect("inventory");
@@ -1276,7 +1413,7 @@ mod tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            &GithubOwnership::default(),
+            &mut GithubOwnership::default(),
             1_000_000,
         )
         .expect("complete inventory");
@@ -1373,7 +1510,7 @@ mod tests {
                 Some(&assignments),
                 Duration::from_secs(5),
                 &workspace_read,
-                &|arguments| fake_github(&branches, arguments, &calls),
+                &|arguments, _| fake_github(&branches, arguments, &calls),
             )
             .expect("bounded ownership read");
             assert_eq!(
@@ -1381,7 +1518,13 @@ mod tests {
                 2,
                 "one pull request listing and one branch search, whatever the branch count"
             );
-            assert!(read.github_faults.is_empty());
+            assert_eq!(
+                read.github_faults
+                    .keys()
+                    .any(|source| source.starts_with("github.ownership:")),
+                held
+            );
+            assert_eq!(read.github_faults.len(), usize::from(held));
             assert_eq!(read.inventory.ready.is_empty(), held);
             assert_eq!(read.inventory.evidence_complete, !held);
         }
@@ -1403,7 +1546,7 @@ mod tests {
             Ok(snapshot)
         };
         let demo_reads = std::sync::atomic::AtomicUsize::new(0);
-        let github = |arguments: &[String]| {
+        let github = |arguments: &[String], deadline: Instant| {
             let slow = arguments
                 .iter()
                 .any(|argument| argument.contains(SLOW) || argument == "name=slow");
@@ -1415,20 +1558,21 @@ mod tests {
             crate::agents::run_with_output_limit(
                 &mut command,
                 None,
-                Duration::from_millis(50),
+                deadline.saturating_duration_since(Instant::now()),
                 1024,
             )
             .map(String::into_bytes)
             .map_err(|error| error.to_string())
         };
-        let read = inventory_with_sources(
-            &scope,
-            Some(&assignments),
-            Duration::from_secs(5),
-            &workspace_read,
-            &github,
-        )
-        .expect("a bounded source failure remains an inventory observation");
+        let window = Duration::from_secs(8);
+        let started = Instant::now();
+        let read =
+            inventory_with_sources(&scope, Some(&assignments), window, &workspace_read, &github)
+                .expect("a bounded source failure remains an inventory observation");
+        assert!(
+            started.elapsed() < window * 3 / 4,
+            "the reads after the inventory keep part of the window"
+        );
         assert_eq!(demo_reads.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(
             read.github_faults.keys().collect::<Vec<_>>(),
@@ -1496,6 +1640,144 @@ mod tests {
             .expect("persist scope conflict");
         assert_eq!(outside.result, ResultKind::Unknown);
         assert!(outside.lanes[0].unavailable.is_some());
+
+        // One lane whose continuation could not be read costs that lane only.
+        let mut unread = lanes_holding("SWM-101");
+        unread.faults.insert(
+            "annotation:draco:qsl:code".into(),
+            "coordinator continuation evidence is unavailable for this lane".into(),
+        );
+        let report = store
+            .observe("qsl", &entry, unread.clone())
+            .expect("persist unverified lane");
+        assert_eq!(report.result, ResultKind::Waiting);
+        assert!(!report.evidence_complete);
+        unread.lanes[0].class = ClassKind::Idle;
+        let idle = store
+            .observe("qsl", &entry, unread)
+            .expect("persist unverified idle lane");
+        assert_ne!(idle.result, ResultKind::Waiting);
+
+        // An unread lane scope leaves ownership unknown; it is not a GitHub-only gap.
+        let mut unscoped = lanes_holding("SWM-101");
+        let lost = BTreeMap::from([("draco:qsl:code".to_owned(), "did not decode".to_owned())]);
+        mark_unread_scopes(&mut unscoped.lanes, &lost, &mut unscoped.faults);
+        let report = store
+            .observe("qsl", &entry, unscoped)
+            .expect("persist unread scope");
+        assert_eq!(report.result, ResultKind::Unknown);
+    }
+
+    /// Runs the inventory over `scope` with a GitHub that answers from `branches`, and returns it
+    /// with the number of `gh` calls made.
+    fn read_inventory(
+        scope: &ProgramScope,
+        snapshot: &WorkspaceSnapshot,
+        assignments: Option<&BTreeMap<String, Vec<String>>>,
+        branches: &[String],
+    ) -> (InventoryRead, usize) {
+        let fetched_at = crate::coordinator::now_ms().div_euclid(1000);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let read = inventory_with_sources(
+            scope,
+            assignments,
+            Duration::from_secs(5),
+            &|_| {
+                let mut snapshot = snapshot.clone();
+                snapshot.fetched_at = fetched_at;
+                Ok(snapshot)
+            },
+            &|arguments, _| fake_github(branches, arguments, &calls),
+        )
+        .expect("ownership read");
+        (read, calls.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[test]
+    #[trace("FR-054-AC-27")]
+    fn a_claimed_ticket_or_an_empty_ready_queue_searches_no_branch() {
+        let (scope, snapshot, assignments) = fixture();
+        let claimed = BTreeMap::from([("draco:qsl:code".to_owned(), vec!["SWM-101".to_owned()])]);
+        let (read, calls) = read_inventory(&scope, &snapshot, Some(&claimed), &[]);
+        assert_eq!(calls, 1, "the pull request listing only");
+        assert!(read.inventory.ready.is_empty() && read.inventory.evidence_complete);
+
+        let mut backlog = snapshot.clone();
+        backlog.issues[0].state = "Backlog".into();
+        backlog.issues[0].state_name = "Backlog".into();
+        backlog.issues[0].state_type = WorkflowStateType::Backlog;
+        let (read, calls) = read_inventory(&scope, &backlog, Some(&assignments), &[]);
+        assert_eq!(calls, 1, "no candidate, so no search");
+        assert!(read.inventory.ready.is_empty() && read.inventory.evidence_complete);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-4", "FR-054-AC-27")]
+    fn an_unread_lane_scope_searches_no_branch_and_leaves_ownership_unknown() {
+        let (scope, snapshot, assignments) = fixture();
+        let lost = BTreeMap::from([("draco:qsl:code".to_owned(), "did not decode".to_owned())]);
+        let held = complete_ownership(Some(&assignments), &lost);
+        let branches = ["old/swm-101-try".to_owned()];
+        let (read, calls) = read_inventory(&scope, &snapshot, held, &branches);
+        assert_eq!(calls, 1, "the pull request listing only");
+        assert!(read.inventory.ready.is_empty() && !read.inventory.evidence_complete);
+        assert!(read.github_faults.is_empty(), "{:?}", read.github_faults);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-27")]
+    fn a_candidate_tied_only_to_a_branch_is_its_own_source() {
+        let (scope, snapshot, assignments) = fixture();
+        let branches = ["old/swm-101-try".to_owned()];
+        let (read, _) = read_inventory(&scope, &snapshot, Some(&assignments), &branches);
+        assert_eq!(
+            read.github_faults.keys().collect::<Vec<_>>(),
+            ["github.ownership:swm-101"]
+        );
+        assert!(read.inventory.ready.is_empty() && !read.inventory.evidence_complete);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-054-AC-8", "FR-054-AC-27")]
+    fn a_hung_branch_search_is_cut_off_inside_the_source_window() {
+        let (scope, snapshot, assignments) = fixture();
+        let fetched_at = crate::coordinator::now_ms().div_euclid(1000);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let window = Duration::from_secs(8);
+        let started = Instant::now();
+        let read = inventory_with_sources(
+            &scope,
+            Some(&assignments),
+            window,
+            &|_| {
+                let mut snapshot = snapshot.clone();
+                snapshot.fetched_at = fetched_at;
+                Ok(snapshot)
+            },
+            &|arguments, deadline| {
+                if !arguments.iter().any(|argument| argument == "graphql") {
+                    return fake_github(&[], arguments, &calls);
+                }
+                let mut command = std::process::Command::new("sleep");
+                command.arg("30");
+                crate::agents::run_with_output_limit(
+                    &mut command,
+                    None,
+                    deadline.saturating_duration_since(Instant::now()),
+                    1024,
+                )
+                .map(String::into_bytes)
+                .map_err(|error| error.to_string())
+            },
+        )
+        .expect("a bounded search failure remains an inventory observation");
+        assert!(started.elapsed() < window / 2);
+        assert_eq!(
+            read.github_faults.keys().collect::<Vec<_>>(),
+            [&format!("github.branches:{DEMO}")]
+        );
+        assert!(read.inventory.ready.is_empty());
     }
 
     #[test]
@@ -1509,7 +1791,7 @@ mod tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            &GithubOwnership::default(),
+            &mut GithubOwnership::default(),
             1_000_000,
         )
         .expect("partial inventory");
@@ -1533,9 +1815,14 @@ mod tests {
             "agent-ix/reconcile-demo".into(),
             vec!["old/swm-101-abandoned".into()],
         );
-        let inventory =
-            evaluate_inventory(&scope, &snapshot, Some(&assignments), &github, 1_000_000)
-                .expect("partial inventory");
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            &mut github,
+            1_000_000,
+        )
+        .expect("partial inventory");
         assert!(inventory.ready.is_empty());
         assert!(!inventory.evidence_complete);
         assert!(
@@ -1566,7 +1853,7 @@ mod tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            &GithubOwnership::default(),
+            &mut GithubOwnership::default(),
             1_000_000,
         )
         .expect("complete multi-team inventory");
@@ -1992,7 +2279,7 @@ mod rollout_tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            &GithubOwnership::default(),
+            &mut GithubOwnership::default(),
             1_000_000,
         )
         .expect("fresh scoped inventory");
@@ -2012,7 +2299,7 @@ mod rollout_tests {
             &scope,
             &snapshot,
             Some(&assignments),
-            &GithubOwnership::default(),
+            &mut GithubOwnership::default(),
             1_000_000,
         )
         .expect("partial inventory");

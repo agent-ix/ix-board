@@ -290,7 +290,7 @@ impl Ctx<'_> {
             lanes.insert(row.lane.clone(), (Some(row), evidence));
         }
         for (index, defect) in report.defects.iter().enumerate() {
-            if !defect.kind.is_lane_evidence() {
+            if !defect.kind.is_lane_evidence() || defect.repaired_by_orchestrator() {
                 continue;
             }
             let Some(lane) = defect.lane.as_ref() else {
@@ -372,7 +372,9 @@ impl Ctx<'_> {
     fn fix_source(&mut self) {
         let input = self.input;
         for (defect, seen) in input.report.defects.iter().zip(input.first_seen) {
-            let lane_scoped = defect.lane.is_some() && defect.kind.is_lane_evidence();
+            let lane_scoped = defect.lane.is_some()
+                && defect.kind.is_lane_evidence()
+                && !defect.repaired_by_orchestrator();
             if matches!(
                 defect.kind,
                 DefectKind::StaleRegistration
@@ -1319,5 +1321,51 @@ mod tests {
                 .all(|action| action.action.kind != ActionKind::NeedReadyTickets)
         );
         assert_eq!(result.resolved.len(), 1);
+    }
+
+    /// Only the orchestrator can rewrite a corrupt scope record, so it is told at once.
+    #[trace("FR-034-AC-54", "FR-038-AC-9")]
+    #[test]
+    fn a_corrupt_lane_scope_is_routed_to_the_orchestrator_not_the_lane() {
+        let lane = "host-a:team:quiet";
+        let report = FleetReport {
+            open_prs_observed_ms: None,
+            schema_version: 3,
+            evidence_complete: false,
+            run_ms: 1_000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: vec![Defect::for_lane(
+                DefectKind::UnreadableSource,
+                "relay.lane_scope",
+                "host-a",
+                lane,
+                "record did not decode",
+                1_000,
+            )],
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let settings = TickSettings {
+            orchestrator: Some("host-a:team:orchestrator".to_owned()),
+            ..TickSettings::default()
+        };
+        let actions = plan(&PlanInput {
+            report: &report,
+            first_seen: &[Some(1_000)],
+            settings: &settings,
+            interval_ms: 300_000,
+            facts: &TickFacts::default(),
+            capacity: &Capacity::default(),
+            orders: &StandingOrders::Missing,
+            open: &[],
+        })
+        .actions;
+        let routed: Vec<_> = actions
+            .iter()
+            .map(|a| (a.action.kind, a.action.target.role))
+            .collect();
+        assert_eq!(routed, [(ActionKind::FixSource, "orchestrator")]);
     }
 }

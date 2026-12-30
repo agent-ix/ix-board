@@ -18,6 +18,8 @@ use reqwest::header::HeaderMap;
 use serde_json::json;
 
 const NOW: i64 = 1_800_000_000_000;
+/// The held gate needs 251 more of 2,500 requests refilled over its 5,000 ms window.
+const HOLD_CLEARS: i64 = NOW + 502;
 
 #[derive(Clone)]
 struct SourceClock(Arc<AtomicI64>);
@@ -149,7 +151,7 @@ fn stale_sdk_read_retains_atomic_quota_reason_and_successful_age() {
         other => panic!("expected typed quota refusal, got {other:?}"),
     };
     assert_eq!(captured.state, QuotaState::ServerReserveHeld);
-    assert_eq!(captured.next_reevaluation_at, Some(NOW + 5000));
+    assert_eq!(captured.next_reevaluation_at, Some(HOLD_CLEARS));
     assert_eq!(captured.blockers.len(), 1);
     assert_eq!(
         captured.blockers[0].dimension,
@@ -263,7 +265,7 @@ fn bounded_sdk_read_returns_typed_refusal_without_stale_snapshot() {
         .quota_decision()
         .expect("typed refusal in returned error");
     assert_eq!(decision.state, QuotaState::ServerReserveHeld);
-    assert_eq!(decision.next_reevaluation_at, Some(NOW + 5000));
+    assert_eq!(decision.next_reevaluation_at, Some(HOLD_CLEARS));
     assert_eq!(
         service
             .force_refresh_workspace()
@@ -395,7 +397,7 @@ fn native_summary_envelope_keeps_legacy_api_and_captured_quota_outcome() {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("Unix time");
-    let until = i64::try_from(now.as_millis()).expect("millisecond range") + 60_000;
+    let until = i64::try_from(now.as_millis()).expect("millisecond range") + 3_600_000;
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-ratelimit-requests-remaining",
@@ -415,7 +417,11 @@ fn native_summary_envelope_keeps_legacy_api_and_captured_quota_outcome() {
         panic!("native summary must expose typed quota refusal")
     };
     assert_eq!(decision.state, QuotaState::ServerReserveHeld);
-    assert_eq!(decision.next_reevaluation_at, Some(until));
+    let clears = decision.next_reevaluation_at.expect("refill time");
+    assert!(
+        clears > decision.evaluated_at && clears < until,
+        "the refill ends the hold before the reset"
+    );
     assert_eq!(fallback.read.data, legacy.data);
     assert_eq!(fallback.read.last_successful_sync, 1000);
     assert_eq!(fallback.read.last_full_reconciliation, 900);

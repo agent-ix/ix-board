@@ -3,8 +3,11 @@
 
 //! Offline inspection of dataset provenance and the shared Linear allocation.
 
-use crate::quota::{QuotaConfig, QuotaGate, QuotaStatus, RequestCallerCount};
+use crate::quota::{
+    ClassAdmission, QuotaConfig, QuotaGate, QuotaStatus, RequestCallerCount, RequestClass,
+};
 use crate::{Clock, Error, SystemClock};
+use ix_trace_rs::implements;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::Path;
@@ -239,7 +242,7 @@ pub fn render_text(status: &CacheStatus) -> String {
                 .map_or_else(|| "unknown".to_owned(), |value| value.to_string())
         ),
         format!(
-            "local budget: requests {}/{}, complexity {}/{}",
+            "local usage this window: requests {} (fallback allocation {}), complexity {} (fallback allocation {}); the allocation applies only without a live server observation",
             status.quota.requests_used,
             status.quota.request_budget,
             status.quota.complexity_used,
@@ -257,8 +260,12 @@ pub fn render_text(status: &CacheStatus) -> String {
     lines.push("caller requests, last hour:".to_owned());
     for caller in &status.caller_requests_last_hour {
         lines.push(format!(
-            "  {} | program: {} | lane: {} | requests: {}",
+            "  {} | class: {} | program: {} | lane: {} | requests: {}",
             caller.command,
+            match caller.class {
+                RequestClass::Operator => "operator",
+                RequestClass::Background => "background",
+            },
             caller.program.as_deref().unwrap_or("not recorded"),
             caller.lane.as_deref().unwrap_or("not recorded"),
             caller.requests
@@ -273,25 +280,39 @@ pub struct EvaluatedCacheStatus {
     /// Existing counters and dataset provenance, with unchanged meanings.
     #[serde(flatten)]
     pub status: CacheStatus,
-    /// Explanation for a conservative 10,000-unit GraphQL request estimate.
+    /// Explanation for a conservative 10,000-unit GraphQL request estimate of an operator call.
     pub decision: crate::quota::QuotaDecision,
+    /// Deciding gate and its numbers for operator calls, then for background calls.
+    pub admission: Vec<ClassAdmission>,
 }
 
 /// Reads cache status and evaluates a labeled request without credentials or network.
+#[implements("FR-032-AC-14")]
 pub fn read_status_with_decision(path: &Path) -> Result<EvaluatedCacheStatus, Error> {
     let status = read_status(path)?;
-    let decision = QuotaGate::open(
+    let gate = QuotaGate::open(
         path,
         &QuotaConfig::from_config(crate::settings::load()?.as_ref())?,
-    )?
-    .decision(crate::quota::UNKNOWN_COMPLEXITY)?;
-    Ok(EvaluatedCacheStatus { status, decision })
+    )?;
+    let operator = gate.admission(crate::quota::UNKNOWN_COMPLEXITY, RequestClass::Operator)?;
+    let background = gate.admission(crate::quota::UNKNOWN_COMPLEXITY, RequestClass::Background)?;
+    Ok(EvaluatedCacheStatus {
+        status,
+        decision: operator.decision.clone(),
+        admission: vec![operator, background],
+    })
 }
 
 /// Labeled text equivalent of the evaluated offline JSON envelope.
 pub fn render_evaluated_text(status: &EvaluatedCacheStatus) -> String {
     format!(
-        "{}\nquota decision: {}\nendpoint: {} | estimated_complexity: {}\nblockers: {}\nserver evidence: {}\nlocal generation: {} | local window deadline: {}",
+        "{}\n{}\nquota decision: {}\nendpoint: {} | estimated_complexity: {}\nblockers: {}\nserver evidence: {}\nlocal generation: {} | local window deadline: {}",
+        status
+            .admission
+            .iter()
+            .map(|admission| format!("gate: {}", admission.explanation))
+            .collect::<Vec<_>>()
+            .join("\n"),
         render_text(&status.status),
         status.decision,
         status.decision.endpoint,

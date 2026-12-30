@@ -271,6 +271,8 @@ roadmap.
 SWM-185 adds [FR-032](./functional/FR-032-quota-admission-recovery.md) to
 distinguish quota admission states, expire paired server observations, and expose
 typed refresh outcomes without changing existing public struct construction.
+SWM-1528 revises FR-031 and FR-032: Linear's remaining quota decides admission, the
+local allocation is a fallback, and a share is kept for operator calls.
 
 SWM-184 adds [US-010](./usecase/US-010-read-within-linear-quota.md),
 [FR-030](./functional/FR-030-incremental-linear-cache.md), and

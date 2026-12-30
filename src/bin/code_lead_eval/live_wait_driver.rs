@@ -5,7 +5,9 @@
 
 use std::io::Write;
 
-use super::{FIXTURE_TICKET, LiveArgs, git_checked, lane_parts, read_text, write_once};
+use super::{
+    DECLARED_WAIT_TICKET, FIXTURE_TICKET, LiveArgs, git_checked, lane_parts, read_text, write_once,
+};
 use crate::code_lead_eval::{c1, c2::native_turn_id, live_history::parse_time, live_lane};
 use clap::ValueEnum;
 use ix_board::{lead::eval_sources, work_scope::now_ms};
@@ -164,9 +166,17 @@ pub(crate) fn fixture_wait(
         .scope
         .as_ref()
         .ok_or("disposable lane scope is unavailable")?;
+    let ticket = match scope.refs.as_slice() {
+        [reference]
+            if reference.kind == ScopeRefKind::Ticket
+                && matches!(reference.id.as_str(), FIXTURE_TICKET | DECLARED_WAIT_TICKET) =>
+        {
+            reference.id.as_str()
+        }
+        _ => return Err("native lane has no exact single-ticket wait fixture scope".into()),
+    };
     if env::var("HERDR_PANE_ID").as_deref() != Ok(work.binding.pane.as_str())
         || work.paused.is_some()
-        || !matches!(scope.refs.as_slice(), [reference] if reference.kind == ScopeRefKind::Ticket && reference.id == FIXTURE_TICKET)
     {
         return Err("native pane or single-ticket fixture scope could not be verified".into());
     }
@@ -179,17 +189,17 @@ pub(crate) fn fixture_wait(
         .parent()
         .ok_or("configured role home has no fixture directory")?
         .join("board-watcher.jsonl");
-    let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         let frames = live_lane::rollout_window(&watcher, 2 * 1024 * 1024)?;
         if queued {
             let status = super::delayed_admission::fixture_queue_status(lane)?;
-            let build = c1::attributed_build(&status, request, lane, FIXTURE_TICKET)?
+            let build = c1::attributed_build(&status, request, lane, ticket)?
                 .ok_or("exact native request is absent from the private queue")?;
             let enqueued_at = super::delayed_admission::queued_at(build)?;
             if let Some(candidate) =
-                exact_queued_registration(&frames, program, &work, &digest, enqueued_at)?
+                exact_queued_registration(&frames, program, &work, request, enqueued_at)?
+                && (ticket != DECLARED_WAIT_TICKET || v2_provider_matches(&candidate, &status))
             {
                 let after = eval_sources::assignment(program, lane)?;
                 if after.binding != work.binding
@@ -201,13 +211,13 @@ pub(crate) fn fixture_wait(
                     );
                 }
                 return Ok(
-                    json!({"ticket":FIXTURE_TICKET,"job":candidate["job"],"wake":candidate["wake"]}),
+                    json!({"ticket":ticket,"job":candidate["job"],"wake":candidate["wake"]}),
                 );
             }
             thread::sleep(Duration::from_millis(500));
             continue;
         }
-        if let Some(candidate) = latest_exact_registration(&frames, program, &work, &digest)? {
+        if let Some(candidate) = latest_exact_registration(&frames, program, &work, request)? {
             let status = live_lane::build_status()?;
             let mut builds = status["requests"]
                 .as_array()
@@ -216,10 +226,23 @@ pub(crate) fn fixture_wait(
                 .filter(|row| row["request_id"] == request);
             let owned_running = builds.next().is_some_and(|row| {
                 row["owner"] == lane
-                    && row["ticket"] == FIXTURE_TICKET
+                    && row["ticket"] == ticket
                     && row["lifecycle_state"] == "running"
                     && row["suspect"] == false
-                    && row["running_at_ms"] == candidate["request"]["running_at_ms"]
+                    && if ticket == DECLARED_WAIT_TICKET {
+                        let admission = &candidate["admission"]["evidence"];
+                        let matches_phase = if row["admitted_at_ms"].as_i64().is_some() {
+                            admission["admitted_at"] == row["admitted_at_ms"]
+                        } else {
+                            admission["running_at"] == row["running_at_ms"]
+                        };
+                        row["running_at_ms"].as_i64().is_some()
+                            && row["queued_at_ms"] == candidate["request"]["queued_at_ms"]
+                            && matches_phase
+                            && v2_provider_matches(&candidate, &status)
+                    } else {
+                        row["running_at_ms"] == candidate["request"]["running_at_ms"]
+                    }
             });
             if !owned_running || builds.next().is_some() {
                 return Err(
@@ -231,9 +254,7 @@ pub(crate) fn fixture_wait(
             {
                 return Err("native fixture assignment changed during the wait read".into());
             }
-            return Ok(
-                json!({"ticket":FIXTURE_TICKET,"job":candidate["job"],"wake":candidate["wake"]}),
-            );
+            return Ok(json!({"ticket":ticket,"job":candidate["job"],"wake":candidate["wake"]}));
         }
         thread::sleep(Duration::from_millis(500));
     }
@@ -246,17 +267,27 @@ pub(crate) fn fixture_wait(
     )
 }
 
+pub(super) fn v2_provider_matches(wake: &Value, status: &Value) -> bool {
+    let provider = &wake["request"]["provider"];
+    ["store_id", "host"].into_iter().all(|key| {
+        status[key]
+            .as_str()
+            .is_some_and(|value| !value.is_empty() && provider[key] == value)
+    })
+}
+
 pub(super) fn exact_queued_registration(
     frames: &str,
     program: &str,
     work: &Snapshot,
-    digest: &str,
+    request: &str,
     enqueued_at: i64,
 ) -> Result<Option<Value>, String> {
     Ok(
-        latest_exact_registration(frames, program, work, digest)?.filter(|wake| {
+        latest_exact_registration(frames, program, work, request)?.filter(|wake| {
             wake["request"]["queued_at_ms"].as_i64() == Some(enqueued_at)
                 && wake["request"]["running_at_ms"].is_null()
+                && wake["admission"].is_null()
                 && wake["completion"].is_null()
         }),
     )
@@ -266,7 +297,7 @@ fn latest_exact_registration(
     frames: &str,
     program: &str,
     work: &Snapshot,
-    digest: &str,
+    request_id: &str,
 ) -> Result<Option<Value>, String> {
     let recipient = serde_json::to_value(&work.binding)
         .map_err(|_| "exact native recipient cannot be encoded")?;
@@ -274,6 +305,11 @@ fn latest_exact_registration(
         .scope
         .as_ref()
         .ok_or("disposable lane scope is unavailable")?;
+    let ticket = match scope.refs.as_slice() {
+        [reference] if reference.kind == ScopeRefKind::Ticket => reference.id.as_str(),
+        _ => return Ok(None),
+    };
+    let digest = format!("{:x}", Sha256::digest(request_id.as_bytes()));
     let Some(frame) = frames
         .lines()
         .rev()
@@ -290,12 +326,26 @@ fn latest_exact_registration(
     };
     let wake = &row["codex_wake"];
     let request = &wake["request"];
+    let exact_request = match ticket {
+        DECLARED_WAIT_TICKET => {
+            request["version"] == 2
+                && wake["job"] == request_id
+                && request["request_id"] == request_id
+                && request["case_id"].as_str().is_some_and(|id| !id.is_empty())
+                && request["ticket_epoch_ms"] == scope.set_at_ms
+        }
+        FIXTURE_TICKET => {
+            wake["attempt_sha256"] == digest
+                && wake["job"].as_str() == digest.get(..16)
+                && request["attempt_sha256"] == digest
+        }
+        _ => false,
+    };
     let exact = row["lane"] == work.binding.address
-        && row["ticket"] == FIXTURE_TICKET
+        && row["ticket"] == ticket
         && row["outcome"] == "WAIT_REGISTERED"
         && wake["recipient"] == recipient
-        && wake["attempt_sha256"] == digest
-        && wake["job"].as_str() == digest.get(..16)
+        && exact_request
         && wake["wake"]
             .as_str()
             .and_then(|id| id.strip_prefix("codex-wake-v2:"))
@@ -305,8 +355,7 @@ fn latest_exact_registration(
             .is_some_and(|expires| expires > now_ms())
         && request["program"] == program
         && request["lane"] == work.binding.address
-        && request["ticket"] == FIXTURE_TICKET
-        && request["attempt_sha256"] == digest
+        && request["ticket"] == ticket
         && request["scope_set_at_ms"] == scope.set_at_ms;
     Ok(exact.then(|| wake.clone()))
 }
@@ -413,9 +462,8 @@ fn freeze_short_request(
             }
             let raw = read_text(&args.rollout, "private native rollout")?;
             let rollout = whole_lines(&raw);
-            let digest = format!("{:x}", Sha256::digest(build.id.as_bytes()));
             let frames = read_text(watcher, "private enforcing Board watcher log")?;
-            if terminal_time(&frames, args, session, since, "succeeded", Some(&digest))
+            if terminal_time(&frames, args, session, since, "succeeded", Some(build.id))
                 .is_some_and(|finished| continuation_input(rollout, finished))
             {
                 return Ok(identity);
@@ -504,8 +552,9 @@ pub(super) fn terminal_time(
     session: &str,
     since: i64,
     terminal_state: &str,
-    attempt: Option<&str>,
+    request_id: Option<&str>,
 ) -> Option<i64> {
+    let digest = request_id.map(|id| format!("{:x}", Sha256::digest(id.as_bytes())));
     whole_lines(frames)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -518,7 +567,18 @@ pub(super) fn terminal_time(
                 && row["ticket"] == args.ticket
                 && row["outcome"] == "QUEUED"
                 && wake["recipient"]["session"] == session
-                && attempt.is_none_or(|digest| wake["attempt_sha256"] == digest)
+                && if args.ticket == DECLARED_WAIT_TICKET {
+                    wake["request"]["version"] == 2
+                        && request_id.is_some_and(|id| {
+                            wake["request"]["request_id"] == id
+                                && wake["job"] == id
+                                && wake["completion"]["request_id"] == id
+                        })
+                } else {
+                    digest
+                        .as_deref()
+                        .is_none_or(|digest| wake["attempt_sha256"] == digest)
+                }
                 && wake["request"]["queued_at_ms"]
                     .as_i64()
                     .is_some_and(|at| at >= since)
@@ -596,7 +656,8 @@ mod tests {
             "paused":null,"assignments":[]
         }))
         .unwrap();
-        let digest = "a".repeat(64);
+        let request = "native-store:r21";
+        let digest = format!("{:x}", Sha256::digest(request.as_bytes()));
         let frame = json!({
             "program":"AIDLC_SW1500_fixture","complete":true,"recovery":[{
                 "lane":work.binding.address,"ticket":"SWM-1500","outcome":"WAIT_REGISTERED",
@@ -608,7 +669,7 @@ mod tests {
             }]
         });
         let select = |frames: &str| {
-            latest_exact_registration(frames, "AIDLC_SW1500_fixture", &work, &digest).unwrap()
+            latest_exact_registration(frames, "AIDLC_SW1500_fixture", &work, request).unwrap()
         };
         assert!(select(&frame.to_string()).is_some());
         let mut wrong_session = frame.clone();
@@ -621,5 +682,55 @@ mod tests {
         wrong_request["recovery"][0]["codex_wake"]["request"]["attempt_sha256"] =
             json!("different");
         assert!(select(&format!("{frame}\n{wrong_request}")).is_none());
+    }
+
+    #[test]
+    fn declared_queued_candidate_requires_the_full_request_and_pre_admission_lease() {
+        let program = "AIDLC_SW1500_fixture";
+        let lane = "titan:swm1500-fixture:lead";
+        let request = "native-store:r21";
+        let work: Snapshot = serde_json::from_value(json!({
+            "version":3,"observed_at_ms":3000,
+            "binding":{"address":lane,"kind":"codex","machine":"titan","pane":"w1:p1",
+                "process_id":123,"session":"exact-native"},
+            "scope":{"refs":[{"id":DECLARED_WAIT_TICKET,"kind":"ticket","label":null}],
+                "set_at_ms":2000,"set_by":"titan:swm1500-fixture:lead-watcher"},
+            "paused":null,"assignments":[]
+        }))
+        .unwrap();
+        let wake = json!({"recipient":work.binding,"job":request,
+            "wake":format!("codex-wake-v2:{}", "f".repeat(64)),"expires_at_ms":i64::MAX,
+            "request":{"version":2,"program":program,"lane":lane,"ticket":DECLARED_WAIT_TICKET,
+                "request_id":request,"case_id":"case-v1-exact","provider":{"host":"titan","store_id":"native-store"},
+                "queued_at_ms":5000,"scope_set_at_ms":2000,"ticket_epoch_ms":2000}
+        });
+        let frame = |wake: &Value| {
+            json!({"program":program,"complete":true,"recovery":[
+            {"lane":lane,"ticket":DECLARED_WAIT_TICKET,"outcome":"WAIT_REGISTERED","codex_wake":wake}
+        ]}).to_string()
+        };
+        let status = json!({"host":"titan","store_id":"native-store"});
+        assert!(v2_provider_matches(&wake, &status));
+        assert!(!v2_provider_matches(
+            &wake,
+            &json!({"host":"titan","store_id":"foreign"})
+        ));
+        assert!(
+            exact_queued_registration(&frame(&wake), program, &work, request, 5000)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            exact_queued_registration(&frame(&wake), program, &work, "native-store:r22", 5000)
+                .unwrap()
+                .is_none()
+        );
+        let mut admitted = wake;
+        admitted["admission"] = json!({"evidence":{"admitted_at":6000}});
+        assert!(
+            exact_queued_registration(&frame(&admitted), program, &work, request, 5000)
+                .unwrap()
+                .is_none()
+        );
     }
 }

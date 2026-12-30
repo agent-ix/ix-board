@@ -143,6 +143,7 @@ The public tick command SHALL default to a 45-second total wall-clock deadline, 
 | FR-038-AC-33 | `cadence run` runs a `fleet_tick` job with `--scheduled-job <its id>` appended, replacing any `--scheduled-job` in its command, with the manifest it read named to the child, and runs every other job kind with its command unchanged. | Test |
 | FR-038-AC-34 | Outside `ready_queue` mode the tick emits no `need_ready_tickets` action and no `tick.need_ready_tickets` defect, reads no saturation for it, and resolves open `need_ready_tickets` actions. | Test |
 | FR-038-AC-35 | For a selected program, no tick action, ladder rung or condition targets a lane outside the program roster. Relay scopes, assignment history, work events, the assignments fact, capacity drains and lane defects are limited to the roster before planning, and the plan drops any remaining off-roster condition as suppressed with reason `off_roster`. | Test |
+| FR-038-AC-36 | The tick output (`lost_sources`, and one `lost source` text line each) names every source with an `unreadable_source` or `stale_source` defect: its source, its host, the seconds since the fleet ledger first saw the loss, what it leaves incomplete (`all_lanes`, `host:<host>`, `lane:<lane>` or `none`, by the defect's scope of [FR-034](./FR-034-fleet-lane-status.md)) and the reason. | Test |
 
 ## Dependencies
 

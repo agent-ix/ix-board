@@ -627,11 +627,11 @@ impl Store {
         } else if actionable {
             ResultKind::ActionRequired
         } else if !complete
-            // Unread repositories bear on unowned ready work only, which lanes that are all
-            // working or waiting do not take.
+            // Lanes that are all working or waiting take no unowned ready work, and one unread
+            // lane leaves the others verified.
             && !(waiting
                 && observation.inventory.membership_read
-                && only_github_faults(&observation.faults)
+                && only_contained_faults(&observation.faults, &observation.lanes)
                 && observation
                     .lanes
                     .iter()
@@ -882,13 +882,21 @@ enum FaultGroup<'a> {
     Source(&'a str),
 }
 
-#[implements("FR-054-AC-13")]
-/// Whether there are faults and every one is an unread GitHub repository.
-#[implements("FR-054-AC-27")]
-fn only_github_faults(faults: &BTreeMap<String, String>) -> bool {
-    !faults.is_empty() && faults.keys().all(|source| source.starts_with("github."))
+/// Whether there are faults and each is contained: a gap in GitHub ownership evidence, or one
+/// lane whose continuation could not be read.
+#[implements("FR-054-AC-24", "FR-054-AC-27")]
+fn only_contained_faults(
+    faults: &BTreeMap<String, String>,
+    lanes: &[super::LaneObservation],
+) -> bool {
+    !faults.is_empty()
+        && faults.keys().all(|source| {
+            source.starts_with("github.")
+                || (source.starts_with("annotation:") && fault_lane(source, lanes).is_some())
+        })
 }
 
+#[implements("FR-054-AC-13")]
 fn group_faults<'a>(
     faults: &'a BTreeMap<String, String>,
     lanes: &[super::LaneObservation],

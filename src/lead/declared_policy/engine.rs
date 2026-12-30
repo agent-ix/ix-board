@@ -433,6 +433,30 @@ impl Policy {
                     answer.child_id = Some(first_child(unbound_children)?);
                 }
                 Some(Selector::ScopeTicketOrder) => Self::scope_selection(input, &mut answer)?,
+                Some(Selector::VerifiedEmptyLane) => {
+                    let conflict = if !scope.is_empty() {
+                        Some("lane_scope_conflict")
+                    } else if !unbound_children.is_empty()
+                        || facts.get("live_child_unbound") == Some(&Some(true))
+                    {
+                        Some("live_child_inventory_conflict")
+                    } else {
+                        None
+                    };
+                    if let Some(conflict) = conflict {
+                        let authority = self.lane_rules.first().ok_or(
+                            PolicyError::InvalidPolicy("empty lane decision has no authority rule"),
+                        )?;
+                        let hold = authority
+                            .branches
+                            .first()
+                            .ok_or(PolicyError::InvalidPolicy(
+                                "empty lane decision has no authority hold",
+                            ))?;
+                        answer = Decision::new(Some(authority), &hold.effect, Resolution::Matched);
+                        answer.missing_fact = Some(conflict.into());
+                    }
+                }
             }
             return Ok(answer);
         }

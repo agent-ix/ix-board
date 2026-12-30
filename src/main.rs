@@ -6515,6 +6515,7 @@ mod tests {
             incomplete_hosts: Vec::new(),
             actions: Vec::new(),
             suppressed: Vec::new(),
+            lost_sources: Vec::new(),
             unavailable: Vec::new(),
             source_elapsed_ms: Default::default(),
         };

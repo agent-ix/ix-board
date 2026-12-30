@@ -20,6 +20,10 @@ use std::{
 const START: u8 = 1;
 const REAPED: u8 = 2;
 const STARTED: u8 = 3;
+const START_DECLARED: u8 = 4;
+const SETUP_FAILED: u8 = 5;
+const FLEET_QUEUED: u8 = 6;
+const FLEET_DRAINED: u8 = 7;
 const POLL: Duration = Duration::from_millis(50);
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 
@@ -84,6 +88,32 @@ impl NativeWatcher {
     }
 
     pub(super) fn authorize(&mut self, timeout: Duration) -> Result<(), String> {
+        self.authorize_start(timeout, START, CLEANUP_BOUND, || Ok(()), || Ok(()))
+    }
+
+    pub(super) fn authorize_declared(
+        &mut self,
+        timeout: Duration,
+        fence: impl FnOnce() -> Result<(), String>,
+        drain: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.authorize_start(
+            timeout,
+            START_DECLARED,
+            Duration::from_secs(150),
+            fence,
+            drain,
+        )
+    }
+
+    fn authorize_start(
+        &mut self,
+        timeout: Duration,
+        start: u8,
+        ready: Duration,
+        fence: impl FnOnce() -> Result<(), String>,
+        drain: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         // Only an accepted connection receives permission to start. Dropping the
         // listener fences simultaneous and late starts before they can spawn Board.
         let listener = self
@@ -94,8 +124,9 @@ impl NativeWatcher {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    fence()?;
                     stream
-                        .set_read_timeout(Some(CLEANUP_BOUND))
+                        .set_read_timeout(Some(ready))
                         .map_err(|error| error.to_string())?;
                     stream
                         .set_write_timeout(Some(CLEANUP_BOUND))
@@ -103,12 +134,39 @@ impl NativeWatcher {
                     self.control = Some(stream);
                     let control = self.control.as_mut().expect("assigned control");
                     control
-                        .write_all(&[START])
+                        .write_all(&[start])
                         .map_err(|error| format!("authorize private native watcher: {error}"))?;
                     let mut response = [0];
-                    control.read_exact(&mut response).map_err(|error| {
-                        format!("wait for private native watcher startup: {error}")
-                    })?;
+                    let read = (|| {
+                        control.read_exact(&mut response).map_err(|error| {
+                            format!("wait for private native watcher startup: {error}")
+                        })?;
+                        if start == START_DECLARED && response == [FLEET_QUEUED] {
+                            drain()?;
+                            control
+                                .write_all(&[FLEET_DRAINED])
+                                .map_err(|error| format!("confirm native inbox drain: {error}"))?;
+                            control.read_exact(&mut response).map_err(|error| {
+                                format!("wait for verified private Fleet drain: {error}")
+                            })?;
+                        } else if start == START_DECLARED && response != [SETUP_FAILED] {
+                            return Err(
+                                "declared watcher omitted the exact Fleet drain checkpoint".into(),
+                            );
+                        }
+                        Ok::<(), String>(())
+                    })();
+                    control
+                        .set_read_timeout(Some(CLEANUP_BOUND))
+                        .map_err(|error| error.to_string())?;
+                    read?;
+                    if response == [SETUP_FAILED] {
+                        self.control.take();
+                        return Err(
+                            "private native watcher setup refused before starting steady providers"
+                                .into(),
+                        );
+                    }
                     return (response == [STARTED]).then_some(()).ok_or_else(|| {
                         "private native watcher returned an invalid startup receipt".into()
                     });
@@ -146,7 +204,7 @@ impl NativeWatcher {
         control.read_exact(&mut response).map_err(|error| {
             format!("wait for the private native watcher to be reaped: {error}")
         })?;
-        if response != [REAPED] {
+        if response != [REAPED] && response != [SETUP_FAILED] {
             return Err("private native watcher returned an invalid cleanup receipt".into());
         }
         Ok(())
@@ -191,10 +249,48 @@ pub(crate) fn run(
     {
         return Err("native watcher requires its absolute Board and private fixture scope".into());
     }
-    let control = await_authorization(socket)?;
+    let (mut control, declared) = authorized_start(socket)?;
+    let root = log
+        .parent()
+        .ok_or("native watcher has no exact run directory")?;
+    let mut setup = if declared {
+        match super::declared_wait::capture_result(root, || {
+            super::declared_wait::Enrollment::establish(root, board, program, lane, || {
+                await_fleet_drain(&mut control)
+            })
+        }) {
+            Ok(setup) => Some(setup),
+            Err(error) => {
+                let _ = control.write_all(&[SETUP_FAILED]);
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let mut command = board_recovery(board, program, lane);
     let stdout = File::create_new(log)
         .map_err(|error| format!("create private native Board watcher log: {error}"))?;
     let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
+    command.stdout(stdout).stderr(stderr);
+    let run = || {
+        let scoped = setup
+            .as_ref()
+            .map(|setup| setup.scoped_watcher())
+            .transpose()?;
+        run_owned_with(command, scoped, control, || match &mut setup {
+            Some(setup) => setup.observe(),
+            None => Ok(()),
+        })
+    };
+    if declared {
+        super::declared_wait::capture_result(root, run)
+    } else {
+        run()
+    }
+}
+
+fn board_recovery(board: &Path, program: &str, lane: &str) -> Command {
     let mut command = Command::new(board);
     command
         .args([
@@ -209,13 +305,35 @@ pub(crate) fn run(
             "--codex-wake",
             "--json",
         ])
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr);
-    run_owned(command, control)
+        .stdin(Stdio::null());
+    command
 }
 
+fn await_fleet_drain(control: &mut UnixStream) -> Result<(), String> {
+    control
+        .set_read_timeout(Some(Duration::from_secs(45)))
+        .map_err(|error| format!("bound native Fleet drain: {error}"))?;
+    control
+        .write_all(&[FLEET_QUEUED])
+        .map_err(|error| format!("announce authenticated Fleet assignment: {error}"))?;
+    let mut response = [0];
+    let result = control.read_exact(&mut response);
+    control
+        .set_read_timeout(Some(POLL))
+        .map_err(|error| error.to_string())?;
+    result.map_err(|error| format!("wait for exact native Fleet inbox drain: {error}"))?;
+    if response != [FLEET_DRAINED] {
+        return Err("private evaluator did not confirm its native Fleet drain".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn await_authorization(socket: &Path) -> Result<UnixStream, String> {
+    authorized_start(socket).map(|(control, _)| control)
+}
+
+fn authorized_start(socket: &Path) -> Result<(UnixStream, bool), String> {
     let mut control = UnixStream::connect(socket)
         .map_err(|error| format!("connect to private evaluator watcher control: {error}"))?;
     control
@@ -225,7 +343,7 @@ fn await_authorization(socket: &Path) -> Result<UnixStream, String> {
     control
         .read_exact(&mut start)
         .map_err(|error| format!("read native watcher authorization: {error}"))?;
-    if start != [START] {
+    if !matches!(start[0], START | START_DECLARED) {
         return Err("the private evaluator did not authorize this watcher".into());
     }
     control
@@ -234,11 +352,16 @@ fn await_authorization(socket: &Path) -> Result<UnixStream, String> {
     control
         .set_write_timeout(Some(CLEANUP_BOUND))
         .map_err(|error| error.to_string())?;
-    Ok(control)
+    Ok((control, start[0] == START_DECLARED))
+}
+
+#[cfg(test)]
+fn run_owned(command: Command, control: UnixStream) -> Result<(), String> {
+    run_owned_with(command, None, control, || Ok(()))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run_owned(mut command: Command, mut control: UnixStream) -> Result<(), String> {
+fn spawn_owned(mut command: Command) -> Result<Child, String> {
     command.process_group(0);
     #[cfg(target_os = "linux")]
     {
@@ -256,9 +379,25 @@ fn run_owned(mut command: Command, mut control: UnixStream) -> Result<(), String
             });
         }
     }
-    let mut child = command
+    command
         .spawn()
-        .map_err(|error| format!("start owned native Board watcher: {error}"))?;
+        .map_err(|error| format!("start owned native watcher: {error}"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_owned_with(
+    command: Command,
+    scoped: Option<Command>,
+    mut control: UnixStream,
+    mut observe: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut child = spawn_owned(command)?;
+    let mut scoped = match scoped.map(spawn_owned).transpose() {
+        Ok(scoped) => scoped,
+        Err(error) => {
+            return super::require_fixture_proof([Err(error), retire_owned(&mut child)]);
+        }
+    };
     let mut signal = [0];
     let result = if let Err(error) = control.write_all(&[STARTED]) {
         Err(format!(
@@ -287,46 +426,64 @@ fn run_owned(mut command: Command, mut control: UnixStream) -> Result<(), String
                 Ok(None) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => break Err(format!("inspect private Board watcher: {error}")),
             }
+            if let Some(scoped) = &scoped {
+                match exited(scoped) {
+                    Ok(Some(exit)) => {
+                        break Err(format!(
+                            "native scoped Relay watcher exited before teardown ({exit:?})"
+                        ));
+                    }
+                    Ok(None) | Err(rustix::io::Errno::INTR) => {}
+                    Err(error) => {
+                        break Err(format!("inspect private scoped Relay watcher: {error}"));
+                    }
+                }
+            }
+            if let Err(error) = observe() {
+                break Err(error);
+            }
         }
     };
+    let cleanup = super::require_fixture_proof([
+        retire_owned(&mut child),
+        scoped.as_mut().map_or(Ok(()), retire_owned),
+    ])
+    .and_then(|()| {
+        control
+            .write_all(&[REAPED])
+            .map_err(|error| error.to_string())
+    });
+    super::require_fixture_proof([result, cleanup])
+}
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn retire_owned(child: &mut Child) -> Result<(), String> {
     // Confirm the leader is still ours even when it exited or inspection failed.
     // The non-reaping wait keeps its PID reserved until we signal the group.
-    if let Err(error) = exited(&child) {
-        return result.and(Err(format!(
-            "verify ownership of the private Board watcher: {error}"
-        )));
+    if let Err(error) = exited(child) {
+        return Err(format!(
+            "verify ownership of the private native watcher: {error}"
+        ));
     }
     let group_cleanup = match rustix::process::kill_process_group(
-        rustix::process::Pid::from_child(&child),
+        rustix::process::Pid::from_child(child),
         rustix::process::Signal::KILL,
     ) {
         Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-        Err(error) => Err(format!(
-            "stop the owned native Board watcher group: {error}"
-        )),
+        Err(error) => Err(format!("stop the owned native watcher group: {error}")),
     };
     let _ = child.kill();
     let deadline = Instant::now() + CLEANUP_BOUND;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let receipt = group_cleanup.and_then(|()| {
-                    control
-                        .write_all(&[REAPED])
-                        .map_err(|error| error.to_string())
-                });
-                return result.and(receipt);
-            }
+            Ok(Some(_)) => return group_cleanup,
             Ok(None) => {}
             Err(error) => {
-                return result.and(Err(format!("reap the private Board watcher: {error}")));
+                return Err(format!("reap the private native watcher: {error}"));
             }
         }
         if Instant::now() >= deadline {
-            return result.and(Err(
-                "owned native Board watcher exceeded its cleanup bound".into()
-            ));
+            return Err("owned native watcher exceeded its cleanup bound".into());
         }
         thread::sleep(POLL);
     }
@@ -348,13 +505,59 @@ fn exited(child: &Child) -> rustix::io::Result<Option<rustix::process::WaitIdSta
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn run_owned(_: Command, _: UnixStream) -> Result<(), String> {
+fn run_owned_with(
+    _: Command,
+    _: Option<Command>,
+    _: UnixStream,
+    _: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
     Err("native watcher supervision requires non-reaping process inspection".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_watcher_fences_ordinary_delivery_and_waits_for_the_fleet_drain() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let mut watcher = NativeWatcher::prepare().unwrap();
+        let socket = watcher.socket().to_owned();
+        let fenced = Arc::new(AtomicBool::new(false));
+        let drained = Arc::new(AtomicBool::new(false));
+        let expected_fence = fenced.clone();
+        let expected_drain = drained.clone();
+        let provider = thread::spawn(move || {
+            let (mut control, declared) = authorized_start(&socket).unwrap();
+            assert!(declared && expected_fence.load(Ordering::SeqCst));
+            await_fleet_drain(&mut control).unwrap();
+            assert!(expected_drain.load(Ordering::SeqCst));
+            control.write_all(&[STARTED]).unwrap();
+            control
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            assert_eq!(control.read(&mut [0]).unwrap(), 0);
+            control.write_all(&[REAPED]).unwrap();
+        });
+        watcher
+            .authorize_declared(
+                Duration::from_secs(5),
+                || {
+                    fenced.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                || {
+                    drained.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        watcher.close().unwrap();
+        provider.join().unwrap();
+    }
 
     fn fixture(exit: Result<(), &'static str>, explicit: bool) {
         let evidence = tempfile::tempdir().unwrap();
