@@ -5,6 +5,8 @@ enum CasePhase { Missing, Planned, Ready, OutsideReadiness }
 enum RuleEvidence { Missing, AllPass, NamedFailure }
 enum CauseClass { Unresolved, HoldSet, ReleaseOrDependent, TrackerChange }
 enum Outcome { Unresolved, Gain, Loss, Unchanged }
+enum PublicationSource { OrdinaryReadiness, GoverningCancellation }
+enum Coverage { Unreadable, LostWithoutSuccessor, CoveredBySuccessor }
 record Coordinates {
   causeId: Integer;
   planRevision: Integer;
@@ -14,6 +16,18 @@ record Coordinates {
 record Receipt {
   disposition: Outcome;
   journalId: Integer;
+}
+record ReadinessEvent {
+  coordinates: Coordinates;
+  journalId: Integer;
+  disposition: Outcome;
+  evidenceId: Integer;
+}
+record ConsumerReceipt {
+  published: ReadinessEvent;
+  source: PublicationSource;
+  ownerReadbackProved: Boolean;
+  cancellationOutboxExact: Boolean;
 }
 
 function lookupMatches using v(a: Coordinates, b: Coordinates): Boolean pure {
@@ -45,6 +59,58 @@ function evaluate using v(prior: Receipt, coordinates: Coordinates, requested: C
 
 function emptyReceipt using v(): Receipt pure {
   Receipt { disposition: Outcome::Unresolved, journalId: 0 }
+}
+
+function selectConsumer using v(input: ReadinessEvent, originalReceipt: ConsumerReceipt, liveCase: Integer, liveRevision: Integer,
+  phase: CasePhase, rules: RuleEvidence, readback: Coverage): CasePhase pure {
+  if originalReceipt.ownerReadbackProved
+    and lookupMatches(input.coordinates,originalReceipt.published.coordinates)
+    and input.journalId = originalReceipt.published.journalId
+    and input.disposition = originalReceipt.published.disposition
+    and input.evidenceId = originalReceipt.published.evidenceId
+    and input.coordinates.caseId = liveCase and input.coordinates.caseRevision = liveRevision
+  then
+    if phase = CasePhase::Planned and input.disposition = Outcome::Gain and rules = RuleEvidence::AllPass
+      and originalReceipt.source = PublicationSource::OrdinaryReadiness then CasePhase::Ready
+    else if phase = CasePhase::Ready and input.disposition = Outcome::Loss and rules = RuleEvidence::NamedFailure
+      and (originalReceipt.source = PublicationSource::OrdinaryReadiness
+        or (originalReceipt.cancellationOutboxExact and readback = Coverage::LostWithoutSuccessor)) then CasePhase::Planned
+    else phase
+  else phase
+}
+
+function consumerBoundaries using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let coverages: Sequence<Coverage>[3, 3] = sequence[Coverage::Unreadable,Coverage::LostWithoutSuccessor,Coverage::CoveredBySuccessor] in
+  let sources: Sequence<PublicationSource>[2, 2] = sequence[PublicationSource::OrdinaryReadiness,PublicationSource::GoverningCancellation] in
+  let eventCoordinates: Coordinates = Coordinates { causeId: 1, planRevision: 2, caseId: 3, caseRevision: 4 } in
+  let gainInput: ReadinessEvent = ReadinessEvent { coordinates: eventCoordinates, journalId: 7, disposition: Outcome::Gain, evidenceId: 9 } in
+  let lossInput: ReadinessEvent = ReadinessEvent { coordinates: eventCoordinates, journalId: 8, disposition: Outcome::Loss, evidenceId: 10 } in
+  forall(caseMatches in flags: forall(revisionMatches in flags: forall(causeMatches in flags: forall(journalMatches in flags:
+    forall(readbackProved in flags: forall(caseCurrent in flags: forall(revisionCurrent in flags:
+      let proofCoordinates: Coordinates = Coordinates { causeId: if causeMatches then 1 else 11, planRevision: 2,
+        caseId: if caseMatches then 3 else 13, caseRevision: if revisionMatches then 4 else 14 } in
+      let gainProof: ConsumerReceipt = ConsumerReceipt { published: ReadinessEvent { coordinates: proofCoordinates,
+        journalId: if journalMatches then 7 else 17, disposition: Outcome::Gain, evidenceId: 9 },
+        source: PublicationSource::OrdinaryReadiness, ownerReadbackProved: readbackProved, cancellationOutboxExact: false } in
+      let lossProof: ConsumerReceipt = ConsumerReceipt { published: ReadinessEvent { coordinates: proofCoordinates,
+        journalId: if journalMatches then 8 else 18, disposition: Outcome::Loss, evidenceId: 10 },
+        source: PublicationSource::OrdinaryReadiness, ownerReadbackProved: readbackProved, cancellationOutboxExact: false } in
+      let liveCase: Integer = if caseCurrent then 3 else 23 in
+      let liveRevision: Integer = if revisionCurrent then 4 else 24 in
+      let qualifies: Boolean = caseMatches and revisionMatches and causeMatches and journalMatches
+        and readbackProved and caseCurrent and revisionCurrent in
+      (selectConsumer(gainInput,gainProof,liveCase,liveRevision,CasePhase::Planned,RuleEvidence::AllPass,Coverage::Unreadable) = CasePhase::Ready) = qualifies
+        and (selectConsumer(lossInput,lossProof,liveCase,liveRevision,CasePhase::Ready,RuleEvidence::NamedFailure,Coverage::Unreadable)
+          = CasePhase::Planned) = qualifies
+  )))))))
+    and forall(source in sources: forall(outboxExact in flags: forall(readback in coverages:
+      let proof: ConsumerReceipt = ConsumerReceipt { published: lossInput, source: source, ownerReadbackProved: true,
+        cancellationOutboxExact: outboxExact } in
+      (selectConsumer(lossInput,proof,3,4,CasePhase::Ready,RuleEvidence::NamedFailure,readback) = CasePhase::Planned)
+        = (source = PublicationSource::OrdinaryReadiness or (outboxExact and readback = Coverage::LostWithoutSuccessor))
+      and selectConsumer(lossInput,proof,3,4,CasePhase::Ready,RuleEvidence::Missing,readback) = CasePhase::Ready
+    )))
 }
 
 function checkReadiness using v(): Boolean pure {
@@ -81,4 +147,5 @@ function checkReadiness using v(): Boolean pure {
   and evaluate(evaluate(emptyReceipt(),id,id,true,true,true,CasePhase::Planned,CauseClass::TrackerChange,RuleEvidence::Missing,7),
     id,id,true,true,true,CasePhase::Planned,CauseClass::TrackerChange,RuleEvidence::AllPass,8).journalId = 8
   and evaluate(emptyReceipt(),otherCase,otherCase,true,true,true,CasePhase::Ready,CauseClass::TrackerChange,RuleEvidence::NamedFailure,9).journalId = 9
+  and consumerBoundaries()
 }

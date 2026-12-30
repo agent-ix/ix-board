@@ -863,8 +863,11 @@ operating_contract:
     - clause: M06Guard02
       evidence:
         - fact: ix://agent-ix/ix-board/E038
-          authority: ix://agent-ix/ix-board/M06-board-planning-controller
-          freshness_rule: ix://agent-ix/ix-board/M06-T02-evidence
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M04
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: M06Guard03Branch1
       evidence:
@@ -905,8 +908,11 @@ operating_contract:
     - clause: M06Guard04
       evidence:
         - fact: ix://agent-ix/ix-board/E329
-          authority: ix://agent-ix/ix-board/M06-board-planning-controller
-          freshness_rule: ix://agent-ix/ix-board/M06-T04-evidence
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M04
+          authority: ix://agent-ix/ix-board/M04
+        - fact: ix://agent-ix/ix-board/M06
+          authority: ix://agent-ix/ix-board/M06
       on_unknown: wait-for-evidence
     - clause: M06Guard05
       evidence:
@@ -1586,6 +1592,8 @@ stateDiagram-v2
 | Field | Type | Multiplicity | Constraints |
 | --- | --- | --- | --- |
 | subject_revision | Integer | 1..1 | min: 0 |
+| readiness_original_m04_receipt_verified | Boolean | 0..1 |  |
+| readiness_current_m06_subject_verified | Boolean | 0..1 |  |
 | m06_t02_verified | Boolean | 0..1 |  |
 | m06_t03_01_verified | Boolean | 0..1 |  |
 | m06_t03_02_verified | Boolean | 0..1 |  |
@@ -1594,6 +1602,9 @@ stateDiagram-v2
 | m06_t03_05_verified | Boolean | 0..1 |  |
 | m06_t03_06_verified | Boolean | 0..1 |  |
 | m06_t04_verified | Boolean | 0..1 |  |
+| m06_t04_cancellation_source | Boolean | 0..1 |  |
+| m06_t04_t18_outbox_verified | Boolean | 0..1 |  |
+| m06_t04_t18_current_coverage_lost | Boolean | 0..1 |  |
 | m06_t05_verified | Boolean | 0..1 |  |
 | m06_t07_verified | Boolean | 0..1 |  |
 | m06_t08_verified | Boolean | 0..1 |  |
@@ -1697,10 +1708,10 @@ An optional projected guard field is present only after the named owner has norm
 
 ### M06Guard02
 
-G06-start (all of T3 section 7.1 items 1 to 9 and 12).
+Qualify the original M04 committed readiness receipt by exact lookup. Match the original E038 journal identity, cause, case identity and revision to the receipt and the current authoritative M06 Planned case. For E038 also match the recorded eligibility decision and approval evidence. A different receipt, a historical case revision or generic start evidence does not qualify this original event for the current case. On the same current evidence cut, independently re-evaluate all applicable G06-start rules (T3 section 7.1 items 1 to 9 and 12).
 
 ```filament
-self.m06_t02_verified = true
+self.readiness_original_m04_receipt_verified = true and self.readiness_current_m06_subject_verified = true and self.m06_t02_verified = true
 ```
 
 ### M06Guard03Branch1
@@ -1753,10 +1764,12 @@ self.m06_t03_06_verified = true
 
 ### M06Guard04
 
-one named G06-start condition is now false.
+Qualify the original E329 by exact M04 receipt lookup. Match its journal identity, cause, case identity and revision, and named false prerequisite to the original protected disposition and the current authoritative M06 Ready case. Independently verify the named G06-start rule is still false on that same current cut.
+
+Classify the source from the qualified M04 receipt. A verified ordinary readiness disposition sets `m06_t04_cancellation_source` to false and both T18-only proof fields to false as inapplicable. A verified T18 source sets it to true. For T18, `m06_t04_t18_outbox_verified` requires the exact committed cancellation, its predecessor that governed at the original compare and its per-case outbox binding to this E329. Independently, `m06_t04_t18_current_coverage_lost` requires current governing readback proving loss for the same case and that no successor covers it. A verified current successor covering the case makes this field false. An unresolved source, missing required readback or unreadable coverage leaves the applicable proof unknown. Neither a stale predecessor nor a generic false prerequisite supplies the T18-specific evidence.
 
 ```filament
-self.m06_t04_verified = true
+self.readiness_original_m04_receipt_verified = true and self.readiness_current_m06_subject_verified = true and self.m06_t04_verified = true and (self.m06_t04_cancellation_source = false or (self.m06_t04_cancellation_source = true and self.m06_t04_t18_outbox_verified = true and self.m06_t04_t18_current_coverage_lost = true))
 ```
 
 ### M06Guard05
@@ -3284,14 +3297,14 @@ For E205, T03 observes only a named predecessor's tracker closure and still requ
 
 | Row | From | Recorded event | Actor role | Guard and qualified evidence | To | Permitted effect or recorded observation | Event disposition |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| M06-T02 | Planned | E038 `change.ready` | Board planning controller | `M06Guard02`. G06-start (all of T3 section 7.1 items 1 to 9 and 12) | Ready | none | None. |
+| M06-T02 | Planned | E038 `change.ready` | Board planning controller | `M06Guard02`. Exact original M04 receipt, current M06 case identity and revision, and independently verified G06-start | Ready | none | None. |
 | M06-T03-01 | Planned | E012 `work.accepted` | Planner | `M06Guard03Branch1`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T03-02 | Planned | E018 `design.approved` | Authorized design owner | `M06Guard03Branch2`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T03-03 | Planned | E033 `grant.approved` | Planner | `M06Guard03Branch3`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T03-04 | Planned | E029 `plan.committed` | Board planning controller | `M06Guard03Branch4`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T03-05 | Planned | E030 `plan.hold_changed` | Planner or authorized controller | `M06Guard03Branch5`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
 | M06-T03-06 | Planned | E205 `tracker.ticket_closed` | Linear adapter | `M06Guard03Branch6`. The source event is attributed, concerns this planned case or named predecessor, and may change an exact current start prerequisite | Planned | re-evaluate G06-start | Route the original cause and affected case to the M04 planning controller's owning readiness decision. M06 does not emit E038. |
-| M06-T04 | Ready | E329 `change.unready` | Board planning controller | `M06Guard04`. one named G06-start condition is now false | Planned | none | None. |
+| M06-T04 | Ready | E329 `change.unready` | Board planning controller | `M06Guard04`. Exact original M04 receipt, current M06 case identity and revision, and the named G06-start rule verified false. A T18 cause additionally requires its exact cancellation outbox and proved current loss without a covering successor. | Planned | none | None. |
 | M06-T05 | Ready | E039 `change.assigned` | Board assignment controller | `M06Guard05`. G06-start still true, G06-lane, G06-grant-claimed, G06-no-competing | Assigned | set `assignment_epoch` | None. |
 | M06-T07 | Assigned | E040 `change.started` | Board projection reader | `M06Guard07`. Exact committed E040 for Assigned to Building, verified against the original receipt | Building | Project the committed Building revision. Do not commit, execute or publish. | None. |
 | M06-T08 | Assigned | E040 `change.started` | Board projection reader | `M06Guard08`. Exact committed E040 for Assigned to Fixing, verified against the original receipt | Fixing | Project the committed Fixing revision. Do not commit, execute or publish. | None. |

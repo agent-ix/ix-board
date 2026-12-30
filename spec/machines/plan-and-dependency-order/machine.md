@@ -1425,4 +1425,4 @@ SWM-1546 must reconcile E031 successor proposal vs commit use, E085 scoped deadl
 
 ## Verification status
 
-The structural check covers 8 states and 31 typed operating alternatives. The ticket records the independent design assessment. The catalogue and companion machine owners need to accept the named readiness, revision and deadline bindings.
+The structural check covers 8 states and 39 typed operating alternatives. The ticket records the independent design assessment. The catalogue and companion machine owners need to accept the named readiness, revision and deadline bindings.
