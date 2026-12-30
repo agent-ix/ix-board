@@ -3990,10 +3990,11 @@ mod tests {
         let issue_page = serde_json::json!({"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let project_page = serde_json::json!({"data":{"projects":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let empty_comments = serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
+        let review_ticket = serde_json::json!({"data":{"comments":{"nodes":[{"issue":{"id":"ticket-1"}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}});
         let (endpoint, server) = mock_linear(vec![
             project_page,
             issue_page,
-            empty_comments.clone(),
+            review_ticket,
             empty_comments,
         ]);
         let source = LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap();
