@@ -7,7 +7,7 @@ mod live;
 mod plan;
 #[cfg(test)]
 mod tests;
-pub(crate) use live::{tick, tick_observer};
+pub(crate) use live::tick_observer;
 
 use crate::program_registry::{self, ProgramDefinition};
 use crate::program_review::ProgramScope;

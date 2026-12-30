@@ -880,7 +880,7 @@ impl QuotaGate {
                 })
                 .map_err(Error::Cache)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(Error::Cache)
-        })?
+        })
     }
 
     /// Counts admitted GraphQL requests in the preceding hour from the local cache only.

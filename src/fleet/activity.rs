@@ -5,10 +5,10 @@
 
 pub(super) mod live;
 use ix_trace_rs::implements;
-pub(super) use live::collect_exact_lane;
 #[cfg(test)]
 pub(crate) use live::refresh_state_defects;
 pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
+pub(super) use live::{collect_cached, collect_exact_lane};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

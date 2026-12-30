@@ -80,7 +80,7 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 #[trace("FR-058-AC-2", "FR-062-AC-3")]
 fn cached_observer_rejects_stale_tracker_evidence_without_refreshing() {
     let (program, work, mut snapshot) = fixture();
-    snapshot.fetched_at -= crate::CACHE_TTL_SECONDS as i64 + 1;
+    snapshot.fetched_at -= crate::CACHE_TTL_SECONDS + 1;
     let result = decide_with_workers_mode(
         LANE,
         &program,

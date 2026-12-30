@@ -402,17 +402,6 @@ fn starts(
 }
 
 #[implements("FR-058-AC-4", "FR-061-AC-5")]
-pub(crate) fn tick(
-    def: &ProgramDefinition,
-    config: &FleetConfig,
-    fleet: &FleetReport,
-    replenish: bool,
-    activate: bool,
-    selected: Option<&[String]>,
-) -> Result<Value, String> {
-    tick_mode(def, config, fleet, replenish, activate, selected, false)
-}
-
 #[implements("FR-058-AC-2", "FR-061-AC-5", "FR-062-AC-3")]
 pub(crate) fn tick_observer(
     def: &ProgramDefinition,

@@ -3,7 +3,7 @@
 
 //! Stop, event and reconciliation consumers of the same scoped decision.
 
-use super::{Report, Target, codex_wake, inspect_with_native};
+use super::{Report, Target, codex_wake, inspect_with_native_mode};
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, WhenRelayUnreachable};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -1006,7 +1006,7 @@ mod tests {
             .unwrap()
             .as_secs() as i64;
         let mut snapshot = fixture().2;
-        snapshot.fetched_at = now - crate::CACHE_TTL_SECONDS as i64 - 60;
+        snapshot.fetched_at = now - crate::CACHE_TTL_SECONDS - 60;
         cache.replace(snapshot.fetched_at, &snapshot).unwrap();
 
         let selected = cached_codex_build_snapshot(&cache, true, directory.path(), now)
