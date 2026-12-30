@@ -578,7 +578,7 @@ self.childoutstanding_established = true
 
 ### RequestCleanup
 
-A protected, current Release controller decision binds exact case revision, live cleanup scope, one worktree and ordered resources and exclusions. Children settlement is already committed. No cleanup request exists for this scope and ordinal.
+Only the local `authorize_worktree_cleanup` step may select this route. The protected current release-controller decision binds exact case revision, live cleanup scope, one worktree and ordered resources and exclusions. Child settlement is already committed, and the original request register has no prior cleanup request for this scope and ordinal.
 
 ```filament
 self.requestcleanup_established = true
@@ -594,7 +594,7 @@ self.resourcessettled_established = true
 
 ### ResourceChanged
 
-One attributable current scoped resource receipt changed or a named resource remains outstanding. For an evaluation input this branch applies only when the complete ResourcesSettled predicate remains unestablished. It cannot settle unrelated resources.
+One attributable current scoped resource receipt changed or a named resource remains outstanding. A local evaluation has the `record_resource_gap` step, no applicable qualified cleanup instruction, and an incomplete current ResourcesSettled predicate. The result supplies no new cleanup or release authority.
 
 ```filament
 self.resourcechanged_established = true
