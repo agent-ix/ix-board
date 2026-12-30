@@ -645,7 +645,9 @@ fn four_hour_run_credits_only_an_authenticated_wait_and_a_complete_idle_window()
         message: &message,
         terminal_frame: frame,
     };
-    let parsed = Native::read(&native, SESSION).unwrap();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), format!("{native}\n")).unwrap();
+    let parsed = Native::read_file(source.path(), SESSION, 0).unwrap();
     let verify = |wakes: &[Wake<'_>], prepared: bool| {
         let evidence = Continuity {
             program: PROGRAM,
