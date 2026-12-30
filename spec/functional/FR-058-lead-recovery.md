@@ -140,11 +140,10 @@ hold. Relay's one claim is for the raw request, including after an outcome
 correction or an admitted-phase binding. The authenticated receipt readback uses
 the same request and claim without a tracker lookup. Existing live v1 waits
 renew and settle using their retained v1 authority, with no conversion to v2.
-Release a settled registration only after the verified recipient reads the
-result, Relay verifies the spent claim and drained scoped mailbox, and the
-recipient has an independent native attachment for its next operation. Preserve a
-registration when the resumed thread still relies on its scoped lease for
-association.
+Keep the original live registration readable through expiry. A computed result
+and a drained, acknowledged wake mailbox do not establish that the recipient
+received the result of its board check. The recipient can retry the exact
+readback while the lease remains live, and expiry releases the registration.
 
 Board integration verifies that its persisted first accepted Stop survives a
 later refusal and is selected only for its exact live lease and terminal
