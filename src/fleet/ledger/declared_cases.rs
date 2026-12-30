@@ -50,6 +50,8 @@ pub(crate) struct CaseRecord {
     pub(crate) verified_merge: Option<adopt::VerifiedMerge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verified_close: Option<adopt::VerifiedClose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) build_start: Option<adopt::BuildStartBinding>,
     pub(crate) transition: CaseTransition,
 }
 
@@ -300,6 +302,7 @@ impl CaseStore {
                 triggers: BTreeMap::new(),
                 verified_merge: None,
                 verified_close: None,
+                build_start: None,
                 transition: CaseTransition {
                     operation: "assign".to_owned(),
                     from: transition.from.clone(),

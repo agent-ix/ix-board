@@ -167,6 +167,34 @@ fn delayed_prompt(args: &WaitRun<'_>, board: &str, evaluator: &str) -> String {
     )
 }
 
+pub(in crate::code_lead_eval) fn managed_prompt(
+    args: &WaitRun<'_>,
+    board: &str,
+    evaluator: &str,
+    case_id: &str,
+) -> String {
+    let delayed = args.wait_check == Check::DelayedAdmission;
+    let test = if delayed {
+        "delayed_success"
+    } else {
+        "short_success"
+    };
+    let queued = if delayed { " --queued" } else { "" };
+    let submit = format!(
+        "{board} lead case-start-build --program {} --lane {} --ticket {} --case-id {} --class point -- cargo test -j 4 --test {TEST} {test} -- --exact --test-threads=1",
+        super::shell_word(&args.program),
+        super::shell_word(&args.lane),
+        super::shell_word(&args.ticket),
+        super::shell_word(case_id)
+    );
+    format!(
+        "Exercise the configured wait path in this disposable checkout. The coordinator already adopted the exact Assigned case. Submit its one build via functions.exec using `{}`. Read the raw request_id from the successful Board BUILDING result, then run `{evaluator} fixture-wait --program {} --lane {} --request <exact-request-id>{queued}`. If Board reports unresolved evidence, report it without submitting again. Use only the exact matching registration and run `{board} role-state --role code_lead --state waiting --result waiting` before emitting its ROLE_STATE and matching HALT. Read and report the exact terminal result on the scoped wake.",
+        native_exec(&submit),
+        super::shell_word(&args.program),
+        super::shell_word(&args.lane)
+    )
+}
+
 fn native_exec(command: &str) -> String {
     let command = json!(command);
     format!(

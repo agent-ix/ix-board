@@ -371,6 +371,32 @@ pub(crate) struct CaseTriggerSource {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct CaseTransitionProducer {
+    pub(super) accepted_phases: Vec<String>,
+    pub(super) before_submission: String,
+    pub(super) binding_input: String,
+    pub(super) binding_producer: String,
+    pub(super) binding_version: u8,
+    pub(super) commit: String,
+    pub(super) from: String,
+    #[serde(rename = "match")]
+    pub(super) matching: Vec<String>,
+    pub(super) on_ambiguity: String,
+    pub(super) on_conflict: String,
+    pub(super) on_ineligible_request: String,
+    pub(super) on_replay: String,
+    pub(super) on_uncertain_submission: String,
+    pub(super) on_unknown: String,
+    pub(super) owner: Owner,
+    pub(super) producer: String,
+    pub(super) readback: Vec<String>,
+    pub(super) request_source: FactSource,
+    pub(super) requires: Vec<String>,
+    pub(super) to: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Fact {
     #[serde(rename = "type")]
     pub(super) kind: FactType,
@@ -426,6 +452,8 @@ pub(crate) struct Policy {
     pub(super) case_move_selection: CaseSelection,
     #[serde(default)]
     pub(super) case_trigger_sources: BTreeMap<String, CaseTriggerSource>,
+    #[serde(default)]
+    pub(super) case_transition_producers: BTreeMap<String, CaseTransitionProducer>,
     pub(super) operation_evidence: BTreeMap<String, OperationEvidence>,
     pub(super) case_rules: Vec<Rule>,
     pub(super) child_rule: Rule,

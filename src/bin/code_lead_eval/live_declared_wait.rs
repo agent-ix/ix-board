@@ -39,13 +39,16 @@ pub(in crate::code_lead_eval) struct Plan {
     original: String,
     case_id: String,
     delayed: bool,
+    #[serde(default)]
+    managed_build: bool,
 }
 
 impl Plan {
     pub(in crate::code_lead_eval) fn write(
         prepared: &PreparedNative<'_>,
         delayed: bool,
-    ) -> Result<(), String> {
+        managed_build: bool,
+    ) -> Result<String, String> {
         let runtime = prepared.runtime;
         let command = runtime.command(runtime.board_path());
         let setting = |name: &str| {
@@ -103,8 +106,10 @@ impl Plan {
                 original: prepared.original.into(),
                 case_id: case_id.into(),
                 delayed,
+                managed_build,
             },
-        )
+        )?;
+        Ok(case_id.into())
     }
 }
 
@@ -271,6 +276,9 @@ impl Enrollment {
         {
             return Err("measured build window precedes the exact assignment epoch".into());
         }
+        if self.plan.managed_build {
+            return self.observe_managed(started);
+        }
         let status = self.build_status()?;
         let Some(build) = fixture_build(&status, &self.lane, DECLARED_WAIT_TICKET, started)? else {
             return Ok(());
@@ -309,10 +317,54 @@ impl Enrollment {
                 }),
             )?;
         }
-        let Some(case) = self.read_native_building(build.id, build.queued_at_ms)? else {
+        let Some(case) = self.read_native_building(Some((build.id, build.queued_at_ms)))? else {
             return Ok(());
         };
         retain(&self.root, "declared-wait-native-building.json", &case)?;
+        self.settled = true;
+        Ok(())
+    }
+
+    fn observe_managed(&mut self, started: i64) -> Result<(), String> {
+        let Some(case) = self.read_native_building(None)? else {
+            return Ok(());
+        };
+        let binding = &case["build_start"];
+        let request = binding["request_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("protected Building has no managed acceptance binding")?;
+        if binding["attempt"]["case_revision"] != 1
+            || binding["attempt"]["case_id"] != case["case_id"]
+        {
+            return Err("accepted request is outside the adopted case revision".into());
+        }
+        self.verify_authority()?;
+        let source = self.build_status()?;
+        let mut matching = source["requests"]
+            .as_array()
+            .ok_or("provider status lacks request rows")?
+            .iter()
+            .filter(|row| row["request_id"] == request);
+        let row = matching
+            .next()
+            .ok_or("managed request is missing from provider readback")?;
+        if matching.next().is_some()
+            || row["owner"] != self.lane
+            || row["ticket"] != DECLARED_WAIT_TICKET
+            || row["queued_at_ms"].as_i64().is_none_or(|at| at < started)
+            || source["store_id"] != binding["attempt"]["provider"]["store_id"]
+            || source["host"] != binding["attempt"]["provider"]["host"]
+        {
+            return Err("provider readback conflicts with the protected managed request".into());
+        }
+        retain(&self.root, "declared-wait-native-building.json", &case)?;
+        retain(
+            &self.root,
+            "declared-wait-build.json",
+            &json!({"request":row,"store_id":source["store_id"],
+            "observed_at_ms":source["observed_at_ms"]}),
+        )?;
         self.settled = true;
         Ok(())
     }
@@ -371,8 +423,7 @@ impl Enrollment {
 
     fn read_native_building(
         &self,
-        request: &str,
-        queued_at_ms: i64,
+        expected_request: Option<(&str, i64)>,
     ) -> Result<Option<Value>, String> {
         let connect = rusqlite::Connection::open_with_flags(
             self.root.join(".ix-board-declared-cases/cases.sqlite3"),
@@ -428,13 +479,15 @@ impl Enrollment {
             || transition["from"] != "Assigned"
             || transition["to"] != "Building"
             || transition["operation"] != "start_build"
-            || transition["at_ms"]
-                .as_i64()
-                .is_none_or(|at| at < queued_at_ms)
-            || !transition["evidence"].as_array().is_some_and(|references| {
-                references
-                    .iter()
-                    .any(|value| value == &format!("ix-build:{request}"))
+            || expected_request.is_some_and(|(request, queued_at_ms)| {
+                transition["at_ms"]
+                    .as_i64()
+                    .is_none_or(|at| at < queued_at_ms)
+                    || !transition["evidence"].as_array().is_some_and(|references| {
+                        references
+                            .iter()
+                            .any(|value| value == &format!("ix-build:{request}"))
+                    })
             })
         {
             return Err("native Assigned-to-Building history does not bind the original assignment and exact request".into());

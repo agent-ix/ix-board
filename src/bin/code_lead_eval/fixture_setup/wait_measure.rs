@@ -322,6 +322,9 @@ pub(crate) struct WaitOptions {
     pub(crate) dry: bool,
     #[serde(default)]
     pub(crate) writer_evidence: Option<WriterEvidencePin>,
+    /// Use the configured Board-managed submission for the native Assigned case.
+    #[serde(default)]
+    pub(crate) managed_build: bool,
     #[serde(default = "default_samples")]
     pub(crate) samples: u8,
     #[serde(default = "default_interval")]
@@ -584,9 +587,15 @@ fn measure_inner(
     let log = run.root.join("board-watcher.jsonl");
     let mut watcher = NativeWatcher::bind_socket(run.root.join("t/c-wait.sock"))?;
     let result = (|| {
-        if declared {
-            declared_wait::Plan::write(prepared, resources.queue.is_some())?;
-        }
+        let case_id = if declared {
+            Some(declared_wait::Plan::write(
+                prepared,
+                resources.queue.is_some(),
+                options.managed_build,
+            )?)
+        } else {
+            None
+        };
         let supervisor = [
             shell_word(path_arg(runtime.evaluator_path())?),
             "fixture-native-watcher".into(),
@@ -645,11 +654,16 @@ fn measure_inner(
         if let Some(queue) = &mut resources.queue {
             queue.occupy()?;
         }
-        let prompt = wait_driver::prompt(
-            run,
-            &shell_word(path_arg(runtime.board_path())?),
-            &shell_word(path_arg(runtime.evaluator_path())?),
-        );
+        let board = shell_word(path_arg(runtime.board_path())?);
+        let evaluator = shell_word(path_arg(runtime.evaluator_path())?);
+        let prompt = if options.managed_build {
+            let case = case_id
+                .as_deref()
+                .ok_or("managed wait requires a declared Assigned case")?;
+            wait_driver::managed_prompt(run, &board, &evaluator, case)
+        } else {
+            wait_driver::prompt(run, &board, &evaluator)
+        };
         write_once(&run.root.join("worker-prompt.txt"), prompt.as_bytes())?;
         runtime
             .prompt("lead", &prompt)
@@ -922,6 +936,7 @@ mod tests {
             wait_check: WaitCheck::Short,
             dry: true,
             writer_evidence: None,
+            managed_build: false,
             samples: 1,
             interval_ms: 100,
         };
@@ -952,6 +967,7 @@ mod tests {
             wait_check: WaitCheck::DelayedAdmission,
             dry: false,
             writer_evidence: None,
+            managed_build: false,
             samples: 1,
             interval_ms: 100,
         };
