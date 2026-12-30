@@ -106,15 +106,10 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
 fn swm1474_role_replay_completion_before_watcher_registration_is_rejected() {
     let fixture = Fixture::delivery(None);
     let report = fixture.classify("running");
-    assert!(
-        running_request(&report, NOW - 1001, None)
-            .unwrap()
-            .is_none()
-    );
-    let observed = if running_request(&report, NOW - 1001, None)
-        .unwrap()
-        .is_none()
-    {
+    let completed_before_registration = fixture.classify("succeeded");
+    let request = running_request(&completed_before_registration, NOW, None).unwrap();
+    assert!(request.is_none());
+    let observed = if request.is_none() {
         "not_registered"
     } else {
         "registered"
@@ -264,6 +259,8 @@ fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
         completion.finished_at_ms - accepted.stop.observed_at_ms,
         129_300
     );
+    let mut effective_claims = std::collections::BTreeSet::new();
+    let mut effective_deliveries = 0;
     let outcome = recover(
         true,
         &report,
@@ -276,7 +273,12 @@ fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
                 wake.session.as_str(),
                 "01a2c3b2-2b55-7583-813a-72189606510d"
             );
-            Ok(RecoveryOutcome::Queued)
+            Ok(if effective_claims.insert(wake.claim.clone()) {
+                effective_deliveries += 1;
+                RecoveryOutcome::Queued
+            } else {
+                RecoveryOutcome::Duplicate
+            })
         },
     )
     .unwrap();
@@ -292,22 +294,24 @@ fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
         },
         &[],
     );
-    crate::role_state::replay_case(
-        "check_work-queued-without-ack-or-turn-readback",
-        "transport_queued",
-        match (outcome.outcome.as_str(), outcome.action.as_deref()) {
-            ("QUEUED", Some("CHECK_WORK")) => "transport_queued",
-            ("DUPLICATE", Some("CHECK_WORK")) => "duplicate_delivery",
-            ("REFUSED", Some("CHECK_WORK")) => "delivery_refused",
-            _ => "unexpected_recovery_outcome",
+    let duplicate = recover(
+        true,
+        &report,
+        &lease,
+        &completion,
+        Some(&accepted),
+        |wake| {
+            if effective_claims.insert(wake.claim.clone()) {
+                effective_deliveries += 1;
+                Ok(RecoveryOutcome::Queued)
+            } else {
+                Ok(RecoveryOutcome::Duplicate)
+            }
         },
-        &["delivery acknowledgement", "native turn start receipt"],
-    );
-    let duplicate = recover(true, &report, &lease, &completion, Some(&accepted), |_| {
-        Ok(RecoveryOutcome::Duplicate)
-    })
+    )
     .unwrap();
     assert_eq!(duplicate.outcome, "DUPLICATE");
+    assert_eq!(effective_deliveries, 1);
     crate::role_state::replay_case(
         "duplicate-completion-delivery-is-deduplicated",
         "duplicate_delivery",
@@ -316,6 +320,58 @@ fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
         } else {
             "another_delivery"
         },
+        &[],
+    );
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn swm1474_role_replay_acknowledged_check_work_has_no_new_native_turn() {
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/codex-wait/short-ack-no-native-turn.json"
+    ))
+    .unwrap();
+    let recovery = &case["recovery"];
+    let receipt: relay_core::receipts::ReceiptEvent =
+        serde_json::from_value(case["relay_receipt"].clone()).unwrap();
+    let before_turn = crate::fleet::contract::Fact::known(
+        Some(
+            case["native_turns"]["before"]["turn_started_at"]
+                .as_u64()
+                .unwrap(),
+        ),
+        case["native_turns"]["before"]["observed_at"]
+            .as_u64()
+            .unwrap(),
+    );
+    let after_turn = crate::fleet::contract::Fact::known(
+        Some(
+            case["native_turns"]["after"]["turn_started_at"]
+                .as_u64()
+                .unwrap(),
+        ),
+        case["native_turns"]["after"]["observed_at"]
+            .as_u64()
+            .unwrap(),
+    );
+    let acknowledged = receipt.outcome == relay_core::receipts::ReceiptOutcome::Acknowledged;
+    let native_turn_started = match (before_turn.value(), after_turn.value()) {
+        (Some(before), Some(after)) => after > before,
+        _ => false,
+    };
+    assert_eq!(recovery["outcome"], "QUEUED");
+    assert_eq!(recovery["action"], "CHECK_WORK");
+    assert!(acknowledged);
+    assert!(!native_turn_started);
+    let observed = match (acknowledged, native_turn_started) {
+        (true, false) => "transport_acknowledged;no_new_native_turn",
+        (true, true) => "transport_acknowledged;native_turn_started",
+        (false, _) => "transport_ack_unverified",
+    };
+    crate::role_state::replay_case(
+        "check_work-acknowledged-with-no-new-native-turn",
+        "transport_acknowledged;no_new_native_turn",
+        observed,
         &[],
     );
 }

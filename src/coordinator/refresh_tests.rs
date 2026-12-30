@@ -480,6 +480,16 @@ fn swm1474_role_replay_coordinator_tracks_other_eligible_work_and_wait_evidence(
             .as_deref()
             .is_some_and(|reason| reason.contains("SWM-1"))
     );
+    crate::role_state::replay_case(
+        "other-ticket-native-turn-does-not-satisfy-eligible-work",
+        "move_remains_pending",
+        if other_ticket_turn.is_some() {
+            "move_remains_pending"
+        } else {
+            "eligible_work_misattributed"
+        },
+        &[],
+    );
     report.lanes[0].observed = Some("SWM-1".into());
     assert!(coordinator_open_obligation(&report, at, Some(&eligible)).is_none());
     let snapshot = crate::WorkspaceSnapshot {

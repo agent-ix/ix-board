@@ -1,0 +1,28 @@
+{
+  "recovery": {
+    "outcome": "QUEUED",
+    "action": "CHECK_WORK"
+  },
+  "relay_receipt": {
+    "event_id": "redacted-ack-event",
+    "original_id": "1798580039821-0/1",
+    "attempt_id": "redacted-attempt",
+    "outcome": "acknowledged",
+    "sender": "redacted-sender",
+    "target": "redacted-recipient",
+    "event_time_ms": 1798580039821,
+    "observed_at_ms": 1798580039821,
+    "evidence": null,
+    "reason": "transport_acknowledged"
+  },
+  "native_turns": {
+    "before": {
+      "turn_started_at": 1798579948,
+      "observed_at": 1798580039
+    },
+    "after": {
+      "turn_started_at": 1798579948,
+      "observed_at": 1798580099
+    }
+  }
+}
