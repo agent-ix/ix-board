@@ -16,11 +16,14 @@ use crate::{
 
 const RENEW: &str = "
 local current = redis.call('GET', KEYS[1])
+if not current and ARGV[3] then return 0 end
 if current and current ~= ARGV[1] then return 0 end
 if current then
     local time = redis.call('TIME')
     local now = time[1] * 1000 + math.floor(time[2] / 1000)
+    if ARGV[3] and now >= tonumber(ARGV[3]) then return 0 end
     if now + redis.call('PTTL', KEYS[1]) >= tonumber(ARGV[2]) then return 1 end
+    return redis.call('PEXPIREAT', KEYS[1], ARGV[2])
 end
 return redis.call('SET', KEYS[1], ARGV[1], 'PXAT', ARGV[2]) and 1 or 0
 ";
@@ -222,25 +225,65 @@ pub(super) fn read(
 
 pub(super) fn bind(lease: &CodexWakeLease, case: &CaseLease) -> Result<(), &'static str> {
     let (mut conn, prefix) = connection()?;
+    set_expiry(
+        &mut conn,
+        &key(&prefix, &lease.request, &lease.recipient)?,
+        case,
+        lease.expires_at_ms,
+        None,
+    )?
+    .then_some(())
+    .ok_or("declared build lease already binds another case")
+}
+
+#[ix_trace_rs::implements("FR-058-AC-5")]
+pub(super) fn retain_for_renewal(
+    lease: &CodexWakeLease,
+    original_recipient: &WorkBinding,
+    case: &CaseLease,
+    retain_until_ms: i64,
+) -> Result<(), &'static str> {
+    let (mut conn, prefix) = connection()?;
+    set_expiry(
+        &mut conn,
+        &key(&prefix, &lease.request, original_recipient)?,
+        case,
+        retain_until_ms,
+        Some(lease.expires_at_ms),
+    )?
+    .then_some(())
+    .ok_or("original declared build receipt changed or expired before renewal")
+}
+
+fn set_expiry(
+    conn: &mut redis::Connection,
+    key: &str,
+    case: &CaseLease,
+    expires_at_ms: i64,
+    live_until_ms: Option<i64>,
+) -> Result<bool, &'static str> {
     let bytes =
         serde_json::to_vec(case).map_err(|_| "declared build lease evidence unavailable")?;
-    let written: i64 = redis::cmd("EVAL")
+    let mut command = redis::cmd("EVAL");
+    command
         .arg(RENEW)
         .arg(1)
-        .arg(key(&prefix, &lease.request, &lease.recipient)?)
+        .arg(key)
         .arg(bytes)
-        .arg(lease.expires_at_ms)
-        .query(&mut conn)
-        .map_err(|_| "declared build lease binding unavailable")?;
-    if written != 1 {
-        return Err("declared build lease already binds another case");
+        .arg(expires_at_ms);
+    if let Some(live_until_ms) = live_until_ms {
+        command.arg(live_until_ms);
     }
-    Ok(())
+    command
+        .query::<i64>(conn)
+        .map(|written| written == 1)
+        .map_err(|_| "declared build lease binding unavailable")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     #[test]
     fn companion_key_preserves_renewals_and_fences_other_attempts_and_epochs() {
@@ -330,5 +373,119 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-5")]
+    fn declared_build_retains_the_original_companion_before_a_lost_renewal_reply() {
+        let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+            return;
+        };
+        let mut conn = redis::Client::open(url).unwrap().get_connection().unwrap();
+        let (seconds, micros): (i64, i64) = redis::cmd("TIME").query(&mut conn).unwrap();
+        let now = seconds * 1000 + micros / 1000;
+        let old_expiry = now + 600;
+        let record_key = format!("test:board-companion-renewal:{}:{now}", std::process::id());
+        let (_, work, _, _) = crate::lead::tests::pr_fixture(5655);
+        let original = super::super::work_binding(&work.binding).unwrap();
+        let replacement = WorkBinding {
+            process_id: original.process_id + 1,
+            ..original.clone()
+        };
+        let old_observed_at = old_expiry - 65_000;
+        let attempt = "a".repeat(64);
+        let case = CaseLease {
+            policy_sha256: "policy".into(),
+            state: "Building".into(),
+            identity: identity("case", "QSL-2", original.session.as_str(), "1", &attempt).unwrap(),
+        };
+        let stored = CodexWakeLease {
+            id: "b".repeat(64),
+            request: CodexWakeRequest {
+                version: 1,
+                program: "QSL".into(),
+                program_revision: 1,
+                lane: original.address.clone(),
+                scope_set_at_ms: old_observed_at - 10,
+                ticket: "QSL-2".into(),
+                ticket_epoch_ms: old_observed_at - 10,
+                attempt_sha256: attempt,
+                queued_at_ms: old_observed_at - 5,
+                running_at_ms: old_observed_at,
+                observed_at_ms: old_observed_at,
+            },
+            watcher: original.clone(),
+            recipient: replacement,
+            scope_revision: 1,
+            retained_tickets: vec!["QSL-2".into()],
+            observed_at_ms: old_observed_at,
+            expires_at_ms: old_expiry,
+        };
+        let request = CodexWakeRequest {
+            observed_at_ms: now,
+            ..stored.request.clone()
+        };
+        assert!(set_expiry(&mut conn, &record_key, &case, old_expiry, None).unwrap());
+        let mismatched = CaseLease {
+            state: "Different".into(),
+            ..case.clone()
+        };
+        let unavailable = super::super::renew_resumed_wait(
+            &stored,
+            &request,
+            |until| {
+                set_expiry(&mut conn, &record_key, &mismatched, until, Some(old_expiry))?
+                    .then_some(())
+                    .ok_or("companion mismatch")
+            },
+            || panic!("a mismatched companion must block Relay renewal"),
+        );
+        assert_eq!(unavailable, Err("companion mismatch"));
+        let expiry: i64 = redis::cmd("PEXPIRETIME")
+            .arg(&record_key)
+            .query(&mut conn)
+            .unwrap();
+        assert_eq!(expiry, old_expiry);
+
+        let committed = std::cell::Cell::new(false);
+        let uncertain = super::super::renew_resumed_wait(
+            &stored,
+            &request,
+            |until| {
+                set_expiry(&mut conn, &record_key, &case, until, Some(old_expiry))?
+                    .then_some(())
+                    .ok_or("original companion unavailable")
+            },
+            || {
+                committed.set(true);
+                Err("renewal reply lost")
+            },
+        );
+        assert_eq!(uncertain, Err("renewal reply lost"));
+        assert!(committed.get());
+        let expiry: i64 = redis::cmd("PEXPIRETIME")
+            .arg(&record_key)
+            .query(&mut conn)
+            .unwrap();
+        assert_eq!(expiry, old_expiry + 65_000);
+        std::thread::sleep(Duration::from_millis(625));
+        let recovered: Option<Vec<u8>> =
+            redis::cmd("GET").arg(&record_key).query(&mut conn).unwrap();
+        assert_eq!(recovered, Some(serde_json::to_vec(&case).unwrap()));
+        assert!(
+            !set_expiry(
+                &mut conn,
+                &record_key,
+                &case,
+                expiry + 65_000,
+                Some(old_expiry)
+            )
+            .unwrap()
+        );
+        redis::cmd("DEL")
+            .arg(&record_key)
+            .query::<usize>(&mut conn)
+            .unwrap();
+        assert!(!set_expiry(&mut conn, &record_key, &case, expiry, Some(expiry)).unwrap());
     }
 }

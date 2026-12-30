@@ -678,15 +678,23 @@ impl Watch {
                     if let Some(request) =
                         resumed_renewal_request(builds, &stored, now, source_time)
                     {
-                        let renewed = relay
-                            .renew_scoped_codex_wake_lease(&stored, &request)
-                            .map_err(|_| "resumed Codex wake renewal unavailable")?
-                            .filter(|lease| verified_resumed_renewal(&stored, lease, &request))
-                            .ok_or("resumed Codex wake renewal refused or lease expired")?;
-                        let mut original = renewed.clone();
-                        original.recipient.clone_from(&wait.evidence.recipient);
-                        declared_build::bind(&original, &case)?;
-                        Some(renewed)
+                        Some(renew_resumed_wait(
+                            &stored,
+                            &request,
+                            |until| {
+                                declared_build::retain_for_renewal(
+                                    &stored,
+                                    &wait.evidence.recipient,
+                                    &case,
+                                    until,
+                                )
+                            },
+                            || {
+                                relay
+                                    .renew_scoped_codex_wake_lease(&stored, &request)
+                                    .map_err(|_| "resumed Codex wake renewal unavailable")
+                            },
+                        )?)
                     } else {
                         Some(stored)
                     }
@@ -925,6 +933,32 @@ fn verified_resumed_renewal(
         && renewed.observed_at_ms >= request.observed_at_ms
         && renewed.observed_at_ms > stored.observed_at_ms
         && renewed.expires_at_ms > stored.expires_at_ms
+}
+
+#[implements("FR-058-AC-5")]
+fn renew_resumed_wait(
+    stored: &CodexWakeLease,
+    request: &CodexWakeRequest,
+    retain_case: impl FnOnce(i64) -> Result<(), &'static str>,
+    renew_lease: impl FnOnce() -> Result<Option<CodexWakeLease>, &'static str>,
+) -> Result<CodexWakeLease, &'static str> {
+    let duration = stored
+        .expires_at_ms
+        .checked_sub(stored.observed_at_ms)
+        .filter(|duration| *duration > 0)
+        .ok_or("resumed Codex wake has an invalid lease duration")?;
+    // The pinned Relay grants the same duration and requires the old lease to
+    // remain live at the CAS. Retain the original proof before any possible commit.
+    let until = stored
+        .expires_at_ms
+        .checked_add(duration)
+        .ok_or("resumed Codex wake retention deadline is invalid")?;
+    retain_case(until)?;
+    renew_lease()?
+        .filter(|lease| {
+            lease.expires_at_ms <= until && verified_resumed_renewal(stored, lease, request)
+        })
+        .ok_or("resumed Codex wake renewal refused or lease expired")
 }
 
 fn rebound_lease(

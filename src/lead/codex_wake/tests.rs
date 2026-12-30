@@ -897,11 +897,24 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
         std::thread::sleep(Duration::from_millis(1));
     }
     renewal.observed_at_ms = relay.relay_now_ms().unwrap();
-    let renewed = relay
-        .renew_scoped_codex_wake_lease(&second, &renewal)
-        .unwrap()
-        .unwrap();
+    let retained_until = std::cell::Cell::new(None);
+    let renewed = renew_resumed_wait(
+        &second,
+        &renewal,
+        |until| {
+            retained_until.set(Some(until));
+            Ok(())
+        },
+        || {
+            assert!(retained_until.get().is_some());
+            relay
+                .renew_scoped_codex_wake_lease(&second, &renewal)
+                .map_err(|_| "Relay renewal")
+        },
+    )
+    .unwrap();
     assert!(verified_resumed_renewal(&second, &renewed, &renewal));
+    assert!(renewed.expires_at_ms <= retained_until.get().unwrap());
     assert!(
         relay
             .renew_scoped_codex_wake_lease(&second, &renewal)
