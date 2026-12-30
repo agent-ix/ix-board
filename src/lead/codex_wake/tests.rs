@@ -26,6 +26,14 @@ const WATCHER: &str = "draco:QSL:planner";
 const TICKET: &str = "QSL-2";
 const ORIGINAL: &str = "source-attempt-a";
 
+thread_local! {
+    static READBACK_FIXTURE: std::cell::OnceCell<Snapshot> = const { std::cell::OnceCell::new() };
+}
+
+pub(super) fn readback_fixture() -> Option<Snapshot> {
+    READBACK_FIXTURE.with(|fixture| fixture.get().cloned())
+}
+
 struct Fixture {
     program: ProgramScope,
     work: Snapshot,
@@ -1105,27 +1113,89 @@ fn explicit_readback_samples_the_local_source_without_a_fleet_row_or_halt() {
 #[test]
 #[trace("FR-058-AC-5")]
 fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry() {
+    exercise_scoped_rebound_wait(false, false);
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn rebound_readback_preserves_registration_until_expiry() {
+    exercise_scoped_rebound_wait(true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-058-AC-5")]
+fn exact_v1_and_v2_readback_survive_output_failure() {
+    use crate::lead::declared_policy::{self, PolicyFormat};
+    if !declared_policy::embedded().is_ok_and(|policy| policy.format() == PolicyFormat::V2) {
+        return;
+    }
+    if std::env::var_os("IX_BOARD_EXACT_READBACK_TEST_VERSION").is_some() {
+        exercise_scoped_rebound_wait(false, true);
+        return;
+    }
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
         return;
     };
+    for version in ["v1", "v2"] {
+        let prefix = format!(
+            "test:board-readback:{}:{}:{version}:",
+            std::process::id(),
+            crate::work_scope::now_ms()
+        );
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lead::codex_wake::tests::exact_v1_and_v2_readback_survive_output_failure",
+            ])
+            .env("IX_RELAY_URL", &url)
+            .env("IX_RELAY_PREFIX", &prefix)
+            .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
+            .env("IX_BOARD_EXACT_READBACK_TEST_PREFIX", prefix)
+            .env("IX_BOARD_EXACT_READBACK_TEST_VERSION", version)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{version}: {}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    }
+}
+
+fn exercise_scoped_rebound_wait(settle: bool, exact_readback: bool) {
+    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+        return;
+    };
+    let fixture_prefix = std::env::var("IX_BOARD_EXACT_READBACK_TEST_PREFIX").ok();
     if std::env::var("IX_RELAY_CODEX_WAKE_ROUTE").as_deref() != Ok("scoped") {
+        let test = if settle {
+            "lead::codex_wake::tests::rebound_readback_preserves_registration_until_expiry"
+        } else {
+            "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"
+        };
         let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"])
+            .args(["--exact", test])
             .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
             .status()
             .unwrap();
         assert!(result.success());
         return;
     }
-    let prefix = format!(
-        "test:board-resume:{}:{}:",
-        std::process::id(),
-        crate::work_scope::now_ms()
-    );
+    let prefix = fixture_prefix.unwrap_or_else(|| {
+        format!(
+            "test:board-resume:{}:{}:{settle}:",
+            std::process::id(),
+            crate::work_scope::now_ms()
+        )
+    });
     let mut relay = relay_core::Relay::connect(&url, Duration::from_secs(1))
         .unwrap()
         .with_prefix(prefix.clone());
-    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    let mut raw = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
     let fixture = Fixture::delivery(None);
     let mut report = fixture.classify("running");
     let template = fixture.register(&report);
@@ -1226,6 +1296,10 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
         assignment_generation: revision.to_string(),
     });
     let storage_key = format!("{prefix}codex-wake:{}", LANE.to_lowercase());
+    if exact_readback {
+        exercise_exact_readback(&mut relay, &url, storage_key, fixture, scope, lease, record);
+        return;
+    }
     let original_expiry: i64 = redis::cmd("PEXPIRETIME")
         .arg(&storage_key)
         .query(&mut raw)
@@ -1307,6 +1381,33 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
     report.binding.pane = renewed.recipient.pane.to_string();
     report.binding.process_id = renewed.recipient.process_id;
     report.program_revision = program.revision;
+    if settle {
+        let unplaced = relay_core::Registration {
+            place: None,
+            ..recipients[0].clone()
+        };
+        relay.register(&unplaced).unwrap();
+        let publication = relay.begin_directory_observation(&former.machine).unwrap();
+        relay
+            .publish_directory(&former.machine, publication, &recipients[1..])
+            .unwrap();
+        assert!(matches!(
+            relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
+            relay_core::DirectoryRead::Absent
+        ));
+        assert!(
+            relay
+                .publish_scoped_codex_resume(
+                    &renewed.recipient,
+                    "QSL",
+                    publication,
+                    &unplaced,
+                    recipients[0].place.as_ref().unwrap(),
+                )
+                .unwrap()
+                .is_some()
+        );
+    }
     report.observed_at_ms = relay.relay_now_ms().unwrap();
     relay
         .record_activity(
@@ -1346,6 +1447,19 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
         RecoveryOutcome::Duplicate
     );
     assert!(relay.recovery_spent(LANE).unwrap().contains(&wake.claim));
+    if settle {
+        exercise_request_settlement(
+            &mut relay,
+            &url,
+            &storage_key,
+            &renewed,
+            &wait,
+            old_report,
+            &completion,
+            &wake.claim,
+        );
+        return;
+    }
     let mut after_claim = renewal.clone();
     after_claim.observed_at_ms += 1;
     assert!(
@@ -1373,6 +1487,472 @@ fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry()
             .renew_scoped_codex_wake_lease(&renewed, &renewal)
             .unwrap()
             .is_none()
+    );
+}
+
+fn exercise_exact_readback(
+    relay: &mut relay_core::Relay,
+    url: &str,
+    storage_key: String,
+    fixture: Fixture,
+    scope: relay_work_wire::LaneScope,
+    lease: CodexWakeLease,
+    mut record: StopRecord,
+) {
+    use crate::fleet::contract::ixbuild::{RequestObservation, RequestPhase};
+    use crate::lead::{declared_policy, sources::tests::status_payload_for};
+    use relay_core::{
+        CodexWakeCompletionV2, CodexWakeProvider, CodexWakeRequestV2, CodexWakeTerminalAdmission,
+    };
+
+    let mut report = fixture.classify("succeeded");
+    let mut work = fixture.work.clone();
+    report.scope_set_at_ms = scope.set_at_ms;
+    report.binding.pane = lease.recipient.pane.to_string();
+    report.program_revision = lease.request.program_revision;
+    report.declared_build_route = true;
+    work.binding = report.binding.clone();
+    work.scope = Some(scope);
+    READBACK_FIXTURE.with(|fixture| fixture.set(work).unwrap());
+    let generation = lease.scope_revision.to_string();
+    let is_v1 = std::env::var("IX_BOARD_EXACT_READBACK_TEST_VERSION").unwrap() == "v1";
+    let case: CaseRecord = serde_json::from_value(json!({
+        "schema":1,"case_id":"readback-case","program":report.program,"lane":report.lane,
+        "ticket":TICKET,"scope_revision":generation,"scope_set_at_ms":report.scope_set_at_ms,
+        "assignment_epoch_ms":lease.request.ticket_epoch_ms,"binding":report.binding,
+        "revision":1,"state":"Building","dependencies":[],"facts":{},"triggers":{},
+        "transition":{"operation":"fixture","from":"Ready","to":"Building","actor":"fixture",
+            "evidence":[],"at_ms":record.observed_at_ms}
+    }))
+    .unwrap();
+    let retain_stop = |report: &Report, decision| {
+        crate::halt::record_wait_fixture(
+            &StopContext {
+                program: &report.program,
+                lane: &report.lane,
+                session: &report.binding.session,
+                child: None,
+            },
+            decision,
+        );
+    };
+    if is_v1 {
+        let companion =
+            declared_build::CaseLease::admit(&case, &lease.request, &lease.recipient, &generation)
+                .unwrap();
+        declared_build::bind(&lease, &companion).unwrap();
+        let source = &mut record.decision["facts"]["source_evidence"][0]["source_evidence"];
+        source["registry"]["codex"]["declared_case"] = json!({
+            "case_id":case.case_id,"assignment_generation":generation,
+        });
+        retain_stop(&report, record.decision);
+    }
+    report.declared_build_cases = Some(Projection {
+        cases: vec![case.clone()],
+        missing_tickets: vec![],
+    });
+    let now = relay.relay_now_ms().unwrap();
+    report.observed_at_ms = now;
+    relay
+        .record_activity(
+            &LANE.parse().unwrap(),
+            &relay_core::ActivityEvent::new(
+                relay_core::ActivityKind::Idle,
+                relay_core::Harness::Codex,
+                lease.recipient.session.as_str(),
+                now,
+            ),
+        )
+        .unwrap();
+    let completion = CodexWakeCompletion {
+        lease_id: lease.id.clone(),
+        attempt_sha256: lease.request.attempt_sha256.clone(),
+        finished_at_ms: now,
+        terminal_state: "succeeded".into(),
+    };
+    let mut status = status_payload_for(
+        LANE,
+        TICKET,
+        "succeeded",
+        lease.request.queued_at_ms,
+        ORIGINAL,
+    );
+    status["requests"][0]["running_at_ms"] = json!(lease.request.running_at_ms);
+    status["requests"][0]["finished_at_ms"] = json!(completion.finished_at_ms);
+    report.builds = Some(
+        crate::fleet::activity::parse_builds(
+            &status.to_string(),
+            LANE,
+            &Default::default(),
+            (now / 1000) as u64,
+        )
+        .unwrap()
+        .tickets,
+    );
+    if is_v1 {
+        let duty = terminal_duty(&lease, &completion);
+        let wake = recovery::wake_request(&report, TICKET, duty.action, &duty.subject).unwrap();
+        assert_eq!(
+            relay
+                .recover_codex_wake(&wake, &lease.watcher, &lease.recipient, true, &completion)
+                .unwrap(),
+            RecoveryOutcome::Queued
+        );
+        acknowledge_scoped_wake(relay, url, &lease.recipient, &report.program);
+        assert_retry_after_closed_output(
+            relay,
+            &mut report,
+            &lease.id,
+            &duty,
+            &CodexWakeRegistration::V1(lease.clone()),
+        );
+        assert_retirement_prevents_retry(
+            relay,
+            &report,
+            &lease.id,
+            &CodexWakeRegistration::V1(lease.clone()),
+        );
+        return;
+    }
+    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    redis::cmd("PEXPIREAT")
+        .arg(&storage_key)
+        .arg(1)
+        .exec(&mut raw)
+        .unwrap();
+    let observed = relay.relay_now_ms().unwrap();
+    let request = CodexWakeRequestV2 {
+        version: 2,
+        program: report.program.clone(),
+        program_revision: report.program_revision,
+        lane: report.lane.clone(),
+        scope_set_at_ms: report.scope_set_at_ms,
+        ticket: TICKET.into(),
+        ticket_epoch_ms: lease.request.ticket_epoch_ms,
+        case_id: case.case_id,
+        request_id: "accepted-provider-request".into(),
+        provider: CodexWakeProvider {
+            host: "draco".into(),
+            store_id: "fixture-store".into(),
+        },
+        queued_at_ms: observed,
+        observed_at_ms: observed,
+    };
+    let v2 = relay
+        .register_codex_wake_v2(&request, &lease.watcher, &lease.recipient)
+        .unwrap()
+        .unwrap();
+    let queued = RequestObservation {
+        host: request.provider.host.clone(),
+        store_id: request.provider.store_id.clone(),
+        owner: LANE.into(),
+        ticket: TICKET.into(),
+        request_id: request.request_id.clone(),
+        observed_at_ms: observed,
+        next_event_sequence: 42,
+        queued_at_ms: observed,
+        admitted_at_ms: None,
+        running_at_ms: None,
+        phase: RequestPhase::Queued,
+    };
+    let decision = json!({
+        "decision_point":"stop_legitimacy","outcome":"allowed","action":"allow",
+        "facts":{"assignment":{"since_ms":report.scope_set_at_ms},"source_evidence":[{
+            "ticket":TICKET,"source_evidence":{"kind":"wake","verified":true,
+                "job":{"id":request.request_id,"live":true},"registry":{"available":true,
+                    "requested_id":format!("{ID_PREFIX}{}",v2.id),
+                    "codex_request":{
+                        "lease":v2,"observation":queued,"policy_sha256":declared_policy::embedded_sha256().unwrap(),
+                        "case_state":"Building","assignment":{"revision":generation,
+                            "set_at_ms":report.scope_set_at_ms,"tickets":{TICKET:request.ticket_epoch_ms}}
+                    }
+                }
+            }
+        }]}
+    });
+    retain_stop(&report, decision);
+    let finished = relay.relay_now_ms().unwrap();
+    report.observed_at_ms = finished;
+    report.builds.as_mut().unwrap()[0].request_evidence = Some(RequestObservation {
+        observed_at_ms: finished,
+        next_event_sequence: 43,
+        phase: RequestPhase::Terminal {
+            state: "refused".into(),
+            finished_at_ms: finished,
+            event_sequence: Some(42),
+        },
+        ..queued
+    });
+    let terminal = CodexWakeCompletionV2 {
+        request_id: request.request_id,
+        provider: request.provider,
+        terminal_observed_at_ms: finished,
+        accepted_nonterminal_observed_at_ms: observed,
+        accepted_nonterminal_next_event_sequence: 42,
+        terminal_event_sequence: 42,
+        finished_at_ms: finished,
+        terminal_state: "refused".into(),
+        admission: CodexWakeTerminalAdmission::NeverAdmitted,
+    };
+    let duty = Task {
+        ticket: TICKET.into(),
+        action: "CHECK_BUILD",
+        subject: "build-request-accepted-provider-request-refused".into(),
+    };
+    let wake = recovery::wake_request(&report, TICKET, duty.action, &duty.subject).unwrap();
+    assert_eq!(
+        relay
+            .recover_codex_wake_v2(&wake, &v2, true, &terminal)
+            .unwrap(),
+        RecoveryOutcome::Queued
+    );
+    acknowledge_scoped_wake(relay, url, &v2.recipient, &report.program);
+    assert!(relay.recovery_spent(LANE).unwrap().contains(&v2.claim));
+    assert_retry_after_closed_output(
+        relay,
+        &mut report,
+        &v2.id,
+        &duty,
+        &CodexWakeRegistration::V2(v2.clone()),
+    );
+    let competing = fixture.classify_with(Some(status_for(
+        LANE,
+        TICKET,
+        "running",
+        NOW - 2_000,
+        "another-active-build",
+    )));
+    let terminal = std::mem::replace(&mut report.executing, competing.executing);
+    assert_eq!(
+        read_exact_recipient(&report, &v2.id).unwrap_err(),
+        "request registration expired, has competing activity, or has no spent wake claim",
+    );
+    report.executing = terminal;
+    assert_retirement_prevents_retry(
+        relay,
+        &report,
+        &v2.id,
+        &CodexWakeRegistration::V2(v2.clone()),
+    );
+}
+
+fn assert_retry_after_closed_output(
+    relay: &mut relay_core::Relay,
+    report: &mut Report,
+    id: &str,
+    duty: &Task,
+    registration: &CodexWakeRegistration,
+) {
+    let first = read_exact_recipient(report, id).expect("persisted wake must reach output");
+    assert_eq!(
+        (&first.ticket, first.action, &first.subject),
+        (&duty.ticket, duty.action, &duty.subject)
+    );
+    report.recipient_wake = Some(first);
+    recovery::present_recipient_wake(report);
+    assert_eq!(report.status, "ALREADY_PROMPTED");
+    assert_eq!(
+        serde_json::to_writer(ClosedOutput, &report)
+            .unwrap_err()
+            .io_error_kind(),
+        Some(std::io::ErrorKind::BrokenPipe)
+    );
+    assert_eq!(
+        relay.read_current_codex_wake(LANE).unwrap().as_ref(),
+        Some(registration)
+    );
+    let second = read_exact_recipient(report, id).expect("readback must survive lost output");
+    assert_eq!(
+        (&second.ticket, second.action, &second.subject),
+        (&duty.ticket, duty.action, &duty.subject)
+    );
+    report.recipient_wake = Some(second);
+    recovery::present_recipient_wake(report);
+    let mut output = Vec::new();
+    serde_json::to_writer(&mut output, &report).unwrap();
+    let decoded: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        decoded["candidates"][0],
+        json!({
+            "ticket":duty.ticket,"action":duty.action,"subject":duty.subject,"already_prompted":true,
+        })
+    );
+}
+
+fn assert_retirement_prevents_retry(
+    relay: &mut relay_core::Relay,
+    report: &Report,
+    id: &str,
+    registration: &CodexWakeRegistration,
+) {
+    // Prove a release before output would prevent the exact retry.
+    assert!(relay.release_settled_codex_wake(registration).unwrap());
+    assert!(read_exact_recipient(report, id).is_err());
+}
+
+struct ClosedOutput;
+
+impl std::io::Write for ClosedOutput {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn acknowledge_scoped_wake(
+    relay: &mut relay_core::Relay,
+    url: &str,
+    recipient: &WorkBinding,
+    program: &str,
+) {
+    use relay_core::{Claim, Popper};
+    use std::num::NonZeroUsize;
+
+    let scoped = relay.scoped_codex_wake_prefix(program).unwrap();
+    let mut scoped_relay = relay_core::Relay::connect(url, Duration::from_secs(1))
+        .unwrap()
+        .with_prefix(scoped);
+    let target = relay_core::AgentName::for_session(&recipient.machine, &recipient.session);
+    let delivery = scoped_relay
+        .pop_inbox_budget(
+            &target,
+            NonZeroUsize::new(1).unwrap(),
+            8192,
+            Claim::new(Popper::Watcher).scoped_codex_wake(),
+        )
+        .unwrap();
+    assert_eq!(delivery.messages.len(), 1);
+    assert!(
+        scoped_relay
+            .ack(&target, delivery.batch.unwrap(), Popper::Watcher)
+            .unwrap()
+    );
+}
+
+fn exercise_request_settlement(
+    relay: &mut relay_core::Relay,
+    url: &str,
+    storage_key: &str,
+    lease: &CodexWakeLease,
+    accepted: &AcceptedWait,
+    mut report: Report,
+    completion: &CodexWakeCompletion,
+    claim: &str,
+) {
+    use crate::lead::sources::tests::status_payload_for;
+
+    let registration = CodexWakeRegistration::V1(lease.clone());
+    acknowledge_scoped_wake(relay, url, &lease.recipient, &lease.request.program);
+    assert!(
+        relay
+            .retains_codex_resume_registration(&lease.recipient, &lease.request.program)
+            .unwrap()
+    );
+
+    let former = FencedRecipient(report.binding.clone());
+    report.binding.process_id = lease.recipient.process_id;
+    report.declared_build_route = true;
+    report.resumed_build = Some(ResumedBuild {
+        former,
+        cases: Projection::default(),
+        pending_move: false,
+    });
+    let mut status = status_payload_for(
+        LANE,
+        TICKET,
+        "succeeded",
+        lease.request.queued_at_ms,
+        ORIGINAL,
+    );
+    status["requests"][0]["running_at_ms"] = json!(lease.request.running_at_ms);
+    status["requests"][0]["finished_at_ms"] = json!(completion.finished_at_ms);
+    let now = relay.relay_now_ms().unwrap();
+    let builds = crate::fleet::activity::parse_builds(
+        &status.to_string(),
+        LANE,
+        &Default::default(),
+        (now / 1000) as u64,
+    )
+    .unwrap()
+    .tickets;
+    let entries = relay
+        .directory_entries(&lease.recipient.machine)
+        .unwrap()
+        .unwrap();
+    let native = relay
+        .begin_directory_observation(&lease.recipient.machine)
+        .unwrap();
+    assert!(
+        relay
+            .publish_directory(&lease.recipient.machine, native, &entries)
+            .unwrap()
+    );
+    let read = |report: &Report| {
+        exact_recipient_task(report, accepted, &lease.id, |report, wait| {
+            Ok(recipient_task(
+                report,
+                lease,
+                wait,
+                &lease.recipient,
+                &builds,
+                &[claim.to_owned()],
+                now,
+            ))
+        })
+        .unwrap()
+    };
+    report.recipient_wake = Some(read(&report));
+    recovery::present_recipient_wake(&mut report);
+    assert_eq!(report.status, "ALREADY_PROMPTED");
+    assert!(serde_json::to_writer(ClosedOutput, &report).is_err());
+    assert_eq!(
+        relay.read_current_codex_wake(LANE).unwrap(),
+        Some(registration)
+    );
+    assert_eq!(read(&report).ticket, TICKET);
+
+    let next = relay_core::CodexWakeRequestV2 {
+        version: 2,
+        program: lease.request.program.clone(),
+        program_revision: lease.request.program_revision,
+        lane: lease.request.lane.clone(),
+        scope_set_at_ms: lease.request.scope_set_at_ms,
+        ticket: lease.request.ticket.clone(),
+        ticket_epoch_ms: lease.request.ticket_epoch_ms,
+        case_id: "request-case".into(),
+        request_id: "next-accepted-provider-request".into(),
+        provider: relay_core::CodexWakeProvider {
+            host: "draco".into(),
+            store_id: "fixture-store".into(),
+        },
+        queued_at_ms: now,
+        observed_at_ms: now,
+    };
+    assert!(
+        relay
+            .register_codex_wake_v2(&next, &lease.watcher, &lease.recipient)
+            .unwrap()
+            .is_none()
+    );
+    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    redis::cmd("PEXPIREAT")
+        .arg(storage_key)
+        .arg(1)
+        .exec(&mut raw)
+        .unwrap();
+    assert!(relay.read_current_codex_wake(LANE).unwrap().is_none());
+    assert!(matches!(
+        relay.directory_recipient(&LANE.parse().unwrap()).unwrap(),
+        relay_core::DirectoryRead::Unique(_)
+    ));
+    assert!(
+        relay
+            .register_codex_wake_v2(&next, &lease.watcher, &lease.recipient)
+            .unwrap()
+            .is_some()
     );
 }
 

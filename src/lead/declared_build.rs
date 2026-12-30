@@ -53,7 +53,7 @@ impl CaseLease {
         generation: &str,
     ) -> Result<Self, &'static str> {
         let admitted = Self {
-            policy_sha256: declared_policy::embedded_sha256()
+            policy_sha256: declared_policy::embedded_legacy_sha256()
                 .ok_or("declared build policy unavailable")?
                 .into(),
             state: case.state.clone(),
@@ -99,7 +99,7 @@ impl CaseLease {
     }
 
     pub(super) fn agrees(&self, observed: &BuildIdentity) -> bool {
-        declared_policy::embedded_sha256() == Some(self.policy_sha256.as_str())
+        declared_policy::embedded_legacy_sha256() == Some(self.policy_sha256.as_str())
             && !self.identity.case_id.is_empty()
             && self.identity.case_id == observed.case_id
             && self.identity.ticket == observed.ticket
@@ -120,7 +120,7 @@ impl CaseLease {
             return Err("declared lease does not match the current build identity");
         }
         let policy =
-            declared_policy::embedded().map_err(|_| "declared build policy unavailable")?;
+            declared_policy::embedded_legacy().map_err(|_| "declared build policy unavailable")?;
         let facts = facts
             .into_iter()
             .map(|(key, value)| (key.into(), Some(value)))
@@ -317,7 +317,7 @@ mod tests {
     fn terminal_companion_requires_the_exact_accepted_stop_and_unspent_attempt() {
         let expected = identity("case", "QSL-2", "session", "generation", &"a".repeat(64)).unwrap();
         let case = CaseLease {
-            policy_sha256: declared_policy::embedded_sha256().unwrap().into(),
+            policy_sha256: declared_policy::embedded_legacy_sha256().unwrap().into(),
             state: "Building".into(),
             identity: expected.clone(),
         };

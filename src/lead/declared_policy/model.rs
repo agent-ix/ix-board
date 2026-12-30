@@ -41,6 +41,13 @@ pub(crate) enum Input {
         expected: BuildIdentity,
         observed: BuildIdentity,
     },
+    RequestBuild {
+        phase: BuildPhase,
+        state: String,
+        facts: Facts,
+        expected: RequestBuildIdentity,
+        observed: RequestBuildIdentity,
+    },
 }
 
 impl Input {
@@ -49,7 +56,8 @@ impl Input {
             Self::Case { facts, .. }
             | Self::Child { facts, .. }
             | Self::Lane { facts, .. }
-            | Self::Build { facts, .. } => facts,
+            | Self::Build { facts, .. }
+            | Self::RequestBuild { facts, .. } => facts,
         }
     }
 }
@@ -67,14 +75,53 @@ pub(crate) struct BuildIdentity {
 }
 
 impl BuildIdentity {
-    pub(super) fn field(&self, field: IdentityField) -> &str {
-        match field {
+    pub(super) fn field(&self, field: IdentityField) -> Option<&str> {
+        Some(match field {
             IdentityField::CaseId => &self.case_id,
             IdentityField::Ticket => &self.ticket,
             IdentityField::ParentSession => &self.parent_session,
             IdentityField::AssignmentGeneration => &self.assignment_generation,
             IdentityField::JobId => &self.job_id,
             IdentityField::AttemptId => &self.attempt_id,
+            IdentityField::RequestId => return None,
+        })
+    }
+}
+
+/// V2 matches the provider's request ID. Admission can bind one complete pair later.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RequestBuildIdentity {
+    pub(crate) case_id: String,
+    pub(crate) ticket: String,
+    pub(crate) parent_session: String,
+    pub(crate) assignment_generation: String,
+    pub(crate) request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) job_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) attempt_id: Option<String>,
+}
+
+impl RequestBuildIdentity {
+    pub(super) fn field(&self, field: IdentityField) -> Option<&str> {
+        Some(match field {
+            IdentityField::CaseId => &self.case_id,
+            IdentityField::Ticket => &self.ticket,
+            IdentityField::ParentSession => &self.parent_session,
+            IdentityField::AssignmentGeneration => &self.assignment_generation,
+            IdentityField::RequestId => &self.request_id,
+            IdentityField::JobId | IdentityField::AttemptId => return None,
+        })
+    }
+
+    pub(super) fn admission_pair(&self) -> Result<Option<(&str, &str)>, ()> {
+        match (self.job_id.as_deref(), self.attempt_id.as_deref()) {
+            (None, None) => Ok(None),
+            (Some(job), Some(attempt)) if !job.is_empty() && !attempt.is_empty() => {
+                Ok(Some((job, attempt)))
+            }
+            _ => Err(()),
         }
     }
 }
@@ -90,6 +137,7 @@ macro_rules! wire_enum {
 wire_enum!(BuildPhase {
     Register,
     Stop,
+    Admit,
     Wake
 });
 wire_enum!(EffectResult {
@@ -101,6 +149,7 @@ wire_enum!(EffectResult {
     Wait,
     Allow,
     RegisterWait,
+    BindBuildAttempt,
     Wake
 });
 wire_enum!(Instruction {
@@ -134,7 +183,8 @@ wire_enum!(IdentityField {
     ParentSession,
     AssignmentGeneration,
     JobId,
-    AttemptId
+    AttemptId,
+    RequestId
 });
 wire_enum!(Selector {
     MissingLaneSource,
@@ -160,6 +210,7 @@ impl BuildPhase {
         match self {
             Self::Register => EffectResult::RegisterWait,
             Self::Stop => EffectResult::Wait,
+            Self::Admit => EffectResult::BindBuildAttempt,
             Self::Wake => EffectResult::Wake,
         }
     }
@@ -174,6 +225,25 @@ impl IdentityField {
             Self::AssignmentGeneration => "assignment_generation",
             Self::JobId => "job_id",
             Self::AttemptId => "attempt_id",
+            Self::RequestId => "request_id",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub(crate) enum PolicyFormat {
+    #[serde(rename = "lifecycle-lead-stop/1")]
+    V1,
+    #[serde(rename = "lifecycle-lead-stop/2")]
+    V2,
+}
+
+impl PolicyFormat {
+    #[allow(dead_code, reason = "called by the shared build-time conformance gate")]
+    pub(crate) fn checks_format(self) -> &'static str {
+        match self {
+            Self::V1 => "lifecycle-lead-stop-checks/1",
+            Self::V2 => "lifecycle-lead-stop-checks/2",
         }
     }
 }
@@ -318,7 +388,7 @@ pub(super) struct Rule {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Policy {
-    pub(super) format: String,
+    pub(super) format: PolicyFormat,
     pub(super) lifecycle: String,
     pub(super) process: String,
     pub(super) role: String,

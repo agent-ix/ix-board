@@ -4,7 +4,7 @@
 //! Build and source transitions from already-selected evidence. History has no
 //! dispatch authority and is deliberately separate from watcher invalidations.
 use super::{REPORT_AGE_MS, Report, duty::Task, fresh_ms};
-use crate::fleet::contract::ixbuild::AttributedRequest;
+use crate::fleet::contract::ixbuild::{AttributedRequest, RequestObservation};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -73,6 +73,8 @@ pub(crate) struct Build {
     attempt_sha256: String,
     #[serde(skip)]
     running_at_ms: Option<i64>,
+    #[serde(skip)]
+    pub(super) request_evidence: Option<RequestObservation>,
 }
 
 /// Immutable producer identity of a build observed running in this assignment.
@@ -91,6 +93,19 @@ pub(super) struct TerminalAttempt<'a> {
 }
 
 impl Build {
+    pub(crate) fn retain_exact_request_attribution(&mut self, lane: &str, exact_owner: bool) {
+        if !exact_owner
+            || self.request_evidence.as_ref().is_some_and(|request| {
+                request.ticket != self.ticket
+                    || !lane
+                        .split_once(':')
+                        .is_some_and(|(host, _)| request.host.eq_ignore_ascii_case(host))
+            })
+        {
+            self.request_evidence = None;
+        }
+    }
+
     pub(super) fn attempt(&self) -> &str {
         &self.attempt
     }
@@ -165,6 +180,7 @@ impl Build {
             attempt: attempt_sha256[..16].to_owned(),
             attempt_sha256,
             running_at_ms: trace.running_at_ms.and_then(|at| i64::try_from(at).ok()),
+            request_evidence: row.evidence.clone(),
         })
     }
 }

@@ -17,9 +17,7 @@ use super::{
     guardrail_coverage::{DeclaredGuardrail, RuleGroup, bind_scenarios},
     guardrail_scenarios,
 };
-
-const POLICY_FORMAT: &str = "lifecycle-lead-stop/1";
-const CHECKS_FORMAT: &str = "lifecycle-lead-stop-checks/1";
+use crate::lead::declared_policy::PolicyFormat;
 
 // These are fixture inputs. Rule IDs and outcomes for them come from the policy.
 const CASE_STATES: &[&str] = &[
@@ -63,6 +61,7 @@ struct Policy {
     child_rule: Rule,
     lane_rules: Vec<Rule>,
     build_wait_rules: Vec<Rule>,
+    lane_fallback: Value,
 }
 
 impl Policy {
@@ -81,6 +80,7 @@ pub(super) enum Selection {
     Ticket(String),
     ChildId(String),
     MissingFact(String),
+    BuildRefused(Option<&'static str>),
 }
 
 pub(super) struct ScenarioRecipe {
@@ -131,12 +131,16 @@ pub fn write_checks(policy: &Path, output: &Path) -> Result<(), String> {
 
 fn generate(bytes: &[u8]) -> Result<Checks, String> {
     let policy: Policy = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if policy.format != POLICY_FORMAT {
-        return Err(format!(
-            "unsupported lead Stop policy format {:?}",
-            policy.format
-        ));
-    }
+    let format = match policy.format.as_str() {
+        "lifecycle-lead-stop/1" => PolicyFormat::V1,
+        "lifecycle-lead-stop/2" => PolicyFormat::V2,
+        _ => {
+            return Err(format!(
+                "unsupported lead Stop policy format {:?}",
+                policy.format
+            ));
+        }
+    };
     let case_ids = CASE_STATES
         .iter()
         .map(|state| {
@@ -157,7 +161,7 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
         .collect::<Result<Vec<_>, String>>()?;
     let registry: Vec<_> = case_ids
         .into_iter()
-        .chain(guardrail_scenarios::rule_ids().map(str::to_owned))
+        .chain(guardrail_scenarios::rule_ids(format).map(str::to_owned))
         .collect();
     let groups = policy.groups();
     let declared = groups
@@ -188,7 +192,7 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
         let recipes = if binding.rule.group == RuleGroup::Case {
             case_scenarios(rule, &policy.operation_evidence)?
         } else {
-            guardrail_scenarios::scenarios(rule, &siblings)?
+            guardrail_scenarios::scenarios(rule, &siblings, format)?
         };
         if recipes.is_empty() {
             return Err(format!("{} has no executable scenario", rule.id));
@@ -212,7 +216,7 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
                     ));
                 }
             }
-            let expect = expectation(rule, &policy.child_rule, &recipe)?;
+            let expect = expectation(rule, &policy.child_rule, &policy.lane_fallback, &recipe)?;
             scenarios.push(Scenario {
                 id: recipe.id,
                 input: recipe.input,
@@ -225,7 +229,7 @@ fn generate(bytes: &[u8]) -> Result<Checks, String> {
         });
     }
     Ok(Checks {
-        format: CHECKS_FORMAT,
+        format: format.checks_format(),
         policy_sha256: format!("{:x}", Sha256::digest(bytes)),
         checks,
     })
@@ -289,10 +293,15 @@ fn branch_at(rule: &Rule, index: usize) -> Result<&Branch, String> {
 fn expectation(
     rule: &Rule,
     child: &Rule,
+    lane_fallback: &Value,
     recipe: &ScenarioRecipe,
 ) -> Result<Map<String, Value>, String> {
     let branch = branch_at(rule, recipe.branch)?;
-    let effect = &branch.effect;
+    let effect = if matches!(recipe.selection, Selection::BuildRefused(_)) {
+        lane_fallback
+    } else {
+        &branch.effect
+    };
     let referenced = if let Some(reference) = effect["rule"].as_str() {
         if reference != child.id || child.branches.len() != 1 {
             return Err(format!(
@@ -310,7 +319,9 @@ fn expectation(
     }
     let mut expect = Map::new();
     expect.insert("rule_id".into(), json!(rule.id));
-    let resolution = if recipe.input["kind"] == "case"
+    let resolution = if matches!(recipe.selection, Selection::BuildRefused(_)) {
+        "build_refused"
+    } else if recipe.input["kind"] == "case"
         && effect["result"] == "hold"
         && branch.requires.is_empty()
     {
@@ -366,6 +377,12 @@ fn expectation(
         }
         Selection::ChildId(child) => Some(("child_id", child)),
         Selection::MissingFact(fact) => Some(("missing_fact", fact)),
+        Selection::BuildRefused(gap) => {
+            if let Some(gap) = gap {
+                expect.insert("missing_fact".into(), json!(gap));
+            }
+            None
+        }
     };
     if let Some((key, value)) = selected {
         expect.insert(key.into(), json!(value));
@@ -379,12 +396,12 @@ mod tests {
 
     #[test]
     fn generator_requires_the_supported_format_and_every_group() {
-        let mut document = json!({"format":"unknown/1","facts":{},"operation_evidence":{},"case_rules":[],"child_rule":{"id":"child","branches":[]},"lane_rules":[],"build_wait_rules":[]});
+        let mut document = json!({"format":"unknown/1","facts":{},"operation_evidence":{},"case_rules":[],"child_rule":{"id":"child","branches":[]},"lane_rules":[],"build_wait_rules":[],"lane_fallback":{}});
         let reason = generate(&serde_json::to_vec(&document).unwrap())
             .err()
             .unwrap();
         assert!(reason.contains("unsupported lead Stop policy format"));
-        document["format"] = json!(POLICY_FORMAT);
+        document["format"] = json!("lifecycle-lead-stop/1");
         document.as_object_mut().unwrap().remove("build_wait_rules");
         let reason = generate(&serde_json::to_vec(&document).unwrap())
             .err()
@@ -421,13 +438,13 @@ mod tests {
             cases[2].input["triggers"],
             json!({"advance":false,"request_changes":false})
         );
-        let expected = expectation(&rule, &rule, &cases[0]).unwrap();
+        let expected = expectation(&rule, &rule, &Value::Null, &cases[0]).unwrap();
         assert_eq!(
             json!(expected),
             json!({"rule_id":"case-review","operation":"advance","owner":"reviewer","result":"move","resolution":"matched"})
         );
         assert_eq!(
-            expectation(&rule, &rule, &cases[2]).unwrap()["resolution"],
+            expectation(&rule, &rule, &Value::Null, &cases[2]).unwrap()["resolution"],
             "case_fallback"
         );
     }
@@ -447,9 +464,9 @@ mod tests {
         };
         let move_rule = rule("selected_case_move");
         let evidence_rule = rule("verify_case_evidence");
-        let selected_move = expectation(&move_rule, &move_rule, &fixture).unwrap();
+        let selected_move = expectation(&move_rule, &move_rule, &Value::Null, &fixture).unwrap();
         assert_eq!(selected_move["operation"], "resume");
-        let evidence = expectation(&evidence_rule, &evidence_rule, &fixture).unwrap();
+        let evidence = expectation(&evidence_rule, &evidence_rule, &Value::Null, &fixture).unwrap();
         assert_eq!(evidence["ticket"], "TASK-10");
         assert_eq!(evidence["missing_fact"], "recorded_case_triggers");
     }

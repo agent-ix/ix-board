@@ -321,7 +321,7 @@ pub struct RecoveryRow {
     pub reason: Option<String>,
     /// Registration and producer evidence for an opt-in Codex build wait.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) codex_wake: Option<codex_wake::RegisteredWake>,
+    pub(crate) codex_wake: Option<codex_wake::WakeRegistration>,
 }
 
 impl RecoveryRow {

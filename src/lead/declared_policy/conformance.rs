@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::engine::{
     Decision, Delivery, Disposition, EffectResult, Input, Instruction, Lifecycle, Owner, Policy,
-    PolicyError, Resolution, Substate, TrackerRead, decode,
+    PolicyError, PolicyFormat, Resolution, Substate, TrackerRead, decode,
 };
 
 #[derive(Debug)]
@@ -122,7 +122,7 @@ impl From<Decision> for Expected {
 /// Require exactly one exercised check per exported rule and compare each actual decision.
 pub(super) fn verify(policy: &Policy, bytes: &[u8], digest: &str) -> Result<usize, Error> {
     let corpus: Corpus = decode(bytes, "conformance checks").map_err(Error::Input)?;
-    if corpus.format != "lifecycle-lead-stop-checks/1" {
+    if corpus.format != policy.format().checks_format() {
         return Err(Error::Format);
     }
     if corpus.policy_sha256 != digest {
@@ -142,18 +142,26 @@ pub(super) fn verify(policy: &Policy, bytes: &[u8], digest: &str) -> Result<usiz
     if let Some(missing) = rules.difference(&covered).next() {
         return Err(Error::MissingRule((*missing).into()));
     }
+    let mut seen = BTreeSet::new();
     let mut count = 0;
     for check in &corpus.checks {
-        count += verify_check(policy, check)?;
+        if policy.format() == PolicyFormat::V1 {
+            seen.clear();
+        }
+        verify_check(policy, check, &mut seen)?;
+        count += check.scenarios.len();
     }
     Ok(count)
 }
 
-fn verify_check(policy: &Policy, check: &Check) -> Result<usize, Error> {
-    let mut seen = BTreeSet::new();
+fn verify_check<'a>(
+    policy: &Policy,
+    check: &'a Check,
+    seen: &mut BTreeSet<&'a str>,
+) -> Result<(), Error> {
     let mut exercised = false;
     for scenario in &check.scenarios {
-        if scenario.id.is_empty() || !seen.insert(&scenario.id) {
+        if scenario.id.trim().is_empty() || !seen.insert(&scenario.id) {
             return Err(Error::InvalidScenario(check.rule_id.clone()));
         }
         let actual = Expected::from(policy.evaluate(&scenario.input).map_err(|error| {
@@ -173,5 +181,5 @@ fn verify_check(policy: &Policy, check: &Check) -> Result<usize, Error> {
     if !exercised {
         return Err(Error::UnexercisedRule(check.rule_id.clone()));
     }
-    Ok(seen.len())
+    Ok(())
 }

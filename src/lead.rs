@@ -1623,7 +1623,32 @@ fn attach_declared_evaluation(
         child: None,
     };
     let halt_facts = report.halt.as_ref();
+    let request_wait = (|| {
+        if policy.format() != declared_policy::PolicyFormat::V2 {
+            return None;
+        }
+        let (ticket, job, wake) = event.as_deref()?.halt.codex_wait_credentials()?;
+        let case = projection
+            .as_ref()?
+            .cases
+            .iter()
+            .find(|case| case.ticket == ticket)?;
+        let source = codex_wake::request::exact_request(report.builds.as_deref()?, &ticket, &job)?;
+        let expected = codex_wake::request::StopRequest {
+            program_revision: report.program_revision,
+            watcher: definition.scope().coordinator.as_deref()?,
+            recipient: &work.binding,
+            case,
+            source,
+            assignment: assignment.as_ref()?,
+            now: now_ms,
+        };
+        codex_wake::request::read_stop(&wake, expected).ok()?
+    })();
     let declared_wait = (|| {
+        if request_wait.is_some() {
+            return None;
+        }
         let event = event.as_deref()?;
         let (ticket, job, wake) = event.halt.codex_wait_credentials()?;
         let record = projection
@@ -1659,7 +1684,15 @@ fn attach_declared_evaluation(
     {
         authority_gap = Some("declared_wait_lease");
     }
-    let wait = declared_wait.as_ref().map(|(_, _, wait)| wait);
+    if let Some((proof, _)) = &request_wait
+        && let Some(event) = event.as_deref_mut()
+    {
+        event.halt.install_declared_request_wait(proof.clone());
+    }
+    let wait = request_wait
+        .as_ref()
+        .map(|(_, wait)| wait)
+        .or_else(|| declared_wait.as_ref().map(|(_, _, wait)| wait));
     let halt_input = event.as_deref().map(|event| &event.halt);
     let evaluation = declared_lane::evaluate(
         policy,

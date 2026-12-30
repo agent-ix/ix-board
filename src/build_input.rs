@@ -185,7 +185,10 @@ pub(crate) fn prepare(
     text: &str,
     request_fields: &[&str],
 ) -> Result<PreparedStatus, serde_json::Error> {
-    let mut value: Value = serde_json::from_str(text)?;
+    Ok(prepare_value(serde_json::from_str(text)?, request_fields))
+}
+
+pub(crate) fn prepare_value(mut value: Value, request_fields: &[&str]) -> PreparedStatus {
     let mut ignored_fields = Vec::new();
     select(&mut value, STATUS, &[], "", &mut ignored_fields);
     for name in ["requests", "events"] {
@@ -217,8 +220,8 @@ pub(crate) fn prepare(
             }
         }
     }
-    Ok(PreparedStatus {
+    PreparedStatus {
         value,
         ignored_fields,
-    })
+    }
 }

@@ -7,6 +7,8 @@ use serde_json::{Value, json, to_vec};
 use super::conformance;
 use super::*;
 
+mod request_wait;
+
 fn case_input(
     first: Option<bool>,
     second: Option<bool>,
