@@ -237,6 +237,7 @@ pub struct LinearGraphQlSource {
     endpoint: String,
     cache_namespace: String,
     quota_path: std::path::PathBuf,
+    request_caller: Option<crate::quota::RequestCaller>,
     metrics: std::sync::Arc<TransportMetrics>,
     retro_eval_budget: Option<std::sync::Arc<LinearRequestBudget>>,
 }
@@ -512,9 +513,16 @@ impl LinearGraphQlSource {
             endpoint,
             cache_namespace,
             quota_path,
+            request_caller: None,
             metrics: std::sync::Arc::default(),
             retro_eval_budget: LinearRequestScope::current(),
         })
+    }
+
+    #[implements("FR-066-AC-13")]
+    pub(crate) fn with_request_caller(mut self, caller: crate::quota::RequestCaller) -> Self {
+        self.request_caller = Some(caller);
+        self
     }
 
     /// Resolves LINEAR_API_KEY, the saved OS credential, then the configured Linear CLI.
@@ -1673,7 +1681,10 @@ impl LinearGraphQlSource {
         let quota =
             crate::quota::QuotaGate::open_within(&self.quota_path, &config, effective_deadline)?;
         const ESTIMATED_COMPLEXITY: u64 = 10_000;
-        let caller = crate::quota::RequestCaller::from_process();
+        let caller = self
+            .request_caller
+            .clone()
+            .unwrap_or_else(crate::quota::RequestCaller::from_process);
         let reservation =
             quota.reserve_evaluated_for(ESTIMATED_COMPLEXITY, &caller, effective_deadline)?;
         EVAL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3873,6 +3884,40 @@ mod tests {
             requests
         });
         (endpoint, server)
+    }
+
+    #[test]
+    #[trace("FR-066-AC-13")]
+    fn review_post_source_records_program_and_lane_for_reads_and_mutations() {
+        let (endpoint, server) = mock_linear_http(vec![
+            (200, vec![], serde_json::json!({"data": {"ok": true}})),
+            (200, vec![], serde_json::json!({"data": {"ok": true}})),
+        ]);
+        let directory = tempfile::tempdir().unwrap();
+        let mut source = LinearGraphQlSource::with_endpoint("fixture-only", endpoint).unwrap();
+        source.quota_path = directory.path().join("quota.sqlite3");
+        let identity = crate::quota::RequestCaller {
+            command: "review.post".into(),
+            program: Some("AIDLC".into()),
+            lane: Some("draco:aidlc:aidlc-lead".into()),
+        };
+        let source = source.with_request_caller(identity.clone());
+        source.request::<Value, _>("query Test { ok }", ()).unwrap();
+        source
+            .request::<Value, _>("mutation Test { ok }", ())
+            .unwrap();
+        assert_eq!(server.join().unwrap().len(), 2);
+        let gate = crate::quota::QuotaGate::open(
+            &source.quota_path,
+            &crate::quota::QuotaConfig::default(),
+        )
+        .unwrap();
+        let callers = gate.request_caller_counts_last_hour().unwrap();
+        assert_eq!(callers.len(), 1);
+        assert_eq!(callers[0].command, identity.command);
+        assert_eq!(callers[0].program, identity.program);
+        assert_eq!(callers[0].lane, identity.lane);
+        assert_eq!(callers[0].requests, 2);
     }
 
     fn read_request(stream: &mut TcpStream) -> (Value, String) {

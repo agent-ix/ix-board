@@ -1605,6 +1605,73 @@ fn post_args<'a>(file: &'a str, head: &'a str, ticket: &'a str) -> Vec<&'a str> 
 }
 
 #[test]
+#[trace("FR-066-AC-13")]
+fn review_post_attributes_verified_and_explicit_program_and_lane_without_guessing() {
+    use crate::{program_registry::Caller, quota::RequestCaller};
+
+    let head = head('a');
+    let args = post_args("review.md", &head, "EX-7");
+    let parse = |more: &[&str]| {
+        let cli = Cli::try_parse_from(
+            std::iter::once("review")
+                .chain(args.iter().copied())
+                .chain(more.iter().copied()),
+        )
+        .unwrap();
+        let Command::Post(args) = cli.command else {
+            panic!("post command expected")
+        };
+        args
+    };
+    let identity = || RequestCaller {
+        command: "review.post".into(),
+        program: None,
+        lane: None,
+    };
+    let caller = || Ok(Caller::Lead("host:example:review".into()));
+    let mut scope = ProgramScope::new("EXAMPLE");
+    scope.herdr_workspace = Some("example".into());
+    let programs = Programs::of([scope.clone()]);
+    let inferred = super::post_caller(&parse(&[]), identity(), caller(), Ok(programs));
+    assert_eq!(inferred.command, "review.post");
+    assert_eq!(inferred.program.as_deref(), Some("EXAMPLE"));
+    assert_eq!(inferred.lane.as_deref(), Some("host:example:review"));
+
+    let mut other = scope.clone();
+    other.program = "OTHER".into();
+    let ambiguous = super::post_caller(
+        &parse(&[]),
+        identity(),
+        caller(),
+        Ok(Programs::of([scope, other])),
+    );
+    assert_eq!(ambiguous.program, None);
+    assert_eq!(ambiguous.lane.as_deref(), Some("host:example:review"));
+    let unknown = super::post_caller(
+        &parse(&[]),
+        identity(),
+        Ok(Caller::NotALead),
+        Err("unavailable registry".into()),
+    );
+    assert_eq!(unknown.program, None);
+    assert_eq!(unknown.lane, None);
+
+    let mut launcher = identity();
+    launcher.command = "cadence.run.review-audit".into();
+    let explicit = super::post_caller(
+        &parse(&["--program", "NAMED", "--lane", "other:space:lane"]),
+        launcher,
+        Err("unavailable identity".into()),
+        Err("unavailable registry".into()),
+    );
+    assert_eq!(explicit.command, "cadence.run.review-audit");
+    assert_eq!(explicit.program.as_deref(), Some("NAMED"));
+    assert_eq!(explicit.lane.as_deref(), Some("other:space:lane"));
+    assert!(super::request_lane("alias").is_err());
+    assert!(super::request_label("secret\nvalue").is_err());
+}
+
+#[test]
 #[trace("FR-066-AC-7", "FR-066-AC-10", "FR-067-AC-5")]
 fn exit_statuses_follow_the_table() {
     let dir = tempfile::tempdir().unwrap();
