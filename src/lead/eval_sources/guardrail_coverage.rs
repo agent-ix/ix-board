@@ -5,10 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
-
-pub(super) const POLICY_FORMAT: &str = "lifecycle-lead-stop/1";
-
 /// The sections of the authoritative export, in generation order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleGroup {
@@ -53,15 +49,6 @@ pub enum CoverageIssue {
 #[error("guardrail coverage mismatch: {0:?}")]
 pub struct CoverageError(pub Vec<CoverageIssue>);
 
-/// An unreadable or unrecognized authoritative export.
-#[derive(Debug, thiserror::Error)]
-pub enum ExportError {
-    #[error("invalid lead Stop export: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("unsupported lead Stop export format {0:?}")]
-    Format(String),
-}
-
 /// One generator input in declared order, paired with the executable implementation.
 #[derive(Debug)]
 pub struct BoundScenario<'a, T> {
@@ -69,44 +56,7 @@ pub struct BoundScenario<'a, T> {
     pub scenario: &'a T,
 }
 
-#[derive(Deserialize)]
-struct RuleId {
-    id: String,
-}
-
-#[derive(Deserialize)]
-struct ExportIds {
-    format: String,
-    case_rules: Vec<RuleId>,
-    child_rule: RuleId,
-    lane_rules: Vec<RuleId>,
-    build_wait_rules: Vec<RuleId>,
-}
-
-/// Project IDs from the explicit authoritative bytes, preserving group and row order.
-/// The full rule loader owns validation and interpretation of branches and effects.
-pub fn declared_guardrails(bytes: &[u8]) -> Result<Vec<DeclaredGuardrail>, ExportError> {
-    let export: ExportIds = serde_json::from_slice(bytes)?;
-    if export.format != POLICY_FORMAT {
-        return Err(ExportError::Format(export.format));
-    }
-    Ok([
-        (RuleGroup::Case, export.case_rules),
-        (RuleGroup::Child, vec![export.child_rule]),
-        (RuleGroup::Lane, export.lane_rules),
-        (RuleGroup::BuildWait, export.build_wait_rules),
-    ]
-    .into_iter()
-    .flat_map(|(group, rules)| {
-        rules
-            .into_iter()
-            .map(move |rule| DeclaredGuardrail { group, id: rule.id })
-    })
-    .collect())
-}
-
 /// Bind every declaration to one executable scenario and reject coverage defects.
-/// Callers with a fully typed export can project its IDs directly and skip JSON decoding here.
 pub fn bind_scenarios<T>(
     rules: Vec<DeclaredGuardrail>,
     scenarios: &[T],
@@ -177,25 +127,25 @@ fn index<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    fn export(case_ids: &[&str], child_id: &str, lane_ids: &[&str], wait_ids: &[&str]) -> Vec<u8> {
-        let row = |id: &str| json!({"id": id, "branches": [{"requires": [], "effect": {}}]});
-        let rows = |ids: &[&str]| ids.iter().map(|id| row(id)).collect::<Vec<_>>();
-        serde_json::to_vec(&json!({
-            "format": "lifecycle-lead-stop/1",
-            "case_rules": rows(case_ids),
-            "child_rule": row(child_id),
-            "lane_rules": rows(lane_ids),
-            "build_wait_rules": rows(wait_ids),
-        }))
-        .unwrap()
+    fn rules(rows: &[(RuleGroup, &str)]) -> Vec<DeclaredGuardrail> {
+        rows.iter()
+            .map(|&(group, id)| DeclaredGuardrail {
+                group,
+                id: id.into(),
+            })
+            .collect()
     }
 
     #[test]
     fn generation_follows_declared_groups_and_row_order() {
-        let rules = declared_guardrails(&export(&["Zulu", "Alpha"], "Child", &["Lane"], &["Wait"]))
-            .unwrap();
+        let rules = rules(&[
+            (RuleGroup::Case, "Zulu"),
+            (RuleGroup::Case, "Alpha"),
+            (RuleGroup::Child, "Child"),
+            (RuleGroup::Lane, "Lane"),
+            (RuleGroup::BuildWait, "Wait"),
+        ]);
         let registry = [
             ("Wait", 50),
             ("Lane", 40),
@@ -225,8 +175,13 @@ mod tests {
 
     #[test]
     fn reports_blanks_duplicates_missing_and_orphans_in_fixed_order() {
-        let rules =
-            declared_guardrails(&export(&["Case", " "], "Child", &["Case", "Lane"], &[])).unwrap();
+        let rules = rules(&[
+            (RuleGroup::Case, "Case"),
+            (RuleGroup::Case, " "),
+            (RuleGroup::Child, "Child"),
+            (RuleGroup::Lane, "Case"),
+            (RuleGroup::Lane, "Lane"),
+        ]);
         let registry = ["Orphan", "Child", "\t", "Child", "Orphan"];
         let error = bind_scenarios(rules, &registry, |id| id).unwrap_err();
         assert_eq!(
@@ -260,22 +215,5 @@ mod tests {
                 CoverageIssue::OrphanScenario("Orphan".into()),
             ]
         );
-    }
-
-    #[test]
-    fn requires_the_published_format_and_all_declared_groups() {
-        let mut document: serde_json::Value =
-            serde_json::from_slice(&export(&[], "Child", &[], &[])).unwrap();
-        document["format"] = json!("some-other-export/1");
-        assert!(matches!(
-            declared_guardrails(&serde_json::to_vec(&document).unwrap()),
-            Err(ExportError::Format(_))
-        ));
-        document["format"] = json!("lifecycle-lead-stop/1");
-        document.as_object_mut().unwrap().remove("build_wait_rules");
-        assert!(matches!(
-            declared_guardrails(&serde_json::to_vec(&document).unwrap()),
-            Err(ExportError::Json(_))
-        ));
     }
 }

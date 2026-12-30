@@ -14,10 +14,11 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    guardrail_coverage::{DeclaredGuardrail, POLICY_FORMAT, RuleGroup, bind_scenarios},
+    guardrail_coverage::{DeclaredGuardrail, RuleGroup, bind_scenarios},
     guardrail_scenarios,
 };
 
+const POLICY_FORMAT: &str = "lifecycle-lead-stop/1";
 const CHECKS_FORMAT: &str = "lifecycle-lead-stop-checks/1";
 
 // These are fixture inputs. Rule IDs and outcomes for them come from the policy.
@@ -375,6 +376,21 @@ fn expectation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generator_requires_the_supported_format_and_every_group() {
+        let mut document = json!({"format":"unknown/1","facts":{},"operation_evidence":{},"case_rules":[],"child_rule":{"id":"child","branches":[]},"lane_rules":[],"build_wait_rules":[]});
+        let reason = generate(&serde_json::to_vec(&document).unwrap())
+            .err()
+            .unwrap();
+        assert!(reason.contains("unsupported lead Stop policy format"));
+        document["format"] = json!(POLICY_FORMAT);
+        document.as_object_mut().unwrap().remove("build_wait_rules");
+        let reason = generate(&serde_json::to_vec(&document).unwrap())
+            .err()
+            .unwrap();
+        assert!(reason.contains("missing field `build_wait_rules`"));
+    }
 
     #[test]
     fn case_recipes_use_the_selected_operation_evidence_and_refute_other_triggers() {
