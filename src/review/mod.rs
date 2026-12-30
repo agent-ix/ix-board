@@ -135,14 +135,16 @@ macro_rules! exit_table {
 Exit status:
   0  post: posted, read back, SR id unique     merge-ready: ready
   1  post: -                                   merge-ready: not ready
-  2  post: refused, nothing posted             merge-ready: refused (GitHub target)
+  2  post: refused, this record not posted     merge-ready: refused (GitHub target)
   3  post: invalid input, nothing posted       merge-ready: invalid input, pack or
                                                --repo-dir
   4  post: tracker failure, or posted and the  merge-ready: tracker failure, or the
      read-back failed (comment id given), or   assurance profiles or the program
      not known to be posted (write_unknown)    plans were not read
   6  post: posted, SR id collision             merge-ready: -
-  7  post: posted, SR file id not written      merge-ready: -"
+  7  post: posted, SR file id not written      merge-ready: -
+With several records the status speaks for one of them, and others may have been
+posted: each object of 'records' says what became of its record."
     };
 }
 
@@ -198,8 +200,9 @@ SR file sections read (a quire SpecReview):
   ## New findings (disposition pass N)    table of the round's new findings
   ## Notes                                optional, posted as one 'Notes:' line
 
-Refused (exit 2, nothing posted): a GitHub target; a record for the same PR,
-method and head (duplicate) or for the same PR and method at another head; a
+Refused (exit 2, the refused record is not posted): a GitHub target; a record for
+the same PR, method and head (duplicate; the call's other records are still
+posted) or for the same PR and method at another head; a
 disposition round with no review, already present, or not above the artifact's
 latest round.
 
@@ -226,7 +229,8 @@ invalid as a whole prints the single error object.
 
 write_unknown (exit 4): the tracker did not say whether it wrote the comment, and
 does not list it. It is never sent again by itself. Run the same command again: a
-comment that did arrive is refused as a duplicate.
+comment that did arrive is refused as a duplicate. A create that a request limit
+held back is not one of these: it is a 'tracker' failure and was not posted.
 
 ",
     exit_table!()

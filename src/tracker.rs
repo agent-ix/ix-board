@@ -85,8 +85,7 @@ pub trait Tracker {
     }
     /// What [`Self::review_ticket`] would now add to an earlier read of the issue: every comment
     /// of it that can carry a review marker and was updated at `since` or later, or ever when
-    /// `since` is absent, and the comments `ids`, whatever their bodies. Implementations may
-    /// include other comments.
+    /// `since` is absent. Implementations may include other comments.
     ///
     /// # Errors
     ///
@@ -95,7 +94,6 @@ pub trait Tracker {
         &self,
         issue_id: &str,
         _since: Option<DateTime<Utc>>,
-        _ids: &[String],
     ) -> Result<Vec<MarkerComment>, String> {
         self.ticket(issue_id).map(|ticket| ticket.comments)
     }
@@ -404,7 +402,10 @@ pub struct Answer {
 pub enum CallFailure {
     /// The tracker read the request and refused it: sent again unchanged it is refused again.
     Refused(String),
-    /// It was held back, limited or lost, and may be sent again.
+    /// A request limit, here or at the tracker, held it back: it was not carried out, and may be
+    /// sent again later.
+    Held(String),
+    /// It is not known whether the tracker carried it out.
     Unanswered(String),
 }
 
@@ -413,7 +414,7 @@ impl CallFailure {
     #[must_use]
     pub fn into_message(self) -> String {
         match self {
-            Self::Refused(message) | Self::Unanswered(message) => message,
+            Self::Refused(message) | Self::Held(message) | Self::Unanswered(message) => message,
         }
     }
 }
@@ -424,7 +425,7 @@ impl GraphQl for LinearGraphQlSource {
         self.request(query, variables).map_err(|e| e.to_string())
     }
 
-    #[implements("FR-071-AC-15", "FR-071-AC-17")]
+    #[implements("FR-066-AC-17", "FR-071-AC-15", "FR-071-AC-17")]
     fn try_call(&self, query: &str, variables: serde_json::Value) -> Result<Answer, CallFailure> {
         self.request_dated(None, query, variables)
             .map(|(data, answered_at)| Answer { data, answered_at })
@@ -432,6 +433,8 @@ impl GraphQl for LinearGraphQlSource {
                 let message = error.to_string();
                 match error {
                     crate::Error::GraphQl { .. } => CallFailure::Refused(message),
+                    crate::Error::QuotaAdmissionRefused { .. }
+                    | crate::Error::LinearRateLimited { .. } => CallFailure::Held(message),
                     _ => CallFailure::Unanswered(message),
                 }
             })
@@ -659,17 +662,13 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
         &self,
         issue_id: &str,
         since: Option<DateTime<Utc>>,
-        ids: &[String],
     ) -> Result<Vec<MarkerComment>, String> {
-        let mut changed = record::review_filter();
+        // Every condition stays at the top level: Linear joins the fields of one object inside an
+        // `or` list with OR.
+        let mut filter = record::review_filter();
         if let Some(since) = since {
-            changed["updatedAt"] = json!({"gte": since.to_rfc3339_opts(SecondsFormat::Secs, true)});
+            filter["updatedAt"] = json!({"gte": since.to_rfc3339_opts(SecondsFormat::Secs, true)});
         }
-        let filter = if ids.is_empty() {
-            changed
-        } else {
-            json!({"or": [{"id": {"in": ids}}, changed]})
-        };
         self.read_ticket(issue_id, REVIEW_TICKET_QUERY, Some(&filter))
             .map(|ticket| ticket.comments)
     }

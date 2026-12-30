@@ -368,7 +368,7 @@ fn protected_review_still_finds_every_conflict_among_unrelated_comments() {
         lead.to_owned(),
     ];
     for conflict in conflicts {
-        let tracker = Issue::new(500, &[conflict.clone()]);
+        let tracker = Issue::new(500, std::slice::from_ref(&conflict));
         let refused = protected(&tracker, "post_reserved_review", Mode::Writer);
         assert!(matches!(refused, Err(Refusal::Record)), "{conflict}");
         assert_eq!(tracker.0.comments.borrow().len(), 501, "nothing is posted");

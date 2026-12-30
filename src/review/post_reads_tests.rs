@@ -12,7 +12,7 @@ use super::super::{PostOutcome, ReviewError};
 use super::*;
 use crate::flow::pack::time_text;
 use crate::flow::review_evidence::tests::{Comment, matches};
-use crate::tracker::CallFailure;
+use crate::tracker::{Answer, CallFailure};
 
 const DAY: i64 = 86_400;
 /// When the comments a test starts with were posted, in Unix seconds.
@@ -30,6 +30,8 @@ enum Fault {
     LostRequest,
     /// The tracker says it did not write it.
     Refused,
+    /// A request limit holds it back.
+    Held,
 }
 
 #[derive(Default)]
@@ -114,6 +116,7 @@ impl State {
             Some(Fault::Refused) => {
                 return Ok(json!({"commentCreate": {"success": false, "comment": null}}));
             }
+            Some(Fault::Held) => return Err(HELD.into()),
             Some(Fault::LostAnswer) | None => {}
         }
         self.posts += 1;
@@ -127,11 +130,25 @@ impl State {
     }
 }
 
+const HELD: &str = "tracker request budget is held";
+
 impl GraphQl for History {
+    fn try_call(&self, query: &str, variables: Value) -> Result<Answer, CallFailure> {
+        self.call(query, variables)
+            .map(|data| Answer {
+                data,
+                answered_at: None,
+            })
+            .map_err(|message| match message.as_str() {
+                HELD => CallFailure::Held(message),
+                _ => CallFailure::Unanswered(message),
+            })
+    }
+
     fn call(&self, query: &str, variables: Value) -> Result<Value, String> {
         let mut state = self.0.borrow_mut();
         if std::mem::take(&mut state.refuse_next) {
-            return Err("tracker request budget is held".into());
+            return Err(HELD.into());
         }
         state.requests += 1;
         if query.contains("query ReviewTicket(") || query.contains("query ReviewPostTicket(") {
@@ -597,6 +614,32 @@ fn a_create_the_tracker_refused_is_reported_as_not_posted() {
         Err(CallFailure::Refused(_))
     ));
     assert_eq!(history.post(SIX[0]).unwrap().sr_id, "SR-001");
+}
+
+#[test]
+#[trace("FR-066-AC-17")]
+fn a_create_a_request_limit_held_back_is_reported_as_not_posted() {
+    let history = History::new(0, 0);
+    history.0.borrow_mut().fault = Some((3, Fault::Held));
+    let (results, _) = history.batch(&SIX[..4]);
+    let outcomes: Vec<_> = results
+        .iter()
+        .map(|result| match result {
+            Ok(posted) => Ok(posted.sr_id.as_str()),
+            Err(error) => Err((error.code, error.message.starts_with("not posted: "))),
+        })
+        .collect();
+    let not_posted = Err((Code::Tracker, true));
+    assert_eq!(
+        outcomes,
+        [Ok("SR-001"), Ok("SR-002"), not_posted, not_posted]
+    );
+    assert!(results[2].as_ref().unwrap_err().message.contains(HELD));
+    // Nothing was written, so the same call posts what is missing.
+    assert_eq!(history.records().reviews.len(), 2);
+    let (again, _) = history.batch(&SIX[..4]);
+    assert_eq!(again[2].as_ref().unwrap().sr_id, "SR-003");
+    assert_eq!(history.records().reviews.len(), 4);
 }
 
 #[test]

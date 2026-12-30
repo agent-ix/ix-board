@@ -208,7 +208,6 @@ impl Tracker for Fake {
         &self,
         _: &str,
         _: Option<DateTime<Utc>>,
-        _: &[String],
     ) -> Result<Vec<MarkerComment>, String> {
         self.calls.borrow_mut().push("changes");
         let mut comments = self.comments.borrow().clone();
@@ -1551,9 +1550,8 @@ impl Tracker for Lent<'_> {
         &self,
         issue: &str,
         since: Option<DateTime<Utc>>,
-        ids: &[String],
     ) -> Result<Vec<MarkerComment>, String> {
-        self.0.review_changes(issue, since, ids)
+        self.0.review_changes(issue, since)
     }
     fn comment_body(&self, id: &str) -> Result<String, String> {
         self.0.comment_body(id)

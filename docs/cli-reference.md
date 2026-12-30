@@ -205,17 +205,21 @@ highest status of the records.
 
 The error `write_unknown` means that Linear did not say whether it wrote the
 comment and does not list it. The command never sends a comment twice. Run it
-again: a comment that did arrive is refused as a duplicate.
+again: a comment that did arrive is refused as a duplicate. A comment that a
+request limit held back was not posted, and is a `tracker` failure.
 
 | Exit | `review post` | `review merge-ready` |
 |------|---------------|----------------------|
 | 0 | posted, read back, SR id unique | ready |
 | 1 | - | not ready |
-| 2 | refused, nothing posted | refused (GitHub target) |
+| 2 | refused, this record not posted | refused (GitHub target) |
 | 3 | invalid input, nothing posted | invalid input, pack or `--repo-dir` |
 | 4 | tracker failure, or posted and the read-back failed (comment id given), or not known to be posted (`write_unknown`) | tracker failure, or the assurance profiles were not read |
 | 6 | posted, SR id collision | - |
 | 7 | posted, SR file id not written | - |
+
+With several records the status speaks for one of them, and others may have been
+posted: each object of `records` says what became of its record.
 
 ## ix-board review merge-ready
 

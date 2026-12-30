@@ -33,7 +33,18 @@ pub(crate) struct Comment {
 
 /// Whether a comment matches the parts of a tracker comment filter that ix-board sends. A part it
 /// does not know fails the test, so a filter is never ignored.
+///
+/// The fields of a filter must all match. Linear reads an object inside an `or` list differently:
+/// one of its fields is enough. An object of several fields inside an `and` list was never tried
+/// there, so it fails the test.
 pub(crate) fn matches(filter: &Value, comment: &Comment) -> bool {
+    let fields = filter.as_object().unwrap();
+    fields
+        .iter()
+        .all(|(name, wanted)| part(name, wanted, comment))
+}
+
+fn part(name: &str, wanted: &Value, comment: &Comment) -> bool {
     let within = |list: &Value, value: &str| {
         list["in"]
             .as_array()
@@ -43,27 +54,27 @@ pub(crate) fn matches(filter: &Value, comment: &Comment) -> bool {
     };
     let since =
         |bound: &Value, at: i64| at >= time_seconds(bound["gte"].as_str().unwrap()).unwrap();
-    filter.as_object().unwrap().iter().all(|(name, wanted)| {
-        let any = |list: &Value| list.as_array().unwrap().iter().any(|f| matches(f, comment));
-        match name.as_str() {
-            "and" => wanted
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|f| matches(f, comment)),
-            "or" => any(wanted),
-            "id" => within(wanted, &comment.id),
-            "issue" => within(&wanted["id"], &comment.ticket),
-            "createdAt" => since(wanted, comment.created),
-            "updatedAt" => since(wanted, comment.updated),
-            "body" => match (wanted["startsWith"].as_str(), wanted["contains"].as_str()) {
-                (Some(prefix), None) => comment.body.starts_with(prefix),
-                (None, Some(part)) => comment.body.contains(part),
-                _ => panic!("unknown body filter {wanted}"),
-            },
-            other => panic!("unknown filter {other}"),
-        }
-    })
+    let mut listed = wanted.as_array().into_iter().flatten();
+    match name {
+        "and" => listed.all(|filter| {
+            assert_eq!(filter.as_object().unwrap().len(), 1, "untried {filter}");
+            matches(filter, comment)
+        }),
+        "or" => listed.any(|filter| {
+            let mut fields = filter.as_object().unwrap().iter();
+            fields.any(|(name, wanted)| part(name, wanted, comment))
+        }),
+        "id" => within(wanted, &comment.id),
+        "issue" => within(&wanted["id"], &comment.ticket),
+        "createdAt" => since(wanted, comment.created),
+        "updatedAt" => since(wanted, comment.updated),
+        "body" => match (wanted["startsWith"].as_str(), wanted["contains"].as_str()) {
+            (Some(prefix), None) => comment.body.starts_with(prefix),
+            (None, Some(part)) => comment.body.contains(part),
+            _ => panic!("unknown body filter {wanted}"),
+        },
+        other => panic!("unknown filter {other}"),
+    }
 }
 
 /// The answer of a tracker that holds `comments` to a comment query: one page of the size the query

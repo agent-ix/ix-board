@@ -630,7 +630,13 @@ fn send_all(
                 Ok(id) => Sent::Created(plan, id),
                 Err(failure) => {
                     stopped = true;
-                    Sent::Unconfirmed(plan, failure)
+                    match failure {
+                        CallFailure::Held(message) => Sent::Not(refuse(
+                            Code::Tracker,
+                            format!("not posted: a request limit held it back ({message})"),
+                        )),
+                        failure => Sent::Unconfirmed(plan, failure),
+                    }
                 }
             },
         })
@@ -681,12 +687,13 @@ fn find_sent(
             .cloned()
             .ok_or_else(|| match (failure, changes) {
                 (CallFailure::Refused(message), Ok(_)) => error(Code::Tracker, message.clone()),
-                (CallFailure::Refused(message) | CallFailure::Unanswered(message), _) => error(
+                (failure, _) => error(
                     Code::WriteUnknown,
                     format!(
                         "the tracker did not confirm the comment, which may still appear on the \
-                         ticket ({message}); it was not sent again: check the ticket, then run \
-                         the same command, which refuses a record the ticket holds"
+                         ticket ({}); it was not sent again: check the ticket, then run \
+                         the same command, which refuses a record the ticket holds",
+                        failure.clone().into_message()
                     ),
                 ),
             }),
@@ -730,13 +737,6 @@ pub(crate) fn post_all(
         results: Vec::new(),
         comments: Vec::new(),
     };
-    let ids: Vec<String> = sent
-        .iter()
-        .filter_map(|sent| match sent {
-            Sent::Created(_, id) => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
     let changes = if sent.iter().all(|sent| matches!(sent, Sent::Not(_))) {
         Ok(Vec::new())
     } else {
@@ -748,7 +748,7 @@ pub(crate) fn post_all(
             .filter_map(|c| DateTime::parse_from_rfc3339(c.created_at.as_deref()?).ok())
             .max()
             .map(|newest| newest.to_utc() - OVERLAP);
-        tracker.review_changes(&ticket.id, since, &ids)
+        tracker.review_changes(&ticket.id, since)
     };
     let mut label = None;
     for ((request, _), sent) in records.iter().zip(sent) {
