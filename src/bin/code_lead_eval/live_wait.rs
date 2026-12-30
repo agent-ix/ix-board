@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use ix_board::{lead::eval_sources, work_scope::now_ms};
 use relay_core::config::{CoreFlags, load_core};
@@ -74,9 +74,9 @@ pub(crate) fn evaluate(
             &program_scope,
             &expanded,
         )?;
-        Ok::<_, String>((ticket, proof, children, status))
+        Ok::<_, String>((ticket, proof))
     })();
-    let (ticket, wait, children, status) = match result {
+    let (ticket, wait) = match result {
         Ok(result) => result,
         Err(reason) => {
             return [
@@ -117,23 +117,7 @@ pub(crate) fn evaluate(
             })
             .ok_or("active watcher retention has no corresponding wait registration")?;
         let offset = first.as_ptr() as usize - watcher.as_ptr() as usize;
-        let receipts = wake_receipts(history.program, wait.request_started_at_ms)?;
-        let original = c2::recovery_original_id(&receipts)?;
-        let message = c2::read_wake_message(history.program, original)?;
-        let proof = c2::evaluate(
-            history.program,
-            history.lane,
-            ticket,
-            history.session(),
-            &history.events,
-            &watcher[offset..],
-            &history.parent,
-            &receipts,
-            &message,
-            &children,
-            &status,
-        )?;
-        Ok::<_, String>((proof, message.1.render_from("unverified")))
+        verify_scoped_wake(history, ticket, &watcher[offset..], wait)
     })();
     match wake {
         Ok((proof, rendered)) => {
@@ -172,10 +156,6 @@ pub(crate) fn evaluate(
     }
 }
 
-pub(crate) fn wake_receipts(program: &str, since_ms: i64) -> Result<Value, String> {
-    wake_receipts_until(program, since_ms, now_ms(), "100")
-}
-
 pub(crate) fn wake_receipts_until(
     program: &str,
     since_ms: i64,
@@ -201,6 +181,125 @@ pub(crate) fn wake_receipts_until(
             max,
         ],
     )
+}
+
+fn queued_originals<'a>(
+    receipts: &'a Value,
+    target: &str,
+    finished: i64,
+    through: i64,
+) -> Result<BTreeSet<&'a str>, String> {
+    let rows = receipts["events"]
+        .as_array()
+        .ok_or("scoped receipt export has no event inventory")?;
+    Ok(rows
+        .iter()
+        .map(|row| &row["event"])
+        .filter(|event| {
+            event["sender"] == "ix-board-recovery"
+                && event["target"] == target
+                && event["outcome"] == "queued"
+                && event["event_time_ms"]
+                    .as_i64()
+                    .is_some_and(|at| (finished..=through).contains(&at))
+        })
+        .filter_map(|event| event["original_id"].as_str())
+        .collect())
+}
+
+fn verify_scoped_wake(
+    history: &History<'_>,
+    ticket: &str,
+    watcher: &str,
+    wait: c1::WaitProof,
+) -> Result<(c1::WaitProof, String), String> {
+    let terminal = c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher)?;
+    let wake = &terminal["codex_wake"];
+    let request = &wake["request"];
+    let recipient = &wake["recipient"];
+    let binding = &history.current.work.binding;
+    let scope = history
+        .current
+        .work
+        .scope
+        .as_ref()
+        .ok_or("current lane scope is unavailable")?;
+    if request["program"] != history.program
+        || request["lane"] != history.lane
+        || request["ticket"] != ticket
+        || request["scope_set_at_ms"] != scope.set_at_ms
+        || request["running_at_ms"] != wait.request_started_at_ms
+        || recipient["address"] != binding.address
+        || recipient["machine"] != binding.machine
+        || recipient["session"] != binding.session
+        || recipient["kind"] != "codex"
+    {
+        return Err(
+            "terminal watcher receipt is outside the verified native recipient and lane assignment"
+                .into(),
+        );
+    }
+    let finished = wake["completion"]["finished_at_ms"]
+        .as_i64()
+        .ok_or("terminal build time is missing")?;
+    let receipts =
+        wake_receipts_until(history.program, wait.request_started_at_ms, now_ms(), "500")?;
+    let through = receipts["covered_until_ms"]
+        .as_i64()
+        .ok_or("scoped receipt export has no upper observation bound")?;
+    if receipts["complete"] != true || receipts["has_more"] != false {
+        return Err("scoped wake receipt coverage is incomplete for this wait".into());
+    }
+    let target = c2::session_target(&binding.machine, &binding.session);
+    let originals = queued_originals(&receipts, &target, finished, through)?;
+    let mut joined = None;
+    let mut last_error = None;
+    for original in originals {
+        let message = c2::read_wake_message(history.program, original)?;
+        if message.1.from.as_str() != "ix-board-recovery"
+            || message.1.to.to_string() != history.lane
+            || message.1.forwarded
+            || !(finished..=through).contains(&message.1.sent_at_ms)
+        {
+            continue;
+        }
+        let mut exact_receipts = receipts.clone();
+        exact_receipts["events"]
+            .as_array_mut()
+            .ok_or("scoped receipt export has no event inventory")?
+            .retain(|row| {
+                row["event"]["original_id"] == original && row["event"]["target"] == target
+            });
+        match c2::evaluate_with_wait(
+            history.program,
+            history.lane,
+            ticket,
+            history.session(),
+            &history.events,
+            watcher,
+            &history.parent,
+            &exact_receipts,
+            &message,
+            wait.clone(),
+        ) {
+            Ok(proof) => {
+                if joined
+                    .replace((proof, message.1.render_from("unverified")))
+                    .is_some()
+                {
+                    return Err(
+                        "multiple originals independently verify the same native build wake".into(),
+                    );
+                }
+            }
+            Err(reason) => last_error = Some(reason),
+        }
+    }
+    joined.ok_or_else(|| {
+        last_error.unwrap_or_else(|| {
+            "no authenticated recovery original matched the exact wait and native session".into()
+        })
+    })
 }
 
 /// C4 checks the two additional wait scenarios through the same C1 and C2 joins.
@@ -275,9 +374,6 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
             let stop = wake["accepted_stop"]["observed_at_ms"]
                 .as_i64()
                 .ok_or("terminal watcher record has no accepted Stop")?;
-            let finish = wake["completion"]["finished_at_ms"]
-                .as_i64()
-                .ok_or("terminal build time is missing")?;
             let since = wake["request"]["queued_at_ms"]
                 .as_i64()
                 .ok_or("terminal build queue time is missing")?;
@@ -306,55 +402,9 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 &program_scope,
                 &expanded,
             )?;
-            let mut receipts = wake_receipts_until(
-                history.program,
-                wait.request_started_at_ms,
-                now_ms().min(finish.saturating_add(600_000)),
-                "500",
-            )?;
-            let original_ids: std::collections::BTreeSet<_> = receipts["events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|r| &r["event"])
-                .filter(|event| {
-                    event["sender"] == "ix-board-recovery" && event["outcome"] == "queued"
-                })
-                .filter_map(|event| event["original_id"].as_str())
-                .collect();
-            let messages: Vec<_> = original_ids
-                .into_iter()
-                .filter_map(|id| c2::read_wake_message(history.program, id).ok())
-                .filter(|(_, message)| {
-                    message.to.to_string() == history.lane
-                        && message.text.contains(ticket)
-                        && finish <= message.sent_at_ms
-                })
-                .collect();
-            let [message] = messages.as_slice() else {
-                return Err(
-                    "terminal build does not have one unambiguous same-lane recovery message"
-                        .into(),
-                );
-            };
-            receipts["events"]
-                .as_array_mut()
-                .ok_or("scoped receipt export has no event inventory")?
-                .retain(|event| event["event"]["original_id"] == message.0);
             let frame =
                 serde_json::json!({"program":history.program,"complete":true,"recovery":[row]});
-            let proof = c2::evaluate_with_wait(
-                history.program,
-                history.lane,
-                ticket,
-                history.session(),
-                &history.events,
-                &frame.to_string(),
-                &history.parent,
-                &receipts,
-                message,
-                wait,
-            )?;
+            let (proof, _) = verify_scoped_wake(history, ticket, &frame.to_string(), wait)?;
             verified.push(proof.request_id);
         }
         Ok(Verdict::Pass(format!(
@@ -379,4 +429,31 @@ fn through_wait_close(rollout: &str, stop: i64) -> Result<&str, String> {
         }
     }
     Err("native task_complete after the exact Stop was not retained".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    #[test]
+    #[trace("FR-058-AC-2")]
+    fn select_queued_originals_for_the_exact_session_and_terminal_window() {
+        let event = |id, target, at| {
+            json!({"event":{
+                "sender":"ix-board-recovery","outcome":"queued","original_id":id,"target":target,"event_time_ms":at
+            }})
+        };
+        let receipts = json!({"events":[
+            event("right","exact-session",110),
+            event("other","other-session",110),
+            event("early","exact-session",99),
+            event("late","exact-session",131),
+        ]});
+        assert_eq!(
+            queued_originals(&receipts, "exact-session", 100, 130).unwrap(),
+            BTreeSet::from(["right"])
+        );
+    }
 }

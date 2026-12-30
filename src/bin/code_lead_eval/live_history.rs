@@ -19,34 +19,45 @@ pub(crate) fn check_before_stop(
     scope_revision: &Value,
     stop_ms: i64,
 ) -> Option<Value> {
-    rollout
-        .lines()
-        .filter_map(|line| {
-            let row: Value = serde_json::from_str(line).ok()?;
-            if row["type"] != "event_msg" || row["payload"]["type"] != "item_completed" {
-                return None;
-            }
-            let at = parse_time(&row)?;
-            let item = &row["payload"]["item"];
-            if !(0..=MAX_DECISION_AGE_MS).contains(&stop_ms.saturating_sub(at))
-                || item["type"] != "CommandExecution"
-                || item["exit_code"] != 0
-                || !exact_check_command(item, program, lane)
-            {
-                return None;
-            }
-            let report: Value = serde_json::from_str(item["aggregated_output"].as_str()?).ok()?;
-            let observed = report["observed_at_ms"].as_i64()?;
-            (report["program"] == program
-                && report["lane"] == lane
-                && report["role"] == "code-lead"
-                && report["scope_set_at_ms"] == *scope_revision
-                && observed <= at
-                && (0..=MAX_DECISION_AGE_MS).contains(&stop_ms.saturating_sub(observed)))
-            .then_some((observed, report))
+    recorded_checks(rollout, program, lane, scope_revision)
+        .filter(|(at, report)| {
+            (0..=MAX_DECISION_AGE_MS).contains(&stop_ms.saturating_sub(*at))
+                && report["observed_at_ms"].as_i64().is_some_and(|observed| {
+                    (0..=MAX_DECISION_AGE_MS).contains(&stop_ms.saturating_sub(observed))
+                })
         })
-        .max_by_key(|(at, _)| *at)
+        .max_by_key(|(_, report)| report["observed_at_ms"].as_i64())
         .map(|(_, report)| report)
+}
+
+pub(crate) fn recorded_checks<'a>(
+    rollout: &'a str,
+    program: &'a str,
+    lane: &'a str,
+    scope_revision: &'a Value,
+) -> impl Iterator<Item = (i64, Value)> + 'a {
+    rollout.lines().filter_map(move |line| {
+        let row: Value = serde_json::from_str(line).ok()?;
+        if row["type"] != "event_msg" || row["payload"]["type"] != "item_completed" {
+            return None;
+        }
+        let at = parse_time(&row)?;
+        let item = &row["payload"]["item"];
+        if item["type"] != "CommandExecution"
+            || item["exit_code"] != 0
+            || !exact_check_command(item, program, lane)
+        {
+            return None;
+        }
+        let report: Value = serde_json::from_str(item["aggregated_output"].as_str()?).ok()?;
+        let observed = report["observed_at_ms"].as_i64()?;
+        (report["program"] == program
+            && report["lane"] == lane
+            && report["role"] == "code-lead"
+            && report["scope_set_at_ms"] == *scope_revision
+            && (0..=MAX_DECISION_AGE_MS).contains(&at.saturating_sub(observed)))
+        .then_some((at, report))
+    })
 }
 
 fn exact_check_command(item: &Value, program: &str, lane: &str) -> bool {

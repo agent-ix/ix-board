@@ -13,9 +13,16 @@ use sha2::{Digest, Sha256};
 mod continuity;
 mod native;
 
-pub(crate) use continuity::{Continuity, Progress, Wake, evaluate_handoff, evaluate_run};
+pub(crate) use continuity::{
+    Continuity, Progress, Wake, evaluate_handoff, evaluate_recorded_handoffs, evaluate_run,
+};
 
 use native::Native;
+
+/// Check retained rows without treating the omitted prefix as evidence.
+pub(crate) fn validate_retained_suffix(rollout: &str, session: &str) -> Result<(), String> {
+    Native::validate_retained_suffix(rollout, session)
+}
 
 /// Actual process identity paired with the generated role binding.
 pub(crate) struct Launch<'a> {

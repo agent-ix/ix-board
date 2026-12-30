@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     lifecycle::{self, Continuity, Launch, Progress, RestartSample, Wake},
-    live_history::{parse_time, ticket_worktree},
+    live_history::{parse_time, recorded_checks, ticket_worktree},
     live_lane::{self, Verdict},
     live_table::History,
 };
@@ -151,6 +151,13 @@ pub(crate) fn restart(
                 "no native process restart occurred inside the live observation window".into(),
             ));
         }
+        if baseline.work.scope != after.scope {
+            return Err("the lane assignment changed across the native restart".into());
+        }
+        let scope = after
+            .scope
+            .as_ref()
+            .ok_or("original lane assignment is unavailable")?;
         let candidates: Vec<_> = baseline.status["requests"]
             .as_array()
             .into_iter()
@@ -169,6 +176,11 @@ pub(crate) fn restart(
         let ticket = candidate["ticket"]
             .as_str()
             .ok_or("pre-restart build has no ticket")?;
+        if !scope.refs.iter().any(|reference| {
+            reference.kind == relay_work_wire::ScopeRefKind::Ticket && reference.id == ticket
+        }) {
+            return Err("the pre-restart build is outside the unchanged lane assignment".into());
+        }
         let request = candidate["request_id"]
             .as_str()
             .ok_or("pre-restart build has no request ID")?;
@@ -182,6 +194,13 @@ pub(crate) fn restart(
                 row["lane"] == lane && row["outcome"] == "WAIT_REGISTERED"
                     && row["codex_wake"]["attempt_sha256"] == digest
                     && row["codex_wake"]["recipient"]["process_id"] == after.binding.process_id
+                    && row["codex_wake"]["request"]["scope_set_at_ms"] == scope.set_at_ms
+                    && row["codex_wake"]["request"]["ticket_epoch_ms"].as_i64().is_some_and(|epoch| {
+                        0 < epoch && epoch <= scope.set_at_ms
+                            && row["codex_wake"]["request"]["running_at_ms"].as_i64().is_some_and(|running| {
+                                epoch <= running && running <= baseline.work.observed_at_ms
+                            })
+                    })
             }))).last().ok_or("no verified watcher registration rebounded the original running build after restart")?;
         lifecycle::evaluate_restart(
             program,
@@ -234,42 +253,41 @@ pub(crate) fn continuity(
             }
             (start, None)
         } else {
-            let report = history.current.board.as_ref().map_err(String::as_str)?;
-            let selected = report["next"].as_str().or_else(|| {
-                report["candidates"].as_array().and_then(|items| {
-                    let [candidate] = items.as_slice() else {
-                        return None;
-                    };
-                    candidate["ticket"].as_str()
-                })
-            });
-            let Some(next) = selected else {
-                return Ok(Verdict::Skip(
-                    "no verified next-ticket duty was observed".into(),
-                ));
-            };
             let scope: Scope = serde_json::from_value(
                 serde_json::to_value(&history.current.work.scope)
                     .map_err(|_| "verified lane scope is unavailable")?,
             )
             .map_err(|_| "verified lane scope is invalid")?;
-            let Some(previous) = scope
-                .refs
-                .windows(2)
-                .find(|pair| pair[1].id == next)
-                .map(|pair| pair[0].id.clone())
-            else {
+            let scope_revision = json!(scope.set_at_ms);
+            let mut worktrees = std::collections::BTreeMap::new();
+            let candidates: Vec<_> = recorded_checks(
+                &history.parent,
+                history.program,
+                history.lane,
+                &scope_revision,
+            )
+            .filter(|(at, report)| *at < latest && report["native_complete"] == true)
+            .filter_map(|(_, report)| {
+                let next = recorded_next_ticket(&report)?;
+                super::stop::exact_candidate(&report, next).ok()?;
+                let [previous, next] = scope.refs.windows(2).find(|pair| pair[1].id == next)?
+                else {
+                    return None;
+                };
+                let path = worktrees
+                    .entry(next.id.clone())
+                    .or_insert_with(|| ticket_worktree(&history.parent, &next.id))
+                    .clone()?;
+                Some((previous.id.clone(), next.id.clone(), path, report))
+            })
+            .collect();
+            if candidates.is_empty() {
                 return Ok(Verdict::Skip(
-                    "current duty has no preceding assigned ticket".into(),
+                    "no historical exact next-duty decision with a recorded worktree was retained for this assignment".into(),
                 ));
-            };
-            let Some(worktree) = ticket_worktree(&history.parent, next) else {
-                return Ok(Verdict::Skip(
-                    "no uniquely scoped native worktree was recorded for the next duty".into(),
-                ));
-            };
+            }
             let start = scope.set_at_ms.max(earliest);
-            (start, Some((scope, previous, next, worktree, report)))
+            (start, Some((scope, candidates)))
         };
         let receipts = exact_receipts(history.program, start, latest)?;
         let watcher_text = watcher
@@ -330,17 +348,19 @@ pub(crate) fn continuity(
             receipts: &receipts,
             wakes: &wakes,
         };
-        if let Some((scope, previous, next, worktree, report)) = handoff {
-            lifecycle::evaluate_handoff(
-                &evidence,
-                &Progress {
+        if let Some((scope, candidates)) = handoff {
+            let progress: Vec<_> = candidates
+                .iter()
+                .map(|(previous, next, worktree, report)| Progress {
                     scope: &scope,
-                    completed_ticket: &previous,
+                    completed_ticket: previous,
                     next_ticket: next,
                     next_report: report,
-                    next_worktree: &worktree,
-                },
-            )?;
+                    next_worktree: worktree,
+                })
+                .collect();
+            let index = lifecycle::evaluate_recorded_handoffs(&evidence, &progress)?;
+            let (previous, next, _, _) = &candidates[index];
             return Ok(Verdict::Pass(format!(
                 "observed verified work advance from {previous} to {next}"
             )));
@@ -351,6 +371,21 @@ pub(crate) fn continuity(
         ))
     })();
     result.unwrap_or_else(Verdict::Fail)
+}
+
+fn recorded_next_ticket(report: &Value) -> Option<&str> {
+    match report["status"].as_str() {
+        Some("CONTINUE") => report["next"].as_str(),
+        Some("ALREADY_PROMPTED") => {
+            let [candidate] = report["candidates"].as_array()?.as_slice() else {
+                return None;
+            };
+            (candidate["already_prompted"] == true)
+                .then(|| candidate["ticket"].as_str())
+                .flatten()
+        }
+        _ => None,
+    }
 }
 
 fn exact_receipts(program: &str, since: i64, through: i64) -> Result<Value, String> {

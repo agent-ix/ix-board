@@ -189,7 +189,7 @@ pub(crate) fn read_wake_message(
     Ok((original_id.to_owned(), message))
 }
 
-fn exact_terminal(
+pub(super) fn exact_terminal(
     program: &str,
     lane: &str,
     ticket: &str,
@@ -454,7 +454,7 @@ pub(super) fn verify_native_resume(
     Ok(())
 }
 
-fn session_target(machine: &str, session: &str) -> String {
+pub(super) fn session_target(machine: &str, session: &str) -> String {
     let hex = |value: &str| {
         value
             .as_bytes()

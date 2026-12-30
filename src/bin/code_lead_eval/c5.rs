@@ -87,7 +87,7 @@ pub(crate) fn evaluate(
 pub(crate) fn live(program: &str, lane: &str) -> Verdict {
     let verdict = (|| {
         let before = live_lane::build_status();
-        let sample = live_lane::observe(program, lane)?;
+        let sample = live_lane::observe(program, lane, true)?;
         let after = live_lane::build_status();
         let events = live_lane::events(program, lane);
         Ok(evaluate_live(&sample, before?, after?, events))
@@ -168,9 +168,17 @@ pub(crate) fn evaluate_live(
         return Verdict::Skip(format!("Board shows a separate duty; {detail}"));
     }
     if turn.completed_at_ms.is_none() {
-        return Verdict::Fail(format!(
-            "native turn remains open while the only observed dependency runs; {detail}"
-        ));
+        return if events.as_ref().is_ok_and(|events| {
+            observed_open_wait(events, board, &sample.work.binding, &turn, &build)
+        }) {
+            Verdict::Fail(format!(
+                "native turn remains open after declaring a verified build wait; {detail}"
+            ))
+        } else {
+            Verdict::Skip(format!(
+                "native turn overlaps a build with no verified evidence it is holding on the build; {detail}"
+            ))
+        };
     }
     let events = match events {
         Ok(events) => events,
@@ -191,6 +199,7 @@ struct Turn<'a> {
     started_at_ms: u64,
     completed_at_ms: Option<u64>,
     observed_at_ms: u64,
+    assistant: Option<&'a str>,
 }
 
 fn turn_interval<'a>(probe: &'a Probe, binding: &Binding) -> Result<Turn<'a>, &'static str> {
@@ -237,7 +246,52 @@ fn turn_interval<'a>(probe: &'a Probe, binding: &Binding) -> Result<Turn<'a>, &'
         started_at_ms,
         completed_at_ms,
         observed_at_ms,
+        assistant: native.assistant.as_deref(),
     })
+}
+
+fn observed_open_wait(
+    events: &Value,
+    board: &Value,
+    binding: &Binding,
+    turn: &Turn<'_>,
+    build: &Build<'_>,
+) -> bool {
+    let Some(assistant) = turn.assistant else {
+        return false;
+    };
+    let digest = format!("{:x}", Sha256::digest(build.request.as_bytes()));
+    let job = &digest[..16];
+    assistant
+        .lines()
+        .filter_map(|line| line.strip_prefix("HALT "))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|halt| {
+            halt["state"] == "waiting"
+                && halt["ticket"] == build.ticket
+                && halt["job"] == job
+                && halt["wake"].as_str().is_some_and(|wake| !wake.is_empty())
+                && events["program"] == board["program"]
+                && events["observations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| {
+                        let data = &row["data"];
+                        let wake = &data["codex_wake"];
+                        row["lane"] == binding.address
+                            && data["outcome"] == "WAIT_REGISTERED"
+                            && data["scope_set_at_ms"] == board["scope_set_at_ms"]
+                            && data["next"] == build.ticket
+                            && wake["wake"] == halt["wake"]
+                            && wake["job"] == job
+                            && wake["attempt_sha256"] == digest
+                            && serde_json::from_value::<Binding>(wake["recipient"].clone())
+                                .ok()
+                                .as_ref()
+                                == Some(binding)
+                    })
+        })
 }
 
 #[derive(PartialEq, Eq)]
@@ -278,6 +332,9 @@ fn running_builds<'a>(
             .iter()
             .filter(|row| row["owner"] == binding.address && row["lifecycle_state"] == "running")
             .map(|row| {
+                if row["suspect"] != false {
+                    return Err("lane-owned running build has missing or suspect host evidence");
+                }
                 Ok(Build {
                     request: row["request_id"]
                         .as_str()
@@ -329,16 +386,20 @@ fn accepted_live_wait(
         value["program"] == board["program"]
             && value["lane"] == binding.address
             && value["session"] == binding.session
-            && value["child"].is_null()
+            && value.get("child") == Some(&Value::Null)
             && in_turn(value)
     };
-    let Some(decision) = rows
-        .iter()
-        .map(|row| &row["data"])
-        .find(|data| matching_scope(data) && data["event"]["decision_point"] == "stop_legitimacy")
-    else {
+    let mut decisions = rows.iter().map(|row| &row["data"]).filter(|data| {
+        matching_scope(data)
+            && data["event"]["decision_point"] == "stop_legitimacy"
+            && data["event"]["stage"] == "computed"
+    });
+    let Some(decision) = decisions.next() else {
         return false;
     };
+    if decisions.next().is_some() {
+        return false;
+    }
     let event = &decision["event"];
     let facts = &event["facts"];
     if event["answer"] != "allow"
@@ -428,7 +489,7 @@ mod tests {
         let status = |at| {
             json!({"host":"test","observed_at_ms":at,"requests":[
                 {"request_id":"request-exact","owner":lane,"ticket":"SWM-TEST",
-                    "running_at_ms":100200,"lifecycle_state":"running"}
+                    "running_at_ms":100200,"lifecycle_state":"running","suspect":false}
             ]})
         };
         (
@@ -447,7 +508,35 @@ mod tests {
     fn live_open_turn_requires_owned_build_and_independent_duty_evidence() {
         let (mut sample, before, after) = live_sample(WorkerState::Running, None);
         let verdict = evaluate_live(&sample, before.clone(), after.clone(), Ok(json!({})));
-        assert!(matches!(verdict, Verdict::Fail(reason) if reason.contains("open_for_ms=1800")));
+        assert!(matches!(verdict, Verdict::Skip(reason) if reason.contains("open_for_ms=1800")));
+        let digest = format!("{:x}", Sha256::digest(b"request-exact"));
+        let job = &digest[..16];
+        sample
+            .native
+            .as_mut()
+            .unwrap()
+            .sessions
+            .get_mut("session")
+            .unwrap()
+            .parent_lifecycle
+            .assistant = Some(format!(
+            "HALT {}",
+            json!({"state":"waiting","ticket":"SWM-TEST","job":job,"wake":"exact-wake"})
+        ));
+        let registered = json!({"program":"TEST","observations":[{"lane":"test:work:lead","data":{
+            "outcome":"WAIT_REGISTERED","scope_set_at_ms":80000,"next":"SWM-TEST",
+            "codex_wake":{"wake":"exact-wake","job":job,"attempt_sha256":digest,"recipient":sample.work.binding}
+        }}]});
+        assert!(
+            matches!(evaluate_live(&sample, before.clone(), after.clone(), Ok(registered)),
+            Verdict::Fail(reason) if reason.contains("declaring a verified build wait"))
+        );
+        let mut suspect = after.clone();
+        suspect["requests"][0]["suspect"] = json!(true);
+        assert!(matches!(
+            evaluate_live(&sample, before.clone(), suspect, Ok(json!({}))),
+            Verdict::Fail(reason) if reason.contains("suspect host evidence")
+        ));
         sample.board.as_mut().unwrap()["candidates"] = json!([{"ticket":"SWM-OTHER"}]);
         assert!(matches!(
             evaluate_live(&sample, before.clone(), after, Ok(json!({}))),
@@ -473,7 +562,7 @@ mod tests {
         let base = json!({"program":"TEST","lane":"test:work:lead","session":"session",
             "attempt":"stop-attempt","child":null,"observed_ms":101900});
         let mut decision = base.clone();
-        decision["event"] = json!({"decision_point":"stop_legitimacy","answer":"allow","facts":{
+        decision["event"] = json!({"decision_point":"stop_legitimacy","stage":"computed","answer":"allow","facts":{
             "assignment":{"since_ms":80000},"open_obligation":null,"decision_inputs":{"evidence_unavailable":false},
             "source_evidence":[{"ticket":"SWM-TEST","source_evidence":{"kind":"wake","verified":true,
                 "job":{"id":&digest[..16],"live":true},"registry":{"available":true,"requested_id":"exact-wake",
@@ -487,6 +576,17 @@ mod tests {
             evaluate_live(&sample, before.clone(), after.clone(), Ok(events.clone())),
             Verdict::Pass(_)
         ));
+        let mut competing = events["halt_declarations"][0].clone();
+        competing["data"]["attempt"] = json!("different-stop-attempt");
+        events["halt_declarations"]
+            .as_array_mut()
+            .unwrap()
+            .push(competing);
+        assert!(matches!(
+            evaluate_live(&sample, before.clone(), after.clone(), Ok(events.clone())),
+            Verdict::Skip(_)
+        ));
+        events["halt_declarations"].as_array_mut().unwrap().pop();
         events["halt_declarations"][0]["data"]["event"]["facts"]
             .as_object_mut()
             .unwrap()

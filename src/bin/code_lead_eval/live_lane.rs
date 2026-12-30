@@ -14,10 +14,19 @@ const HEADER_LIMIT: u64 = 4 * 1024 * 1024;
 pub(crate) const PARENT_WINDOW: u64 = 32 * 1024 * 1024;
 const CHILD_WINDOW: u64 = 4 * 1024 * 1024;
 
+pub(crate) struct RolloutWindow {
+    pub(crate) text: String,
+    pub(crate) prefix_omitted: bool,
+}
+
+pub(crate) fn rollout_window(path: &Path, limit: u64) -> Result<String, String> {
+    capture_rollout_window(path, limit).map(|window| window.text)
+}
+
 /// Read a bounded prefix of the newest native records from an existing rollout.
 /// Preserve each original row and the mandatory session header. Drop only a
 /// partial initial or final record at a capture boundary.
-pub(crate) fn rollout_window(path: &Path, limit: u64) -> Result<String, String> {
+pub(crate) fn capture_rollout_window(path: &Path, limit: u64) -> Result<RolloutWindow, String> {
     let mut file = File::open(path).map_err(|_| "native rollout could not be opened")?;
     let metadata = file
         .metadata()
@@ -70,7 +79,11 @@ pub(crate) fn rollout_window(path: &Path, limit: u64) -> Result<String, String> 
         return Err("native rollout has no complete rows in the bounded window".into());
     }
     header.extend_from_slice(&bytes[start..end]);
-    String::from_utf8(header).map_err(|_| "native rollout contains malformed UTF-8".into())
+    let text = String::from_utf8(header).map_err(|_| "native rollout contains malformed UTF-8")?;
+    Ok(RolloutWindow {
+        text,
+        prefix_omitted: offset > 0,
+    })
 }
 
 pub(crate) fn child_windows(
@@ -104,32 +117,41 @@ pub(crate) struct LaneObservation {
     pub(crate) native: Result<Probe, String>,
 }
 
-pub(crate) fn observe(program: &str, lane: &str) -> Result<LaneObservation, String> {
+pub(crate) fn observe(
+    program: &str,
+    lane: &str,
+    collect_interval: bool,
+) -> Result<LaneObservation, String> {
     let work = eval_sources::assignment(program, lane)?;
-    let (board, native) = std::thread::scope(|scope| {
-        let board = scope.spawn(|| eval_sources::check(program, lane));
-        let native = eval_sources::native(&work.binding);
-        let board = board
-            .join()
-            .map_err(|_| "Board read failed".to_owned())
-            .and_then(|result| result.map_err(str::to_owned));
-        (board, native)
-    });
+    let board = eval_sources::check(program, lane)
+        .map_err(str::to_owned)
+        .and_then(|(report, binding)| {
+            if binding != work.binding
+                || report["program"] != program
+                || report["lane"] != lane
+                || report["scope_set_at_ms"].as_i64()
+                    != work.scope.as_ref().map(|scope| scope.set_at_ms)
+            {
+                return Err("Board report disagrees with the verified lane and scope".into());
+            }
+            Ok(report)
+        });
+    // C5 alone needs a separate native interval. Read it after Board so the
+    // two collectors for this lane do not compete for the same rollout.
+    let native = if collect_interval
+        && work.paused.is_none()
+        && board
+            .as_ref()
+            .is_ok_and(|report| report["native_complete"] == true && report["status"] != "UNKNOWN")
+    {
+        eval_sources::native(&work.binding)
+    } else {
+        Err("independent native interval was not collected".into())
+    };
     let after = eval_sources::assignment(program, lane)?;
     if after.binding != work.binding || after.scope != work.scope || after.paused != work.paused {
         return Err("lane assignment, pause or native process changed during observation".into());
     }
-    let board = board.and_then(|(report, binding)| {
-        if binding != work.binding
-            || report["program"] != program
-            || report["lane"] != lane
-            || report["scope_set_at_ms"].as_i64()
-                != work.scope.as_ref().map(|scope| scope.set_at_ms)
-        {
-            return Err("Board report disagrees with the verified lane and scope".into());
-        }
-        Ok(report)
-    });
     Ok(LaneObservation {
         work,
         board,
