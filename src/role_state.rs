@@ -173,7 +173,9 @@ impl Declaration {
             ),
             TurnResult::Waiting => matches!(
                 (self.role, self.state),
-                (Coordinator, Waiting) | (CodeLead | Coder, Blocked | Escalated)
+                (Coordinator, Waiting)
+                    | (CodeLead, Waiting | Blocked | Escalated)
+                    | (Coder, Blocked | Escalated)
             ),
             _ => true,
         };
@@ -276,5 +278,23 @@ pub fn run(args: Args) -> ExitCode {
             eprintln!("{error}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-20")]
+    fn code_lead_can_declare_the_exact_waiting_state_for_a_registered_build() {
+        let declaration = Declaration::parse_final_message(
+            Some("ROLE_STATE {\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\",\"next_move\":null}"),
+            Role::CodeLead,
+        )
+        .unwrap();
+        assert_eq!(declaration.state, State::Waiting);
+        assert_eq!(declaration.result, TurnResult::Waiting);
     }
 }
