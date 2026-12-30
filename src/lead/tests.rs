@@ -655,6 +655,68 @@ fn closed_and_merged_history_does_not_need_a_current_github_head() {
 
 #[test]
 #[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn reopened_ticket_continues_after_its_only_merged_pr() {
+    let (mut program, mut work, mut data, mut pulls) = pr_fixture(128);
+    let ticket = "SWM-1465";
+    let url = "https://github.com/agent-ix/ix-relay/pull/128";
+    let head = "aec92cd251a7ec282b39eba68b3d5ba24777f45c";
+    program.repos[0].name = "agent-ix/ix-relay".into();
+    work.scope.as_mut().unwrap().refs[2].id = ticket.into();
+    let issue = &mut data.issues[1];
+    issue.identifier = ticket.into();
+    issue.state = "Coding".into();
+    issue.state_name = "Coding".into();
+    issue.attachment_urls = vec![url.into()];
+    let pr = &mut issue.pull_requests[0];
+    let mut fact = pulls.remove(&pr.url).unwrap();
+    pr.url = url.into();
+    pr.repo = "ix-relay".into();
+    pr.status = crate::PullRequestStatus::Merged;
+    pr.merged_at = Some("1970-01-01T01:23:19Z".into());
+    fact.head = head.into();
+    fact.state = "MERGED".into();
+    pulls.insert(url.into(), fact);
+
+    for history in [&pulls, &evidence::Pulls::new()] {
+        let report = decide(LANE, &program, &work, &data, NOW, history).unwrap();
+        assert_eq!(report.next.as_deref(), Some(ticket));
+        assert_eq!(report.action, Some("CONTINUE_TICKET"));
+        assert_eq!(report.subject.as_deref(), Some("linear:SWM-1465"));
+        assert!(report.gaps.is_empty());
+    }
+
+    let mut foreign = program.clone();
+    foreign.repos.clear();
+    let report = decide(LANE, &foreign, &work, &data, NOW, &evidence::Pulls::new()).unwrap();
+    assert_eq!(report.action, Some("START"));
+    assert!(report.gaps[0].contains("outside the registered repositories"));
+
+    let mut missing = data.clone();
+    missing.issues[1].attachment_urls.clear();
+    let report = decide(LANE, &program, &work, &missing, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("START"));
+    assert!(report.gaps[0].contains("missing or conflicting merged PR attachments"));
+
+    pulls.get_mut(url).unwrap().state = "OPEN".into();
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RECONCILE_PR"));
+    assert_eq!(
+        report.subject.as_deref(),
+        Some(format!("{url}@{head}").as_str())
+    );
+
+    pulls.get_mut(url).unwrap().state = "MERGED".into();
+    data.issues[1].state_type = WorkflowStateType::Completed;
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("CHECK_CLEANUP"));
+    assert_eq!(
+        report.subject.as_deref(),
+        Some(format!("{url}@{head}").as_str())
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
 fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
     for case in [
         "missing",
@@ -744,7 +806,10 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
                 "QSL-2"
             ));
         }
-        if matches!(case, "draft" | "all merged") {
+        if case == "all merged" {
+            assert_eq!(report.action, Some("CONTINUE_TICKET"));
+            assert_eq!(report.subject.as_deref(), Some("linear:QSL-2"));
+        } else if case == "draft" {
             assert_eq!(report.status, "FULL", "{case}");
             assert!(report.next.is_none(), "{case}");
         } else if matches!(
@@ -774,6 +839,7 @@ fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
                 | "two open"
                 | "conflict before scope"
                 | "closed plus open"
+                | "all merged"
         ) {
             assert!(report.next.is_none(), "{case}");
         }
@@ -798,9 +864,12 @@ fn historical_prs_do_not_block_a_confirmed_duty_on_another_ticket() {
     other_pulls.get_mut(&other_url).unwrap().review = Some("CHANGES_REQUESTED".into());
     pulls.extend(other_pulls);
 
-    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    let mut report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     assert_eq!(report.next.as_deref(), Some("QSL-3"));
     assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
+    assert!(report.advance());
+    assert_eq!(report.next.as_deref(), Some("QSL-2"));
+    assert_eq!(report.action, Some("CONTINUE_TICKET"));
 }
 
 #[test]

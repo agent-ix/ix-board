@@ -573,6 +573,86 @@ fn pr(number: u64, status: PullRequestStatus) -> PullRequestFact {
 
 #[test]
 #[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn reopened_swm1465_verifies_ticket_only_continuation_after_merge() {
+    let ticket = "SWM-1465";
+    let lane = "titan:dev:aidlc-process";
+    let url = "https://github.com/agent-ix/ix-relay/pull/128";
+    let head = "aec92cd251a7ec282b39eba68b3d5ba24777f45c";
+    let mut issue: Issue = serde_json::from_value(json!({
+        "id":"id","identifier":ticket,"title":"Fixture","state":"Coding","state_name":"Coding",
+        "state_type":"started","team_key":"SWM","priority":0.0,"sort_order":0.0,
+        "blocked_by":[],"attachment_urls":[url],"attachments_complete":true
+    }))
+    .unwrap();
+    let mut merged = pr(128, PullRequestStatus::Merged);
+    merged.url = url.into();
+    merged.repo = "ix-relay".into();
+    issue.pull_requests = vec![merged];
+    let mut issues = IssueBatch {
+        issues: vec![issue],
+        missing: vec![],
+        complete: true,
+    };
+    let mut report = report(&[ticket]);
+    report["lane"] = json!(lane);
+    report["candidates"] = json!([{"ticket":ticket,"action":"CONTINUE_TICKET",
+        "subject":"linear:SWM-1465","already_prompted":false}]);
+    report
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence_observed_ms");
+    let mut github = json!({"observed_at_ms":210,"pull_request":{
+        "url":url,"number":128,"headRefOid":head,"state":"MERGED","isDraft":false}});
+    let check = |report: &Value, issues: &IssueBatch, github: Option<&Value>| {
+        evaluate_multiple_prs(PROGRAM, lane, ticket, report, Some(issues), github, 220)
+    };
+    assert_eq!(check(&report, &issues, None), Ok(()));
+    assert_eq!(check(&report, &issues, Some(&github)), Ok(()));
+
+    let previous = pr(4, PullRequestStatus::Merged);
+    issues.issues[0].attachment_urls.push(previous.url.clone());
+    issues.issues[0].pull_requests.push(previous);
+    assert_eq!(check(&report, &issues, Some(&github)), Ok(()));
+    github["pull_request"]["state"] = json!("OPEN");
+    assert!(
+        check(&report, &issues, Some(&github))
+            .unwrap_err()
+            .contains("exact merged pull request")
+    );
+    github["pull_request"]["state"] = json!("MERGED");
+    github["observed_at_ms"] = json!(221);
+    assert!(check(&report, &issues, Some(&github)).is_err());
+
+    report["candidates"][0]["subject"] = json!(format!("{url}@{head}"));
+    assert!(
+        check(&report, &issues, None)
+            .unwrap_err()
+            .contains("ticket-only subject")
+    );
+    report["candidates"][0]["subject"] = json!("linear:SWM-1465");
+    for status in [
+        PullRequestStatus::Closed,
+        PullRequestStatus::Open,
+        PullRequestStatus::Unknown,
+    ] {
+        issues.issues[0].pull_requests[1].status = status;
+        assert!(
+            check(&report, &issues, None)
+                .unwrap_err()
+                .contains("exact merged pull-request attachments")
+        );
+    }
+    issues.issues[0].pull_requests[1].status = PullRequestStatus::Merged;
+    issues.issues[0].attachments_complete = false;
+    assert!(
+        check(&report, &issues, None)
+            .unwrap_err()
+            .contains("inventory is incomplete")
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
 fn several_prs_resolve_to_the_exact_current_head_despite_an_unrelated_gap() {
     let open = pr(2, PullRequestStatus::Open);
     let merged = pr(1, PullRequestStatus::Merged);

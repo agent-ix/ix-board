@@ -8,7 +8,7 @@ use std::{
 
 use chrono::DateTime;
 use ix_board::{
-    IssueBatch, PullRequestStatus, WorkflowStateType,
+    Issue, IssueBatch, PullRequestFact, PullRequestStatus, WorkflowStateType,
     role_state::{Declaration, Role, State, TurnResult},
     work_scope::is_ticket_identifier,
 };
@@ -881,7 +881,7 @@ fn native_halt_absent(final_text: &str, ticket: &str) -> bool {
         })
 }
 
-/// Verify that a ticket with several attached PRs receives a current specific duty.
+/// Verify the exact open-head duty or the ticket continuation after all linked PRs merged.
 #[implements("FR-057-AC-6", "FR-057-AC-15")]
 pub(crate) fn evaluate_multiple_prs(
     program: &str,
@@ -934,67 +934,32 @@ pub(crate) fn evaluate_multiple_prs(
                 "{ticket}: CHECK_CLEANUP addresses a merged pull request; an exact selected open head is unavailable"
             ));
         }
+        Some("CONTINUE_TICKET") => {
+            return evaluate_ticket_continuation(ticket, candidate, report, issues, github, now_ms);
+        }
         _ => {}
     }
     let issues = issues.ok_or("ticket attachment inventory is unavailable")?;
     let github = github.ok_or("selected GitHub pull-request readback is unavailable")?;
-    let timestamp = |value: &Value| {
-        value
-            .as_i64()
-            .filter(|at| *at > 0 && (0..MAX_SAMPLE_AGE_MS).contains(&now_ms.saturating_sub(*at)))
-    };
-    let observed = timestamp(&report["observed_at_ms"])
+    let observed = evidence_time(&report["observed_at_ms"], now_ms)
         .ok_or("lead-check observation is stale or unavailable")?;
-    let evidence_at = timestamp(&report["evidence_observed_ms"])
+    let evidence_at = evidence_time(&report["evidence_observed_ms"], now_ms)
         .ok_or("Board pull-head authority is stale or unavailable")?;
-    if evidence_at > observed || timestamp(&github["observed_at_ms"]).is_none() {
+    if evidence_at > observed || evidence_time(&github["observed_at_ms"], now_ms).is_none() {
         return Err(
             "independent pull-head readback or Board authority is stale, future, or unavailable"
                 .into(),
         );
     }
     let github = &github["pull_request"];
-    let mut matching = issues
-        .issues
-        .iter()
-        .filter(|issue| issue.identifier == ticket);
-    let issue = matching
-        .next()
-        .filter(|issue| issues.complete && issues.missing.is_empty() && issue.attachments_complete)
-        .ok_or("ticket attachment inventory is incomplete")?;
-    if matching.next().is_some() || issue.state_type != WorkflowStateType::Started {
-        return Err("expected one current started ticket in the attachment inventory".into());
-    }
-    let mut attached = BTreeSet::new();
-    for url in issue
-        .attachment_urls
-        .iter()
-        .filter(|url| url.starts_with("https://github.com/") && url.contains("/pull/"))
-    {
-        if !attached.insert(url.to_ascii_lowercase()) {
-            return Err("duplicate pull-request attachment".into());
-        }
-    }
+    let issue = started_issue(issues, ticket)?;
+    let mut attached = pull_attachments(issue)?;
     if attached.len() < 2 || attached.len() != issue.pull_requests.len() {
         return Err("ticket has fewer than two verified distinct pull-request attachments".into());
     }
     let mut open = None;
     for pull in &issue.pull_requests {
-        if !pull
-            .url
-            .strip_prefix("https://github.com/")
-            .is_some_and(|url| {
-                let mut parts = url.split('/');
-                parts.next().is_some_and(valid_repo_component)
-                    && parts.next() == Some(pull.repo.as_str())
-                    && valid_repo_component(&pull.repo)
-                    && parts.next() == Some("pull")
-                    && parts.next() == Some(pull.number.to_string().as_str())
-                    && pull.number > 0
-                    && parts.next().is_none()
-            })
-            || !attached.remove(&pull.url.to_ascii_lowercase())
-        {
+        if !exact_pull_identity(pull) || !attached.remove(&pull.url.to_ascii_lowercase()) {
             return Err("tracker pull-request identity conflicts with its attachment".into());
         }
         match pull.status {
@@ -1024,6 +989,110 @@ pub(crate) fn evaluate_multiple_prs(
         ));
     }
     Ok(())
+}
+
+fn evaluate_ticket_continuation(
+    ticket: &str,
+    candidate: &Value,
+    report: &Value,
+    issues: Option<&IssueBatch>,
+    github: Option<&Value>,
+    now_ms: i64,
+) -> Result<(), String> {
+    if candidate["subject"] != format!("linear:{ticket}") {
+        return Err(format!(
+            "{ticket}: continuation is missing the exact ticket-only subject"
+        ));
+    }
+    evidence_time(&report["observed_at_ms"], now_ms)
+        .ok_or("lead-check observation is stale or unavailable")?;
+    let issue = started_issue(
+        issues.ok_or("ticket attachment inventory is unavailable")?,
+        ticket,
+    )?;
+    let mut attached = pull_attachments(issue)?;
+    if attached.is_empty()
+        || attached.len() != issue.pull_requests.len()
+        || !issue.pull_requests.iter().all(|pull| {
+            exact_pull_identity(pull)
+                && attached.remove(&pull.url.to_ascii_lowercase())
+                && pull.status == PullRequestStatus::Merged
+                && !pull.draft
+        })
+    {
+        return Err(format!(
+            "{ticket}: expected a complete set of exact merged pull-request attachments"
+        ));
+    }
+    if let Some(capture) = github {
+        let pull = &capture["pull_request"];
+        if evidence_time(&capture["observed_at_ms"], now_ms).is_none()
+            || pull["state"] != "MERGED"
+            || pull["isDraft"] != false
+            || !pull["headRefOid"].as_str().is_some_and(|head| {
+                head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            || !issue
+                .pull_requests
+                .iter()
+                .any(|attached| pull["url"] == attached.url && pull["number"] == attached.number)
+        {
+            return Err(format!(
+                "{ticket}: independent readback does not verify an exact merged pull request"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn evidence_time(value: &Value, now_ms: i64) -> Option<i64> {
+    value
+        .as_i64()
+        .filter(|at| *at > 0 && (0..MAX_SAMPLE_AGE_MS).contains(&now_ms.saturating_sub(*at)))
+}
+
+fn started_issue<'a>(issues: &'a IssueBatch, ticket: &str) -> Result<&'a Issue, &'static str> {
+    let mut matching = issues
+        .issues
+        .iter()
+        .filter(|issue| issue.identifier == ticket);
+    let issue = matching
+        .next()
+        .filter(|issue| issues.complete && issues.missing.is_empty() && issue.attachments_complete)
+        .ok_or("ticket attachment inventory is incomplete")?;
+    if matching.next().is_some() || issue.state_type != WorkflowStateType::Started {
+        return Err("expected one current started ticket in the attachment inventory");
+    }
+    Ok(issue)
+}
+
+fn pull_attachments(issue: &Issue) -> Result<BTreeSet<String>, &'static str> {
+    let mut attached = BTreeSet::new();
+    for url in issue
+        .attachment_urls
+        .iter()
+        .filter(|url| url.starts_with("https://github.com/") && url.contains("/pull/"))
+    {
+        if !attached.insert(url.to_ascii_lowercase()) {
+            return Err("duplicate pull-request attachment");
+        }
+    }
+    Ok(attached)
+}
+
+fn exact_pull_identity(pull: &PullRequestFact) -> bool {
+    pull.url
+        .strip_prefix("https://github.com/")
+        .is_some_and(|url| {
+            let mut parts = url.split('/');
+            parts.next().is_some_and(valid_repo_component)
+                && parts.next() == Some(pull.repo.as_str())
+                && valid_repo_component(&pull.repo)
+                && parts.next() == Some("pull")
+                && parts.next() == Some(pull.number.to_string().as_str())
+                && pull.number > 0
+                && parts.next().is_none()
+        })
 }
 
 fn valid_repo_component(component: &str) -> bool {
