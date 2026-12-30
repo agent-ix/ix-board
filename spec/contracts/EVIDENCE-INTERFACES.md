@@ -24,71 +24,71 @@ For the45 owned kinds, the previous expanded file becomes the distinct projectio
 
 | Kind | Canonical target and declaration | Expanded projection artifact | Canonical producer and emitting authority |
 |---|---|---|---|
-| E222 | ix://agent-ix/ix-board/E222; spec/contracts/events/E222-source-requested.md | spec/contracts/events/E222-board-codec.md (E222-board-codec) | Board command; M50 |
-| E223 | ix://agent-ix/ix-board/E223; spec/contracts/events/E223-cache-lookup_completed.md | spec/contracts/events/E223-board-codec.md (E223-board-codec) | Cache; M51 |
-| E224 | ix://agent-ix/ix-board/E224; spec/contracts/events/E224-source-fetch_started.md | spec/contracts/events/E224-board-codec.md (E224-board-codec) | Source adapter; M50 |
-| E225 | ix://agent-ix/ix-board/E225; spec/contracts/events/E225-source-page_received.md | spec/contracts/events/E225-board-codec.md (E225-board-codec) | Provider adapter; M50 |
-| E226 | ix://agent-ix/ix-board/E226; spec/contracts/events/E226-source-validated.md | spec/contracts/events/E226-board-codec.md (E226-board-codec) | Source validator; M50 |
-| E227 | ix://agent-ix/ix-board/E227; spec/contracts/events/E227-source-published.md | spec/contracts/events/E227-board-codec.md (E227-board-codec) | Cache; M51 |
-| E228 | ix://agent-ix/ix-board/E228; spec/contracts/events/E228-source-failed.md | spec/contracts/events/E228-board-codec.md (E228-board-codec) | Source adapter; M50 |
-| E229 | ix://agent-ix/ix-board/E229; spec/contracts/events/E229-source-deferred.md | spec/contracts/events/E229-board-codec.md (E229-board-codec) | Admission or budget controller; M50 |
-| E230 | ix://agent-ix/ix-board/E230; spec/contracts/events/E230-cache-invalidated.md | spec/contracts/events/E230-board-codec.md (E230-board-codec) | Authorized mutation adapter; M51 |
-| E231 | ix://agent-ix/ix-board/E231; spec/contracts/events/E231-quota-evidence_observed.md | spec/contracts/events/E231-board-codec.md (E231-board-codec) | Provider adapter; M52/M53 |
-| E232 | ix://agent-ix/ix-board/E232; spec/contracts/events/E232-quota-reserved.md | spec/contracts/events/E232-board-codec.md (E232-board-codec) | Quota gate; M52/M53 |
-| E233 | ix://agent-ix/ix-board/E233; spec/contracts/events/E233-quota-held.md | spec/contracts/events/E233-board-codec.md (E233-board-codec) | Quota gate; M52/M53 |
-| E234 | ix://agent-ix/ix-board/E234; spec/contracts/events/E234-quota-settled.md | spec/contracts/events/E234-board-codec.md (E234-board-codec) | Quota gate; M52/M53 |
-| E235 | ix://agent-ix/ix-board/E235; spec/contracts/events/E235-quota-backoff_started.md | spec/contracts/events/E235-board-codec.md (E235-board-codec) | Provider adapter; M52/M53 |
-| E236 | ix://agent-ix/ix-board/E236; spec/contracts/events/E236-quota-window_changed.md | spec/contracts/events/E236-board-codec.md (E236-board-codec) | Quota clock; M52/M53 |
-| E237 | ix://agent-ix/ix-board/E237; spec/contracts/events/E237-source-cursor_committed.md | spec/contracts/events/E237-board-codec.md (E237-board-codec) | Ingestion controller; M54 |
-| E238 | ix://agent-ix/ix-board/E238; spec/contracts/events/E238-source-gap_detected.md | spec/contracts/events/E238-board-codec.md (E238-board-codec) | Ingestion controller; M54 |
-| E239 | ix://agent-ix/ix-board/E239; spec/contracts/events/E239-source-resumed.md | spec/contracts/events/E239-board-codec.md (E239-board-codec) | Ingestion controller; M54 |
-| E240 | ix://agent-ix/ix-board/E240; spec/contracts/events/E240-journal-event_appended.md | spec/contracts/events/E240-board-codec.md (E240-board-codec) | Factory journal; M55 |
-| E241 | ix://agent-ix/ix-board/E241; spec/contracts/events/E241-journal-replay_completed.md | spec/contracts/events/E241-board-codec.md (E241-board-codec) | Factory journal; M55 |
-| E242 | ix://agent-ix/ix-board/E242; spec/contracts/events/E242-observation-publication_decided.md | spec/contracts/events/E242-board-codec.md (E242-board-codec) | Observation store; M56 |
+| E222 | ix://agent-ix/ix-board/E222; spec/events/E222.md | spec/contracts/events/E222-board-codec.md (E222-board-codec) | Board command; M50 |
+| E223 | ix://agent-ix/ix-board/E223; spec/events/E223.md | spec/contracts/events/E223-board-codec.md (E223-board-codec) | Cache; M51 |
+| E224 | ix://agent-ix/ix-board/E224; spec/events/E224.md | spec/contracts/events/E224-board-codec.md (E224-board-codec) | Source adapter; M50 |
+| E225 | ix://agent-ix/ix-board/E225; spec/events/E225.md | spec/contracts/events/E225-board-codec.md (E225-board-codec) | Provider adapter; M50 |
+| E226 | ix://agent-ix/ix-board/E226; spec/events/E226.md | spec/contracts/events/E226-board-codec.md (E226-board-codec) | Source validator; M50 |
+| E227 | ix://agent-ix/ix-board/E227; spec/events/E227.md | spec/contracts/events/E227-board-codec.md (E227-board-codec) | Cache; M51 |
+| E228 | ix://agent-ix/ix-board/E228; spec/events/E228.md | spec/contracts/events/E228-board-codec.md (E228-board-codec) | Source adapter; M50 |
+| E229 | ix://agent-ix/ix-board/E229; spec/events/E229.md | spec/contracts/events/E229-board-codec.md (E229-board-codec) | Admission or budget controller; M50 |
+| E230 | ix://agent-ix/ix-board/E230; spec/events/E230.md | spec/contracts/events/E230-board-codec.md (E230-board-codec) | Authorized mutation adapter; M51 |
+| E231 | ix://agent-ix/ix-board/E231; spec/events/E231.md | spec/contracts/events/E231-board-codec.md (E231-board-codec) | Provider adapter; M52/M53 |
+| E232 | ix://agent-ix/ix-board/E232; spec/events/E232.md | spec/contracts/events/E232-board-codec.md (E232-board-codec) | Quota gate; M52/M53 |
+| E233 | ix://agent-ix/ix-board/E233; spec/events/E233.md | spec/contracts/events/E233-board-codec.md (E233-board-codec) | Quota gate; M52/M53 |
+| E234 | ix://agent-ix/ix-board/E234; spec/events/E234.md | spec/contracts/events/E234-board-codec.md (E234-board-codec) | Quota gate; M52/M53 |
+| E235 | ix://agent-ix/ix-board/E235; spec/events/E235.md | spec/contracts/events/E235-board-codec.md (E235-board-codec) | Provider adapter; M52/M53 |
+| E236 | ix://agent-ix/ix-board/E236; spec/events/E236.md | spec/contracts/events/E236-board-codec.md (E236-board-codec) | Quota clock; M52/M53 |
+| E237 | ix://agent-ix/ix-board/E237; spec/events/E237.md | spec/contracts/events/E237-board-codec.md (E237-board-codec) | Ingestion controller; M54 |
+| E238 | ix://agent-ix/ix-board/E238; spec/events/E238.md | spec/contracts/events/E238-board-codec.md (E238-board-codec) | Ingestion controller; M54 |
+| E239 | ix://agent-ix/ix-board/E239; spec/events/E239.md | spec/contracts/events/E239-board-codec.md (E239-board-codec) | Ingestion controller; M54 |
+| E240 | ix://agent-ix/ix-board/E240; spec/events/E240.md | spec/contracts/events/E240-board-codec.md (E240-board-codec) | Factory journal; M55 |
+| E241 | ix://agent-ix/ix-board/E241; spec/events/E241.md | spec/contracts/events/E241-board-codec.md (E241-board-codec) | Factory journal; M55 |
+| E242 | ix://agent-ix/ix-board/E242; spec/events/E242.md | spec/contracts/events/E242-board-codec.md (E242-board-codec) | Observation store; M56 |
 | E243 | ix://agent-ix/dev-team/E243; ix://agent-ix/dev-team/E243 | spec/contracts/events/E243-schedule-declared.md (E243-board-codec) | Service or program owner; M57 cadence and job owners in participating repositories |
 | E244 | ix://agent-ix/dev-team/E244; ix://agent-ix/dev-team/E244 | spec/contracts/events/E244-schedule-due.md (E244-board-codec) | Scheduler; M57 cadence and job owners in participating repositories |
 | E245 | ix://agent-ix/dev-team/E245; ix://agent-ix/dev-team/E245 | spec/contracts/events/E245-schedule-claimed.md (E245-board-codec) | Scheduler; M57 cadence and job owners in participating repositories |
 | E246 | ix://agent-ix/dev-team/E246; ix://agent-ix/dev-team/E246 | spec/contracts/events/E246-schedule-started.md (E246-board-codec) | Scheduled worker; M57 cadence and job owners in participating repositories |
 | E247 | ix://agent-ix/dev-team/E247; ix://agent-ix/dev-team/E247 | spec/contracts/events/E247-schedule-finished.md (E247-board-codec) | Scheduled worker; M57 cadence and job owners in participating repositories |
 | E248 | ix://agent-ix/dev-team/E248; ix://agent-ix/dev-team/E248 | spec/contracts/events/E248-schedule-overdue.md (E248-board-codec) | Scheduler; M57 cadence and job owners in participating repositories |
-| E257 | ix://agent-ix/ix-board/E257; spec/contracts/events/E257-forecast-issued.md | spec/contracts/events/E257-board-codec.md (E257-board-codec) | Board forecast controller; M63 |
-| E258 | ix://agent-ix/ix-board/E258; spec/contracts/events/E258-forecast-matured.md | spec/contracts/events/E258-board-codec.md (E258-board-codec) | Board outcome observer; M63 |
-| E259 | ix://agent-ix/ix-board/E259; spec/contracts/events/E259-forecast-voided.md | spec/contracts/events/E259-board-codec.md (E259-board-codec) | Board forecast controller; M63 |
+| E257 | ix://agent-ix/ix-board/E257; spec/events/E257.md | spec/contracts/events/E257-board-codec.md (E257-board-codec) | Board forecast controller; M63 |
+| E258 | ix://agent-ix/ix-board/E258; spec/events/E258.md | spec/contracts/events/E258-board-codec.md (E258-board-codec) | Board outcome observer; M63 |
+| E259 | ix://agent-ix/ix-board/E259; spec/events/E259.md | spec/contracts/events/E259-board-codec.md (E259-board-codec) | Board forecast controller; M63 |
 | E260 | ix://agent-ix/dev-team/E260; ix://agent-ix/dev-team/E260 | spec/contracts/events/E260-measurement-collected.md (E260-board-codec) | Exporter; M64 participating measurement producers, including M62 |
 | E261 | ix://agent-ix/dev-team/E261; ix://agent-ix/dev-team/E261 | spec/contracts/events/E261-measurement-published.md (E261-board-codec) | Publisher; M64 participating measurement producers, including M62 |
 | E262 | ix://agent-ix/dev-team/E262; ix://agent-ix/dev-team/E262 | spec/contracts/events/E262-measurement-expired.md (E262-board-codec) | Measurement clock; M64 participating measurement producers, including M62 |
-| E267 | ix://agent-ix/ix-board/E267; spec/contracts/events/E267-improvement-proposed.md | spec/contracts/events/E267-board-codec.md (E267-board-codec) | Coordinator or assessment owner; M66 |
-| E268 | ix://agent-ix/ix-board/E268; spec/contracts/events/E268-improvement-applied.md | spec/contracts/events/E268-board-codec.md (E268-board-codec) | Authorized owner; M66 |
-| E269 | ix://agent-ix/ix-board/E269; spec/contracts/events/E269-improvement-measured.md | spec/contracts/events/E269-board-codec.md (E269-board-codec) | Board analysis; M66 |
-| E270 | ix://agent-ix/ix-board/E270; spec/contracts/events/E270-improvement-ended.md | spec/contracts/events/E270-board-codec.md (E270-board-codec) | Assessment owner; M66 |
+| E267 | ix://agent-ix/ix-board/E267; spec/events/E267.md | spec/contracts/events/E267-board-codec.md (E267-board-codec) | Coordinator or assessment owner; M66 |
+| E268 | ix://agent-ix/ix-board/E268; spec/events/E268.md | spec/contracts/events/E268-board-codec.md (E268-board-codec) | Authorized owner; M66 |
+| E269 | ix://agent-ix/ix-board/E269; spec/events/E269.md | spec/contracts/events/E269-board-codec.md (E269-board-codec) | Board analysis; M66 |
+| E270 | ix://agent-ix/ix-board/E270; spec/events/E270.md | spec/contracts/events/E270-board-codec.md (E270-board-codec) | Assessment owner; M66 |
 | E271 | ix://agent-ix/dev-team/E271; ix://agent-ix/dev-team/E271 | spec/contracts/events/E271-assessment-opened.md (E271-board-codec) | Assessment owner; M67 |
 | E272 | ix://agent-ix/dev-team/E272; ix://agent-ix/dev-team/E272 | spec/contracts/events/E272-assessment-submitted.md (E272-board-codec) | Assigned assessor; M67 |
 | E273 | ix://agent-ix/dev-team/E273; ix://agent-ix/dev-team/E273 | spec/contracts/events/E273-assessment-completed.md (E273-board-codec) | Assessment owner; M67 |
-| E274 | ix://agent-ix/ix-board/E274; spec/contracts/events/E274-obligation-assigned.md | spec/contracts/events/E274-board-codec.md (E274-board-codec) | Board schedule controller; M68 |
-| E275 | ix://agent-ix/ix-board/E275; spec/contracts/events/E275-obligation-accepted.md | spec/contracts/events/E275-board-codec.md (E275-board-codec) | Authorized receiver; M68 |
-| E276 | ix://agent-ix/ix-board/E276; spec/contracts/events/E276-obligation-waived.md | spec/contracts/events/E276-board-codec.md (E276-board-codec) | Authorized owner; M68 |
-| E440 | ix://agent-ix/ix-board/E440; spec/contracts/events/E440-cache-refresh_claimed.md | spec/contracts/events/E440-board-codec.md (E440-board-codec) | Cache; M51 |
-| E441 | ix://agent-ix/ix-board/E441; spec/contracts/events/E441-cache-refresh_claim_ended.md | spec/contracts/events/E441-board-codec.md (E441-board-codec) | Cache or claim clock; M51 |
-| E442 | ix://agent-ix/ix-board/E442; spec/contracts/events/E442-quota-reservation_expired.md | spec/contracts/events/E442-board-codec.md (E442-board-codec) | Quota gate; M52/M53 |
-| E443 | ix://agent-ix/ix-board/E443; spec/contracts/events/E443-source-cursor_invalidated.md | spec/contracts/events/E443-board-codec.md (E443-board-codec) | Cache migration or ingestion controller; M54 |
-| E444 | ix://agent-ix/ix-board/E444; spec/contracts/events/E444-journal-event_rejected.md | spec/contracts/events/E444-board-codec.md (E444-board-codec) | Factory journal; M55 |
-| E445 | ix://agent-ix/ix-board/E445; spec/contracts/events/E445-journal-replay_requested.md | spec/contracts/events/E445-board-codec.md (E445-board-codec) | Operator, qualification harness or Board start-up; M55 |
-| E446 | ix://agent-ix/ix-board/E446; spec/contracts/events/E446-observation-returned.md | spec/contracts/events/E446-board-codec.md (E446-board-codec) | Observation store; M56 |
-| E447 | ix://agent-ix/ix-board/E447; spec/contracts/events/E447-observation-failed.md | spec/contracts/events/E447-board-codec.md (E447-board-codec) | Observation supervisor; M56 |
+| E274 | ix://agent-ix/ix-board/E274; spec/events/E274.md | spec/contracts/events/E274-board-codec.md (E274-board-codec) | Board schedule controller; M68 |
+| E275 | ix://agent-ix/ix-board/E275; spec/events/E275.md | spec/contracts/events/E275-board-codec.md (E275-board-codec) | Authorized receiver; M68 |
+| E276 | ix://agent-ix/ix-board/E276; spec/events/E276.md | spec/contracts/events/E276-board-codec.md (E276-board-codec) | Authorized owner; M68 |
+| E440 | ix://agent-ix/ix-board/E440; spec/events/E440.md | spec/contracts/events/E440-board-codec.md (E440-board-codec) | Cache; M51 |
+| E441 | ix://agent-ix/ix-board/E441; spec/events/E441.md | spec/contracts/events/E441-board-codec.md (E441-board-codec) | Cache or claim clock; M51 |
+| E442 | ix://agent-ix/ix-board/E442; spec/events/E442.md | spec/contracts/events/E442-board-codec.md (E442-board-codec) | Quota gate; M52/M53 |
+| E443 | ix://agent-ix/ix-board/E443; spec/events/E443.md | spec/contracts/events/E443-board-codec.md (E443-board-codec) | Cache migration or ingestion controller; M54 |
+| E444 | ix://agent-ix/ix-board/E444; spec/events/E444.md | spec/contracts/events/E444-board-codec.md (E444-board-codec) | Factory journal; M55 |
+| E445 | ix://agent-ix/ix-board/E445; spec/events/E445.md | spec/contracts/events/E445-board-codec.md (E445-board-codec) | Operator, qualification harness or Board start-up; M55 |
+| E446 | ix://agent-ix/ix-board/E446; spec/events/E446.md | spec/contracts/events/E446-board-codec.md (E446-board-codec) | Observation store; M56 |
+| E447 | ix://agent-ix/ix-board/E447; spec/events/E447.md | spec/contracts/events/E447-board-codec.md (E447-board-codec) | Observation supervisor; M56 |
 | E460 | ix://agent-ix/dev-team/E460; ix://agent-ix/dev-team/E460 | spec/contracts/events/E460-schedule-deferred.md (E460-board-codec) | Scheduler; M57 cadence and job owners in participating repositories |
 | E461 | ix://agent-ix/dev-team/E461; ix://agent-ix/dev-team/E461 | spec/contracts/events/E461-schedule-control_changed.md (E461-board-codec) | Job owner; M57 cadence and job owners in participating repositories |
 | E462 | ix://agent-ix/dev-team/E462; ix://agent-ix/dev-team/E462 | spec/contracts/events/E462-schedule-run_lost.md (E462-board-codec) | Scheduler clock, with supervisor evidence; M57 cadence and job owners in participating repositories |
-| E480 | ix://agent-ix/ix-board/E480; spec/contracts/events/E480-forecast-item_ended.md | spec/contracts/events/E480-board-codec.md (E480-board-codec) | Board outcome observer (factory fold); M63 |
-| E481 | ix://agent-ix/ix-board/E481; spec/contracts/events/E481-forecast-horizon_elapsed.md | spec/contracts/events/E481-board-codec.md (E481-board-codec) | Board forecast clock; M63 |
+| E480 | ix://agent-ix/ix-board/E480; spec/events/E480.md | spec/contracts/events/E480-board-codec.md (E480-board-codec) | Board outcome observer (factory fold); M63 |
+| E481 | ix://agent-ix/ix-board/E481; spec/events/E481.md | spec/contracts/events/E481-board-codec.md (E481-board-codec) | Board forecast clock; M63 |
 | E482 | ix://agent-ix/dev-team/E482; ix://agent-ix/dev-team/E482 | spec/contracts/events/E482-measurement-period_closed.md (E482-board-codec) | Measurement producer; M64 participating measurement producers, including M62 |
 | E483 | ix://agent-ix/dev-team/E483; ix://agent-ix/dev-team/E483 | spec/contracts/events/E483-measurement-publication_started.md (E483-board-codec) | Publisher; M64 participating measurement producers, including M62 |
 | E484 | ix://agent-ix/dev-team/E484; ix://agent-ix/dev-team/E484 | spec/contracts/events/E484-measurement-publication_failed.md (E484-board-codec) | Publisher; M64 participating measurement producers, including M62 |
-| E488 | ix://agent-ix/ix-board/E488; spec/contracts/events/E488-improvement-window_elapsed.md | spec/contracts/events/E488-board-codec.md (E488-board-codec) | Board analysis clock; M66 |
+| E488 | ix://agent-ix/ix-board/E488; spec/events/E488.md | spec/contracts/events/E488-board-codec.md (E488-board-codec) | Board analysis clock; M66 |
 | E491 | ix://agent-ix/dev-team/E491; ix://agent-ix/dev-team/E491 | spec/contracts/events/E491-assessment-actions_recorded.md (E491-board-codec) | Assessment owner; M67 |
-| E492 | ix://agent-ix/ix-board/E492; spec/contracts/events/E492-obligation-returned.md | spec/contracts/events/E492-board-codec.md (E492-board-codec) | Authorized receiver; M68 |
+| E492 | ix://agent-ix/ix-board/E492; spec/events/E492.md | spec/contracts/events/E492-board-codec.md (E492-board-codec) | Authorized receiver; M68 |
 | E493 | ix://agent-ix/ix-runtime/E493; ix://agent-ix/ix-runtime/E493 | spec/contracts/events/E493-obligation-wait_changed.md (E493-board-codec) | Duty owner through Runtime; M24 registration, M68 duty projection |
-| E494 | ix://agent-ix/ix-board/E494; spec/contracts/events/E494-obligation-closed.md | spec/contracts/events/E494-board-codec.md (E494-board-codec) | Board schedule controller; M68 |
-| E495 | ix://agent-ix/ix-board/E495; spec/contracts/events/E495-obligation-lapsed.md | spec/contracts/events/E495-board-codec.md (E495-board-codec) | Board schedule controller; M68 |
+| E494 | ix://agent-ix/ix-board/E494; spec/events/E494.md | spec/contracts/events/E494-board-codec.md (E494-board-codec) | Board schedule controller; M68 |
+| E495 | ix://agent-ix/ix-board/E495; spec/events/E495.md | spec/contracts/events/E495-board-codec.md (E495-board-codec) | Board schedule controller; M68 |
 
 ## Exact field and presence manifest
 
