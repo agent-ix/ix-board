@@ -21,7 +21,11 @@ use super::{
     DECLARED_WAIT_TICKET, PrivateHerdr, PrivateRedis, output_json, path_arg, require_success,
     shell_word, write_once,
 };
-use crate::code_lead_eval::{live_lane, live_wait::fixture_build};
+use crate::code_lead_eval::{
+    lifecycle::{InitialAssignment, verify_assignment_binding},
+    live_lane,
+    live_wait::fixture_build,
+};
 
 const PLAN: &str = "declared-wait-plan.json";
 const START: &str = "declared-wait-start.json";
@@ -212,6 +216,7 @@ impl Enrollment {
             return Err("native lead binding changed during Fleet assignment".into());
         }
         let assigned_at = verify_fleet(lane, &plan.coordinator, &fleet, &work, &epoch)?;
+        let claim = read_fleet_claim(root, lane, &plan.coordinator, assigned_at)?;
         let queue = read_inbox(&plan, &recipient)?;
         let [entry] = queue.as_slice() else {
             return Err(
@@ -219,14 +224,7 @@ impl Enrollment {
                     .into(),
             );
         };
-        let original = FleetOriginal::verify(
-            entry,
-            &recipient,
-            lane,
-            &plan.coordinator,
-            &plan.lead_session,
-            &epoch,
-        )?;
+        let original = FleetOriginal::verify(entry, &recipient, &work, &epoch, &claim)?;
         retain(root, "declared-wait-fleet-original.json", &original)?;
         drain()?;
         if !read_inbox(&plan, &recipient)?.is_empty() {
@@ -236,6 +234,7 @@ impl Enrollment {
         if landed["binding"] != work["binding"]
             || landed["scope"] != work["scope"]
             || read_epoch(&plan, lane)? != epoch
+            || read_fleet_claim(root, lane, &plan.coordinator, assigned_at)? != claim
         {
             return Err(
                 "native recipient or assignment changed during the Fleet inbox drain".into(),
@@ -589,50 +588,60 @@ struct FleetOriginal {
     recipient: String,
     sent_at_ms: i64,
     body_sha256: String,
+    claim_digest: String,
 }
 
 impl FleetOriginal {
     fn verify(
         entry: &Value,
         recipient: &str,
-        lane: &str,
-        coordinator: &str,
-        session: &str,
+        work: &Value,
         epoch: &Value,
+        claim: &str,
     ) -> Result<Self, String> {
         let metadata = &entry["_relay"];
-        let stamp = &entry["assignment"];
         let id = metadata["original"]
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or("Fleet inbox row has no original ID")?;
-        let sent_at_ms = entry["sent_at_ms"]
-            .as_i64()
-            .filter(|at| *at > 0)
-            .ok_or("Fleet inbox row has no send time")?;
-        let body = entry["text"]
-            .as_str()
-            .filter(|text| !text.is_empty())
-            .ok_or("Fleet inbox row has no assignment body")?;
+        let binding: relay_work_wire::Binding = serde_json::from_value(work["binding"].clone())
+            .map_err(|error| format!("decode verified native Fleet recipient: {error}"))?;
+        let scope: ix_board::work_scope::Scope = serde_json::from_value(work["scope"].clone())
+            .map_err(|error| format!("decode verified native Fleet scope: {error}"))?;
+        let mut message = entry.clone();
+        message
+            .as_object_mut()
+            .ok_or("Fleet inbox entry is not an object")?
+            .remove("_relay");
+        let message: relay_core::Message = serde_json::from_value(message)
+            .map_err(|error| format!("decode the original Fleet assignment: {error}"))?;
+        verify_assignment_binding(
+            &binding,
+            &scope,
+            &InitialAssignment {
+                original_id: id,
+                message: &message,
+            },
+        )?;
+        let stamp = message
+            .assignment
+            .as_ref()
+            .ok_or("Fleet inbox row has no managed assignment stamp")?;
         if metadata["recipient"] != recipient
             || !metadata["attempt"].is_null()
-            || entry["to"] != lane
-            || entry["from"] != coordinator
-            || stamp["schema"] != "managed_assignment_v1"
-            || stamp["recipient"] != recipient
-            || stamp["session"] != session
-            || stamp["lane"] != lane
-            || stamp["authority"] != coordinator
-            || stamp["revision"].as_u64()
-                != epoch["revision"].as_str().and_then(|rev| rev.parse().ok())
+            || stamp.recipient.as_str() != recipient
+            || Some(stamp.revision) != epoch["revision"].as_str().and_then(|rev| rev.parse().ok())
+            || message.sent_at_ms <= 0
+            || stamp.digest != claim
         {
             return Err("private inbox original is not the current managed Fleet assignment for the exact native recipient".into());
         }
         Ok(Self {
             id: id.into(),
             recipient: recipient.into(),
-            sent_at_ms,
-            body_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
+            sent_at_ms: message.sent_at_ms,
+            body_sha256: format!("{:x}", Sha256::digest(message.text.as_bytes())),
+            claim_digest: claim.into(),
         })
     }
 
@@ -691,6 +700,36 @@ impl FleetOriginal {
         }
         Ok(())
     }
+}
+
+fn read_fleet_claim(
+    root: &Path,
+    lane: &str,
+    coordinator: &str,
+    assigned_at: i64,
+) -> Result<String, String> {
+    let ledger = rusqlite::Connection::open_with_flags(
+        ledger(root),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|error| format!("open private Fleet assignment ledger: {error}"))?;
+    let mut select = ledger.prepare(
+        "SELECT lower(hex(claim.claim)), length(claim.claim) FROM assignment_history history JOIN assignment_claim claim
+         ON claim.assignment_id = history.id AND claim.assigned_at = history.assigned_at
+         WHERE history.lane = ?1 AND history.ticket = ?2 AND history.sender_addr = ?3
+           AND history.assigned_at = ?4 AND history.replaced_at IS NULL LIMIT 2",
+    ).map_err(|error| format!("prepare exact Fleet claim read: {error}"))?;
+    let claims = select
+        .query_map(
+            (lane, DECLARED_WAIT_TICKET, coordinator, assigned_at),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?)),
+        )
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        .map_err(|error| format!("read exact Fleet claim: {error}"))?;
+    let [(claim, 32)] = claims.as_slice() else {
+        return Err("Fleet ledger has no unique current 32-byte assignment claim".into());
+    };
+    Ok(claim.clone())
 }
 
 fn read_drain_receipts(relay: &Path, assigned_at: i64) -> Result<Value, String> {
@@ -787,12 +826,66 @@ mod tests {
     }
 
     #[test]
+    fn fleet_original_authentication_refuses_a_substituted_body_or_digest() {
+        let lane = "titan:swm1500-test:lead";
+        let coordinator = "titan:swm1500-test:lead-watcher";
+        let session = "01a2c757-1c71-7612-b668-91d4732061c6";
+        let scope = json!({"refs":[{"kind":"ticket","id":DECLARED_WAIT_TICKET,"label":null}],
+            "description":null,"set_at_ms":20,"set_by":coordinator});
+        let work = json!({"scope":scope,"binding":{"address":lane,"kind":"codex","machine":"titan",
+            "pane":"w1:p1","session":session,"process_id":1}});
+        let epoch = json!({"revision":"1"});
+        let scope: ix_board::work_scope::Scope = serde_json::from_value(scope).unwrap();
+        let wire = relay_core::LaneScope::from(&scope);
+        let recipient = native_recipient(&work).unwrap();
+        let body = format!(
+            "ASSIGNMENT for lane {lane}: work these 1 ticket(s) in order, starting with {DECLARED_WAIT_TICKET}.\n\n=== 1/1 {DECLARED_WAIT_TICKET} ===\nOriginal ticket body\n"
+        );
+        let digest_for = |text: &str| {
+            format!(
+                "{:x}",
+                Sha256::digest(
+                    serde_json::to_vec(&(
+                        lane,
+                        &wire.refs,
+                        &wire.description,
+                        &wire.set_by,
+                        coordinator,
+                        &recipient,
+                        text,
+                        false,
+                    ))
+                    .unwrap()
+                )
+            )
+        };
+        let digest = digest_for(&body);
+        let raw = json!({"from":coordinator,"to":lane,"text":body,"sent_at_ms":19,
+            "assignment":{"schema":"managed_assignment_v1","authority":coordinator,"lane":lane,
+                "recipient":recipient,"session":session,"revision":1,"digest":digest},
+            "_relay":{"original":"20-0/1","recipient":recipient}});
+        assert!(FleetOriginal::verify(&raw, &recipient, &work, &epoch, &digest).is_ok());
+        let mut changed = raw.clone();
+        let replacement = body.replace("Original ticket body", "Unrelated work order");
+        changed["text"] = json!(replacement);
+        assert!(FleetOriginal::verify(&changed, &recipient, &work, &epoch, &digest).is_err());
+        let other_digest = digest_for(&replacement);
+        changed["assignment"]["digest"] = json!(other_digest);
+        assert!(FleetOriginal::verify(&changed, &recipient, &work, &epoch, &other_digest).is_ok());
+        assert!(FleetOriginal::verify(&changed, &recipient, &work, &epoch, &digest).is_err());
+        let mut changed = raw;
+        changed["assignment"]["digest"] = json!("ab".repeat(32));
+        assert!(FleetOriginal::verify(&changed, &recipient, &work, &epoch, &digest).is_err());
+    }
+
+    #[test]
     fn fleet_drain_receipts_cannot_be_replaced_by_delivery_into_a_native_thread() {
         let original = FleetOriginal {
             id: "20-0/1".into(),
             recipient: "native-session".into(),
             sent_at_ms: 20,
             body_sha256: format!("{:x}", Sha256::digest(b"some exact assignment")),
+            claim_digest: "10".repeat(32),
         };
         let coordinator = "titan:swm1500-test:lead-watcher";
         let event = |outcome| {
