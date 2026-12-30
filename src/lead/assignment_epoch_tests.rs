@@ -85,7 +85,7 @@ impl Drop for PrivateRedis {
 }
 
 #[test]
-#[trace("FR-035-AC-26", "FR-057-AC-23", "FR-057-AC-22")]
+#[trace("FR-035-AC-26", "FR-057-AC-23")]
 fn fleet_assign_epoch_allows_case_adoption_and_declared_lead_check() {
     if std::env::var(CHILD).as_deref() == Ok("1") {
         assigned_case_scenario();
