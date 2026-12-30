@@ -234,14 +234,8 @@ impl PrivateQueue {
                     "private slot supervisor exited before acquiring its lease ({exit}) {reason}"
                 ));
             }
-            if self.sentinel.is_none() {
-                let stdout = read_text(&receipt, "private sentinel receipt")?;
-                self.sentinel = wait_driver::whole_lines(&stdout)
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("request="))
-                    .find_map(|line| line.split_ascii_whitespace().next())
-                    .map(str::to_owned);
-            }
+            let stderr = read_text(&errors, "private sentinel receipt and diagnostics")?;
+            self.sentinel = sentinel_receipt(&stderr, &self.state)?.map(str::to_owned);
             let status = self.status()?;
             if self.sentinel.is_some()
                 && self.sentinel_running(&status)?
@@ -357,6 +351,28 @@ fn read_output(mut file: fs::File) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     Ok(bytes)
+}
+
+fn sentinel_receipt<'a>(stderr: &'a str, state: &Path) -> Result<Option<&'a str>, String> {
+    let mut receipts = wait_driver::whole_lines(stderr)
+        .lines()
+        .filter_map(|line| line.strip_prefix("request="));
+    let Some(receipt) = receipts.next() else {
+        return Ok(None);
+    };
+    let (id, output) = receipt
+        .split_once(" output=")
+        .ok_or("private ix-build receipt has no output store")?;
+    let valid_id = id.rsplit_once(":r").is_some_and(|(store, suffix)| {
+        store.len() == 32
+            && store.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !suffix.is_empty()
+            && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if !valid_id || Path::new(output) != state || receipts.next().is_some() {
+        return Err("private ix-build receipt is ambiguous or identifies a different store".into());
+    }
+    Ok(Some(id))
 }
 
 fn verify_status(status: &Value, state: &Path, machine: &str) -> Result<(), String> {
@@ -813,6 +829,18 @@ mod tests {
         assert!(verify_status(&status, state, "titan").is_ok());
         status["state_path"] = json!("/home/user/.ix/ix-build/state");
         assert!(verify_status(&status, state, "titan").is_err());
+    }
+
+    #[test]
+    fn sentinel_receipt_matches_the_early_production_stderr_record() {
+        let id = "242ff8a018248cf26afdf1c999fc6ed1:r1";
+        let state = Path::new("/fixture/private-ix-build/state");
+        let line = format!("request={id} output={}\n", state.display());
+        let diagnostics = format!("ix-build: other diagnostic\n{line}ix-build: queued\n");
+        assert_eq!(sentinel_receipt(&diagnostics, state), Ok(Some(id)));
+        assert_eq!(sentinel_receipt(line.trim_end(), state), Ok(None));
+        assert!(sentinel_receipt(&format!("{line}{line}"), state).is_err());
+        assert!(sentinel_receipt(&line, Path::new("/default/state")).is_err());
     }
 
     #[test]
