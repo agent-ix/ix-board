@@ -6,6 +6,7 @@
 //! account approved a change in the tracker.
 
 mod approval;
+mod caller;
 mod diff;
 mod gate;
 mod post;
@@ -346,6 +347,12 @@ pub enum YesNo {
 /// `review post` inputs.
 #[derive(Args, Debug)]
 pub struct PostArgs {
+    /// Program for tracker request attribution; defaults to the verified caller's program.
+    #[arg(long, value_parser = request_label)]
+    pub program: Option<String>,
+    /// Full server:workspace:tab for attribution; defaults to the verified caller's lane.
+    #[arg(long, value_parser = request_lane)]
+    pub lane: Option<String>,
     /// Tracker ticket key, such as TEAM-12. GitHub targets are refused.
     #[arg(long)]
     pub ticket: String,
@@ -391,6 +398,47 @@ pub struct PostArgs {
     /// <module>@<ref>; read from `quoin module list` (spec-artifacts-process) when omitted.
     #[arg(long)]
     pub module: Option<String>,
+}
+
+fn request_label(value: &str) -> Result<String, String> {
+    if crate::quota::safe_label(value) {
+        Ok(value.to_owned())
+    } else {
+        Err("request attribution must be 1–160 safe label bytes".into())
+    }
+}
+
+#[implements("FR-066-AC-13")]
+fn request_lane(value: &str) -> Result<String, String> {
+    if value.len() <= 160
+        && !value.chars().any(char::is_control)
+        && crate::relay_address::is_valid(value)
+    {
+        Ok(value.to_owned())
+    } else {
+        Err("lane must be a full server:workspace:tab address of at most 160 bytes without control characters".into())
+    }
+}
+
+#[implements("FR-066-AC-13")]
+fn post_caller(
+    args: &PostArgs,
+    mut attribution: crate::quota::RequestCaller,
+    caller: Result<crate::program_registry::Caller, String>,
+    programs: Result<Programs, String>,
+) -> crate::quota::RequestCaller {
+    let verified_lane = match &caller {
+        Ok(crate::program_registry::Caller::Lead(address)) => Some(address.clone()),
+        _ => None,
+    };
+    attribution.lane = args.lane.clone().or(verified_lane);
+    attribution.program = args.program.clone().or_else(|| {
+        let programs = programs.ok()?;
+        crate::program_registry::select(&programs, None, caller)
+            .ok()
+            .map(|program| program.name().to_owned())
+    });
+    attribution
 }
 
 /// `review merge-ready` inputs.
@@ -736,10 +784,26 @@ pub(crate) fn run_with(
 }
 
 /// Run a parsed review command against Linear and the local repository.
+#[implements("FR-066-AC-13")]
 pub fn run(command: Command) -> ExitCode {
+    let request_caller = match &command {
+        Command::Post(args) => Some(post_caller(
+            args,
+            crate::quota::RequestCaller::from_process(),
+            caller::discover(),
+            Programs::load().map_err(|error| error.to_string()),
+        )),
+        _ => None,
+    };
     let tracker = || -> Result<Box<dyn Tracker>, ReviewError> {
         crate::LinearGraphQlSource::from_env()
-            .map(|source| Box::new(LinearTracker(source)) as Box<dyn Tracker>)
+            .map(|source| {
+                let source = match &request_caller {
+                    Some(caller) => source.with_request_caller(caller.clone()),
+                    None => source,
+                };
+                Box::new(LinearTracker(source)) as Box<dyn Tracker>
+            })
             .map_err(|e| ReviewError::new(Code::Tracker, e.to_string()))
     };
     let diff = |dir: &Path| -> Box<dyn Diff> { Box::new(GitDiff(dir.to_path_buf())) };

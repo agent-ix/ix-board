@@ -547,7 +547,7 @@ pub struct Collision {
 }
 
 /// Post one record: refuse, plan, post, label, read back, check the SR id is unique.
-#[implements("FR-066-AC-4", "FR-066-AC-6", "FR-066-AC-7")]
+#[implements("FR-066-AC-4", "FR-066-AC-6", "FR-066-AC-7", "FR-066-AC-14")]
 pub(crate) fn post(
     request: &PostRequest,
     sr: &SrFile,
@@ -555,7 +555,7 @@ pub(crate) fn post(
 ) -> Result<Posted, ReviewError> {
     check_ticket_key(&request.ticket)?;
     let ticket: Ticket = tracker
-        .ticket(&request.ticket)
+        .review_ticket(&request.ticket)
         .map_err(|e| refuse(Code::Tracker, e))?;
     if !ticket.identifier.eq_ignore_ascii_case(&request.ticket) {
         return Err(invalid(format!(
@@ -582,7 +582,7 @@ pub(crate) fn post(
     verify(&comment_id, &plan.body, &returned).map_err(|e| with_comment(Code::ReadBack, e))?;
     let found = if plan.kind == Kind::Reviewer {
         let after = tracker
-            .ticket(&request.ticket)
+            .review_ticket(&request.ticket)
             .map_err(|e| with_comment(Code::Tracker, e))?;
         collision(&comment_id, &after.comments)
     } else {

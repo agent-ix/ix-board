@@ -75,6 +75,11 @@ pub enum LabelChange {
 pub trait Tracker {
     /// The ticket with every comment.
     fn ticket(&self, key: &str) -> Result<Ticket, String>;
+    /// Fresh ticket identity and labels, with every comment that can carry a review marker.
+    /// Implementations may include unrelated comments.
+    fn review_ticket(&self, key: &str) -> Result<Ticket, String> {
+        self.ticket(key)
+    }
     /// Post a comment and return its id.
     fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String>;
     /// The body of one comment as the tracker returns it.
@@ -148,6 +153,18 @@ query ReviewTicket($id: String!, $after: String) {
     id identifier team { id }
     labels(first: 100) { nodes { name } }
     comments(first: 100, after: $after) {
+      nodes { id createdAt body }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}"#;
+
+const REVIEW_TICKET_QUERY: &str = r#"
+query ReviewPostTicket($id: String!, $after: String) {
+  issue(id: $id) {
+    id identifier team { id }
+    labels(first: 100) { nodes { name } }
+    comments(first: 100, after: $after, filter: {and: [{body: {contains: "<!--"}}, {body: {contains: "reviewer"}}]}) {
       nodes { id createdAt body }
       pageInfo { hasNextPage endCursor }
     }
@@ -478,13 +495,14 @@ impl<G: GraphQl> LinearTracker<G> {
     }
 }
 
-impl<G: GraphQl> Tracker for LinearTracker<G> {
-    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+impl<G: GraphQl> LinearTracker<G> {
+    #[implements("FR-066-AC-14")]
+    fn read_ticket(&self, key: &str, query: &str) -> Result<Ticket, String> {
         let mut ticket: Option<Ticket> = None;
         let mut after: Option<String> = None;
         let mut cursors = BTreeSet::new();
         for _ in 0..PAGE_LIMIT {
-            let data: TicketData = self.call(TICKET_QUERY, json!({"id": key, "after": after}))?;
+            let data: TicketData = self.call(query, json!({"id": key, "after": after}))?;
             let raw = data
                 .issue
                 .ok_or_else(|| format!("ticket {key} not found"))?;
@@ -518,6 +536,17 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
         Err(format!(
             "ticket {key} has more than {PAGE_LIMIT} comment pages"
         ))
+    }
+}
+
+impl<G: GraphQl> Tracker for LinearTracker<G> {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+        self.read_ticket(key, TICKET_QUERY)
+    }
+
+    #[implements("FR-066-AC-14")]
+    fn review_ticket(&self, key: &str) -> Result<Ticket, String> {
+        self.read_ticket(key, REVIEW_TICKET_QUERY)
     }
 
     fn pull_requests(&self, key: &str) -> Result<Vec<String>, String> {
