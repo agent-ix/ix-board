@@ -381,7 +381,7 @@ pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Op
     if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
         return None;
     }
-    let (native, watermark) = native_quiescence(input, observed_ms)?;
+    let (native, watermark) = native_quiescence(input, observed_ms).ok()?;
     // A recent finish without an exact timestamp cannot justify carrying an older idle boundary.
     let window_ms = i64::try_from(recent_build_secs).ok()?.checked_mul(1000)?;
     let proven_since_ms = (builds.finished_recent == 0 && window_ms >= IDLE_AFTER_MS)
@@ -397,39 +397,73 @@ pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Op
     })
 }
 
+/// Source that could not prove native quiescence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeQuiescenceGap {
+    Turn,
+    ToolInventory,
+    OpenTool,
+    WorkerInventory,
+    ActiveWorker,
+    Timing,
+}
+
 /// Proof of a closed native turn and complete, inactive native worker history.
-pub(crate) fn native_quiescence(input: &Input, observed_ms: i64) -> Option<(String, i64)> {
-    if input.turn.unknown.is_some() || input.workers.unknown.is_some() {
-        return None;
+pub(crate) fn native_quiescence(
+    input: &Input,
+    observed_ms: i64,
+) -> Result<(String, i64), NativeQuiescenceGap> {
+    use NativeQuiescenceGap::{
+        ActiveWorker, OpenTool, Timing, ToolInventory, Turn, WorkerInventory,
+    };
+    if input.turn.unknown.is_some() {
+        return Err(Turn);
     }
-    let turn = input.turn.value.as_ref()?;
-    let native = closed_epoch(turn)?;
-    let ended = *turn.turn_ended_at.value()?.as_ref()?;
-    let last_record = *turn.last_record_at.value()?.as_ref()?;
-    if !input.worker_partial.is_empty()
-        || turn
-            .live_children
-            .value()?
-            .iter()
-            .any(|worker| worker.role != crate::agents::WorkerRole::Internal)
-        || !turn.open_tool_calls.value()?.is_empty()
+    let turn = input.turn.value.as_ref().ok_or(Turn)?;
+    let native = closed_epoch(turn).ok_or(Turn)?;
+    let ended = turn
+        .turn_ended_at
+        .value()
+        .and_then(|ended| *ended)
+        .ok_or(Timing)?;
+    let last_record = turn
+        .last_record_at
+        .value()
+        .and_then(|last| *last)
+        .ok_or(Timing)?;
+    if !turn
+        .open_tool_calls
+        .value()
+        .ok_or(ToolInventory)?
+        .is_empty()
     {
-        return None;
+        return Err(OpenTool);
+    }
+    if input.workers.unknown.is_some() || !input.worker_partial.is_empty() {
+        return Err(WorkerInventory);
+    }
+    if turn
+        .live_children
+        .value()
+        .ok_or(WorkerInventory)?
+        .iter()
+        .any(|worker| worker.role != crate::agents::WorkerRole::Internal)
+    {
+        return Err(ActiveWorker);
     }
     let mut watermark = ended.max(last_record);
-    for worker in input.workers.value.as_ref()? {
+    for worker in input.workers.value.as_ref().ok_or(WorkerInventory)? {
         if worker.role == crate::agents::WorkerRole::Internal {
             continue;
         }
-        if !worker.descendants_complete
-            || matches!(
-                worker.state,
-                crate::agents::WorkerState::Running
-                    | crate::agents::WorkerState::Waiting
-                    | crate::agents::WorkerState::Unknown
-            )
-        {
-            return None;
+        if !worker.descendants_complete || worker.state == crate::agents::WorkerState::Unknown {
+            return Err(WorkerInventory);
+        }
+        if matches!(
+            worker.state,
+            crate::agents::WorkerState::Running | crate::agents::WorkerState::Waiting
+        ) {
+            return Err(ActiveWorker);
         }
         // A finished Claude subagent records that it finished and never when; its last
         // activity is then all the proof can use. Any other missing time gives no proof.
@@ -443,10 +477,16 @@ pub(crate) fn native_quiescence(input: &Input, observed_ms: i64) -> Option<(Stri
             {
                 0
             }
-            None => return None,
+            None => return Err(Timing),
         };
-        watermark = watermark.max(worker.last_activity_at?).max(changed);
+        watermark = watermark
+            .max(worker.last_activity_at.ok_or(Timing)?)
+            .max(changed);
     }
-    let watermark = i64::try_from(watermark).ok()?.checked_mul(1000)?;
-    (watermark <= observed_ms).then_some((native, watermark))
+    let watermark = i64::try_from(watermark)
+        .ok()
+        .and_then(|time| time.checked_mul(1000))
+        .filter(|time| *time <= observed_ms)
+        .ok_or(Timing)?;
+    Ok((native, watermark))
 }

@@ -190,7 +190,10 @@ fn original_running_build_allows_recipient_rebind_but_not_delivery() {
     let mut replacement = original.clone();
     replacement.recipient = work_binding(&report.binding).unwrap();
 
-    assert!(replacement_may_rebind(&row, &report, &replacement, NOW));
+    assert_eq!(
+        replacement_rebind_eligibility(&row, &report, &replacement, NOW),
+        Ok(())
+    );
     let rebound = rebind_from_stored(
         &original,
         &replacement,
@@ -227,99 +230,152 @@ fn running_build_rebind_refuses_other_work_and_incomplete_native_evidence() {
         .unwrap()
         .sources
         .builds_observed_at_ms = Some(NOW - SOURCE_AGE_MS - 1);
-    assert!(!replacement_may_rebind(&stale, &report, &lease, NOW));
+    assert_eq!(
+        replacement_rebind_eligibility(&stale, &report, &lease, NOW),
+        Err(RebindGap::BuildFreshness)
+    );
+    let mut incomplete = row.clone();
+    incomplete.evidence_complete = false;
+    assert_eq!(
+        replacement_rebind_eligibility(&incomplete, &report, &lease, NOW),
+        Err(RebindGap::LaneEvidence)
+    );
 
-    for mutate in [
-        (|activity: &mut Activity| {
-            activity.signals.relay_input.as_mut().unwrap().queued = 1;
-        }) as fn(&mut Activity),
-        |activity| {
-            activity.signals.relay_input.as_mut().unwrap().in_flight = 1;
-        },
-        |activity| {
-            activity.sources.turn.value.as_mut().unwrap().turn_open = Fact::known(true, AT);
-        },
-        |activity| {
-            activity
-                .sources
-                .turn
-                .value
-                .as_mut()
-                .unwrap()
-                .open_tool_calls = Fact::known(
-                vec![OpenCall {
-                    name: "exec_command".into(),
-                    at: Some(AT),
-                }],
-                AT,
-            );
-        },
-        |activity| {
-            activity
-                .sources
-                .worker_partial
-                .push("partial native graph".into());
-        },
-        |activity| {
-            activity.sources.workers.value.as_mut().unwrap().push(
-                crate::agents::WorkerObservation {
-                    id: crate::agents::AgentId("native-child".into()),
-                    parent_id: None,
-                    agent_path: Some("/root/coder".into()),
-                    declared_depth: Some(1),
-                    role: crate::agents::WorkerRole::Worker,
-                    state: crate::agents::WorkerState::Running,
-                    last_activity_at: Some(AT),
-                    state_changed_at: Some(AT),
-                    timestamp_unavailable_reason: None,
-                    observed_at: AT,
-                    source: crate::agents::EvidenceSource::Codex,
-                    provenance: Vec::new(),
-                    descendants_complete: true,
-                    issues: Vec::new(),
-                },
-            );
-        },
-        |activity| {
-            activity.sources.builds.value.as_mut().unwrap().queued = 1;
-        },
-        |activity| {
-            activity.sources.builds.value.as_mut().unwrap().running = 2;
-        },
-        |activity| {
-            let builds = activity.sources.builds.value.as_mut().unwrap();
-            builds.processes = 1;
-            builds.observed_client_count = Some(1);
-        },
-        |activity| {
-            activity
-                .sources
-                .builds
-                .value
-                .as_mut()
-                .unwrap()
-                .observed_client_count = None;
-        },
-        |activity| {
-            activity.sources.builds.value.as_mut().unwrap().tickets =
-                status_for(LANE, TICKET, "running", NOW - 2000, "unrelated");
-        },
-    ] {
+    let cases: [(fn(&mut Activity), RebindGap); 12] = [
+        (
+            |activity| {
+                activity.signals.relay_input.as_mut().unwrap().queued = 1;
+            },
+            RebindGap::RelayInputPending,
+        ),
+        (
+            |activity| {
+                activity.signals.relay_input.as_mut().unwrap().in_flight = 1;
+            },
+            RebindGap::RelayInputPending,
+        ),
+        (
+            |activity| {
+                activity.signals.relay_input = None;
+            },
+            RebindGap::RelayInputUnavailable,
+        ),
+        (
+            |activity| {
+                activity.sources.turn.value.as_mut().unwrap().turn_open = Fact::known(true, AT);
+            },
+            RebindGap::Native(NativeQuiescenceGap::Turn),
+        ),
+        (
+            |activity| {
+                activity
+                    .sources
+                    .turn
+                    .value
+                    .as_mut()
+                    .unwrap()
+                    .open_tool_calls = Fact::known(
+                    vec![OpenCall {
+                        name: "exec_command".into(),
+                        at: Some(AT),
+                    }],
+                    AT,
+                );
+            },
+            RebindGap::Native(NativeQuiescenceGap::OpenTool),
+        ),
+        (
+            |activity| {
+                activity
+                    .sources
+                    .worker_partial
+                    .push("partial native graph".into());
+            },
+            RebindGap::Native(NativeQuiescenceGap::WorkerInventory),
+        ),
+        (
+            |activity| {
+                activity.sources.workers.value.as_mut().unwrap().push(
+                    crate::agents::WorkerObservation {
+                        id: crate::agents::AgentId("native-child".into()),
+                        parent_id: None,
+                        agent_path: Some("/root/coder".into()),
+                        declared_depth: Some(1),
+                        role: crate::agents::WorkerRole::Worker,
+                        state: crate::agents::WorkerState::Running,
+                        last_activity_at: Some(AT),
+                        state_changed_at: Some(AT),
+                        timestamp_unavailable_reason: None,
+                        observed_at: AT,
+                        source: crate::agents::EvidenceSource::Codex,
+                        provenance: Vec::new(),
+                        descendants_complete: true,
+                        issues: Vec::new(),
+                    },
+                );
+            },
+            RebindGap::Native(NativeQuiescenceGap::ActiveWorker),
+        ),
+        (
+            |activity| {
+                activity.sources.builds.value.as_mut().unwrap().queued = 1;
+            },
+            RebindGap::CompetingBuild,
+        ),
+        (
+            |activity| {
+                activity.sources.builds.value.as_mut().unwrap().running = 2;
+            },
+            RebindGap::CompetingBuild,
+        ),
+        (
+            |activity| {
+                let builds = activity.sources.builds.value.as_mut().unwrap();
+                builds.processes = 1;
+                builds.observed_client_count = Some(1);
+            },
+            RebindGap::ForegroundClient,
+        ),
+        (
+            |activity| {
+                activity
+                    .sources
+                    .builds
+                    .value
+                    .as_mut()
+                    .unwrap()
+                    .observed_client_count = None;
+            },
+            RebindGap::ClientInventory,
+        ),
+        (
+            |activity| {
+                activity.sources.builds.value.as_mut().unwrap().tickets =
+                    status_for(LANE, TICKET, "running", NOW - 2000, "unrelated");
+            },
+            RebindGap::ExactBuild,
+        ),
+    ];
+    for (mutate, reason) in cases {
         let mut blocked = row.clone();
         mutate(blocked.activity.as_mut().unwrap());
-        assert!(!replacement_may_rebind(&blocked, &report, &lease, NOW));
+        assert_eq!(
+            replacement_rebind_eligibility(&blocked, &report, &lease, NOW),
+            Err(reason)
+        );
     }
     let mut foreign = row.clone();
     foreign.session_id = Some("foreign-thread".into());
-    assert!(!replacement_may_rebind(&foreign, &report, &lease, NOW));
+    assert_eq!(
+        replacement_rebind_eligibility(&foreign, &report, &lease, NOW),
+        Err(RebindGap::Assignment)
+    );
     let mut different_scope = row;
     different_scope.scope.as_mut().unwrap().set_at_ms += 1;
-    assert!(!replacement_may_rebind(
-        &different_scope,
-        &report,
-        &lease,
-        NOW
-    ));
+    assert_eq!(
+        replacement_rebind_eligibility(&different_scope, &report, &lease, NOW),
+        Err(RebindGap::Assignment)
+    );
 }
 
 #[test]

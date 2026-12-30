@@ -27,6 +27,7 @@ use super::{
 use crate::{
     fleet::{
         FleetReport, LaneRow,
+        activity::{NativeQuiescenceGap, native_quiescence},
         ledger::declared_cases::{CaseRecord, Projection},
         live::caller_lane,
     },
@@ -699,11 +700,8 @@ impl Watch {
                         Some(stored)
                     }
                 } else {
-                    if !replacement_may_rebind(row, &report, &expected, now) {
-                        return Err(
-                            "replacement Codex lease rebind requires verified native quiescence and only the awaited build",
-                        );
-                    }
+                    replacement_rebind_eligibility(row, &report, &expected, now)
+                        .map_err(RebindGap::reason)?;
                     Some(rebind_from_stored(
                         &stored,
                         &expected,
@@ -903,57 +901,154 @@ fn resumed_attempt_running(
     }) && running.next().is_none()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RebindGap {
+    Recipient,
+    Assignment,
+    LaneClass,
+    Paused,
+    LaneEvidence,
+    NativeBinding,
+    Native(NativeQuiescenceGap),
+    RelayInputUnavailable,
+    RelayInputPending,
+    BuildInventory,
+    BuildFreshness,
+    ClientInventory,
+    ForegroundClient,
+    CompetingBuild,
+    ExactBuild,
+}
+
+impl RebindGap {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Recipient => {
+                "replacement Codex rebind recipient differs from the verified binding"
+            }
+            Self::Assignment => "replacement Codex rebind has a different session or assignment",
+            Self::LaneClass => "replacement Codex rebind requires a waiting or idle lane",
+            Self::Paused => "replacement Codex rebind is paused",
+            Self::LaneEvidence => "replacement Codex rebind lane evidence is incomplete",
+            Self::NativeBinding => {
+                "replacement Codex rebind host, pane, or native binding is unverified"
+            }
+            Self::Native(NativeQuiescenceGap::Turn) => {
+                "replacement Codex rebind has an open or unverified native turn"
+            }
+            Self::Native(NativeQuiescenceGap::ToolInventory) => {
+                "replacement Codex rebind native tool inventory is unavailable"
+            }
+            Self::Native(NativeQuiescenceGap::OpenTool) => {
+                "replacement Codex rebind has an open native tool call"
+            }
+            Self::Native(NativeQuiescenceGap::WorkerInventory) => {
+                "replacement Codex rebind native worker inventory is incomplete"
+            }
+            Self::Native(NativeQuiescenceGap::ActiveWorker) => {
+                "replacement Codex rebind has an active native child"
+            }
+            Self::Native(NativeQuiescenceGap::Timing) => {
+                "replacement Codex rebind native lifecycle timestamps are unverified"
+            }
+            Self::RelayInputUnavailable => {
+                "replacement Codex rebind Relay input evidence is unavailable"
+            }
+            Self::RelayInputPending => "replacement Codex rebind has pending Relay input",
+            Self::BuildInventory => "replacement Codex rebind build inventory is unavailable",
+            Self::BuildFreshness => {
+                "replacement Codex rebind build observation is missing, stale or future"
+            }
+            Self::ClientInventory => {
+                "replacement Codex rebind foreground build client inventory is unavailable"
+            }
+            Self::ForegroundClient => "replacement Codex rebind has a foreground build client",
+            Self::CompetingBuild => {
+                "replacement Codex rebind requires exactly one running build and no queued builds"
+            }
+            Self::ExactBuild => {
+                "replacement Codex rebind running build does not match the exact leased attempt"
+            }
+        }
+    }
+}
+
 #[implements("FR-058-AC-5")]
-fn replacement_may_rebind(
+fn replacement_rebind_eligibility(
     row: &LaneRow,
     report: &Report,
     expected: &CodexWakeLease,
     now: i64,
-) -> bool {
+) -> Result<(), RebindGap> {
     if work_binding(&report.binding).as_ref() != Some(&expected.recipient) {
-        return false;
+        return Err(RebindGap::Recipient);
     }
-    let Some(activity) = &row.activity else {
-        return false;
-    };
+    let activity = row.activity.as_ref().ok_or(RebindGap::LaneEvidence)?;
     let input = &activity.sources;
-    let Some(builds) =
-        input.builds.value.as_ref().filter(|builds| {
-            input.builds.unknown.is_none() && builds.observed_client_count == Some(0)
-        })
-    else {
-        return false;
-    };
-    if recovery::eligible_row(row, report) {
-        return true;
+    let builds = input
+        .builds
+        .value
+        .as_ref()
+        .filter(|_| input.builds.unknown.is_none())
+        .ok_or(RebindGap::BuildInventory)?;
+    if builds
+        .observed_client_count
+        .ok_or(RebindGap::ClientInventory)?
+        != 0
+    {
+        return Err(RebindGap::ForegroundClient);
     }
-    if row.class != crate::fleet::ClassKind::Waiting
-        || row.pause.is_some()
-        || !row.evidence_complete
-        || !report.native_complete
-        || !activity.signals.ready_for_prompt()
+    if recovery::eligible_row(row, report) {
+        return Ok(());
+    }
+    if row.pause.is_some() {
+        return Err(RebindGap::Paused);
+    }
+    if !row.evidence_complete {
+        return Err(RebindGap::LaneEvidence);
+    }
+    if !report.native_complete
         || !input.pane_live
         || input.host_probe.value != Some(true)
         || input.host_probe.unknown.is_some()
-        || !recovery::observed_assignment_matches(row, report)
+    {
+        return Err(RebindGap::NativeBinding);
+    }
+    if !recovery::observed_assignment_matches(row, report)
         || input
             .turn
             .value
             .as_ref()
             .and_then(|turn| turn.session_id.value())
             != Some(&report.binding.session)
-        || crate::fleet::activity::native_quiescence(input, now).is_none()
     {
-        return false;
+        return Err(RebindGap::Assignment);
     }
-    let Some(source_time) = input
+    if activity.signals.turn_open != Some(false) {
+        return Err(RebindGap::Native(NativeQuiescenceGap::Turn));
+    }
+    let queue = activity
+        .signals
+        .relay_input
+        .ok_or(RebindGap::RelayInputUnavailable)?;
+    if queue.queued != 0 || queue.in_flight != 0 {
+        return Err(RebindGap::RelayInputPending);
+    }
+    native_quiescence(input, now).map_err(RebindGap::Native)?;
+    if row.class != crate::fleet::ClassKind::Waiting {
+        return Err(RebindGap::LaneClass);
+    }
+    let source_time = input
         .builds_observed_at_ms
         .filter(|at| fresh_ms(now, *at, SOURCE_AGE_MS))
-    else {
-        return false;
-    };
-    (builds.running, builds.queued) == (1, 0)
-        && resumed_attempt_running(&builds.tickets, expected, source_time)
+        .ok_or(RebindGap::BuildFreshness)?;
+    if (builds.running, builds.queued) != (1, 0) {
+        return Err(RebindGap::CompetingBuild);
+    }
+    if !resumed_attempt_running(&builds.tickets, expected, source_time) {
+        return Err(RebindGap::ExactBuild);
+    }
+    Ok(())
 }
 
 #[implements("FR-058-AC-5")]
