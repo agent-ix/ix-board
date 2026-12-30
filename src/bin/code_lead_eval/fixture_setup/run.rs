@@ -3018,7 +3018,7 @@ mod relay_text_tests {
     };
 
     #[test]
-    #[trace("FR-057-AC-26")]
+    #[trace("FR-057-AC-28")]
     fn dry_and_measured_runs_confirm_the_same_fleet_setup_before_dispatch() {
         let observe = |dry, refuse_setup| {
             let calls = RefCell::new(Vec::new());

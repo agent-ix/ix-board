@@ -148,7 +148,7 @@ impl PreflightChecks for Fixture {
 }
 
 #[test]
-#[trace("FR-057-AC-26")]
+#[trace("FR-057-AC-28")]
 fn each_failed_precondition_stops_before_launch_with_its_name() {
     for (index, check) in CHECKS.into_iter().enumerate() {
         let mut fixture = Fixture::new();

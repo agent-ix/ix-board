@@ -103,7 +103,7 @@ impl Verified {
     }
 }
 
-#[implements("FR-057-AC-26")]
+#[implements("FR-057-AC-28")]
 pub(super) fn verify(checks: &mut impl PreflightChecks) -> Result<Verified, PreflightFailure> {
     for check in CHECKS {
         checks
