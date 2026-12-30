@@ -1081,13 +1081,12 @@ mod tests {
             .unwrap();
             assert_eq!(spawn_input(&event).unwrap(), message);
         }
-        let event: HookEvent = serde_json::from_value(json!({
+        let event = serde_json::from_value::<HookEvent>(json!({
             "hook_event_name":"PreToolUse","session_id":"parent","turn_id":"turn-1",
             "tool_use_id":"call-1","tool_name":"spawn_agent",
             "tool_input":{"message":message,"untrusted_ticket":"SWM-1474"}
-        }))
-        .unwrap();
-        assert!(spawn_input(&event).is_err());
+        }));
+        assert!(event.is_err(), "unknown hook fields must be rejected");
     }
 
     #[cfg(target_os = "linux")]

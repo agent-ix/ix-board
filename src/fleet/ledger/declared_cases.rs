@@ -514,9 +514,15 @@ fn owner_only_directory(_: &fs::Metadata) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn owner_only_case_store_initializes_an_isolated_sqlite_ledger() {
-        let directory = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let path = directory.path().join("fleet-ledger.declared-cases.sqlite3");
         let store = CaseStore::open(&path, true).unwrap();
         let version: i64 = store
