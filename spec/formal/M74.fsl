@@ -9,6 +9,10 @@ enum AuthorityKind { StandingEvaluator, OwnerDecision, OtherAuthority }
 enum WriteKind { TagPush, PinMove }
 enum SlotState { Vacant, InFlight, Uncertain, NoEffect, Settled }
 enum ProviderResult { Applied, VerifiedNoEffect, UnknownResult }
+enum OwnerOrderReadback { VerifiedCurrent, VerifiedAbsent, InvalidOrStale, UnknownLookup }
+enum DecisionRoute { QualifiedReasonTicket, MissingDeclaredRoute, UnqualifiedRoute }
+enum DecisionRequestHistory { VerifiedUnfiled, VerifiedFiled, ExactReplay, ConflictingReplay, UnknownHistory }
+enum OwnerAdmission { FileDecision, ReuseDisposition, HoldRoute, HoldEvidence, UseQualifiedOrder, RefuseInput }
 
 record PublicationTarget { repository: Integer; gitCommit: Integer; gitTag: Integer; }
 record Candidate {
@@ -128,9 +132,27 @@ function applyAuthority using v(progress: Progress, acceptance: AcceptanceProof,
   else progress
 }
 
-function mayRequestOwnerDecision using v(progress: Progress, authority: AuthorityProof): Boolean pure {
-  (progress.phase = Phase::Accepted or progress.phase = Phase::Held) and progress.candidate.reason = ReasonClass::OwnerOrdered
-    and not authorityCurrent(progress.candidate, authority)
+// Verified absence is an independent result of exact authoritative coverage.
+// A failed authority check, stale source or unreadable source cannot establish it.
+function ownerOrderAdmission using v(progress: Progress, requestCandidate: Candidate, authenticatedRequester: Boolean,
+                                     readback: OwnerOrderReadback, route: DecisionRoute,
+                                     history: DecisionRequestHistory): OwnerAdmission pure {
+  if not authenticatedRequester or history = DecisionRequestHistory::ConflictingReplay then OwnerAdmission::RefuseInput
+  else if history = DecisionRequestHistory::ExactReplay then OwnerAdmission::ReuseDisposition
+  else if (progress.phase != Phase::Accepted and progress.phase != Phase::Held)
+    or progress.candidate.reason != ReasonClass::OwnerOrdered or not sameCandidate(progress.candidate, requestCandidate)
+  then OwnerAdmission::RefuseInput
+  else if readback = OwnerOrderReadback::VerifiedCurrent then OwnerAdmission::UseQualifiedOrder
+  else if readback != OwnerOrderReadback::VerifiedAbsent then OwnerAdmission::HoldEvidence
+  else if route != DecisionRoute::QualifiedReasonTicket then OwnerAdmission::HoldRoute
+  else if history = DecisionRequestHistory::VerifiedFiled then OwnerAdmission::ReuseDisposition
+  else if history = DecisionRequestHistory::VerifiedUnfiled then OwnerAdmission::FileDecision
+  else OwnerAdmission::HoldEvidence
+}
+
+function ownerOrderAdmissionPhase using v(progress: Progress, decision: OwnerAdmission): Progress pure {
+  if decision = OwnerAdmission::HoldRoute or decision = OwnerAdmission::HoldEvidence
+  then phaseOnly(progress, Phase::Held) else progress
 }
 
 function eligibleTarget using v(progress: Progress, writeRequest: WriteRef): Boolean pure {
@@ -317,7 +339,6 @@ function holdAndRevisionChecks using v(): Boolean pure {
   } in
   let acceptance: AcceptanceProof = verifiedAcceptance(candidate, true) in
   let authority: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::OwnerDecision, true, true) in
-  let unverifiedOrder: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::OwnerDecision, false, true) in
   let preAcceptanceHold: Progress = holdRelease(evidenceBound(opened(candidate), true)) in
   let newerAcceptance: AcceptanceProof = verifiedAcceptance(revised, true) in
   let newerAuthority: AuthorityProof = verifiedAuthority(revised, AuthorityKind::OwnerDecision, true, true) in
@@ -331,9 +352,7 @@ function holdAndRevisionChecks using v(): Boolean pure {
     and reviseHeld(held, forgedPrefix, true).phase = Phase::Held
     and dispatch(held, tagWrite, 3, true, true, true, acceptance, authority).phase = Phase::Held
     and applyAuthority(preAcceptanceHold, acceptance, authority, true).phase = Phase::Held
-    and mayRequestOwnerDecision(preAcceptanceHold, unverifiedOrder)
-    and not mayRequestOwnerDecision(preAcceptanceHold, authority)
-    and mayRequestOwnerDecision(acceptRelease(evidenceBound(opened(candidate), true), acceptance), unverifiedOrder)
+    and applyAuthority(held, verifiedAcceptance(candidate, false), authority, true).phase = Phase::Held
     and withdrawRelease(held, true, true).phase = Phase::Held
     and applyAuthority(held, acceptance, authority, false).phase = Phase::Held
     and applyAuthority(held, acceptance, authority, true).published = 1
@@ -345,6 +364,41 @@ function holdAndRevisionChecks using v(): Boolean pure {
     and applyAuthority(newlyAccepted, newerAcceptance, newerAuthority, true).phase = Phase::Authorized
     and withdrawRelease(holdRelease(start), true, true).phase = Phase::Withdrawn
     and withdrawRelease(holdRelease(start), true, false).phase = Phase::Held
+}
+
+function missingOwnerOrderChecks using v(): Boolean pure {
+  let candidate: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 11, 80) in
+  let staleCandidate: Candidate = fixtureCandidate(ReasonClass::OwnerOrdered, 10, 80) in
+  let acceptance: AcceptanceProof = verifiedAcceptance(candidate, true) in
+  let authority: AuthorityProof = verifiedAuthority(candidate, AuthorityKind::OwnerDecision, true, true) in
+  let gathered: Progress = evidenceBound(opened(candidate), true) in
+  let accepted: Progress = acceptRelease(gathered, acceptance) in
+  let held: Progress = holdRelease(accepted) in
+  let preAcceptanceHold: Progress = holdRelease(gathered) in
+  let ticket: DecisionRoute = DecisionRoute::QualifiedReasonTicket in
+  let noRoute: DecisionRoute = DecisionRoute::MissingDeclaredRoute in
+  let unfiled: DecisionRequestHistory = DecisionRequestHistory::VerifiedUnfiled in
+  let provedMissing: OwnerOrderReadback = OwnerOrderReadback::VerifiedAbsent in
+  let ticketless: OwnerAdmission = ownerOrderAdmission(accepted, candidate, true, provedMissing, noRoute, unfiled) in
+  ownerOrderAdmission(accepted, candidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::FileDecision
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::FileDecision
+    and ownerOrderAdmission(preAcceptanceHold, candidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::FileDecision
+    and applyAuthority(preAcceptanceHold, acceptance, authority, true).phase = Phase::Held
+    and ownerOrderAdmissionPhase(accepted, ticketless).phase = Phase::Held and ticketless = OwnerAdmission::HoldRoute
+    and ownerOrderAdmission(held, candidate, true, provedMissing, noRoute, unfiled) = OwnerAdmission::HoldRoute
+    and ownerOrderAdmission(held, candidate, true, provedMissing, DecisionRoute::UnqualifiedRoute, unfiled) = OwnerAdmission::HoldRoute
+    and ownerOrderAdmission(held, candidate, true, OwnerOrderReadback::UnknownLookup, ticket, unfiled) = OwnerAdmission::HoldEvidence
+    and ownerOrderAdmission(held, candidate, true, OwnerOrderReadback::InvalidOrStale, ticket, unfiled) = OwnerAdmission::HoldEvidence
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket, DecisionRequestHistory::VerifiedFiled) = OwnerAdmission::ReuseDisposition
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket, DecisionRequestHistory::UnknownHistory) = OwnerAdmission::HoldEvidence
+    and ownerOrderAdmission(held, staleCandidate, true, provedMissing, ticket, unfiled) = OwnerAdmission::RefuseInput
+    and ownerOrderAdmission(held, candidate, false, provedMissing, ticket, unfiled) = OwnerAdmission::RefuseInput
+    and ownerOrderAdmission(held, staleCandidate, true, OwnerOrderReadback::UnknownLookup, noRoute,
+                            DecisionRequestHistory::ExactReplay) = OwnerAdmission::ReuseDisposition
+    and ownerOrderAdmission(held, candidate, true, provedMissing, ticket,
+                            DecisionRequestHistory::ConflictingReplay) = OwnerAdmission::RefuseInput
+    and ownerOrderAdmission(held, candidate, true, OwnerOrderReadback::VerifiedCurrent, noRoute, unfiled) = OwnerAdmission::UseQualifiedOrder
+    and applyAuthority(held, acceptance, authority, true).phase = Phase::Authorized
 }
 
 function intakeChecks using v(): Boolean pure {
@@ -360,5 +414,5 @@ function intakeChecks using v(): Boolean pure {
 }
 
 function checkRelease using v(): Boolean pure {
-  intakeChecks() and standingAndOwnerChecks() and orderedPublicationChecks() and holdAndRevisionChecks()
+  intakeChecks() and standingAndOwnerChecks() and orderedPublicationChecks() and holdAndRevisionChecks() and missingOwnerOrderChecks()
 }

@@ -23,6 +23,8 @@ relationships:
   - type: consumes
     target: ix://agent-ix/ix-board/E302
   - type: consumes
+    target: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+  - type: consumes
     target: ix://agent-ix/dev-team/E005
   - type: consumes
     target: ix://agent-ix/ix-board/E303
@@ -74,8 +76,14 @@ operating_contract:
       authority: ix://agent-ix/ix-board/E201
     - id: closure_source
       authority: ix://agent-ix/ix-board/E205
-    - id: catalogue_source
+    - id: catalogue_publisher
+      authority: ix://agent-ix/agent-plugins/E296
+    - id: catalogue_independent_reviewer
+      authority: ix://agent-ix/agent-plugins/E297
+    - id: catalogue_maintainer
       authority: ix://agent-ix/agent-plugins/E298
+    - id: catalogue_status_actor
+      authority: ix://agent-ix/agent-plugins/E299
     - id: withdrawal_authority
       authority: ix://agent-ix/ix-board/E510
   transitions:
@@ -156,9 +164,23 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
+    - id: m74_authorize_owner
+      operation: m74_authorize_owner
+      event: ix://agent-ix/ix-board/E302
+      actor: release_authority
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
     - id: m74_request_owner_order
       operation: m74_request_owner_order
-      event: ix://agent-ix/ix-board/E302
+      event: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+      actor: board_controller
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: m74_hold_owner_admission
+      operation: m74_hold_owner_admission
+      event: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
       actor: board_controller
       guard_mode: clause
       permitted_effects: []
@@ -247,8 +269,22 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
+    - id: m74_reauthorize_owner
+      operation: m74_reauthorize_owner
+      event: ix://agent-ix/ix-board/E302
+      actor: release_authority
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
     - id: m74_reauthorize_settled
       operation: m74_reauthorize_settled
+      event: ix://agent-ix/ix-board/E302
+      actor: release_authority
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: m74_reauthorize_settled_owner
+      operation: m74_reauthorize_settled_owner
       event: ix://agent-ix/ix-board/E302
       actor: release_authority
       guard_mode: clause
@@ -292,34 +328,34 @@ operating_contract:
     - id: m74_observe_submission
       operation: m74_observe_submission
       event: ix://agent-ix/agent-plugins/E296
-      actor: catalogue_source
+      actor: catalogue_publisher
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m74_observe_review
       operation: m74_observe_review
       event: ix://agent-ix/agent-plugins/E297
-      actor: catalogue_source
+      actor: catalogue_independent_reviewer
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m74_observe_listing
       operation: m74_observe_listing
       event: ix://agent-ix/agent-plugins/E298
-      actor: catalogue_source
+      actor: catalogue_maintainer
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m74_observe_catalogue_status
       operation: m74_observe_catalogue_status
       event: ix://agent-ix/agent-plugins/E299
-      actor: catalogue_source
+      actor: catalogue_status_actor
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
     - id: m74_request_held_owner_order
       operation: m74_request_held_owner_order
-      event: ix://agent-ix/ix-board/E302
+      event: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
       actor: board_controller
       guard_mode: clause
       permitted_effects: []
@@ -418,11 +454,32 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E302
           authority: ix://agent-ix/ix-board/FR-1628
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+        - fact: ix://agent-ix/ix-board/E301
+          authority: ix://agent-ix/ix-board/E301
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
       on_unknown: wait-for-evidence
-    - clause: m74_guard_request_owner_order
+    - clause: m74_guard_authorize_owner
       evidence:
         - fact: ix://agent-ix/ix-board/E302
           authority: ix://agent-ix/ix-board/FR-1628
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+        - fact: ix://agent-ix/ix-board/E301
+          authority: ix://agent-ix/ix-board/E301
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+        - fact: ix://agent-ix/ix-relay/E110
+          authority: ix://agent-ix/ix-relay/E110
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+      on_unknown: wait-for-evidence
+    - clause: m74_guard_request_owner_order
+      evidence:
+        - fact: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+          authority: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+      on_unknown: wait-for-evidence
+    - clause: m74_guard_hold_owner_admission
+      evidence:
+        - fact: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+          authority: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
       on_unknown: wait-for-evidence
     - clause: m74_guard_record_dispatch
@@ -496,12 +553,42 @@ operating_contract:
         - fact: ix://agent-ix/ix-board/E302
           authority: ix://agent-ix/ix-board/FR-1628
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-4
+        - fact: ix://agent-ix/ix-board/E301
+          authority: ix://agent-ix/ix-board/E301
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+      on_unknown: wait-for-evidence
+    - clause: m74_guard_reauthorize_owner
+      evidence:
+        - fact: ix://agent-ix/ix-board/E302
+          authority: ix://agent-ix/ix-board/FR-1628
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-4
+        - fact: ix://agent-ix/ix-board/E301
+          authority: ix://agent-ix/ix-board/E301
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+        - fact: ix://agent-ix/ix-relay/E110
+          authority: ix://agent-ix/ix-relay/E110
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
       on_unknown: wait-for-evidence
     - clause: m74_guard_reauthorize_settled
       evidence:
         - fact: ix://agent-ix/ix-board/E302
           authority: ix://agent-ix/ix-board/FR-1628
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-4
+        - fact: ix://agent-ix/ix-board/E301
+          authority: ix://agent-ix/ix-board/E301
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+      on_unknown: wait-for-evidence
+    - clause: m74_guard_reauthorize_settled_owner
+      evidence:
+        - fact: ix://agent-ix/ix-board/E302
+          authority: ix://agent-ix/ix-board/FR-1628
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-4
+        - fact: ix://agent-ix/ix-board/E301
+          authority: ix://agent-ix/ix-board/E301
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
+        - fact: ix://agent-ix/ix-relay/E110
+          authority: ix://agent-ix/ix-relay/E110
+          freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
       on_unknown: wait-for-evidence
     - clause: m74_guard_record_confirmation
       evidence:
@@ -536,13 +623,13 @@ operating_contract:
     - clause: m74_guard_observe_submission
       evidence:
         - fact: ix://agent-ix/agent-plugins/E296
-          authority: ix://agent-ix/agent-plugins/E298
+          authority: ix://agent-ix/agent-plugins/E296
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-5
       on_unknown: wait-for-evidence
     - clause: m74_guard_observe_review
       evidence:
         - fact: ix://agent-ix/agent-plugins/E297
-          authority: ix://agent-ix/agent-plugins/E298
+          authority: ix://agent-ix/agent-plugins/E297
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-5
       on_unknown: wait-for-evidence
     - clause: m74_guard_observe_listing
@@ -554,13 +641,13 @@ operating_contract:
     - clause: m74_guard_observe_catalogue_status
       evidence:
         - fact: ix://agent-ix/agent-plugins/E299
-          authority: ix://agent-ix/agent-plugins/E298
+          authority: ix://agent-ix/agent-plugins/E299
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-5
       on_unknown: wait-for-evidence
     - clause: m74_guard_request_held_owner_order
       evidence:
-        - fact: ix://agent-ix/ix-board/E302
-          authority: ix://agent-ix/ix-board/FR-1628
+        - fact: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
+          authority: ix://agent-ix/ix-board/M74-AuthorizationAdmissionRequested
           freshness_rule: ix://agent-ix/ix-board/FR-1628-AC-2
       on_unknown: wait-for-evidence
     - clause: m74_guard_retain_publication_pending_pins
@@ -605,9 +692,9 @@ operating_contract:
 
 The model binds the SWM-1545 business types at `e8dc67c2fc852e5a40e6972e90e30474cb48d043`. The exact candidate, source authority and guard evidence come from FR-1628. The typed rows are projections and delegate provider effects to the original protected M31 operation. Their empty effect lists confer no direct provider authority. All M68 clocks carry their configured original instance and authorized settlement. M31 readback clocks never settle custody by expiry.
 
-Admission verdicts are single classifications from the exact source records and guard combinations in FR-1628. `intake_verdict` resolves G1–G4 before taking a branch. `assessment_admission` resolves G6/G7 for that candidate. `authorization_verdict` distinguishes an already-qualified authority (including G9/G16) from a verified missing exact owner order. `dispatch_verdict` uses G10/G11 and the original attempt. `publication_progress` uses G19; `entries_remain` after a publishing observation requires its matching pin effects already settled, and on held continuation it may include still-required pin work. `confirmation_verdict` uses G14 and the verified confirmation count. `withdrawal_verdict` never treats an unknown provider as verified absence. The remaining fields denote the named verified conjuncts in the linked FR.
+Admission verdicts are single classifications from the exact source records and guard combinations in FR-1628. `intake_verdict` resolves G1–G4 before taking a branch. `assessment_admission` resolves G6/G7 for that candidate. `authorization_path` discriminates the already-committed standing and owner E302 branches. `recorded_current_acceptance` joins the original E301 and current candidate under G17. `current_independent_assessment` reads that original assessment and current assessor/executor bindings under G7. `owner_decision_current` joins the original E110 or its exact source readback under G16 on the owner branch only. `dispatch_verdict` uses G10/G11 and the original attempt. `publication_progress` uses G19; `entries_remain` after a publishing observation requires its matching pin effects already settled, and on held continuation it may include still-required pin work. `confirmation_verdict` uses G14 and the verified confirmation count. `withdrawal_verdict` never treats an unknown provider as verified absence. The remaining fields denote the named verified conjuncts in the linked FR.
 
-Common refusal and exact replay rows T28/T29 are evaluated before any fresh event transition. They have no new event, provider call or state change. T11/T30 model the refusal path through authorization admission, without admitting an unauthenticated E302 as authority.
+Common refusal and exact replay rows T28/T29 are evaluated before any fresh event transition. They have no new event, provider call or state change. T11/T30 consume the separately authorized local admission request. `owner_order_readback` derives from authoritative coverage and distinguishes verified absence, current order, unknown, and invalid or stale evidence. `decision_route` resolves the scoped genuine reason ticket and its authorized route. `decision_request_unfiled` requires the exact protected candidate lookup before requesting M23. A known original request returns its existing result. Unknown request history supplies no permission to refile. E302 remains the committed qualified authorization.
 
 ## Properties
 
@@ -621,7 +708,13 @@ Common refusal and exact replay rows T28/T29 are evaluated before any fresh even
 | current_authority | Boolean | 0..1 | |
 | recorded_current_acceptance | Boolean | 0..1 | |
 | candidate_evidence_current | Boolean | 0..1 | |
-| authorization_verdict | String | 0..1 | |
+| authorization_path | String | 0..1 | |
+| current_independent_assessment | Boolean | 0..1 | |
+| owner_decision_current | Boolean | 0..1 | |
+| exact_owner_admission_request | Boolean | 0..1 | |
+| owner_order_readback | String | 0..1 | |
+| decision_route | String | 0..1 | |
+| decision_request_unfiled | Boolean | 0..1 | |
 | dispatch_verdict | String | 0..1 | |
 | exact_publication_readback | Boolean | 0..1 | |
 | current_publication_snapshot | Boolean | 0..1 | |
@@ -699,13 +792,25 @@ self.verified_hold_binding = true
 ### m74_guard_authorize
 
 ```filament
-self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.authorization_verdict = "apply"
+self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.current_independent_assessment = true and self.authorization_path = "standing"
+```
+
+### m74_guard_authorize_owner
+
+```filament
+self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.current_independent_assessment = true and self.authorization_path = "owner_ordered" and self.owner_decision_current = true
 ```
 
 ### m74_guard_request_owner_order
 
 ```filament
-self.authorization_verdict = "missing_owner_order"
+self.exact_owner_admission_request = true and self.owner_order_readback = "verified_absent" and self.decision_route = "qualified_reason_ticket" and self.decision_request_unfiled = true
+```
+
+### m74_guard_hold_owner_admission
+
+```filament
+self.exact_owner_admission_request = true and ((self.owner_order_readback = "verified_absent" and self.decision_route = "unavailable_or_unqualified") or self.owner_order_readback = "unknown" or self.owner_order_readback = "invalid_or_stale")
 ```
 
 ### m74_guard_record_dispatch
@@ -777,13 +882,25 @@ self.verified_hold_binding = true
 ### m74_guard_reauthorize
 
 ```filament
-self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.verified_hold_clearance = true and self.authorization_verdict = "apply" and self.publication_progress = "entries_remain"
+self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.current_independent_assessment = true and self.verified_hold_clearance = true and self.publication_progress = "entries_remain" and self.authorization_path = "standing"
+```
+
+### m74_guard_reauthorize_owner
+
+```filament
+self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.current_independent_assessment = true and self.verified_hold_clearance = true and self.publication_progress = "entries_remain" and self.authorization_path = "owner_ordered" and self.owner_decision_current = true
 ```
 
 ### m74_guard_reauthorize_settled
 
 ```filament
-self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.verified_hold_clearance = true and self.authorization_verdict = "apply" and self.publication_progress = "complete"
+self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.current_independent_assessment = true and self.verified_hold_clearance = true and self.publication_progress = "complete" and self.authorization_path = "standing"
+```
+
+### m74_guard_reauthorize_settled_owner
+
+```filament
+self.current_authority = true and self.recorded_current_acceptance = true and self.candidate_evidence_current = true and self.current_independent_assessment = true and self.verified_hold_clearance = true and self.publication_progress = "complete" and self.authorization_path = "owner_ordered" and self.owner_decision_current = true
 ```
 
 ### m74_guard_record_confirmation
@@ -843,7 +960,7 @@ self.exact_source_observation = true
 ### m74_guard_request_held_owner_order
 
 ```filament
-self.authorization_verdict = "missing_owner_order"
+self.exact_owner_admission_request = true and self.owner_order_readback = "verified_absent" and self.decision_route = "qualified_reason_ticket" and self.decision_request_unfiled = true
 ```
 
 ### m74_guard_retain_publication_pending_pins
@@ -934,15 +1051,27 @@ Pre: m74_guard_hold_assessment
 
 ### m74_authorize
 
-Source `M74-T10`. Apply already-issued authority to the already-accepted candidate. M31 prepares the first eligible attempt.
+Source `M74-T10`. Verify the current standing authority record under G9. Read the stored current original E301 under G17 and verify current independence under G7. Apply the exact committed authority to the accepted candidate.
 
 Pre: m74_guard_authorize
 
+### m74_authorize_owner
+
+Source `M74-T10`. Verify the original M23 E110 or its authenticated decision readback under G16. Read the stored current original E301 under G17 and verify current independence under G7. Apply the exact committed authority to the accepted candidate.
+
+Pre: m74_guard_authorize_owner
+
 ### m74_request_owner_order
 
-Source `M74-T11`. Refuse authorization and request or read the exact M23 decision. An E302 submission without a grant stays an admission request.
+Source `M74-T11`. Verify the original protected scope, authoritative absence and genuine reason-ticket route. Reserve the one candidate-scoped M23 request and route it once. No authorization is committed.
 
 Pre: m74_guard_request_owner_order
+
+### m74_hold_owner_admission
+
+Source `M74-T11` and `M74-T30`. Keep the exact candidate Held. Record unavailable or invalid owner evidence, or the missing or unqualified owner-declared decision route after verified absence. No new E108 is issued.
+
+Pre: m74_guard_hold_owner_admission
 
 ### m74_record_dispatch
 
@@ -1012,15 +1141,27 @@ Pre: m74_guard_hold_release
 
 ### m74_reauthorize
 
-Source `M74-T20`. Apply the existing current authority and recorded independent acceptance, then resume the first unfinished operation.
+Source `M74-T20`. Verify the current standing authority record under G9. Read the stored current original E301 under G17 and verify current independence under G7. Verify the hold cleared. Resume at the first unfinished operation.
 
 Pre: m74_guard_reauthorize
 
+### m74_reauthorize_owner
+
+Source `M74-T20`. Verify the original M23 E110 or its authenticated decision readback under G16. Read the stored current original E301 under G17 and verify current independence under G7. Verify the hold cleared. Resume at the first unfinished operation.
+
+Pre: m74_guard_reauthorize_owner
+
 ### m74_reauthorize_settled
 
-Source `M74-T20`. Project already-settled publication without dispatching a tag.
+Source `M74-T20`. Verify the current standing authority record under G9. Read the stored current original E301 under G17 and verify current independence under G7. Verify the hold cleared. Project settled publication without dispatching a tag.
 
 Pre: m74_guard_reauthorize_settled
+
+### m74_reauthorize_settled_owner
+
+Source `M74-T20`. Verify the original M23 E110 or its authenticated decision readback under G16. Read the stored current original E301 under G17 and verify current independence under G7. Verify the hold cleared. Project settled publication without dispatching a tag.
+
+Pre: m74_guard_reauthorize_settled_owner
 
 ### m74_record_confirmation
 
@@ -1054,31 +1195,31 @@ Pre: m74_guard_refuse_partial_withdrawal
 
 ### m74_observe_submission
 
-Source `M74-T27`. Read the M73 observation as applicable corroboration. It confers no release authority.
+Source `M74-T27`. Read the original publisher submission under its authenticated catalogue identity. Qualify only corroboration for the exact publication; no release authority follows.
 
 Pre: m74_guard_observe_submission
 
 ### m74_observe_review
 
-Source `M74-T27`. Read the M73 observation as applicable corroboration. It confers no release authority.
+Source `M74-T27`. Read the original independent review under its authenticated assessment authority. Qualify only corroboration for the exact publication; no release authority follows.
 
 Pre: m74_guard_observe_review
 
 ### m74_observe_listing
 
-Source `M74-T27`. Read the M73 observation as applicable corroboration. It confers no release authority.
+Source `M74-T27`. Read the original maintainer listing under its authenticated catalogue authority. Qualify only corroboration for the exact publication; no release authority follows.
 
 Pre: m74_guard_observe_listing
 
 ### m74_observe_catalogue_status
 
-Source `M74-T27`. Read the M73 observation as applicable corroboration. It confers no release authority.
+Source `M74-T27`. Read the original status change under its authenticated scoped status authority. Qualify only corroboration for the exact publication; no release authority follows.
 
 Pre: m74_guard_observe_catalogue_status
 
 ### m74_request_held_owner_order
 
-Source `M74-T30`. Request or read the exact M23 decision regardless of clearance of the missing-order hold.
+Source `M74-T30`. Verify the original protected scope, authoritative absence and genuine reason-ticket route. Reserve the one candidate-scoped M23 request and route it once. No authorization is committed.
 
 Pre: m74_guard_request_held_owner_order
 
@@ -1141,7 +1282,9 @@ Pre: m74_guard_finish_after_pin_readback
 | GatheringEvidence | Held | m74_hold_assessment | m74_guard_hold_assessment | |
 | Accepted | Held | m74_hold_assessment | m74_guard_hold_assessment | |
 | Accepted | Authorized | m74_authorize | m74_guard_authorize | |
+| Accepted | Authorized | m74_authorize_owner | m74_guard_authorize_owner | |
 | Accepted | Accepted | m74_request_owner_order | m74_guard_request_owner_order | |
+| Accepted | Held | m74_hold_owner_admission | m74_guard_hold_owner_admission | |
 | Authorized | Publishing | m74_record_dispatch | m74_guard_record_dispatch | |
 | Publishing | Publishing | m74_record_dispatch | m74_guard_record_dispatch | |
 | Authorized | Authorized | m74_refuse_dispatch | m74_guard_refuse_dispatch | |
@@ -1162,7 +1305,9 @@ Pre: m74_guard_finish_after_pin_readback
 | Publishing | Held | m74_hold_release | m74_guard_hold_release | |
 | Authorized | Held | m74_hold_release | m74_guard_hold_release | |
 | Held | Authorized | m74_reauthorize | m74_guard_reauthorize | |
+| Held | Authorized | m74_reauthorize_owner | m74_guard_reauthorize_owner | |
 | Held | Published | m74_reauthorize_settled | m74_guard_reauthorize_settled | |
+| Held | Published | m74_reauthorize_settled_owner | m74_guard_reauthorize_settled_owner | |
 | Published | Published | m74_record_confirmation | m74_guard_record_confirmation | |
 | Published | Confirmed | m74_confirm_release | m74_guard_confirm_release | |
 | Published | Published | m74_record_wrong_publication | m74_guard_record_wrong_publication | |
@@ -1183,6 +1328,7 @@ Pre: m74_guard_finish_after_pin_readback
 | Publishing | Publishing | m74_observe_catalogue_status | m74_guard_observe_catalogue_status | |
 | Published | Published | m74_observe_catalogue_status | m74_guard_observe_catalogue_status | |
 | Held | Held | m74_request_held_owner_order | m74_guard_request_held_owner_order | |
+| Held | Held | m74_hold_owner_admission | m74_guard_hold_owner_admission | |
 | Publishing | Publishing | m74_retain_publication_pending_pins | m74_guard_retain_publication_pending_pins | |
 | Held | Held | m74_retain_held_publication | m74_guard_retain_held_publication | |
 | Publishing | Publishing | m74_advance_after_pin_readback | m74_guard_advance_after_pin_readback | |
