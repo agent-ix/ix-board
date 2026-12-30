@@ -585,7 +585,7 @@ fn swm1474_role_replay_coordinator_tracks_other_eligible_work_and_wait_evidence(
 
 #[test]
 #[trace("FR-054-AC-26")]
-fn swm1474_a3_restart_keeps_running_swm1388_duty_open() {
+fn swm1474_role_replay_a3_restart_keeps_running_swm1388_duty_open() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/swm1474-real-failures.json"
     ))

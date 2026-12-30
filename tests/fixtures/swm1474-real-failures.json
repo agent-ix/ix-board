@@ -5,14 +5,15 @@
   "C5": {
     "job": "redacted-build-job",
     "build_state": "succeeded",
-    "stop_refusal": "native collection timeout",
-    "wake_registered": false
+    "native_availability": "collection_timeout",
+    "wake_registered": false,
+    "turn_after_stop": "open"
   },
   "D1": {
     "ticket": "SWM-1458",
     "blocker": "SWM-1389",
     "evidence": "linear:SWM-1389",
-    "refusal": "paused project or unresolved dependencies"
+    "dependency_hold": "SWM-1389"
   },
   "A3": {
     "ticket": "SWM-1388",

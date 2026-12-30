@@ -146,7 +146,7 @@ impl Evidence {
     }
 
     #[implements("FR-057-AC-11")]
-    fn missing(work: &Snapshot, reason: &'static str) -> Self {
+    pub(super) fn missing(work: &Snapshot, reason: &'static str) -> Self {
         Self {
             guarded: Vec::new(),
             builds: None,
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-11")]
-    fn swm1474_c6_observer_unknown_replays_the_lead_evaluator_result() {
+    fn swm1474_role_replay_c6_observer_unknown_replays_the_lead_evaluator_result() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/swm1474-real-failures.json"
         ))
