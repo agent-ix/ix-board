@@ -131,6 +131,7 @@ impl BuildTool {
         let store_id = cut["store_id"]
             .as_str()
             .and_then(exact_word)
+            .filter(|id| *id != "00000000000000000000000000000000")
             .ok_or(UNKNOWN)?;
         Ok(BuildProvider {
             host: host.into(),

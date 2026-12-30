@@ -427,6 +427,6 @@ pub(crate) fn private_test_provider<'a>(
     Ok((
         provider,
         move || tool.submit(worktree, &args),
-        move |request| reader.request(request),
+        move |request: &str| reader.request(request),
     ))
 }
