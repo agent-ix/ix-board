@@ -223,6 +223,18 @@ fn swm1474_role_replay_ambiguous_lane_evidence_does_not_permit_a_start() {
         if ambiguous_lane { "unknown" } else { "ready" },
         &["current lane binding"],
     );
+    let mut same_lane_conflict = program.clone();
+    same_lane_conflict.lanes[0].slots = Some(2);
+    same_lane_conflict.lanes.push(program.lanes[0].clone());
+    let conflict = evaluate(LANE, &same_lane_conflict, &work, &data, NOW);
+    let conflicting = matches!(conflict, Err("ambiguous or conflicting session"));
+    assert!(conflicting);
+    crate::role_state::replay_case(
+        "conflicting-evidence-for-the-same-lane",
+        "unknown",
+        if conflicting { "unknown" } else { "ready" },
+        &[],
+    );
     assert!(evaluate(LANE, &program, &work, &data, NOW + 11_000).is_err());
     data.fetched_at -= 301;
     assert!(evaluate(LANE, &program, &work, &data, NOW).is_err());

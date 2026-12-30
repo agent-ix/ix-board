@@ -325,58 +325,6 @@ fn swm1474_role_replay_long_build_uses_the_accepted_stop_after_129_seconds() {
 }
 
 #[test]
-#[trace("FR-058-AC-2", "FR-062-AC-2")]
-fn swm1474_role_replay_acknowledged_check_work_has_no_new_native_turn() {
-    let case: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/codex-wait/short-ack-no-native-turn.json"
-    ))
-    .unwrap();
-    let recovery = &case["recovery"];
-    let receipt: relay_core::receipts::ReceiptEvent =
-        serde_json::from_value(case["relay_receipt"].clone()).unwrap();
-    let before_turn = crate::fleet::contract::Fact::known(
-        Some(
-            case["native_turns"]["before"]["turn_started_at"]
-                .as_u64()
-                .unwrap(),
-        ),
-        case["native_turns"]["before"]["observed_at"]
-            .as_u64()
-            .unwrap(),
-    );
-    let after_turn = crate::fleet::contract::Fact::known(
-        Some(
-            case["native_turns"]["after"]["turn_started_at"]
-                .as_u64()
-                .unwrap(),
-        ),
-        case["native_turns"]["after"]["observed_at"]
-            .as_u64()
-            .unwrap(),
-    );
-    let acknowledged = receipt.outcome == relay_core::receipts::ReceiptOutcome::Acknowledged;
-    let native_turn_started = match (before_turn.value(), after_turn.value()) {
-        (Some(before), Some(after)) => after > before,
-        _ => false,
-    };
-    assert_eq!(recovery["outcome"], "QUEUED");
-    assert_eq!(recovery["action"], "CHECK_WORK");
-    assert!(acknowledged);
-    assert!(!native_turn_started);
-    let observed = match (acknowledged, native_turn_started) {
-        (true, false) => "transport_acknowledged;no_new_native_turn",
-        (true, true) => "transport_acknowledged;native_turn_started",
-        (false, _) => "transport_ack_unverified",
-    };
-    crate::role_state::replay_case(
-        "check_work-acknowledged-with-no-new-native-turn",
-        "transport_acknowledged;no_new_native_turn",
-        observed,
-        &[],
-    );
-}
-
-#[test]
 #[trace("FR-058-AC-1", "FR-058-AC-2", "FR-058-AC-3", "FR-062-AC-2")]
 fn linked_and_bound_deliveries_resume_the_registered_attempt_after_a_restart() {
     for (role, generic_action) in [(None, None), (Some("coder"), Some("CODE"))] {
