@@ -59,7 +59,10 @@ mod tests {
         assert!(child_dispatch_enabled("EXAMPLE", &binding).is_err());
         assert!(child_dispatch_granted("EXAMPLE", &binding).is_err());
         assert!(child_hook_caller("EXAMPLE", &binding).is_err());
-        assert_eq!(NativeChildHookCaller { _private: () }.check_current(), Err(UNSUPPORTED));
+        assert_eq!(
+            NativeChildHookCaller { _private: () }.check_current(),
+            Err(UNSUPPORTED)
+        );
         binding.kind = "claude".into();
         assert_eq!(child_dispatch_enabled("EXAMPLE", &binding), Ok(false));
     }
