@@ -638,14 +638,9 @@ mod tests {
         )
         .unwrap();
         let report = serde_json::to_value(report).unwrap();
-        assert_eq!(report["next"], NEXT);
-        assert!(
-            report["candidates"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|candidate| { candidate["ticket"] == NEXT && candidate["action"] == "START" })
-        );
+        assert_eq!(report["next"], NEXT, "{report}");
+        assert_eq!(report["action"], "START", "{report}");
+        assert!(report["subject"].is_null(), "{report}");
     }
 
     #[test]
