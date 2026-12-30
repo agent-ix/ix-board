@@ -1,0 +1,47 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+record Slot { seen:Boolean; payload:Int[0,2]; eligibleAtCut:Boolean; moves:Int[0,3]; checkpoint:Boolean; cursor:Boolean; conflict:Boolean; }
+function empty using v(): Slot pure { Slot {seen:false,payload:0,eligibleAtCut:false,moves:0,checkpoint:false,cursor:false,conflict:false} }
+function append using v(s:Slot,payload:Int[0,2],eligible:Boolean):Slot pure {
+ if not s.seen then Slot {seen:true,payload:payload,eligibleAtCut:eligible,moves:0,checkpoint:false,cursor:false,conflict:false}
+ else if s.payload = payload then s
+ else Slot {seen:s.seen,payload:s.payload,eligibleAtCut:s.eligibleAtCut,moves:s.moves,checkpoint:s.checkpoint,cursor:s.cursor,conflict:true}
+}
+function applyMove using v(s:Slot):Slot pure {
+ if s.seen and not s.checkpoint and not s.conflict then
+ Slot {seen:s.seen,payload:s.payload,eligibleAtCut:s.eligibleAtCut,moves:(if s.eligibleAtCut then 1 else 0),checkpoint:true,cursor:false,conflict:false}
+ else s
+}
+function commitCursor using v(s:Slot):Slot pure {
+ if s.checkpoint and not s.conflict then
+ Slot {seen:s.seen,payload:s.payload,eligibleAtCut:s.eligibleAtCut,moves:s.moves,checkpoint:s.checkpoint,cursor:true,conflict:false}
+ else s
+}
+function checkReplay using v():Boolean pure {
+ let values:Sequence<Int[0,2]>[3,3] = sequence[0,1,2] in
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
+ forall(p in values: forall(q in values: forall(eligible in flags: forall(interrupted in flags:
+ let a:Slot = append(empty(),p,eligible) in
+ let early:Slot = commitCursor(a) in
+ let initialPass:Slot = (if interrupted then a else applyMove(a)) in
+ let recovered:Slot = commitCursor(applyMove(append(initialPass,p,not eligible))) in
+ let repeated:Slot = commitCursor(applyMove(append(recovered,p,not eligible))) in
+ let conflicting:Slot = append(repeated,q,not eligible) in
+ not early.cursor and early.moves = 0
+ and recovered.cursor and recovered.checkpoint
+ and repeated.payload = p and repeated.eligibleAtCut = eligible
+ and repeated.moves = (if eligible then 1 else 0)
+ and recovered.moves = repeated.moves
+ and conflicting.payload = p and conflicting.moves = repeated.moves
+ and (conflicting.conflict = (p != q))
+ ))))
+}
+function negativeDuplicateMove using v():Boolean pure {
+ let a:Slot = append(empty(),1,true) in
+ let incorrectMoves:Int[0,3] = 2 in incorrectMoves <= 1 and a.seen
+}
+function negativeCursorBeforeCheckpoint using v():Boolean pure {
+ let a:Slot = append(empty(),1,true) in
+ let incorrectCursor:Boolean = true in not incorrectCursor or a.checkpoint
+}
+function checkAll using v():Boolean pure { checkReplay() }

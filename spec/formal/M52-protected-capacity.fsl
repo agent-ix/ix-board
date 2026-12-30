@@ -1,0 +1,40 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+function admits using v(remaining: Int[0,4], reserved: Int[0,2],
+  common: Int[0,1], protected: Int[0,1], cost: Int[1,2],
+  operator: Boolean, known: Boolean, backoff: Boolean, approved: Boolean): Boolean pure {
+  approved and known and not backoff and
+    (if operator then cost + reserved + common <= remaining
+     else cost + reserved + common + protected <= remaining)
+}
+function mutantAdmits using v(remaining: Int[0,4], reserved: Int[0,2],
+  common: Int[0,1], protected: Int[0,1], cost: Int[1,2]): Boolean pure {
+  cost + reserved + common <= remaining
+}
+function checkCapacity using v(): Boolean pure {
+  let rs: Sequence<Int[0,4]>[5,5] = sequence[0,1,2,3,4] in
+  let outs: Sequence<Int[0,2]>[3,3] = sequence[0,1,2] in
+  let shares: Sequence<Int[0,1]>[2,2] = sequence[0,1] in
+  let costs: Sequence<Int[1,2]>[2,2] = sequence[1,2] in
+  let flags: Sequence<Boolean>[2,2] = sequence[false,true] in
+  forall(r in rs: forall(o in outs: forall(c in shares: forall(p in shares:
+    forall(k in costs: forall(op in flags: forall(known in flags: forall(backoff in flags:
+      forall(approved in flags:
+        let granted: Boolean = admits(r,o,c,p,k,op,known,backoff,approved) in
+        (not granted or (approved and known and not backoff
+          and r - o - k >= c and (op or r - o - k >= c + p)))
+        and (not (approved and known and not backoff and r >= o + k + c + p) or granted)
+        and (not (approved and known and not backoff and op and r >= o + k + c) or granted)
+      )))))))))
+}
+function negativeMissingReserve using v(): Boolean pure {
+  let granted: Boolean = mutantAdmits(2,0,1,1,1) in
+  not granted or 2 - 0 - 1 >= 1 + 1
+}
+function twoDimensions using v(): Boolean pure {
+  not (admits(4,0,1,1,1,false,true,false,true)
+    and admits(1,0,1,1,1,false,true,false,true))
+}
+function checkAll using v(): Boolean pure {
+  checkCapacity() and twoDimensions()
+}

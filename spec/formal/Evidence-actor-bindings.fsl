@@ -1,0 +1,1154 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+// 1: Board command
+// 2: Source layer
+// 3: Budget controller
+// 4: Cache (M51)
+// 5: Cache
+// 6: Quota gate (M53)
+// 7: Quota gate
+// 8: Source adapter
+// 9: Provider adapter
+// 10: Source validator
+// 11: Observation supervisor
+// 12: Source layer for one run
+// 13: Claim owner
+// 14: Claim clock
+// 15: Source clock
+// 16: Authorized mutation adapter
+// 17: Cache migration
+// 18: Claim owner recovery
+// 19: Quota clock
+// 20: Quota recovery
+// 21: Reservation clock
+// 22: Quota gate recovery
+// 23: Ingestion controller
+// 24: Journal
+// 25: Journal fold
+// 26: Journal recovery
+// 27: Reconciliation controller (M32)
+// 28: Operator
+// 29: qualification harness (M76)
+// 30: Program owner
+// 31: Owning adapters
+// 32: Ingestion supervisor
+// 33: Replay supervisor
+// 34: Journal receipt consumer
+// 35: Coordinator
+// 36: Stop hook
+// 37: Board cadence scheduler
+// 38: Board collector
+// 39: Board evaluator (M08)
+// 40: Observation store
+// 41: Authenticated original event producer
+// 42: Job owner
+// 43: Scheduler
+// 44: Scheduler clock
+// 45: Scheduled worker
+// 46: Board forecast controller
+// 47: Board outcome observer
+// 48: Board forecast clock
+// 49: Board factory journal
+// 50: Forecast recovery
+// 51: Service owner
+// 52: Capacity controller
+// 53: Exporter
+// 54: Host metrics producer
+// 55: Probe worker
+// 56: Cache publisher
+// 57: Measurement producer
+// 58: Publisher
+// 59: Measurement clock
+// 60: Scheduled worker recovery
+// 61: Assessment owner
+// 62: Authorized owner of the changed rule or arrangement
+// 63: Board analysis
+// 64: Board analysis clock
+// 65: Authorized owner
+// 66: Assessment recovery
+// 67: Board schedule controller
+// 68: Duty owner
+// 69: Duty owner through Runtime
+// 70: Runtime
+// 71: Authorized receiver (see section "Who accepts")
+// 72: Authorized receiver
+// 73: ix-build probe controller
+// 74: Build worker
+// 197: rejected bare Service; 198: rejected timing clause; 199: rejected arrangement fragment
+record Binding { row:Int[0,299]; actor:Int[0,199]; kindNumber:Int[0,999]; }
+function allowed using v(row:Int[0,299],actor:Int[0,199],kindNumber:Int[0,999]):Boolean pure {
+ (row = 0 and (actor = 1))
+ or (row = 1 and (actor = 1))
+ or (row = 2 and (actor = 2))
+ or (row = 3 and (actor = 3))
+ or (row = 4 and (actor = 4))
+ or (row = 5 and (actor = 5))
+ or (row = 6 and (actor = 5))
+ or (row = 7 and (actor = 5))
+ or (row = 8 and (actor = 5))
+ or (row = 9 and (actor = 2))
+ or (row = 10 and (actor = 2))
+ or (row = 11 and (actor = 5))
+ or (row = 12 and (actor = 6))
+ or (row = 13 and (actor = 7))
+ or (row = 14 and (actor = 3))
+ or (row = 15 and (actor = 5))
+ or (row = 16 and (actor = 8))
+ or (row = 17 and (actor = 8))
+ or (row = 18 and (actor = 9))
+ or (row = 19 and (actor = 9))
+ or (row = 20 and (actor = 8))
+ or (row = 21 and (actor = 9))
+ or (row = 22 and (actor = 9))
+ or (row = 23 and (actor = 3))
+ or (row = 24 and (actor = 9))
+ or (row = 25 and (actor = 10))
+ or (row = 26 and (actor = 10))
+ or (row = 27 and (actor = 10))
+ or (row = 28 and (actor = 4))
+ or (row = 29 and (actor = 5))
+ or (row = 30 and (actor = 5))
+ or (row = 31 and (actor = 1))
+ or (row = 32 and (actor = 1))
+ or (row = 33 and (actor = 11))
+ or (row = 34 and (actor = 12))
+ or (row = 35 and (actor = 2))
+ or (row = 36 and (actor = 13))
+ or (row = 37 and (actor = 13 or actor = 14))
+ or (row = 38 and (actor = 13 or actor = 14))
+ or (row = 39 and (actor = 9))
+ or (row = 40 and (actor = 10))
+ or (row = 41 and (actor = 10))
+ or (row = 42 and (actor = 10))
+ or (row = 43 and (actor = 8))
+ or (row = 44 and (actor = 8))
+ or (row = 45 and (actor = 14))
+ or (row = 46 and (actor = 5))
+ or (row = 47 and (actor = 15))
+ or (row = 48 and (actor = 16))
+ or (row = 49 and (actor = 9))
+ or (row = 50 and (actor = 10))
+ or (row = 51 and (actor = 8))
+ or (row = 52 and (actor = 2))
+ or (row = 53 and (actor = 5))
+ or (row = 54 and (actor = 17))
+ or (row = 55 and (actor = 5))
+ or (row = 56 and (actor = 18))
+ or (row = 57 and (actor = 5))
+ or (row = 58 and (actor = 7))
+ or (row = 59 and (actor = 9))
+ or (row = 60 and (actor = 9))
+ or (row = 61 and (actor = 7))
+ or (row = 62 and (actor = 7))
+ or (row = 63 and (actor = 7))
+ or (row = 64 and (actor = 7))
+ or (row = 65 and (actor = 7))
+ or (row = 66 and (actor = 19))
+ or (row = 67 and (actor = 7))
+ or (row = 68 and (actor = 9))
+ or (row = 69 and (actor = 9))
+ or (row = 70 and (actor = 19))
+ or (row = 71 and (actor = 19))
+ or (row = 72 and (actor = 7))
+ or (row = 73 and (actor = 19))
+ or (row = 74 and (actor = 9))
+ or (row = 75 and (actor = 7))
+ or (row = 76 and (actor = 20))
+ or (row = 77 and (actor = 2))
+ or (row = 78 and (actor = 7))
+ or (row = 79 and (actor = 7))
+ or (row = 80 and (actor = 3))
+ or (row = 81 and (actor = 7))
+ or (row = 82 and (actor = 8))
+ or (row = 83 and (actor = 21))
+ or (row = 84 and (actor = 9))
+ or (row = 85 and (actor = 9))
+ or (row = 86 and (actor = 8))
+ or (row = 87 and (actor = 7))
+ or (row = 88 and (actor = 7))
+ or (row = 89 and (actor = 19))
+ or (row = 90 and (actor = 8))
+ or (row = 91 and (actor = 22))
+ or (row = 92 and (actor = 22))
+ or (row = 93 and (actor = 7))
+ or (row = 94 and (actor = 7))
+ or (row = 95 and (actor = 8))
+ or (row = 96 and (actor = 9))
+ or (row = 97 and (actor = 9))
+ or (row = 98 and (actor = 3))
+ or (row = 99 and (actor = 9))
+ or (row = 100 and (actor = 8))
+ or (row = 101 and (actor = 8))
+ or (row = 102 and (actor = 8))
+ or (row = 103 and (actor = 23))
+ or (row = 104 and (actor = 23))
+ or (row = 105 and (actor = 5))
+ or (row = 106 and (actor = 8))
+ or (row = 107 and (actor = 8))
+ or (row = 108 and (actor = 23))
+ or (row = 109 and (actor = 23))
+ or (row = 110 and (actor = 8))
+ or (row = 111 and (actor = 17 or actor = 23))
+ or (row = 112 and (actor = 9))
+ or (row = 113 and (actor = 23))
+ or (row = 114 and (actor = 23))
+ or (row = 115 and (actor = 8))
+ or (row = 116 and (actor = 23))
+ or (row = 117 and (actor = 23))
+ or (row = 118 and (actor = 23))
+ or (row = 119 and (actor = 24))
+ or (row = 120 and (actor = 24))
+ or (row = 121 and (actor = 24))
+ or (row = 122 and (actor = 24))
+ or (row = 123 and (actor = 24))
+ or (row = 124 and (actor = 24))
+ or (row = 125 and (actor = 24))
+ or (row = 126 and (actor = 25))
+ or (row = 127 and (actor = 25))
+ or (row = 128 and (actor = 23))
+ or (row = 129 and (actor = 26))
+ or (row = 130 and (actor = 23))
+ or (row = 131 and (actor = 23))
+ or (row = 132 and (actor = 8))
+ or (row = 133 and (actor = 27))
+ or (row = 134 and (actor = 28 or actor = 29 or actor = 23))
+ or (row = 135 and (actor = 24))
+ or (row = 136 and (actor = 24))
+ or (row = 137 and (actor = 30))
+ or (row = 138 and (actor = 31))
+ or (row = 139 and (actor = 26))
+ or (row = 140 and (actor = 32 or actor = 33))
+ or (row = 141 and (actor = 24))
+ or (row = 142 and (actor = 34))
+ or (row = 143 and (actor = 35 or actor = 36 or actor = 37))
+ or (row = 144 and (actor = 35 or actor = 36 or actor = 37))
+ or (row = 145 and (actor = 38))
+ or (row = 146 and (actor = 2))
+ or (row = 147 and (actor = 38))
+ or (row = 148 and ((kindNumber = 240 and actor = 24) or (kindNumber = 230 and actor = 5)))
+ or (row = 149 and (actor = 39))
+ or (row = 150 and (actor = 40))
+ or (row = 151 and (actor = 40))
+ or (row = 152 and (actor = 40))
+ or (row = 153 and (actor = 11))
+ or (row = 154 and (actor = 40))
+ or (row = 155 and (actor = 41))
+ or (row = 156 and (actor = 11))
+ or (row = 157 and (actor = 11))
+ or (row = 158 and (actor = 40))
+ or (row = 159 and (actor = 42))
+ or (row = 160 and (actor = 42))
+ or (row = 161 and (actor = 42))
+ or (row = 162 and (actor = 43))
+ or (row = 163 and (actor = 43))
+ or (row = 164 and (actor = 43))
+ or (row = 165 and (actor = 43))
+ or (row = 166 and (actor = 43))
+ or (row = 167 and (actor = 43))
+ or (row = 168 and (actor = 44))
+ or (row = 169 and (actor = 43))
+ or (row = 170 and (actor = 43))
+ or (row = 171 and (actor = 45))
+ or (row = 172 and (actor = 44))
+ or (row = 173 and (actor = 45))
+ or (row = 174 and (actor = 45))
+ or (row = 175 and (actor = 45))
+ or (row = 176 and (actor = 44))
+ or (row = 177 and (actor = 44))
+ or (row = 178 and (actor = 45))
+ or (row = 179 and (actor = 45))
+ or (row = 180 and (actor = 44))
+ or (row = 181 and (actor = 42))
+ or (row = 182 and (actor = 42))
+ or (row = 183 and (actor = 41))
+ or (row = 184 and (actor = 43))
+ or (row = 185 and (actor = 42))
+ or (row = 186 and (actor = 43))
+ or (row = 187 and (actor = 42))
+ or (row = 188 and (actor = 43))
+ or (row = 189 and (actor = 43))
+ or (row = 190 and (actor = 46))
+ or (row = 191 and (actor = 46))
+ or (row = 192 and (actor = 47))
+ or (row = 193 and (actor = 47))
+ or (row = 194 and (actor = 47))
+ or (row = 195 and (actor = 47))
+ or (row = 196 and (actor = 46))
+ or (row = 197 and (actor = 46))
+ or (row = 198 and (actor = 47))
+ or (row = 199 and (actor = 47))
+ or (row = 200 and (actor = 46))
+ or (row = 201 and (actor = 48))
+ or (row = 202 and (actor = 46))
+ or (row = 203 and (actor = 41))
+ or (row = 204 and (actor = 41))
+ or (row = 205 and (actor = 49))
+ or (row = 206 and (actor = 47))
+ or (row = 207 and (actor = 50))
+ or (row = 208 and (actor = 47))
+ or (row = 209 and (actor = 47))
+ or (row = 210 and (actor = 51 or actor = 30))
+ or (row = 211 and (actor = 45))
+ or (row = 212 and (actor = 52))
+ or (row = 213 and ((kindNumber = 260 and actor = 53) or (kindNumber = 80 and actor = 54) or (kindNumber = 254 and actor = 55) or (kindNumber = 256 and actor = 56)))
+ or (row = 214 and ((kindNumber = 260 and actor = 53) or (kindNumber = 80 and actor = 54) or (kindNumber = 254 and actor = 55) or (kindNumber = 256 and actor = 56)))
+ or (row = 215 and ((kindNumber = 260 and actor = 53) or (kindNumber = 80 and actor = 54) or (kindNumber = 254 and actor = 55) or (kindNumber = 256 and actor = 56)))
+ or (row = 216 and ((kindNumber = 482 and actor = 57) or (kindNumber = 83 and actor = 52)))
+ or (row = 217 and ((kindNumber = 482 and actor = 57) or (kindNumber = 83 and actor = 52)))
+ or (row = 218 and (actor = 45))
+ or (row = 219 and (actor = 45))
+ or (row = 220 and (actor = 43))
+ or (row = 221 and (actor = 58))
+ or (row = 222 and (actor = 58))
+ or (row = 223 and (actor = 58))
+ or (row = 224 and (actor = 58))
+ or (row = 225 and (actor = 58))
+ or (row = 226 and (actor = 59))
+ or (row = 227 and (actor = 59))
+ or (row = 228 and (actor = 59))
+ or (row = 229 and ((kindNumber = 81 and actor = 52) or (kindNumber = 82 and actor = 52) or (kindNumber = 253 and actor = 73) or (kindNumber = 255 and actor = 74) or (kindNumber = 244 and actor = 43) or (kindNumber = 245 and actor = 43)))
+ or (row = 230 and (actor = 45))
+ or (row = 231 and (actor = 45))
+ or (row = 232 and (actor = 41))
+ or (row = 233 and (actor = 41))
+ or (row = 234 and (actor = 45))
+ or (row = 235 and (actor = 60))
+ or (row = 236 and (actor = 35 or actor = 61))
+ or (row = 237 and (actor = 35 or actor = 61))
+ or (row = 238 and (actor = 62))
+ or (row = 239 and (actor = 62))
+ or (row = 240 and (actor = 62))
+ or (row = 241 and (actor = 61))
+ or (row = 242 and (actor = 63))
+ or (row = 243 and (actor = 63))
+ or (row = 244 and (actor = 63))
+ or (row = 245 and (actor = 61))
+ or (row = 246 and (actor = 61))
+ or (row = 247 and (actor = 61))
+ or (row = 248 and (actor = 61))
+ or (row = 249 and (actor = 61))
+ or (row = 250 and (actor = 61))
+ or (row = 251 and (actor = 61))
+ or (row = 252 and (actor = 64))
+ or (row = 253 and (actor = 41))
+ or (row = 254 and (actor = 41))
+ or (row = 255 and (actor = 41))
+ or (row = 256 and (actor = 65))
+ or (row = 257 and (actor = 61))
+ or (row = 258 and (actor = 66))
+ or (row = 259 and (actor = 51 or actor = 30))
+ or (row = 260 and (actor = 51 or actor = 30))
+ or (row = 261 and (actor = 43))
+ or (row = 262 and (actor = 67))
+ or (row = 263 and (actor = 67))
+ or (row = 264 and (actor = 68))
+ or (row = 265 and (actor = 69))
+ or (row = 266 and (actor = 70))
+ or (row = 267 and (actor = 68))
+ or (row = 268 and (actor = 68))
+ or (row = 269 and (actor = 68))
+ or (row = 270 and (actor = 68))
+ or (row = 271 and (actor = 68))
+ or (row = 272 and (actor = 68))
+ or (row = 273 and (actor = 71))
+ or (row = 274 and (actor = 72))
+ or (row = 275 and (actor = 72))
+ or (row = 276 and (actor = 67))
+ or (row = 277 and (actor = 43))
+ or (row = 278 and (actor = 68))
+ or (row = 279 and (actor = 67))
+ or (row = 280 and (actor = 67))
+ or (row = 281 and (actor = 65))
+ or (row = 282 and (actor = 65))
+ or (row = 283 and (actor = 43))
+ or (row = 284 and (actor = 61))
+ or (row = 285 and (actor = 41))
+ or (row = 286 and (actor = 41))
+ or (row = 287 and (actor = 67))
+ or (row = 288 and (actor = 30))
+ or (row = 289 and (actor = 67))
+ or (row = 290 and (actor = 67))
+ or (row = 291 and (actor = 68))
+}
+function projected using v():Sequence<Binding>[774,774] pure { sequence[
+ Binding {row:0,actor:1,kindNumber:222},
+ Binding {row:1,actor:1,kindNumber:222},
+ Binding {row:2,actor:2,kindNumber:222},
+ Binding {row:3,actor:3,kindNumber:229},
+ Binding {row:4,actor:4,kindNumber:223},
+ Binding {row:5,actor:5,kindNumber:223},
+ Binding {row:6,actor:5,kindNumber:223},
+ Binding {row:7,actor:5,kindNumber:223},
+ Binding {row:8,actor:5,kindNumber:228},
+ Binding {row:9,actor:2,kindNumber:0},
+ Binding {row:9,actor:2,kindNumber:0},
+ Binding {row:9,actor:2,kindNumber:0},
+ Binding {row:10,actor:2,kindNumber:229},
+ Binding {row:10,actor:2,kindNumber:229},
+ Binding {row:10,actor:2,kindNumber:229},
+ Binding {row:11,actor:5,kindNumber:223},
+ Binding {row:12,actor:6,kindNumber:232},
+ Binding {row:13,actor:7,kindNumber:233},
+ Binding {row:14,actor:3,kindNumber:229},
+ Binding {row:15,actor:5,kindNumber:441},
+ Binding {row:16,actor:8,kindNumber:224},
+ Binding {row:17,actor:8,kindNumber:228},
+ Binding {row:18,actor:9,kindNumber:225},
+ Binding {row:19,actor:9,kindNumber:225},
+ Binding {row:20,actor:8,kindNumber:228},
+ Binding {row:21,actor:9,kindNumber:228},
+ Binding {row:22,actor:9,kindNumber:228},
+ Binding {row:23,actor:3,kindNumber:229},
+ Binding {row:24,actor:9,kindNumber:235},
+ Binding {row:25,actor:10,kindNumber:226},
+ Binding {row:26,actor:10,kindNumber:226},
+ Binding {row:27,actor:10,kindNumber:228},
+ Binding {row:28,actor:4,kindNumber:227},
+ Binding {row:29,actor:5,kindNumber:227},
+ Binding {row:30,actor:5,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:31,actor:1,kindNumber:228},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:32,actor:1,kindNumber:222},
+ Binding {row:33,actor:11,kindNumber:228},
+ Binding {row:33,actor:11,kindNumber:228},
+ Binding {row:34,actor:12,kindNumber:440},
+ Binding {row:34,actor:12,kindNumber:440},
+ Binding {row:34,actor:12,kindNumber:440},
+ Binding {row:35,actor:2,kindNumber:440},
+ Binding {row:35,actor:2,kindNumber:440},
+ Binding {row:35,actor:2,kindNumber:440},
+ Binding {row:36,actor:13,kindNumber:224},
+ Binding {row:37,actor:13,kindNumber:441},
+ Binding {row:37,actor:14,kindNumber:441},
+ Binding {row:38,actor:13,kindNumber:441},
+ Binding {row:38,actor:14,kindNumber:441},
+ Binding {row:39,actor:9,kindNumber:225},
+ Binding {row:40,actor:10,kindNumber:226},
+ Binding {row:41,actor:10,kindNumber:226},
+ Binding {row:42,actor:10,kindNumber:226},
+ Binding {row:42,actor:10,kindNumber:226},
+ Binding {row:43,actor:8,kindNumber:228},
+ Binding {row:43,actor:8,kindNumber:229},
+ Binding {row:44,actor:8,kindNumber:228},
+ Binding {row:44,actor:8,kindNumber:229},
+ Binding {row:45,actor:14,kindNumber:441},
+ Binding {row:45,actor:14,kindNumber:441},
+ Binding {row:45,actor:14,kindNumber:441},
+ Binding {row:45,actor:14,kindNumber:441},
+ Binding {row:45,actor:14,kindNumber:441},
+ Binding {row:45,actor:14,kindNumber:441},
+ Binding {row:46,actor:5,kindNumber:227},
+ Binding {row:47,actor:15,kindNumber:2},
+ Binding {row:48,actor:16,kindNumber:230},
+ Binding {row:48,actor:16,kindNumber:230},
+ Binding {row:48,actor:16,kindNumber:230},
+ Binding {row:48,actor:16,kindNumber:230},
+ Binding {row:48,actor:16,kindNumber:230},
+ Binding {row:49,actor:9,kindNumber:6},
+ Binding {row:49,actor:9,kindNumber:8},
+ Binding {row:50,actor:10,kindNumber:226},
+ Binding {row:51,actor:8,kindNumber:228},
+ Binding {row:51,actor:8,kindNumber:229},
+ Binding {row:52,actor:2,kindNumber:440},
+ Binding {row:53,actor:5,kindNumber:441},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:54,actor:17,kindNumber:230},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:227},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:55,actor:5,kindNumber:226},
+ Binding {row:56,actor:18,kindNumber:228},
+ Binding {row:56,actor:18,kindNumber:228},
+ Binding {row:56,actor:18,kindNumber:228},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:57,actor:5,kindNumber:227},
+ Binding {row:58,actor:7,kindNumber:222},
+ Binding {row:59,actor:9,kindNumber:231},
+ Binding {row:59,actor:9,kindNumber:231},
+ Binding {row:59,actor:9,kindNumber:231},
+ Binding {row:59,actor:9,kindNumber:231},
+ Binding {row:60,actor:9,kindNumber:231},
+ Binding {row:60,actor:9,kindNumber:231},
+ Binding {row:60,actor:9,kindNumber:231},
+ Binding {row:60,actor:9,kindNumber:231},
+ Binding {row:61,actor:7,kindNumber:232},
+ Binding {row:61,actor:7,kindNumber:231},
+ Binding {row:62,actor:7,kindNumber:232},
+ Binding {row:62,actor:7,kindNumber:232},
+ Binding {row:62,actor:7,kindNumber:231},
+ Binding {row:62,actor:7,kindNumber:231},
+ Binding {row:63,actor:7,kindNumber:231},
+ Binding {row:63,actor:7,kindNumber:234},
+ Binding {row:64,actor:7,kindNumber:231},
+ Binding {row:64,actor:7,kindNumber:234},
+ Binding {row:65,actor:7,kindNumber:231},
+ Binding {row:65,actor:7,kindNumber:234},
+ Binding {row:66,actor:19,kindNumber:2},
+ Binding {row:66,actor:19,kindNumber:2},
+ Binding {row:66,actor:19,kindNumber:2},
+ Binding {row:67,actor:7,kindNumber:222},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:68,actor:9,kindNumber:235},
+ Binding {row:69,actor:9,kindNumber:231},
+ Binding {row:70,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:71,actor:19,kindNumber:236},
+ Binding {row:72,actor:7,kindNumber:232},
+ Binding {row:73,actor:19,kindNumber:236},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:74,actor:9,kindNumber:231},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:75,actor:7,kindNumber:232},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:76,actor:20,kindNumber:231},
+ Binding {row:77,actor:2,kindNumber:222},
+ Binding {row:78,actor:7,kindNumber:232},
+ Binding {row:79,actor:7,kindNumber:233},
+ Binding {row:80,actor:3,kindNumber:229},
+ Binding {row:81,actor:7,kindNumber:229},
+ Binding {row:82,actor:8,kindNumber:224},
+ Binding {row:83,actor:21,kindNumber:442},
+ Binding {row:84,actor:9,kindNumber:225},
+ Binding {row:85,actor:9,kindNumber:228},
+ Binding {row:86,actor:8,kindNumber:228},
+ Binding {row:87,actor:7,kindNumber:234},
+ Binding {row:88,actor:7,kindNumber:234},
+ Binding {row:89,actor:19,kindNumber:236},
+ Binding {row:90,actor:8,kindNumber:224},
+ Binding {row:90,actor:8,kindNumber:224},
+ Binding {row:91,actor:22,kindNumber:0},
+ Binding {row:92,actor:22,kindNumber:0},
+ Binding {row:93,actor:7,kindNumber:229},
+ Binding {row:94,actor:7,kindNumber:234},
+ Binding {row:94,actor:7,kindNumber:234},
+ Binding {row:94,actor:7,kindNumber:234},
+ Binding {row:94,actor:7,kindNumber:234},
+ Binding {row:95,actor:8,kindNumber:224},
+ Binding {row:95,actor:8,kindNumber:224},
+ Binding {row:96,actor:9,kindNumber:225},
+ Binding {row:96,actor:9,kindNumber:225},
+ Binding {row:97,actor:9,kindNumber:225},
+ Binding {row:97,actor:9,kindNumber:225},
+ Binding {row:98,actor:3,kindNumber:229},
+ Binding {row:98,actor:3,kindNumber:229},
+ Binding {row:98,actor:3,kindNumber:229},
+ Binding {row:99,actor:9,kindNumber:228},
+ Binding {row:99,actor:9,kindNumber:228},
+ Binding {row:100,actor:8,kindNumber:228},
+ Binding {row:100,actor:8,kindNumber:228},
+ Binding {row:101,actor:8,kindNumber:224},
+ Binding {row:101,actor:8,kindNumber:224},
+ Binding {row:102,actor:8,kindNumber:224},
+ Binding {row:102,actor:8,kindNumber:224},
+ Binding {row:102,actor:8,kindNumber:224},
+ Binding {row:102,actor:8,kindNumber:224},
+ Binding {row:103,actor:23,kindNumber:237},
+ Binding {row:104,actor:23,kindNumber:238},
+ Binding {row:105,actor:5,kindNumber:228},
+ Binding {row:106,actor:8,kindNumber:224},
+ Binding {row:107,actor:8,kindNumber:224},
+ Binding {row:108,actor:23,kindNumber:238},
+ Binding {row:109,actor:23,kindNumber:225},
+ Binding {row:109,actor:23,kindNumber:239},
+ Binding {row:110,actor:8,kindNumber:228},
+ Binding {row:111,actor:17,kindNumber:443},
+ Binding {row:111,actor:17,kindNumber:443},
+ Binding {row:111,actor:17,kindNumber:443},
+ Binding {row:111,actor:17,kindNumber:443},
+ Binding {row:111,actor:23,kindNumber:443},
+ Binding {row:111,actor:23,kindNumber:443},
+ Binding {row:111,actor:23,kindNumber:443},
+ Binding {row:111,actor:23,kindNumber:443},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:112,actor:9,kindNumber:225},
+ Binding {row:113,actor:23,kindNumber:237},
+ Binding {row:114,actor:23,kindNumber:238},
+ Binding {row:115,actor:8,kindNumber:228},
+ Binding {row:115,actor:8,kindNumber:228},
+ Binding {row:115,actor:8,kindNumber:228},
+ Binding {row:116,actor:23,kindNumber:240},
+ Binding {row:116,actor:23,kindNumber:240},
+ Binding {row:117,actor:23,kindNumber:0},
+ Binding {row:118,actor:23,kindNumber:238},
+ Binding {row:119,actor:24,kindNumber:0},
+ Binding {row:120,actor:24,kindNumber:444},
+ Binding {row:121,actor:24,kindNumber:3},
+ Binding {row:122,actor:24,kindNumber:0},
+ Binding {row:123,actor:24,kindNumber:0},
+ Binding {row:124,actor:24,kindNumber:0},
+ Binding {row:125,actor:24,kindNumber:0},
+ Binding {row:126,actor:25,kindNumber:0},
+ Binding {row:127,actor:25,kindNumber:0},
+ Binding {row:128,actor:23,kindNumber:237},
+ Binding {row:129,actor:26,kindNumber:0},
+ Binding {row:130,actor:23,kindNumber:0},
+ Binding {row:131,actor:23,kindNumber:239},
+ Binding {row:132,actor:8,kindNumber:228},
+ Binding {row:133,actor:27,kindNumber:9},
+ Binding {row:134,actor:28,kindNumber:445},
+ Binding {row:134,actor:28,kindNumber:445},
+ Binding {row:134,actor:29,kindNumber:445},
+ Binding {row:134,actor:29,kindNumber:445},
+ Binding {row:134,actor:23,kindNumber:445},
+ Binding {row:134,actor:23,kindNumber:445},
+ Binding {row:135,actor:24,kindNumber:241},
+ Binding {row:136,actor:24,kindNumber:238},
+ Binding {row:137,actor:30,kindNumber:0},
+ Binding {row:138,actor:31,kindNumber:4},
+ Binding {row:138,actor:31,kindNumber:4},
+ Binding {row:138,actor:31,kindNumber:5},
+ Binding {row:138,actor:31,kindNumber:5},
+ Binding {row:138,actor:31,kindNumber:6},
+ Binding {row:138,actor:31,kindNumber:6},
+ Binding {row:138,actor:31,kindNumber:7},
+ Binding {row:138,actor:31,kindNumber:7},
+ Binding {row:138,actor:31,kindNumber:8},
+ Binding {row:138,actor:31,kindNumber:8},
+ Binding {row:138,actor:31,kindNumber:1},
+ Binding {row:138,actor:31,kindNumber:1},
+ Binding {row:138,actor:31,kindNumber:2},
+ Binding {row:138,actor:31,kindNumber:2},
+ Binding {row:139,actor:26,kindNumber:240},
+ Binding {row:139,actor:26,kindNumber:240},
+ Binding {row:140,actor:32,kindNumber:228},
+ Binding {row:140,actor:32,kindNumber:228},
+ Binding {row:140,actor:32,kindNumber:228},
+ Binding {row:140,actor:32,kindNumber:228},
+ Binding {row:140,actor:32,kindNumber:228},
+ Binding {row:140,actor:32,kindNumber:228},
+ Binding {row:140,actor:33,kindNumber:228},
+ Binding {row:140,actor:33,kindNumber:228},
+ Binding {row:140,actor:33,kindNumber:228},
+ Binding {row:140,actor:33,kindNumber:228},
+ Binding {row:140,actor:33,kindNumber:228},
+ Binding {row:140,actor:33,kindNumber:228},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:141,actor:24,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:142,actor:34,kindNumber:240},
+ Binding {row:143,actor:35,kindNumber:56},
+ Binding {row:143,actor:36,kindNumber:56},
+ Binding {row:143,actor:37,kindNumber:56},
+ Binding {row:144,actor:35,kindNumber:56},
+ Binding {row:144,actor:35,kindNumber:56},
+ Binding {row:144,actor:36,kindNumber:56},
+ Binding {row:144,actor:36,kindNumber:56},
+ Binding {row:144,actor:37,kindNumber:56},
+ Binding {row:144,actor:37,kindNumber:56},
+ Binding {row:145,actor:38,kindNumber:57},
+ Binding {row:146,actor:2,kindNumber:223},
+ Binding {row:146,actor:2,kindNumber:224},
+ Binding {row:146,actor:2,kindNumber:225},
+ Binding {row:146,actor:2,kindNumber:226},
+ Binding {row:146,actor:2,kindNumber:227},
+ Binding {row:146,actor:2,kindNumber:228},
+ Binding {row:146,actor:2,kindNumber:229},
+ Binding {row:147,actor:38,kindNumber:58},
+ Binding {row:148,actor:24,kindNumber:240},
+ Binding {row:148,actor:5,kindNumber:230},
+ Binding {row:149,actor:39,kindNumber:59},
+ Binding {row:150,actor:40,kindNumber:446},
+ Binding {row:151,actor:40,kindNumber:242},
+ Binding {row:152,actor:40,kindNumber:242},
+ Binding {row:153,actor:11,kindNumber:447},
+ Binding {row:153,actor:11,kindNumber:447},
+ Binding {row:153,actor:11,kindNumber:447},
+ Binding {row:154,actor:40,kindNumber:447},
+ Binding {row:155,actor:41,kindNumber:56},
+ Binding {row:155,actor:41,kindNumber:56},
+ Binding {row:155,actor:41,kindNumber:56},
+ Binding {row:156,actor:11,kindNumber:0},
+ Binding {row:156,actor:11,kindNumber:0},
+ Binding {row:157,actor:11,kindNumber:447},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:158,actor:40,kindNumber:242},
+ Binding {row:159,actor:42,kindNumber:243},
+ Binding {row:160,actor:42,kindNumber:243},
+ Binding {row:161,actor:42,kindNumber:243},
+ Binding {row:161,actor:42,kindNumber:243},
+ Binding {row:161,actor:42,kindNumber:243},
+ Binding {row:162,actor:43,kindNumber:244},
+ Binding {row:162,actor:43,kindNumber:244},
+ Binding {row:163,actor:43,kindNumber:244},
+ Binding {row:163,actor:43,kindNumber:244},
+ Binding {row:164,actor:43,kindNumber:245},
+ Binding {row:165,actor:43,kindNumber:245},
+ Binding {row:165,actor:43,kindNumber:245},
+ Binding {row:165,actor:43,kindNumber:245},
+ Binding {row:166,actor:43,kindNumber:460},
+ Binding {row:167,actor:43,kindNumber:244},
+ Binding {row:168,actor:44,kindNumber:248},
+ Binding {row:169,actor:43,kindNumber:245},
+ Binding {row:170,actor:43,kindNumber:244},
+ Binding {row:171,actor:45,kindNumber:246},
+ Binding {row:172,actor:44,kindNumber:462},
+ Binding {row:172,actor:44,kindNumber:462},
+ Binding {row:173,actor:45,kindNumber:247},
+ Binding {row:174,actor:45,kindNumber:247},
+ Binding {row:175,actor:45,kindNumber:247},
+ Binding {row:176,actor:44,kindNumber:462},
+ Binding {row:177,actor:44,kindNumber:462},
+ Binding {row:178,actor:45,kindNumber:246},
+ Binding {row:178,actor:45,kindNumber:247},
+ Binding {row:179,actor:45,kindNumber:246},
+ Binding {row:179,actor:45,kindNumber:246},
+ Binding {row:179,actor:45,kindNumber:247},
+ Binding {row:179,actor:45,kindNumber:247},
+ Binding {row:180,actor:44,kindNumber:248},
+ Binding {row:180,actor:44,kindNumber:248},
+ Binding {row:181,actor:42,kindNumber:461},
+ Binding {row:181,actor:42,kindNumber:461},
+ Binding {row:181,actor:42,kindNumber:461},
+ Binding {row:181,actor:42,kindNumber:461},
+ Binding {row:181,actor:42,kindNumber:461},
+ Binding {row:182,actor:42,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:183,actor:41,kindNumber:461},
+ Binding {row:184,actor:43,kindNumber:244},
+ Binding {row:184,actor:43,kindNumber:244},
+ Binding {row:184,actor:43,kindNumber:244},
+ Binding {row:184,actor:43,kindNumber:244},
+ Binding {row:185,actor:42,kindNumber:461},
+ Binding {row:185,actor:42,kindNumber:461},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:186,actor:43,kindNumber:247},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:187,actor:42,kindNumber:243},
+ Binding {row:188,actor:43,kindNumber:0},
+ Binding {row:188,actor:43,kindNumber:0},
+ Binding {row:189,actor:43,kindNumber:0},
+ Binding {row:189,actor:43,kindNumber:0},
+ Binding {row:189,actor:43,kindNumber:0},
+ Binding {row:190,actor:46,kindNumber:257},
+ Binding {row:191,actor:46,kindNumber:257},
+ Binding {row:192,actor:47,kindNumber:480},
+ Binding {row:193,actor:47,kindNumber:480},
+ Binding {row:194,actor:47,kindNumber:258},
+ Binding {row:195,actor:47,kindNumber:258},
+ Binding {row:196,actor:46,kindNumber:259},
+ Binding {row:197,actor:46,kindNumber:259},
+ Binding {row:198,actor:47,kindNumber:480},
+ Binding {row:198,actor:47,kindNumber:480},
+ Binding {row:198,actor:47,kindNumber:258},
+ Binding {row:198,actor:47,kindNumber:258},
+ Binding {row:199,actor:47,kindNumber:480},
+ Binding {row:199,actor:47,kindNumber:480},
+ Binding {row:199,actor:47,kindNumber:258},
+ Binding {row:199,actor:47,kindNumber:258},
+ Binding {row:200,actor:46,kindNumber:259},
+ Binding {row:200,actor:46,kindNumber:259},
+ Binding {row:201,actor:48,kindNumber:481},
+ Binding {row:201,actor:48,kindNumber:481},
+ Binding {row:202,actor:46,kindNumber:257},
+ Binding {row:202,actor:46,kindNumber:257},
+ Binding {row:203,actor:41,kindNumber:0},
+ Binding {row:203,actor:41,kindNumber:0},
+ Binding {row:203,actor:41,kindNumber:0},
+ Binding {row:203,actor:41,kindNumber:0},
+ Binding {row:204,actor:41,kindNumber:480},
+ Binding {row:204,actor:41,kindNumber:480},
+ Binding {row:204,actor:41,kindNumber:258},
+ Binding {row:204,actor:41,kindNumber:258},
+ Binding {row:204,actor:41,kindNumber:259},
+ Binding {row:204,actor:41,kindNumber:259},
+ Binding {row:204,actor:41,kindNumber:481},
+ Binding {row:204,actor:41,kindNumber:481},
+ Binding {row:205,actor:49,kindNumber:241},
+ Binding {row:205,actor:49,kindNumber:241},
+ Binding {row:205,actor:49,kindNumber:241},
+ Binding {row:205,actor:49,kindNumber:241},
+ Binding {row:206,actor:47,kindNumber:480},
+ Binding {row:206,actor:47,kindNumber:480},
+ Binding {row:207,actor:50,kindNumber:228},
+ Binding {row:207,actor:50,kindNumber:228},
+ Binding {row:208,actor:47,kindNumber:480},
+ Binding {row:208,actor:47,kindNumber:480},
+ Binding {row:209,actor:47,kindNumber:480},
+ Binding {row:209,actor:47,kindNumber:480},
+ Binding {row:210,actor:51,kindNumber:243},
+ Binding {row:210,actor:30,kindNumber:243},
+ Binding {row:211,actor:45,kindNumber:246},
+ Binding {row:212,actor:52,kindNumber:79},
+ Binding {row:213,actor:53,kindNumber:260},
+ Binding {row:213,actor:54,kindNumber:80},
+ Binding {row:213,actor:55,kindNumber:254},
+ Binding {row:213,actor:56,kindNumber:256},
+ Binding {row:214,actor:53,kindNumber:260},
+ Binding {row:214,actor:54,kindNumber:80},
+ Binding {row:214,actor:55,kindNumber:254},
+ Binding {row:214,actor:56,kindNumber:256},
+ Binding {row:215,actor:53,kindNumber:260},
+ Binding {row:215,actor:54,kindNumber:80},
+ Binding {row:215,actor:55,kindNumber:254},
+ Binding {row:215,actor:56,kindNumber:256},
+ Binding {row:216,actor:57,kindNumber:482},
+ Binding {row:216,actor:52,kindNumber:83},
+ Binding {row:217,actor:57,kindNumber:482},
+ Binding {row:217,actor:52,kindNumber:83},
+ Binding {row:218,actor:45,kindNumber:247},
+ Binding {row:219,actor:45,kindNumber:247},
+ Binding {row:219,actor:45,kindNumber:247},
+ Binding {row:219,actor:45,kindNumber:482},
+ Binding {row:219,actor:45,kindNumber:482},
+ Binding {row:220,actor:43,kindNumber:248},
+ Binding {row:220,actor:43,kindNumber:248},
+ Binding {row:221,actor:58,kindNumber:483},
+ Binding {row:222,actor:58,kindNumber:483},
+ Binding {row:223,actor:58,kindNumber:261},
+ Binding {row:224,actor:58,kindNumber:484},
+ Binding {row:225,actor:58,kindNumber:484},
+ Binding {row:226,actor:59,kindNumber:262},
+ Binding {row:227,actor:59,kindNumber:262},
+ Binding {row:227,actor:59,kindNumber:262},
+ Binding {row:227,actor:59,kindNumber:262},
+ Binding {row:228,actor:59,kindNumber:262},
+ Binding {row:228,actor:59,kindNumber:262},
+ Binding {row:229,actor:52,kindNumber:81},
+ Binding {row:229,actor:52,kindNumber:81},
+ Binding {row:229,actor:52,kindNumber:81},
+ Binding {row:229,actor:52,kindNumber:81},
+ Binding {row:229,actor:52,kindNumber:81},
+ Binding {row:229,actor:52,kindNumber:81},
+ Binding {row:229,actor:52,kindNumber:82},
+ Binding {row:229,actor:52,kindNumber:82},
+ Binding {row:229,actor:52,kindNumber:82},
+ Binding {row:229,actor:52,kindNumber:82},
+ Binding {row:229,actor:52,kindNumber:82},
+ Binding {row:229,actor:52,kindNumber:82},
+ Binding {row:229,actor:73,kindNumber:253},
+ Binding {row:229,actor:73,kindNumber:253},
+ Binding {row:229,actor:73,kindNumber:253},
+ Binding {row:229,actor:73,kindNumber:253},
+ Binding {row:229,actor:73,kindNumber:253},
+ Binding {row:229,actor:73,kindNumber:253},
+ Binding {row:229,actor:74,kindNumber:255},
+ Binding {row:229,actor:74,kindNumber:255},
+ Binding {row:229,actor:74,kindNumber:255},
+ Binding {row:229,actor:74,kindNumber:255},
+ Binding {row:229,actor:74,kindNumber:255},
+ Binding {row:229,actor:74,kindNumber:255},
+ Binding {row:229,actor:43,kindNumber:244},
+ Binding {row:229,actor:43,kindNumber:244},
+ Binding {row:229,actor:43,kindNumber:244},
+ Binding {row:229,actor:43,kindNumber:244},
+ Binding {row:229,actor:43,kindNumber:244},
+ Binding {row:229,actor:43,kindNumber:244},
+ Binding {row:229,actor:43,kindNumber:245},
+ Binding {row:229,actor:43,kindNumber:245},
+ Binding {row:229,actor:43,kindNumber:245},
+ Binding {row:229,actor:43,kindNumber:245},
+ Binding {row:229,actor:43,kindNumber:245},
+ Binding {row:229,actor:43,kindNumber:245},
+ Binding {row:230,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:246},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:231,actor:45,kindNumber:245},
+ Binding {row:232,actor:41,kindNumber:0},
+ Binding {row:232,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:233,actor:41,kindNumber:0},
+ Binding {row:234,actor:45,kindNumber:247},
+ Binding {row:234,actor:45,kindNumber:247},
+ Binding {row:234,actor:45,kindNumber:247},
+ Binding {row:234,actor:45,kindNumber:247},
+ Binding {row:235,actor:60,kindNumber:247},
+ Binding {row:236,actor:35,kindNumber:267},
+ Binding {row:236,actor:61,kindNumber:267},
+ Binding {row:237,actor:35,kindNumber:267},
+ Binding {row:237,actor:61,kindNumber:267},
+ Binding {row:238,actor:62,kindNumber:268},
+ Binding {row:239,actor:62,kindNumber:268},
+ Binding {row:240,actor:62,kindNumber:268},
+ Binding {row:241,actor:61,kindNumber:270},
+ Binding {row:242,actor:63,kindNumber:269},
+ Binding {row:243,actor:63,kindNumber:269},
+ Binding {row:244,actor:63,kindNumber:269},
+ Binding {row:244,actor:63,kindNumber:269},
+ Binding {row:245,actor:61,kindNumber:270},
+ Binding {row:246,actor:61,kindNumber:270},
+ Binding {row:247,actor:61,kindNumber:270},
+ Binding {row:248,actor:61,kindNumber:270},
+ Binding {row:249,actor:61,kindNumber:270},
+ Binding {row:250,actor:61,kindNumber:270},
+ Binding {row:250,actor:61,kindNumber:270},
+ Binding {row:251,actor:61,kindNumber:270},
+ Binding {row:251,actor:61,kindNumber:270},
+ Binding {row:252,actor:64,kindNumber:488},
+ Binding {row:252,actor:64,kindNumber:488},
+ Binding {row:253,actor:41,kindNumber:488},
+ Binding {row:253,actor:41,kindNumber:269},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:254,actor:41,kindNumber:0},
+ Binding {row:255,actor:41,kindNumber:268},
+ Binding {row:255,actor:41,kindNumber:268},
+ Binding {row:255,actor:41,kindNumber:268},
+ Binding {row:255,actor:41,kindNumber:268},
+ Binding {row:255,actor:41,kindNumber:269},
+ Binding {row:255,actor:41,kindNumber:269},
+ Binding {row:255,actor:41,kindNumber:269},
+ Binding {row:255,actor:41,kindNumber:269},
+ Binding {row:255,actor:41,kindNumber:270},
+ Binding {row:255,actor:41,kindNumber:270},
+ Binding {row:255,actor:41,kindNumber:270},
+ Binding {row:255,actor:41,kindNumber:270},
+ Binding {row:255,actor:41,kindNumber:488},
+ Binding {row:255,actor:41,kindNumber:488},
+ Binding {row:255,actor:41,kindNumber:488},
+ Binding {row:255,actor:41,kindNumber:488},
+ Binding {row:256,actor:65,kindNumber:268},
+ Binding {row:256,actor:65,kindNumber:268},
+ Binding {row:257,actor:61,kindNumber:270},
+ Binding {row:258,actor:66,kindNumber:228},
+ Binding {row:258,actor:66,kindNumber:228},
+ Binding {row:258,actor:66,kindNumber:228},
+ Binding {row:259,actor:51,kindNumber:243},
+ Binding {row:259,actor:30,kindNumber:243},
+ Binding {row:260,actor:51,kindNumber:243},
+ Binding {row:260,actor:30,kindNumber:243},
+ Binding {row:261,actor:43,kindNumber:244},
+ Binding {row:262,actor:67,kindNumber:274},
+ Binding {row:263,actor:67,kindNumber:274},
+ Binding {row:264,actor:68,kindNumber:246},
+ Binding {row:264,actor:68,kindNumber:271},
+ Binding {row:265,actor:69,kindNumber:493},
+ Binding {row:266,actor:70,kindNumber:493},
+ Binding {row:267,actor:68,kindNumber:493},
+ Binding {row:268,actor:68,kindNumber:247},
+ Binding {row:268,actor:68,kindNumber:272},
+ Binding {row:269,actor:68,kindNumber:247},
+ Binding {row:269,actor:68,kindNumber:272},
+ Binding {row:270,actor:68,kindNumber:247},
+ Binding {row:270,actor:68,kindNumber:247},
+ Binding {row:270,actor:68,kindNumber:272},
+ Binding {row:270,actor:68,kindNumber:272},
+ Binding {row:271,actor:68,kindNumber:247},
+ Binding {row:271,actor:68,kindNumber:247},
+ Binding {row:271,actor:68,kindNumber:272},
+ Binding {row:271,actor:68,kindNumber:272},
+ Binding {row:272,actor:68,kindNumber:247},
+ Binding {row:273,actor:71,kindNumber:275},
+ Binding {row:274,actor:72,kindNumber:492},
+ Binding {row:275,actor:72,kindNumber:275},
+ Binding {row:276,actor:67,kindNumber:494},
+ Binding {row:277,actor:43,kindNumber:248},
+ Binding {row:277,actor:43,kindNumber:248},
+ Binding {row:277,actor:43,kindNumber:248},
+ Binding {row:277,actor:43,kindNumber:248},
+ Binding {row:278,actor:68,kindNumber:247},
+ Binding {row:278,actor:68,kindNumber:272},
+ Binding {row:279,actor:67,kindNumber:274},
+ Binding {row:280,actor:67,kindNumber:495},
+ Binding {row:281,actor:65,kindNumber:276},
+ Binding {row:281,actor:65,kindNumber:276},
+ Binding {row:281,actor:65,kindNumber:276},
+ Binding {row:281,actor:65,kindNumber:276},
+ Binding {row:281,actor:65,kindNumber:276},
+ Binding {row:281,actor:65,kindNumber:276},
+ Binding {row:282,actor:65,kindNumber:276},
+ Binding {row:282,actor:65,kindNumber:276},
+ Binding {row:283,actor:43,kindNumber:248},
+ Binding {row:283,actor:43,kindNumber:248},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:284,actor:61,kindNumber:273},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:285,actor:41,kindNumber:0},
+ Binding {row:286,actor:41,kindNumber:0},
+ Binding {row:286,actor:41,kindNumber:0},
+ Binding {row:287,actor:67,kindNumber:66},
+ Binding {row:287,actor:67,kindNumber:66},
+ Binding {row:287,actor:67,kindNumber:66},
+ Binding {row:287,actor:67,kindNumber:116},
+ Binding {row:287,actor:67,kindNumber:116},
+ Binding {row:287,actor:67,kindNumber:116},
+ Binding {row:288,actor:30,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:289,actor:67,kindNumber:243},
+ Binding {row:290,actor:67,kindNumber:243},
+ Binding {row:291,actor:68,kindNumber:247},
+ Binding {row:291,actor:68,kindNumber:247}] }
+function checkAll using v():Boolean pure {
+ let rows:Sequence<Int[0,299]>[292,292] = sequence[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,267,268,269,270,271,272,273,274,275,276,277,278,279,280,281,282,283,284,285,286,287,288,289,290,291] in
+ forall(b in projected(): allowed(b.row,b.actor,b.kindNumber)) and forall(row in rows: exists(b in projected(): b.row = row))
+}
+function negativeInventedPrincipal using v():Boolean pure { allowed(238,199,268) or allowed(48,198,230) or allowed(210,197,243) }
+function negativeCrossProducer using v():Boolean pure { allowed(213,55,260) }

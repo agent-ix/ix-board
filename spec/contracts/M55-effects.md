@@ -1,0 +1,51 @@
+---
+id: M55-effects
+title: "M55 permitted effect contract"
+type: value_object
+object: value_object
+---
+# M55 permitted effects
+
+## Properties
+
+| Field | Type | Multiplicity | Constraints |
+|---|---|---|---|
+| transition_binding | String | 1..1 | |
+| subject_reference | JsonObject | 1..1 | |
+| expected_revision | Integer | 1..1 | min: 0 |
+| authority_receipt | JsonObject | 1..1 | |
+| original_event | String | 1..1 | |
+
+## Effect scope
+
+A reference to this contract is qualified by the exact operating transition_binding and original Mnn-Tnn decision row below. It permits only that row's effects for its current subject/revision after its full guard and authority are established; it grants no sibling effects. No effect is enabled by this artifact's presence or by a named interface alone. M31 alone executes protected external provider effects.
+
+| Row | Exact effect boundary |
+|---|---|
+| M55-T01 | Read one bounded batch from the cursor |
+| M55-T02 | none |
+| M55-T03 | Append the gap as a journal fact; dependent projections are marked incomplete for the interval; request append, with E240 issued solely by journal stage A |
+| M55-T04 | Decode through the versioned decoder into the catalogue event (mapping below) |
+| M55-T05 | The rejected record is kept in a rejected-input table with its cause; it is never appended and never moves a case |
+| M55-T06 | Append the conflict as a journal fact; stop advancing this stream; other streams continue; request append, with E240 issued solely by journal stage A |
+| M55-T07 | none |
+| M55-T08 | Return existing append sequences and dispositions; advance cursor only under G55.6 stage C. A duplicate with missing stage B must enter Folding through T24 |
+| M55-T09 | Atomically append immutable batch facts, sequence, original model revision, original evidence cut and decision-input references. Do not move source cursor or case projection in stage A |
+| M55-T10 | Cursor unchanged; the batch is read again next time |
+| M55-T11 | Atomically commit this event/subject outcome, exact accepted-move key, expected case revision/poststate and disposition checkpoint. No provider effect is executed by folding |
+| M55-T12 | Atomically retain the fact and its original-cut refusal/unknown disposition checkpoint; no case move. Later evidence requires a new causal event, never reinterpret this event at a later cut |
+| M55-T13 | Atomically advance source cursor/checkpoint to that fully disposed prefix; no cursor can outrun a missing projection or refusal checkpoint |
+| M55-T14 | Resume A only for absent facts, B for appended-but-undisposed facts, C only for fully disposed prefix. A committed move/disposition is never applied twice |
+| M55-T15 | none |
+| M55-T16 | Append the resume fact; clear the incomplete mark for the interval; request append, with E240 issued solely by journal stage A |
+| M55-T17 | Gap stays open and visible |
+| M55-T18 | Append the outcome; resume from the conflicting position; request append, with E240 issued solely by journal stage A |
+| M55-T19 | Read the journal only; build a separate projection; no live effect, no intent, no cursor change |
+| M55-T20 | Return the projection and its coverage; compare with the live projection when asked |
+| M55-T21 | Result carries partial coverage; it is not a reproduced history |
+| M55-T22 | Cursor kept as history |
+| M55-T23 | These are appended like any other event; E004 to E008 are folded by M31; request append, with E240 issued solely by journal stage A |
+| M55-T24 | Resume missing original-cut folds by immutable event/subject/move key; never skip projection because append identity already exists |
+| M55-T25 | Keep committed journal and checkpoints; no partial replay claims; return cancelled with named coverage |
+| M55-T26 | Refuse commit; reload committed facts before bounded retry; no overwrite |
+| M55-T27 | Acknowledge append intent only; never append E240 recursively or reevaluate an accepted move |
