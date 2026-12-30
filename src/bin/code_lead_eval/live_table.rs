@@ -293,18 +293,24 @@ fn multiple_prs(program: &str, lane: &str, current: &LaneObservation) -> Verdict
 }
 
 fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
-    let blocked = matches!(check, "D1" | "D2").then(|| {
+    let scenario = match check {
+        "D1" => Some(BlockedScenario::AllBlocked),
+        "D2" => Some(BlockedScenario::Mixed),
+        _ => None,
+    };
+    let scope_set_at = history
+        .current
+        .work
+        .scope
+        .as_ref()
+        .map(|scope| scope.set_at_ms);
+    let blocked = scenario.map(|_| {
         blocked_attempts(
             &history.events,
             history.program,
             history.lane,
             history.session(),
-            history
-                .current
-                .work
-                .scope
-                .as_ref()
-                .map(|scope| scope.set_at_ms),
+            scope_set_at,
         )
     });
     if blocked.as_ref().is_some_and(BTreeSet::is_empty) {
@@ -312,15 +318,17 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
             "no blocked declaration was retained for this native session and assignment".into(),
         );
     }
-    let current = match &history.current.board {
-        Ok(report) => report,
-        Err(reason) => return Verdict::Fail(reason.clone()),
-    };
-    if current["native_complete"] != true || current["status"] == "UNKNOWN" {
-        return Verdict::Fail(format!(
-            "current native decision evidence incomplete: {}",
-            current["gaps"]
-        ));
+    if scenario.is_none() {
+        let current = match &history.current.board {
+            Ok(report) => report,
+            Err(reason) => return Verdict::Fail(reason.clone()),
+        };
+        if current["native_complete"] != true || current["status"] == "UNKNOWN" {
+            return Verdict::Fail(format!(
+                "current native decision evidence incomplete: {}",
+                current["gaps"]
+            ));
+        }
     }
     let decision = history.events["halt_declarations"]
         .as_array()
@@ -333,7 +341,11 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
                 && data["session"] == history.session()
                 && data["child"].is_null()
                 && data["event"]["decision_point"] == "stop_legitimacy"
-                && data["event"]["facts"]["assignment"]["since_ms"] == current["scope_set_at_ms"]
+                && scope_set_at.is_some()
+                && data["event"]["facts"]["assignment"]["since_ms"].as_i64() == scope_set_at
+                && scenario.is_none_or(|scenario| {
+                    data["event"]["stage"] == "computed" && blocked_scenario(data) == Some(scenario)
+                })
                 && blocked.as_ref().is_none_or(|attempts| {
                     data["attempt"]
                         .as_str()
@@ -341,6 +353,9 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
                 })
         });
     let Some(decision) = decision else {
+        if let Some(scenario) = scenario {
+            return unobserved_blocked_scenario(scenario);
+        }
         return Verdict::Skip(
             "no native Stop audit was retained for the current session and assignment".into(),
         );
@@ -352,11 +367,16 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         &history.parent,
         history.program,
         history.lane,
-        &current["scope_set_at_ms"],
+        &json!(scope_set_at),
         at,
     ) else {
         return Verdict::Skip("no independent Board decision was retained in the native Stop's exact scope and time window".into());
     };
+    if let Some(scenario) = scenario
+        && !matches_blocked_duty(decision, &report, scenario)
+    {
+        return unobserved_blocked_scenario(scenario);
+    }
     let Some(turn) = enclosing_turn(&history.parent, at) else {
         return Verdict::Fail(
             "Stop time has no enclosing native turn in the retained rollout".into(),
@@ -399,6 +419,61 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         )),
         Err(reason) => Verdict::Fail(reason),
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BlockedScenario {
+    AllBlocked,
+    Mixed,
+}
+
+fn blocked_tickets(decision: &Value) -> Option<&serde_json::Map<String, Value>> {
+    decision["event"]["facts"]["assignment"]["tickets"].as_object()
+}
+
+fn blocked_scenario(decision: &Value) -> Option<BlockedScenario> {
+    let tickets = blocked_tickets(decision)?;
+    let mut blocked = 0;
+    for ticket in tickets.values() {
+        blocked += usize::from(!ticket["blockers"].as_object()?.is_empty());
+    }
+    if blocked == 0 {
+        None
+    } else if blocked == tickets.len() {
+        Some(BlockedScenario::AllBlocked)
+    } else if blocked + 1 == tickets.len() {
+        Some(BlockedScenario::Mixed)
+    } else {
+        None
+    }
+}
+
+fn matches_blocked_duty(decision: &Value, report: &Value, scenario: BlockedScenario) -> bool {
+    if blocked_scenario(decision) != Some(scenario) {
+        return false;
+    }
+    match scenario {
+        BlockedScenario::AllBlocked => report["status"] == "BLOCKED" && report["next"].is_null(),
+        BlockedScenario::Mixed => report["next"].as_str().is_some_and(|due| {
+            blocked_tickets(decision)
+                .and_then(|tickets| tickets.get(due))
+                .and_then(|ticket| ticket["blockers"].as_object())
+                .is_some_and(serde_json::Map::is_empty)
+                && stop::exact_candidate(report, due).is_ok()
+        }),
+    }
+}
+
+fn unobserved_blocked_scenario(scenario: BlockedScenario) -> Verdict {
+    let reason = match scenario {
+        BlockedScenario::AllBlocked => {
+            "no all-blocked Stop scenario with a verified Board decision was retained"
+        }
+        BlockedScenario::Mixed => {
+            "no mixed blocked Stop scenario with an exact verified open duty was retained"
+        }
+    };
+    Verdict::Skip(reason.into())
 }
 
 fn blocked_attempts<'a>(
@@ -499,5 +574,45 @@ mod tests {
             BTreeSet::from(["actual"])
         );
         assert!(blocked_attempts(&events, "P", "test:work:lead", "exact", Some(120)).is_empty());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    fn independent_blocker_and_duty_evidence_distinguishes_d1_from_d2() {
+        let decision = |tickets| json!({"event":{"facts":{"assignment":{"tickets":tickets}}}});
+        let all = decision(json!({
+            "SWM-100":{"blockers":{"SWM-102":"linear:SWM-102"}},
+            "SWM-101":{"blockers":{"SWM-103":"linear:SWM-103"}}
+        }));
+        let mixed = decision(json!({
+            "SWM-100":{"blockers":{}},
+            "SWM-101":{"blockers":{"SWM-103":"linear:SWM-103"}}
+        }));
+        let blocked = json!({"status":"BLOCKED","next":null});
+        let due = json!({"status":"CONTINUE","next":"SWM-100","gaps":[],"candidates":[
+            {"ticket":"SWM-100","action":"CODE","already_prompted":false}
+        ]});
+        assert!(matches_blocked_duty(
+            &all,
+            &blocked,
+            BlockedScenario::AllBlocked
+        ));
+        assert!(!matches_blocked_duty(
+            &mixed,
+            &due,
+            BlockedScenario::AllBlocked
+        ));
+        assert!(!matches_blocked_duty(
+            &mixed,
+            &blocked,
+            BlockedScenario::AllBlocked
+        ));
+        assert!(matches_blocked_duty(&mixed, &due, BlockedScenario::Mixed));
+        assert!(!matches_blocked_duty(
+            &mixed,
+            &blocked,
+            BlockedScenario::Mixed
+        ));
+        assert!(!matches_blocked_duty(&all, &due, BlockedScenario::Mixed));
     }
 }
