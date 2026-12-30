@@ -23,9 +23,45 @@ const STARTED: u8 = 3;
 const START_DECLARED: u8 = 4;
 const SETUP_FAILED: u8 = 5;
 const FLEET_QUEUED: u8 = 6;
-const FLEET_DRAINED: u8 = 7;
+const FLEET_DELIVERED: u8 = 7;
 const POLL: Duration = Duration::from_millis(50);
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
+
+pub(super) struct OwnedProvider(Option<Child>);
+
+impl OwnedProvider {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn spawn(command: Command) -> Result<Self, String> {
+        spawn_owned(command).map(|child| Self(Some(child)))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn spawn(_: Command) -> Result<Self, String> {
+        Err("private Fleet provider supervision requires non-reaping process inspection".into())
+    }
+
+    pub(super) fn id(&self) -> u32 {
+        self.0.as_ref().expect("owned provider is live").id()
+    }
+
+    pub(super) fn stop(mut self) -> Result<(), String> {
+        self.stop_once()
+    }
+
+    fn stop_once(&mut self) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(mut child) = self.0.take() {
+            return retire_owned(&mut child);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedProvider {
+    fn drop(&mut self) {
+        let _ = self.stop_once();
+    }
+}
 
 pub(super) struct NativeWatcher {
     scratch: Option<tempfile::TempDir>,
@@ -95,14 +131,14 @@ impl NativeWatcher {
         &mut self,
         timeout: Duration,
         fence: impl FnOnce() -> Result<(), String>,
-        drain: impl FnOnce() -> Result<(), String>,
+        deliver: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         self.authorize_start(
             timeout,
             START_DECLARED,
             Duration::from_secs(150),
             fence,
-            drain,
+            deliver,
         )
     }
 
@@ -112,7 +148,7 @@ impl NativeWatcher {
         start: u8,
         ready: Duration,
         fence: impl FnOnce() -> Result<(), String>,
-        drain: impl FnOnce() -> Result<(), String>,
+        deliver: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         // Only an accepted connection receives permission to start. Dropping the
         // listener fences simultaneous and late starts before they can spawn Board.
@@ -142,16 +178,17 @@ impl NativeWatcher {
                             format!("wait for private native watcher startup: {error}")
                         })?;
                         if start == START_DECLARED && response == [FLEET_QUEUED] {
-                            drain()?;
-                            control
-                                .write_all(&[FLEET_DRAINED])
-                                .map_err(|error| format!("confirm native inbox drain: {error}"))?;
+                            deliver()?;
+                            control.write_all(&[FLEET_DELIVERED]).map_err(|error| {
+                                format!("confirm protected native Fleet delivery: {error}")
+                            })?;
                             control.read_exact(&mut response).map_err(|error| {
-                                format!("wait for verified private Fleet drain: {error}")
+                                format!("wait for verified private Fleet delivery: {error}")
                             })?;
                         } else if start == START_DECLARED && response != [SETUP_FAILED] {
                             return Err(
-                                "declared watcher omitted the exact Fleet drain checkpoint".into(),
+                                "declared watcher omitted the exact Fleet delivery checkpoint"
+                                    .into(),
                             );
                         }
                         Ok::<(), String>(())
@@ -256,7 +293,7 @@ pub(crate) fn run(
     let mut setup = if declared {
         match super::declared_wait::capture_result(root, || {
             super::declared_wait::Enrollment::establish(root, board, program, lane, || {
-                await_fleet_drain(&mut control)
+                await_fleet_delivery(&mut control)
             })
         }) {
             Ok(setup) => Some(setup),
@@ -309,10 +346,10 @@ fn board_recovery(board: &Path, program: &str, lane: &str) -> Command {
     command
 }
 
-fn await_fleet_drain(control: &mut UnixStream) -> Result<(), String> {
+fn await_fleet_delivery(control: &mut UnixStream) -> Result<(), String> {
     control
-        .set_read_timeout(Some(Duration::from_secs(45)))
-        .map_err(|error| format!("bound native Fleet drain: {error}"))?;
+        .set_read_timeout(Some(Duration::from_secs(270)))
+        .map_err(|error| format!("bound protected native Fleet delivery: {error}"))?;
     control
         .write_all(&[FLEET_QUEUED])
         .map_err(|error| format!("announce authenticated Fleet assignment: {error}"))?;
@@ -321,9 +358,9 @@ fn await_fleet_drain(control: &mut UnixStream) -> Result<(), String> {
     control
         .set_read_timeout(Some(POLL))
         .map_err(|error| error.to_string())?;
-    result.map_err(|error| format!("wait for exact native Fleet inbox drain: {error}"))?;
-    if response != [FLEET_DRAINED] {
-        return Err("private evaluator did not confirm its native Fleet drain".into());
+    result.map_err(|error| format!("wait for exact protected native Fleet delivery: {error}"))?;
+    if response != [FLEET_DELIVERED] {
+        return Err("private evaluator did not confirm its protected native Fleet delivery".into());
     }
     Ok(())
 }
@@ -519,7 +556,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declared_watcher_fences_ordinary_delivery_and_waits_for_the_fleet_drain() {
+    fn declared_watcher_fences_ordinary_delivery_and_waits_for_protected_delivery() {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -527,14 +564,14 @@ mod tests {
         let mut watcher = NativeWatcher::prepare().unwrap();
         let socket = watcher.socket().to_owned();
         let fenced = Arc::new(AtomicBool::new(false));
-        let drained = Arc::new(AtomicBool::new(false));
+        let delivered = Arc::new(AtomicBool::new(false));
         let expected_fence = fenced.clone();
-        let expected_drain = drained.clone();
+        let expected_delivery = delivered.clone();
         let provider = thread::spawn(move || {
             let (mut control, declared) = authorized_start(&socket).unwrap();
             assert!(declared && expected_fence.load(Ordering::SeqCst));
-            await_fleet_drain(&mut control).unwrap();
-            assert!(expected_drain.load(Ordering::SeqCst));
+            await_fleet_delivery(&mut control).unwrap();
+            assert!(expected_delivery.load(Ordering::SeqCst));
             control.write_all(&[STARTED]).unwrap();
             control
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -550,7 +587,7 @@ mod tests {
                     Ok(())
                 },
                 || {
-                    drained.store(true, Ordering::SeqCst);
+                    delivered.store(true, Ordering::SeqCst);
                     Ok(())
                 },
             )

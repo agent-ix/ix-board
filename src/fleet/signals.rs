@@ -268,7 +268,7 @@ fn decision(
     freshness: lead::Freshness,
     ssh: Option<&str>,
     diagnostics: &mut Vec<lead::workers::Reconciliation>,
-) -> Result<lead::Report, &'static str> {
+) -> Result<lead::Report, String> {
     let snapshot = snapshot.ok_or("tracker unavailable")?;
     let scope = row.scope.as_ref().ok_or(if row.pause.is_some() {
         "lane paused"
@@ -281,10 +281,10 @@ fn decision(
         .as_ref()
         .and_then(|a| a.sources.turn.value.as_ref());
     if turn.and_then(|t| t.session_id.value()) != Some(session) {
-        return Err("unverified session");
+        return Err("unverified session".into());
     }
     if budget.is_zero() {
-        return Err("observation deadline");
+        return Err("observation deadline".into());
     }
     let target = lead::Target {
         lane: row.lane.clone(),
@@ -292,21 +292,20 @@ fn decision(
     };
     let work = lead::read_work_on(&target, None, ssh, budget)?;
     if work.binding.session != *session || work.scope.as_ref() != Some(&scope.into()) {
-        return Err("session or scope changed");
+        return Err("session or scope changed".into());
     }
     if row.pause.is_some() && work.paused.is_none() {
-        return Err("pause changed");
+        return Err("pause changed".into());
     }
     let declared =
-        crate::agents::lead_eval::child_dispatch_enabled(&program.program, &work.binding)
-            .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
+        crate::agents::lead_eval::child_dispatch_enabled(&program.program, &work.binding)?;
     let native = lead::native::from_row(row, &work).map(|sample| {
         sample
             .with_epochs(&work)
             .with_declared_children(&program.program, &work, declared, None)
     });
     if work.paused.is_none() && native.is_none() {
-        return Err("verified native lifecycle unavailable");
+        return Err("verified native lifecycle unavailable".into());
     }
     let now = crate::coordinator::now_ms();
     let mut decision = lead::evaluate_with_freshness(
@@ -395,11 +394,11 @@ pub fn annotate(
                             },
                             Err(reason) => Continuation {
                                 worker_reconciliation: diagnostics,
-                                status: lead::unavailable_status(reason).into(),
+                                status: lead::unavailable_status(&reason).into(),
                                 action: None,
                                 ticket: None,
                                 subject: None,
-                                gaps: vec![reason.to_owned()],
+                                gaps: vec![reason],
                                 ..Default::default()
                             },
                         });

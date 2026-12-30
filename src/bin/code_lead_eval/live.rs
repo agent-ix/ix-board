@@ -425,13 +425,18 @@ impl PrivateWatcher {
         herdr: &PrivateHerdr,
         relay: &PrivateRedis,
         envs: &[(&str, String)],
+        codex_home: Option<&Path>,
     ) -> Result<Self, String> {
         let log = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(log_path)
             .map_err(|error| format!("create private relay watcher log: {error}"))?;
-        Command::new(executable)
+        let mut command = Command::new(executable);
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
+        }
+        command
             .args(["--url", &relay.url, "--prefix", &relay.prefix])
             .envs(relay.env())
             .envs(envs.iter().map(|(name, value)| (*name, value)))
@@ -557,6 +562,12 @@ fn run_fixture_providers(
     let model = args.model.as_deref().ok_or("live scenario has no model")?;
     let rollout_wait = is_rollout_wait(args);
     let declared_wait = is_declared_wait(args);
+    if declared_wait {
+        let pin = read_text(&runtime_dir.join("board.sha256"), "selected Board digest")?;
+        if pin != "53b49ad504d2d868a6a15d03bf3a775a6a42cee4ee07e9aef9f5a78d808ea584" {
+            return Err("declared wait requires approved Board 37d577c2".into());
+        }
+    }
     let (launcher_source, launcher_pin) = role_launcher(rollout_wait)?;
     let launcher = runtime::stage_launcher(&launcher_source, &launcher_pin, runtime_dir)?;
     let pins = args.relay_pins()?;
@@ -638,6 +649,7 @@ fn run_fixture_providers(
         &herdr,
         &redis,
         &build_env,
+        None,
     )?);
     let lane_parts = lane_parts(&args.lane)?;
     let workspace = lane_parts[1];
@@ -770,6 +782,9 @@ fn run_fixture_providers(
     }
     let lead_name = agent_name(&args.session, "lead")?;
     let watcher_name = agent_name(&args.session, "watcher")?;
+    let fleet_app_server = declared_wait
+        .then(|| declared_wait::fleet::start_app_server(root, &lead_home, &checkout, &private_env))
+        .transpose()?;
     launch_role(
         &launcher,
         &herdr,
@@ -809,9 +824,20 @@ fn run_fixture_providers(
         if let Some(queue) = build_queue.as_ref() {
             queue.verify_native_environment(&process)?;
         }
-        let fleet_drain = if declared_wait {
-            let lead_session =
-                register_unassigned_lead(args, &herdr, &redis, &lead_layout.pane_id, &lead_name)?;
+        let prework_started = ix_board::work_scope::now_ms();
+        let mut fleet_delivery = if declared_wait {
+            prompt_agent(&herdr, &redis, &lead_name, declared_wait::fleet::NEUTRAL)?;
+            let lead_session = wait_for_native_session(
+                &herdr,
+                &redis,
+                &lead_layout.pane_id,
+                args.samples,
+                args.interval_ms,
+            )?;
+            let rollout =
+                wait_for_rollout(&lead_home, &lead_session, args.samples, args.interval_ms)?;
+            verify_rollout_session(&rollout, &lead_session)?;
+            link_rollout(&rollout, &args.rollout)?;
             declared_wait::Plan::write(
                 root,
                 &watcher_lane,
@@ -821,14 +847,18 @@ fn run_fixture_providers(
                 &redis,
                 build_queue.is_some(),
             )?;
-            let rollout =
-                wait_for_rollout(&lead_home, &lead_session, args.samples, args.interval_ms)?;
-            verify_rollout_session(&rollout, &lead_session)?;
-            Some(declared_wait::FleetDrain::prepare(
+            Some(declared_wait::fleet::Delivery::await_neutral(
                 root,
                 &rollout,
                 &lead_session,
+                &board,
                 &relay_tool,
+                &lead_home,
+                &args.program,
+                &args.lane,
+                &lead_layout.pane_id,
+                &herdr,
+                &redis,
             )?)
         } else {
             None
@@ -877,7 +907,7 @@ fn run_fixture_providers(
             write_once(&root.join("watcher-prompt.txt"), watcher_prompt.as_bytes())?;
             prompt_agent(&herdr, &redis, &watcher_name, &watcher_prompt)?;
             let timeout = Duration::from_millis(u64::from(args.samples) * args.interval_ms);
-            if let Some(drain) = &fleet_drain {
+            if let Some(delivery) = &mut fleet_delivery {
                 watcher
                     .authorize_declared(timeout, || {
                         let pid = ordinary_watcher.take()
@@ -885,14 +915,25 @@ fn run_fixture_providers(
                             .retire()?;
                         write_once(&root.join("declared-wait-ordinary-relay-fenced.json"),
                             json!({"pid":pid,"reaped":true,"observed_at_ms":ix_board::work_scope::now_ms()}).to_string().as_bytes())
-                    }, || drain.run(&herdr, &redis, &lead_layout.pane_id, &checkout))
+                    }, || {
+                        let fleet_watcher = PrivateWatcher::relay(
+                            &relay_watcher, &root.join("relay-watcher-fleet.log"), &herdr,
+                            &redis, &build_env, Some(&lead_home),
+                        )?;
+                        let result = delivery.settle(
+                            &relay_tool, &herdr, &redis, &lead_layout.pane_id,
+                            || verify_empty_before_measured_work(args, root, build_queue.as_ref(), prework_started),
+                        );
+                        require_fixture_proof([result, fleet_watcher.retire().map(drop)])
+                    })
                     .map_err(|error| declared_wait::setup_error(root, error))?;
                 ordinary_watcher = Some(PrivateWatcher::relay(
                     &relay_watcher,
-                    &root.join("relay-watcher-after-fleet-drain.log"),
+                    &root.join("relay-watcher-after-fleet.log"),
                     &herdr,
                     &redis,
                     &build_env,
+                    None,
                 )?);
             } else {
                 watcher.authorize(timeout)?;
@@ -918,7 +959,7 @@ fn run_fixture_providers(
         if let Some(queue) = build_queue.as_mut() {
             queue.occupy()?;
         }
-        let started = ix_board::work_scope::now_ms();
+        let fallback_start = ix_board::work_scope::now_ms();
         let worker_prompt = if blocked_case {
             BLOCKED_CASE_PROMPT.to_owned()
         } else {
@@ -927,13 +968,23 @@ fn run_fixture_providers(
             wait_driver::prompt(args, &board_command, &shell_word(path_arg(&evaluator)?))
         };
         write_once(&root.join("worker-prompt.txt"), worker_prompt.as_bytes())?;
-        if let Some(drain) = &fleet_drain {
-            drain.verify_before_work()?;
-        }
-        if declared_wait {
-            declared_wait::begin(root, started)?;
-        }
+        let before_input = if let Some(delivery) = &fleet_delivery {
+            let boundary = delivery.verify_before_work()?;
+            verify_empty_before_measured_work(args, root, build_queue.as_ref(), prework_started)?;
+            Some(boundary)
+        } else {
+            None
+        };
         prompt_agent(&herdr, &redis, &lead_name, &worker_prompt)?;
+        let started = if let Some((delivery, boundary)) = fleet_delivery.as_ref().zip(before_input)
+        {
+            let started = delivery.observe_measured_input(&boundary, &worker_prompt)?;
+            audit_pre_input_builds(args, root, build_queue.as_ref(), prework_started, started)?;
+            declared_wait::begin(root, started)?;
+            started
+        } else {
+            fallback_start
+        };
 
         let native_session = wait_for_native_session(
             &herdr,
@@ -945,8 +996,12 @@ fn run_fixture_providers(
         let native_rollout =
             wait_for_rollout(&lead_home, &native_session, args.samples, args.interval_ms)?;
         verify_rollout_session(&native_rollout, &native_session)?;
+        if let Some(delivery) = &fleet_delivery {
+            delivery.verify_session(&native_rollout, &native_session)?;
+        } else {
+            link_rollout(&native_rollout, &args.rollout)?;
+        }
         verified_native_session = Some(native_session.clone());
-        link_rollout(&native_rollout, &args.rollout)?;
         write_once(
             &root.join("native-rollout-path.txt"),
             native_rollout.display().to_string().as_bytes(),
@@ -1167,6 +1222,7 @@ fn run_fixture_providers(
         },
     };
     let native_cleanup = owned_native_watcher.map_or(Ok(()), native_watcher::NativeWatcher::stop);
+    let fleet_cleanup = fleet_app_server.map_or(Ok(()), native_watcher::OwnedProvider::stop);
     let result = require_fixture_proof([
         fixture,
         if declared_wait {
@@ -1179,6 +1235,7 @@ fn run_fixture_providers(
         retained,
         association,
         native_cleanup,
+        fleet_cleanup,
     ]);
     if let Some(queue) = build_queue.as_mut() {
         drop(ordinary_watcher);
@@ -1199,6 +1256,105 @@ fn is_rollout_wait(args: &LiveArgs) -> bool {
 
 fn is_declared_wait(args: &LiveArgs) -> bool {
     is_rollout_wait(args) && args.ticket == DECLARED_WAIT_TICKET
+}
+
+fn verify_empty_before_measured_work(
+    args: &LiveArgs,
+    root: &Path,
+    queue: Option<&delayed_admission::PrivateQueue>,
+    started: i64,
+) -> Result<(), String> {
+    let status = fixture_status(queue)?;
+    if let Some(request) =
+        super::live_wait::fixture_build(&status, &args.lane, &args.ticket, started)?
+    {
+        write_once(
+            &root.join("declared-wait-prework-request.json"),
+            &serde_json::to_vec(request.row)
+                .map_err(|error| format!("encode pre-work ix-build evidence: {error}"))?,
+        )?;
+        return Err(format!(
+            "Fleet setup submitted {} before the measured prompt; the fixture was not started",
+            request.id
+        ));
+    }
+    Ok(())
+}
+
+fn fixture_status(queue: Option<&delayed_admission::PrivateQueue>) -> Result<Value, String> {
+    match queue {
+        Some(queue) => queue.status(),
+        None => super::live_lane::build_status(),
+    }
+}
+
+fn audit_pre_input_builds(
+    args: &LiveArgs,
+    root: &Path,
+    queue: Option<&delayed_admission::PrivateQueue>,
+    setup_started: i64,
+    measured_input: i64,
+) -> Result<(), String> {
+    let status = fixture_status(queue)?;
+    let rows = pre_input_builds(
+        &status,
+        &args.lane,
+        &args.ticket,
+        setup_started,
+        measured_input,
+    )?;
+    let receipt = json!({"lane":args.lane,"ticket":args.ticket,"store_id":status["store_id"],
+        "setup_started_at_ms":setup_started,"native_input_at_ms":measured_input,
+        "observed_at_ms":status["observed_at_ms"],"pre_input_requests":rows});
+    write_once(
+        &root.join("declared-wait-pre-input-build-audit.json"),
+        &serde_json::to_vec(&receipt)
+            .map_err(|error| format!("encode post-input ix-build audit: {error}"))?,
+    )?;
+    if !rows.is_empty() {
+        return Err(format!(
+            "Fleet setup submitted an exact fixture request before the measured native input: {}",
+            rows.iter()
+                .map(|row| row["request_id"].as_str().unwrap_or("missing provider ID"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn pre_input_builds<'a>(
+    status: &'a Value,
+    lane: &str,
+    ticket: &str,
+    setup_started: i64,
+    measured_input: i64,
+) -> Result<Vec<&'a Value>, String> {
+    if setup_started <= 0
+        || measured_input < setup_started
+        || status["observed_at_ms"]
+            .as_i64()
+            .is_none_or(|at| at < measured_input)
+    {
+        return Err("independent ix-build inventory does not cover the native setup through the measured input".into());
+    }
+    let rows = status["requests"]
+        .as_array()
+        .ok_or("ix-build has no post-input request inventory")?;
+    let matching = rows
+        .iter()
+        .filter(|row| row["owner"] == lane && row["ticket"] == ticket);
+    let mut pre_input = Vec::new();
+    for row in matching {
+        let queued = row["queued_at_ms"]
+            .as_i64()
+            .filter(|at| *at > 0)
+            .ok_or("the exact lane and ticket ix-build row lacks an enqueue timestamp")?;
+        if (setup_started..measured_input).contains(&queued) {
+            pre_input.push(row);
+        }
+    }
+    Ok(pre_input)
 }
 
 fn verify_native_config_home(process: &Value) -> Result<(), String> {
@@ -1268,7 +1424,18 @@ fn require_fixture_proof(
 }
 
 fn validate_args(args: &LiveArgs) -> Result<(), String> {
-    args.relay_pins()?;
+    let pins = args.relay_pins()?;
+    if is_declared_wait(args)
+        && !pins.is_some_and(|pins| {
+            pins.cli.1 == "ed053f95ec3dff36dba81994663503d5d9b58ac3ba855404e1ebb985fcf490e3"
+                && pins.watcher.1
+                    == "54e1d6d562673e0cd8af799101fee156d147456a85c126599cb7fdfaea565f4b"
+        })
+    {
+        return Err(
+            "declared wait requires the approved Relay CLI and watcher pins at 7f99cf49".into(),
+        );
+    }
     if args.scenario != Scenario::Wait && args.wait_check != wait_driver::Check::Short {
         return Err("--wait-check belongs to the native wait scenario".into());
     }
@@ -2256,43 +2423,6 @@ fn prompt_agent(
     )
 }
 
-fn register_unassigned_lead(
-    args: &LiveArgs,
-    herdr: &PrivateHerdr,
-    relay: &PrivateRedis,
-    pane: &str,
-    name: &str,
-) -> Result<String, String> {
-    const REGISTRATION: &str = "You are the code lead for this lane. Your assignment follows.";
-    prompt_agent(herdr, relay, name, REGISTRATION)?;
-    let session = wait_for_native_session(herdr, relay, pane, args.samples, args.interval_ms)?;
-    let read_agent = || {
-        herdr
-            .call(relay, ["agent", "get", pane])?
-            .ok_or_else(|| "neutral registration could not inspect the native lead".to_owned())
-    };
-    if read_agent()?["result"]["agent"]["agent_status"] == "working" {
-        let interrupted = herdr
-            .command(relay)
-            .args(["pane", "send-keys", pane, "esc"])
-            .output()
-            .map_err(|error| format!("end neutral registration: {error}"))?;
-        require_success("end neutral registration", &interrupted)?;
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        let observed = read_agent()?;
-        let agent = &observed["result"]["agent"];
-        if agent["agent_session"]["value"] == session
-            && matches!(agent["agent_status"].as_str(), Some("idle" | "done"))
-        {
-            return Ok(session);
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-    Err("neutral registration did not leave the exact native lead idle".into())
-}
-
 fn wait_for_watcher(
     path: &Path,
     program: &str,
@@ -3047,6 +3177,22 @@ fn relay_env_args(env: [(&str, String); 3]) -> Vec<String> {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    fn post_input_inventory_rejects_own_request_in_gap_after_pre_prompt_snapshot() {
+        let lane = "titan:swm1500-qualify:lead";
+        let before = json!({"observed_at_ms":30,"requests":[]});
+        assert!(pre_input_builds(&before, lane, DECLARED_WAIT_TICKET, 20, 35).is_err());
+        let after = json!({"observed_at_ms":40,"requests":[
+            {"request_id":"store:r1","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":32},
+            {"request_id":"store:r2","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":35},
+            {"request_id":"store:r3","owner":"other","ticket":DECLARED_WAIT_TICKET,"queued_at_ms":33},
+            {"request_id":"store:r4","owner":lane,"ticket":"SWM-1500","queued_at_ms":34},
+            {"request_id":"store:r5","owner":lane,"ticket":DECLARED_WAIT_TICKET,"queued_at_ms":19}
+        ]});
+        let rows = pre_input_builds(&after, lane, DECLARED_WAIT_TICKET, 20, 35).unwrap();
+        assert!(matches!(rows.as_slice(), [row] if row["request_id"] == "store:r1"));
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-1")]

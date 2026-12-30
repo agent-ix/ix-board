@@ -147,7 +147,7 @@ impl PrivateQueue {
         command
     }
 
-    fn status(&self) -> Result<Value, String> {
+    pub(super) fn status(&self) -> Result<Value, String> {
         let status = output_json(
             "read private ix-build status",
             self.output(self.command("status"))?,
