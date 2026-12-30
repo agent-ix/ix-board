@@ -8,17 +8,31 @@ use ix_board::{
     lead::eval_sources,
     work_scope::{is_ticket_identifier, now_ms},
 };
+use relay_work_wire::Snapshot;
 use serde_json::Value;
 
-use super::{
-    live_lane::{LaneObservation, Verdict},
-    stop,
-};
+use super::{live_lane::Verdict, stop};
 
-pub(crate) fn evaluate(lane: &LaneObservation) -> Verdict {
+pub(crate) fn evaluate(program: &str, lane: &str, known: Option<&Snapshot>) -> Verdict {
     let result = (|| {
-        let report = lane.board.as_ref().map_err(String::as_str)?;
-        let judgment = judged_lane(report, now_ms())?;
+        let before = match known {
+            Some(work) => work.clone(),
+            None => eval_sources::assignment(program, lane)?,
+        };
+        let report = eval_sources::deployed_board_check(program, &before.binding)?;
+        let after = eval_sources::assignment(program, lane)?;
+        if after.binding != before.binding
+            || after.scope != before.scope
+            || after.paused != before.paused
+        {
+            return Err(
+                "native process, assignment or pause changed across the deployed Board check"
+                    .into(),
+            );
+        }
+        let scope_set_at = before.scope.as_ref().map(|scope| scope.set_at_ms);
+        verify_source_identity(&report, program, lane, scope_set_at)?;
+        let judgment = judged_lane(&report, now_ms())?;
         let mut args = vec!["issues", "--json"];
         args.extend(judgment.assigned.iter().copied());
         let issues: IssueBatch =
@@ -52,6 +66,31 @@ pub(crate) fn evaluate(lane: &LaneObservation) -> Verdict {
         )))
     })();
     result.unwrap_or_else(Verdict::Fail)
+}
+
+fn verify_source_identity(
+    report: &Value,
+    program: &str,
+    lane: &str,
+    scope_set_at: Option<i64>,
+) -> Result<(), String> {
+    let unknown = report["status"] == "UNKNOWN";
+    if !unknown && scope_set_at.is_none() {
+        return Err("verified lane assignment is unavailable".into());
+    }
+    for (field, expected) in [("program", program), ("lane", lane), ("role", "code-lead")] {
+        if (report.get(field).is_some() || !unknown) && report[field] != expected {
+            return Err(format!(
+                "deployed Board report has a different or invalid {field}"
+            ));
+        }
+    }
+    if (report.get("scope_set_at_ms").is_some() || !unknown)
+        && report["scope_set_at_ms"].as_i64() != scope_set_at
+    {
+        return Err("deployed Board report has a different lane assignment timestamp".into());
+    }
+    Ok(())
 }
 
 struct Judgment<'a> {
@@ -389,6 +428,21 @@ mod tests {
             verify_inventory(&assigned, &batch)
                 .unwrap_err()
                 .contains("SWM-1387")
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-6", "FR-057-AC-15")]
+    fn deployed_unknown_can_omit_identity_but_cannot_name_a_different_owner() {
+        let bare = json!({"status":"UNKNOWN","reason":"explicit native graph gap"});
+        assert!(verify_source_identity(&bare, "AIDLC", "titan:dev:aidlc-core", Some(100)).is_ok());
+        let foreign = json!({"status":"UNKNOWN","lane":"titan:dev:aidlc-other"});
+        assert!(
+            verify_source_identity(&foreign, "AIDLC", "titan:dev:aidlc-core", Some(100)).is_err()
+        );
+        let unscoped = json!({"status":"IN_FLIGHT","role":"code-lead"});
+        assert!(
+            verify_source_identity(&unscoped, "AIDLC", "titan:dev:aidlc-core", Some(100)).is_err()
         );
     }
 }

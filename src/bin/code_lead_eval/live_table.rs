@@ -50,10 +50,8 @@ pub(crate) fn run(
     .into_iter()
     .any(selected);
     let baseline = selected("A3").then(|| live_lifecycle::restart_baseline(program, lane));
-    let c5_before =
-        (selected("C5") && (needs_history || selected("B4"))).then(live_lane::build_status);
-    let current = (needs_history || selected("B4"))
-        .then(|| live_lane::observe(program, lane, selected("C5")));
+    let c5_before = (selected("C5") && needs_history).then(live_lane::build_status);
+    let current = needs_history.then(|| live_lane::observe(program, lane, selected("C5")));
     let c5_live = c5_before.map(|before| {
         let after = live_lane::build_status();
         match (current.as_ref(), before, after) {
@@ -65,10 +63,12 @@ pub(crate) fn run(
             _ => Verdict::Fail("configured lane read was unavailable".into()),
         }
     });
-    let b4 = selected("B4").then(|| match current.as_ref() {
-        Some(Ok(current)) => live_b4::evaluate(current),
-        Some(Err(reason)) => Verdict::Fail(reason.clone()),
-        _ => Verdict::Fail("current lead check is unavailable".into()),
+    let b4 = selected("B4").then(|| {
+        let known = current
+            .as_ref()
+            .and_then(|sample| sample.as_ref().ok())
+            .map(|sample| &sample.work);
+        live_b4::evaluate(program, lane, known)
     });
     let c6 = selected("C6").then(|| match path {
         Ok(path) => {

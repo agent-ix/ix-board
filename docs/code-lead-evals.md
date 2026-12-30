@@ -13,6 +13,9 @@ observations. Use `--samples` for more samples or `--interval-ms` to set a
 watcher poll interval from 100 through 10000 milliseconds. Use
 `--watcher-log` when a unique local watcher cannot be discovered.
 
+B4 reads the Board judgment from the executable pinned by the lane's generated
+Stop hook and checks the attachment inventory for the whole assignment.
+
 Every check returns `PASS`, `FAIL`, or `NO DATA` with its evidence or missing
 observation. The command exits successfully only if every selected check
 passes. A lane without a currently observed qualifying scenario can report

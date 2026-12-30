@@ -55,6 +55,18 @@ pub fn check(program: &str, lane: &str) -> Result<(Value, Binding), &'static str
         .map_err(|_| "Board lead check exceeded its deadline")?
 }
 
+/// Read a lane judgment through the Board executable pinned by its verified role home.
+#[cfg(target_os = "linux")]
+pub fn deployed_board_check(program: &str, binding: &Binding) -> Result<Value, String> {
+    crate::agents::lead_eval::check_deployed_board(program, binding)
+}
+
+/// Read a lane judgment through the Board executable pinned by its verified role home.
+#[cfg(not(target_os = "linux"))]
+pub fn deployed_board_check(_: &str, _: &Binding) -> Result<Value, String> {
+    Err("deployed Board identity verification requires the matching local Linux host".into())
+}
+
 /// Read the native lifecycle from the exact live local Codex process.
 #[cfg(target_os = "linux")]
 pub fn native(binding: &Binding) -> Result<Probe, String> {

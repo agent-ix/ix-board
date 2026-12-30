@@ -466,6 +466,19 @@ pub(crate) fn run_with_output_limit(
     timeout: Duration,
     output_limit: usize,
 ) -> Result<String, AgentsError> {
+    run_with_output_status(command, stdin, timeout, output_limit, |status| {
+        status.success()
+    })
+    .map(|(stdout, _)| stdout)
+}
+
+pub(crate) fn run_with_output_status(
+    command: &mut Command,
+    stdin: Option<&str>,
+    timeout: Duration,
+    output_limit: usize,
+    accept: impl FnOnce(std::process::ExitStatus) -> bool,
+) -> Result<(String, std::process::ExitStatus), AgentsError> {
     let rendered = format!("{command:?}");
     let spawn_error = |source| AgentsError::Spawn {
         command: rendered.clone(),
@@ -523,7 +536,7 @@ pub(crate) fn run_with_output_limit(
     let stderr = output(err_reader, "stderr");
     let stdout = stdout?;
     let stderr = stderr?;
-    if !status.success() {
+    if !accept(status) {
         return Err(AgentsError::CommandFailed {
             command: rendered,
             status: status.to_string(),
@@ -531,7 +544,7 @@ pub(crate) fn run_with_output_limit(
             stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
         });
     }
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
+    Ok((String::from_utf8_lossy(&stdout).into_owned(), status))
 }
 
 impl Host for SystemHost {
