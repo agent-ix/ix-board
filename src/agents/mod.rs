@@ -13,6 +13,7 @@
 #[cfg(target_os = "linux")]
 mod codex_recipient;
 mod collect;
+pub(crate) use collect::codex_request_root;
 mod harness;
 mod herdr;
 #[cfg(target_os = "linux")]

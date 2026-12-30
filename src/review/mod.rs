@@ -6,6 +6,7 @@
 //! account approved a change in the tracker.
 
 mod approval;
+mod caller;
 mod diff;
 mod gate;
 mod post;
@@ -786,7 +787,7 @@ pub fn run(command: Command) -> ExitCode {
         Command::Post(args) => Some(post_caller(
             args,
             crate::quota::RequestCaller::from_process(),
-            crate::program_registry::caller(),
+            caller::discover(),
             Programs::load().map_err(|error| error.to_string()),
         )),
         _ => None,
