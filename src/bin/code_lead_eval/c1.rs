@@ -95,6 +95,21 @@ pub(crate) fn wait_proof_with_sources(
             native.describe
         ));
     }
+    let has_registration = board["observations"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            row["lane"].as_str() == Some(lane)
+                && row["data"]["outcome"].as_str() == Some("WAIT_REGISTERED")
+                && row["data"]["next"].as_str() == Some(ticket)
+        })
+    });
+    if !has_registration {
+        return Err(format!(
+            "{}; {}; {}",
+            registration_summary(board, lane, ticket),
+            board_failure(board, lane, ticket),
+            native.describe
+        ));
+    }
     let status =
         build_status.ok_or("independent unfiltered ix-build status evidence is missing")?;
     let candidates = native
@@ -833,7 +848,7 @@ mod tests {
             "payload":{
                 "type":"custom_tool_call_output",
                 "call_id":"call_test",
-                "output":[{"type":"input_text","text":"request=queue:r48740\\n"}]
+                "output":[{"type":"input_text","text":"request=queue:r48740\n"}]
             }
         });
         let child = format!(

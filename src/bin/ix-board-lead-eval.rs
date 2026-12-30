@@ -391,27 +391,10 @@ fn run(cli: Cli) -> ExitCode {
             eprintln!("C1 must run alone");
             return ExitCode::from(2);
         }
-        let (
-            Some(lane),
-            Some(ticket),
-            Some(session),
-            Some(board_path),
-            Some(rollout_path),
-            Some(status_path),
-            Some(scope_path),
-        ) = (
-            lane,
-            ticket,
-            session,
-            board_capture,
-            rollout,
-            build_status_capture,
-            scope_capture,
-        )
+        let (Some(lane), Some(ticket), Some(session), Some(board_path), Some(rollout_path)) =
+            (lane, ticket, session, board_capture, rollout)
         else {
-            eprintln!(
-                "C1 requires --lane, --ticket, --session, --board-capture, --rollout, --build-status-capture and --scope-capture"
-            );
+            eprintln!("C1 requires --lane, --ticket, --session, --board-capture and --rollout");
             return ExitCode::from(2);
         };
         if !valid_lane(&lane) || !captures.is_empty() {
@@ -437,17 +420,21 @@ fn run(cli: Cli) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let status = fs::read(&status_path)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
-            });
+        let status = build_status_capture
+            .map(|path| {
+                fs::read(&path)
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+                    })
+            })
+            .transpose();
         let child_texts = child_rollouts
             .iter()
             .map(|path| fs::read_to_string(path).map_err(std::io::Error::other))
             .collect::<Result<Vec<_>, _>>();
         let proof = match (status, child_texts) {
-            (Ok(status), Ok(children)) => code_lead_eval::c1::wait_proof_with_sources(
+            (Ok(Some(status)), Ok(children)) => code_lead_eval::c1::wait_proof_with_sources(
                 &program,
                 &lane,
                 &ticket,
@@ -457,34 +444,46 @@ fn run(cli: Cli) -> ExitCode {
                 &children,
                 Some(&status),
             ),
+            (Ok(None), Ok(children)) => code_lead_eval::c1::wait_proof_with_sources(
+                &program, &lane, &ticket, &session, &board, &rollout, &children, None,
+            ),
             (Err(error), _) => Err(format!("ix-build status capture read failed: {error}")),
             (_, Err(error)) => Err(format!("child rollout read failed: {error}")),
         };
-        let scope = fs::read(&scope_path)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
-            });
-        let scope_result = scope.and_then(|scope| {
-            let submitted_at = scope["submitted_at_ms"]
-                .as_i64()
-                .ok_or_else(|| std::io::Error::other("scope capture has no submitted_at_ms"))?;
-            code_lead_eval::scope::validate(
-                &lane,
-                &ticket,
-                submitted_at,
-                &scope["lane_scope"],
-                &scope["program_scope"],
-                &scope["expanded_program"],
-            )
-            .map_err(std::io::Error::other)
-        });
-        if let Err(reason) = scope_result {
-            println!("FAIL C1 program={program} lane={lane} ticket={ticket} reason={reason:?}");
-            return ExitCode::FAILURE;
-        }
         match proof {
             Ok(proof) => {
+                let Some(scope_path) = scope_capture else {
+                    println!(
+                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason=positive C1 evidence requires --scope-capture"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                let scope: Value = match fs::read(&scope_path)
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+                    }) {
+                    Ok(scope) => scope,
+                    Err(error) => {
+                        println!(
+                            "FAIL C1 program={program} lane={lane} ticket={ticket} reason=scope capture read failed: {error:?}"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if let Err(reason) = code_lead_eval::scope::validate(
+                    &lane,
+                    &ticket,
+                    scope["submitted_at_ms"].as_i64().unwrap_or_default(),
+                    &scope["lane_scope"],
+                    &scope["program_scope"],
+                    &scope["expanded_program"],
+                ) {
+                    println!(
+                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason={reason:?}"
+                    );
+                    return ExitCode::FAILURE;
+                }
                 if scope_capture_time(&scope_path).ok() != Some(proof.request_started_at_ms) {
                     println!(
                         "FAIL C1 program={program} lane={lane} ticket={ticket} reason=\"scope capture time does not match exact build submission\""
@@ -649,7 +648,7 @@ fn run(cli: Cli) -> ExitCode {
                     })
             })
         } else {
-            c5_capture.and_then(|path| {
+            c5_capture.as_ref().and_then(|path| {
                 match fs::read(&path)
                     .map_err(std::io::Error::other)
                     .and_then(|bytes| {
@@ -873,6 +872,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     const PROGRAM: &str = "TEST";
     const LANE: &str = "test:workspace:lead";
@@ -1156,5 +1156,73 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2")]
+    fn saved_empty_inventory_capture_without_a_queue_pair_fails_closed() {
+        let line = row("SKIPPED", "no attributed running build", true);
+        let (_directory, path) = capture(&format!("{line}\n"));
+        let cli = Cli::try_parse_from([
+            "ix-board-lead-eval",
+            "check",
+            "--only",
+            "C6",
+            "--capture",
+            LANE,
+            path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(run(cli), ExitCode::FAILURE);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-058-AC-3")]
+    fn original_c1_inputs_report_missing_wait_as_evidence_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let board_path = directory.path().join("board.json");
+        let rollout_path = directory.path().join("rollout.jsonl");
+        let board = serde_json::json!({
+            "program": PROGRAM,
+            "observations": [],
+            "halt_declarations": [{"data": {
+                "program": PROGRAM,
+                "lane": LANE,
+                "session": "session-test",
+                "event": {
+                    "answer": "cannot_decide",
+                    "reason": "assignment evidence is unavailable",
+                    "declaration": {"ticket":"SWM-TEST","state":"waiting"}
+                }
+            }}]
+        });
+        let final_text = "ROLE_STATE {\"role\":\"code_lead\",\"state\":\"blocked\",\"result\":\"waiting\",\"next_move\":null}\nHALT {\"ticket\":\"SWM-TEST\",\"state\":\"waiting\",\"job\":\"job-test\",\"wake\":\"wake-test\"}";
+        let rollout = format!(
+            "{}\n{}\n{}\n{}\n",
+            serde_json::json!({"type":"session_meta","payload":{"id":"session-test"}}),
+            serde_json::json!({"type":"event_msg","timestamp":"2026-12-29T12:00:00.000Z","payload":{"type":"task_started","turn_id":"turn-test"}}),
+            serde_json::json!({"type":"response_item","timestamp":"2026-12-29T12:00:01.000Z","payload":{"type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":final_text}]}}),
+            serde_json::json!({"type":"event_msg","timestamp":"2026-12-29T12:00:02.000Z","payload":{"type":"task_complete","turn_id":"turn-test"}})
+        );
+        fs::write(&board_path, serde_json::to_vec(&board).unwrap()).unwrap();
+        fs::write(&rollout_path, rollout).unwrap();
+        let cli = Cli::try_parse_from([
+            "ix-board-lead-eval",
+            "check",
+            "--only",
+            "C1",
+            "--lane",
+            LANE,
+            "--ticket",
+            "SWM-TEST",
+            "--session",
+            "session-test",
+            "--board-capture",
+            board_path.to_str().unwrap(),
+            "--rollout",
+            rollout_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(run(cli), ExitCode::FAILURE);
     }
 }

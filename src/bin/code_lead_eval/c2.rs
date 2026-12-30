@@ -455,10 +455,10 @@ mod tests {
             {"event":{"original_id":"7-0/1","outcome":"delivered","attempt_id":"a","sender":"ix-board-recovery","target":"session/6d/73","evidence":"codex_queued","observed_at_ms":12}},
             {"event":{"original_id":"7-0/1","outcome":"acknowledged","attempt_id":"a","sender":"ix-board-recovery","target":"session/6d/73","observed_at_ms":14}}
         ]});
-        assert!(verify_receipt_chain(&receipts, "7-0/1", 11, 10, "session/6d/73").is_ok());
-        assert!(verify_receipt_chain(&receipts, "7-0/1", 11, 10, "session/6d/74").is_err());
+        assert!(verify_receipt_chain(&receipts, "7-0/1", 11, 10, "session/6d/73", 20).is_ok());
+        assert!(verify_receipt_chain(&receipts, "7-0/1", 11, 10, "session/6d/74", 20).is_err());
         let mut no_ack = receipts.clone();
         no_ack["events"].as_array_mut().unwrap().pop();
-        assert!(verify_receipt_chain(&no_ack, "7-0/1", 11, 10, "session/6d/73").is_err());
+        assert!(verify_receipt_chain(&no_ack, "7-0/1", 11, 10, "session/6d/73", 20).is_err());
     }
 }
