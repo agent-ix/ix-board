@@ -264,7 +264,9 @@ fn registered_identity(
         && request.ticket_epoch_ms <= request.queued_at_ms
         && request.queued_at_ms <= request.running_at_ms
         && request.running_at_ms <= request.observed_at_ms
+        && watcher.process_id > 0
         && recipient.address == lane
+        && recipient.process_id > 0
         && recipient.kind == "codex"
         && wake["scope_revision"].as_u64().is_some())
     .then_some((lease_id, request))
