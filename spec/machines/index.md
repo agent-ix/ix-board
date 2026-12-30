@@ -1,13 +1,15 @@
 ---
 type: index
-title: Board planning and coordination machines
-description: Draft machine and decision specifications for the planning and coordination delivery sequence.
+title: Board factory machines
+description: Board specifications for planning, coordination, review, merge and closure.
 ---
-# Board planning and coordination machines
+# Board factory machines
 
 The specifications use the shared [factory operating contract](ix://agent-ix/dev-team/FR-020). Numbered event links use the FR-1546 canonical owner URIs. The owning repositories' typed event definitions supply producer, consumer and payload bindings. Actor authority, limits and clock values belong to the owning repository specifications.
 
 ## Contents
+
+### Planning and coordination
 
 - [M01 Work intake](./work-intake/machine.md)
 - [M03 Program and scope](./program-and-scope/machine.md)
@@ -22,3 +24,13 @@ The specifications use the shared [factory operating contract](ix://agent-ix/dev
 - [M12 Assignment and ownership epoch](./assignment-ownership-epoch/FR-1572-assignment-ownership-epoch.md)
 - [M13 Capacity and discovery](./capacity-and-discovery/FR-1573-capacity-and-discovery.md)
 - [M14 Operational intervention and escalation](./operational-intervention/FR-1574-operational-intervention.md)
+
+### Review, merge and closure
+
+- [M43 Batch](./M43.md)
+- [M44 Landing group](./M44.md)
+- [M45 Review](./review/machine.md)
+- [M46 Review finding and disposition](./finding/machine.md)
+- [M47 Merge authorization and execution](./merge/machine.md)
+- [M48 Delivery and tracker closure](./closure/machine.md)
+- [M49 Assignment release and lane availability](./assignment-release/machine.md)
