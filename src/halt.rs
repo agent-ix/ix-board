@@ -468,6 +468,24 @@ pub(crate) fn saved_stop(context: &Context<'_>) -> Result<Option<StopRecord>, &'
     wait_journal::read(&mut connection, &prefix, context)
 }
 
+/// Read the protected accepted declared build Stop for the exact scope.
+#[implements("FR-058-AC-5")]
+pub(crate) fn saved_declared_stop(
+    context: &Context<'_>,
+    scope_set_at_ms: i64,
+) -> Result<Option<StopRecord>, &'static str> {
+    let (prefix, mut connection) = connect()?;
+    wait_journal::read_declared(&mut connection, &prefix, context, scope_set_at_ms)
+}
+
+pub(crate) fn retain_declared_stop(
+    context: &Context<'_>,
+    scope_set_at_ms: i64,
+) -> Result<(), &'static str> {
+    let (prefix, mut connection) = connect()?;
+    wait_journal::retain_declared(&mut connection, &prefix, context, scope_set_at_ms)
+}
+
 #[implements("FR-057-AC-18", "FR-058-AC-2")]
 fn latest_stop(
     newest_first: Vec<redis::streams::StreamId>,
@@ -1187,12 +1205,15 @@ fn append_to(
             && context.child.is_none()
             && !context.session.is_empty()
             && event["decision_point"] == "stop_legitimacy";
+        let observed_at_ms = crate::coordinator::now_ms();
         let payload = json!({"v":1,"attempt":attempt,"program":context.program,"lane":context.lane,
             "session":context.session,"child":context.child,
-            "observed_ms":crate::coordinator::now_ms(),"event":event})
+            "observed_ms":observed_at_ms,"event":event})
         .to_string();
         if index {
-            wait_journal::append(&mut pipe, &stream, &prefix, context, &payload);
+            let declared =
+                crate::lead::codex_wake::declared_stop_index(&event, context, observed_at_ms);
+            wait_journal::append(&mut pipe, &stream, &prefix, context, &payload, declared);
             continue;
         }
         pipe.cmd("XADD")

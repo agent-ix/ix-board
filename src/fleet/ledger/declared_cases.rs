@@ -313,6 +313,38 @@ impl CaseStore {
         if !sample.matches(work, now_ms) || sample.unavailable().is_some() {
             return Err("verified native binding unavailable for declared cases");
         }
+        self.project_binding(policy, program, lane, work, assignment, &work.binding)
+    }
+
+    /// Read the original case revisions for the accepted build continuation only.
+    #[ix_trace_rs::implements("FR-058-AC-5")]
+    pub(crate) fn project_accepted_build(
+        &self,
+        policy: &Policy,
+        program: &str,
+        work: &Snapshot,
+        assignment: &AssignmentRevision,
+        former: &crate::lead::codex_wake::FencedRecipient,
+    ) -> Result<Projection, &'static str> {
+        self.project_binding(
+            policy,
+            program,
+            &work.binding.address,
+            work,
+            assignment,
+            former.binding(),
+        )
+    }
+
+    fn project_binding(
+        &self,
+        policy: &Policy,
+        program: &str,
+        lane: &str,
+        work: &Snapshot,
+        assignment: &AssignmentRevision,
+        binding: &Binding,
+    ) -> Result<Projection, &'static str> {
         let scope = work.scope.as_ref().ok_or("missing current assignment")?;
         if !work.binding.address.eq_ignore_ascii_case(lane)
             || assignment.set_at_ms != scope.set_at_ms
@@ -357,7 +389,7 @@ impl CaseStore {
                 || record.scope_set_at_ms != scope.set_at_ms
                 || record.scope_revision != assignment.revision
                 || record.assignment_epoch_ms != epoch
-                || record.binding != work.binding
+                || &record.binding != binding
                 || record.revision == 0
                 || record.case_id.is_empty()
                 || record

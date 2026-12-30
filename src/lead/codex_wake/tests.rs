@@ -346,6 +346,654 @@ fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
 }
 
 #[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_resume_requires_fenced_pid_and_exact_attached_thread() {
+    #[cfg(target_os = "linux")]
+    assert!(!former_pid_absent(std::process::id()));
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    let lease = fixture.register(&report);
+    let mut current = report.binding.clone();
+    current.process_id += 1;
+    let verify = |binding: &Binding| (binding == &current).then_some(()).ok_or("not attached");
+    let fenced = fence_recipient(
+        &lease.recipient,
+        &current,
+        |pid| pid == lease.recipient.process_id,
+        verify,
+    )
+    .expect("old process fenced and exact thread attached");
+    assert_eq!(fenced.binding(), &report.binding);
+    assert!(fence_recipient(&lease.recipient, &current, |_| false, verify).is_err());
+    assert!(
+        fence_recipient(
+            &lease.recipient,
+            &current,
+            |_| true,
+            |_| Err("not attached")
+        )
+        .is_err()
+    );
+
+    for foreign in [
+        Binding {
+            session: "foreign-thread".into(),
+            ..current.clone()
+        },
+        Binding {
+            pane: "other-pane".into(),
+            ..current.clone()
+        },
+        Binding {
+            machine: "other-host".into(),
+            ..current.clone()
+        },
+        Binding {
+            address: "draco:QSL:other".into(),
+            ..current
+        },
+    ] {
+        assert!(fence_recipient(&lease.recipient, &foreign, |_| true, |_| Ok(())).is_err());
+    }
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_resume_readback_uses_original_stop_and_same_spent_claim() {
+    let fixture = Fixture::delivery(None);
+    let running = fixture.classify("running");
+    let lease = fixture.register(&running);
+    let mut accepted = accepted_wait(&stop_record(&running, &lease), &running).unwrap();
+    accepted.evidence.declared_case = Some(DeclaredCaseProof {
+        case_id: "case".into(),
+        assignment_generation: "10".into(),
+    });
+    let mut report = fixture.classify("succeeded");
+    report.binding.process_id += 1;
+    report.declared_build_route = true;
+    let replacement = work_binding(&report.binding).unwrap();
+    let rebound = rebound_lease(&accepted, &lease, &replacement).unwrap();
+    assert_eq!(
+        rebound,
+        CodexWakeLease {
+            recipient: replacement.clone(),
+            ..lease.clone()
+        }
+    );
+    assert!(accepted.matches(&lease));
+    assert!(!accepted.matches(&rebound));
+    let builds = report.builds.clone().unwrap();
+    let completion = completion_for(&builds, &rebound, NOW).unwrap();
+    let task = terminal_duty(&rebound, &completion);
+    let claim = recovery::wake_request(&report, &task.ticket, task.action, &task.subject)
+        .unwrap()
+        .claim;
+    let spent = [claim.clone()];
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &spent,
+            NOW
+        )
+        .is_none()
+    );
+
+    report.resumed_build = Some(ResumedBuild {
+        former: FencedRecipient(running.binding.clone()),
+        cases: Projection::default(),
+        pending_move: false,
+    });
+    let outcome = recover(
+        true,
+        &report,
+        &rebound,
+        &completion,
+        Some(&accepted),
+        |request| {
+            assert_eq!(request.claim, claim);
+            assert_eq!(request.session, lease.recipient.session);
+            Ok(RecoveryOutcome::Queued)
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.outcome, "QUEUED");
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &[],
+            NOW
+        )
+        .is_none()
+    );
+    let duty = recipient_task(
+        &report,
+        &rebound,
+        &accepted,
+        &replacement,
+        &builds,
+        &spent,
+        NOW,
+    )
+    .expect("current replacement reads the already spent exact claim");
+    assert_eq!(duty.action, "CHECK_WORK");
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &lease.recipient,
+            &builds,
+            &spent,
+            NOW
+        )
+        .is_none()
+    );
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &spent,
+            rebound.expires_at_ms
+        )
+        .is_none()
+    );
+    let mut changed = rebound.clone();
+    let running_builds = running.builds.as_deref().unwrap();
+    assert!(resumed_attempt_is_current(
+        running_builds,
+        &accepted,
+        &rebound,
+        NOW
+    ));
+    changed.request.running_at_ms += 1;
+    assert!(!resumed_attempt_is_current(
+        running_builds,
+        &accepted,
+        &changed,
+        NOW
+    ));
+    changed = rebound.clone();
+    changed.scope_revision += 1;
+    assert!(rebound_lease(&accepted, &changed, &replacement).is_none());
+    changed = rebound.clone();
+    changed.request.attempt_sha256 = "b".repeat(64);
+    assert!(rebound_lease(&accepted, &changed, &replacement).is_none());
+    report.resumed_build.as_mut().unwrap().pending_move = true;
+    assert!(
+        recipient_task(
+            &report,
+            &rebound,
+            &accepted,
+            &replacement,
+            &builds,
+            &spent,
+            NOW
+        )
+        .is_none()
+    );
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_repeat_resume_fences_the_immediate_lease_recipient() {
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    let original = fixture.register(&report);
+    let mut accepted = accepted_wait(&stop_record(&report, &original), &report).unwrap();
+    accepted.evidence.declared_case = Some(DeclaredCaseProof {
+        case_id: "case".into(),
+        assignment_generation: "10".into(),
+    });
+    let mut middle = original.recipient.clone();
+    middle.process_id += 1;
+    let first = rebound_lease(&accepted, &original, &middle).unwrap();
+    let mut successor = middle.clone();
+    successor.process_id += 1;
+    let second = rebound_lease(&accepted, &first, &successor).unwrap();
+    assert_eq!(
+        second,
+        CodexWakeLease {
+            recipient: successor,
+            ..original.clone()
+        }
+    );
+    assert_eq!(
+        rebind_from_stored(
+            &first,
+            &second,
+            |stored| {
+                assert_eq!(stored, &middle);
+                Err("former process live")
+            },
+            |_, _| panic!("live intermediate recipient may not be rebound")
+        ),
+        Err("former process live"),
+    );
+    assert_eq!(
+        rebind_from_stored(
+            &first,
+            &second,
+            |stored| {
+                assert_eq!(stored, &middle);
+                Ok(())
+            },
+            |stored, replacement| {
+                assert_eq!(stored, &first);
+                assert_eq!(replacement, &second.recipient);
+                Ok(Some(second.clone()))
+            }
+        )
+        .unwrap(),
+        second,
+    );
+    assert!(rebind_from_stored(&first, &second, |_| Ok(()), |_, _| Ok(None)).is_err());
+    assert!(accepted.matches(&original));
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_renews_only_the_exact_live_running_resumed_lease_near_expiry() {
+    let fixture = Fixture::delivery(None);
+    let report = fixture.classify("running");
+    let lease = fixture.register(&report);
+    let builds = report.builds.as_deref().unwrap();
+    let near = lease.expires_at_ms - RESUMED_RENEWAL_WINDOW_MS;
+    assert!(resumed_renewal_request(builds, &lease, near - 1, near - 1).is_none());
+    assert!(
+        resumed_renewal_request(builds, &lease, lease.expires_at_ms, lease.expires_at_ms).is_none()
+    );
+    let terminal = fixture.classify("succeeded");
+    assert!(
+        resumed_renewal_request(terminal.builds.as_deref().unwrap(), &lease, near, near).is_none()
+    );
+    let other = status_for(LANE, TICKET, "running", NOW - 2000, "different-attempt");
+    assert!(resumed_renewal_request(&other, &lease, near, near).is_none());
+
+    let request = resumed_renewal_request(builds, &lease, near, near).unwrap();
+    assert_eq!(
+        request,
+        CodexWakeRequest {
+            observed_at_ms: near,
+            ..lease.request.clone()
+        }
+    );
+    let renewed = CodexWakeLease {
+        request: request.clone(),
+        observed_at_ms: near,
+        expires_at_ms: near + 65_000,
+        ..lease.clone()
+    };
+    assert!(verified_resumed_renewal(&lease, &renewed, &request));
+    assert!(!verified_resumed_renewal(
+        &lease,
+        &CodexWakeLease {
+            id: "b".repeat(64),
+            ..renewed
+        },
+        &request
+    ));
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_readback_routes_only_a_verified_recipient_task() {
+    let mut delivery = Fixture::delivery(None);
+    delivery
+        .work
+        .scope
+        .as_mut()
+        .unwrap()
+        .refs
+        .push(serde_json::from_value(json!({"kind":"ticket","id":"QSL-3"})).unwrap());
+    let report = delivery.classify("succeeded");
+    let lease = delivery.register(&delivery.classify("running"));
+    let accepted = accepted_wait(&stop_record(&report, &lease), &report).unwrap();
+    let builds = report.builds.clone().unwrap();
+    let completion = completion_for(&builds, &lease, NOW).unwrap();
+    let duty = terminal_duty(&lease, &completion);
+    let claim = recovery::wake_request(&report, &duty.ticket, duty.action, &duty.subject)
+        .unwrap()
+        .claim;
+    for (spent, now) in [(vec![], NOW), (vec![claim.clone()], lease.expires_at_ms)] {
+        assert!(
+            exact_recipient_task(&report, &accepted, &lease.id, |report, wait| {
+                Ok(recipient_task(
+                    report,
+                    &lease,
+                    wait,
+                    &lease.recipient,
+                    &builds,
+                    &spent,
+                    now,
+                ))
+            })
+            .is_err()
+        );
+        let (program, work, snapshot) = crate::lead::tests::fixture();
+        let ordinary = decide_with_workers(
+            LANE,
+            &program,
+            &work,
+            &snapshot,
+            NOW,
+            (
+                &super::super::evidence::Pulls::new(),
+                &reviews::Records::default(),
+            ),
+            Some(&native::fixture(&work, vec![])),
+        )
+        .unwrap();
+        assert_eq!(ordinary.next.as_deref(), Some("QSL-3"));
+        assert_eq!(ordinary.action, Some("START"));
+    }
+    assert_eq!(report.assigned.len(), 2);
+    assert!(
+        exact_recipient_task(&report, &accepted, &"b".repeat(64), |_, _| {
+            panic!("foreign lease may not resolve a recipient task")
+        })
+        .is_err()
+    );
+    let explicit = exact_recipient_task(&report, &accepted, &lease.id, |report, wait| {
+        Ok(recipient_task(
+            report,
+            &lease,
+            wait,
+            &lease.recipient,
+            &builds,
+            &[claim],
+            NOW,
+        ))
+    })
+    .unwrap();
+    assert_eq!(explicit.ticket, TICKET);
+}
+
+#[test]
+#[trace("FR-058-AC-5")]
+fn declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry() {
+    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+        return;
+    };
+    if std::env::var("IX_RELAY_CODEX_WAKE_ROUTE").as_deref() != Ok("scoped") {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry"])
+            .env("IX_RELAY_CODEX_WAKE_ROUTE", "scoped")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let prefix = format!(
+        "test:board-resume:{}:{}:",
+        std::process::id(),
+        crate::work_scope::now_ms()
+    );
+    let mut relay = relay_core::Relay::connect(&url, Duration::from_secs(1))
+        .unwrap()
+        .with_prefix(prefix.clone());
+    let mut raw = redis::Client::open(url).unwrap().get_connection().unwrap();
+    let fixture = Fixture::delivery(None);
+    let mut report = fixture.classify("running");
+    let template = fixture.register(&report);
+    let now = relay.relay_now_ms().unwrap();
+    let registration = |binding: &WorkBinding, tab: &str| relay_core::Registration {
+        name: relay_core::AgentName::for_session(&binding.machine, &binding.session),
+        machine: binding.machine.clone(),
+        kind: binding.kind.clone(),
+        session_id: Some(binding.session.clone()),
+        cwd: None,
+        herdr_pane: Some(binding.pane.clone()),
+        place: Some(relay_core::Place {
+            workspace: "QSL".into(),
+            tab: tab.into(),
+            herdr_ids: Some(relay_core::HerdrPlaceIds {
+                workspace: "w1".parse().unwrap(),
+                tab: tab.parse().unwrap(),
+                pane: binding.pane.clone(),
+                session_id: binding.session.clone(),
+                verified_at_ms: now,
+            }),
+        }),
+        last_seen_ms: now,
+    };
+    let mut watcher = template.watcher;
+    watcher.pane = "w1:p2".parse().unwrap();
+    let mut former = template.recipient;
+    former.pane = "w1:p1".parse().unwrap();
+    let recipients = [
+        registration(&former, "code"),
+        registration(&watcher, "planner"),
+    ];
+    for recipient in &recipients {
+        relay.register(recipient).unwrap();
+    }
+    let directory = relay.begin_directory_observation(&former.machine).unwrap();
+    relay
+        .publish_directory(&former.machine, directory, &recipients)
+        .unwrap();
+    let heartbeat = serde_json::from_value(json!({
+        "machine": former.machine, "pid": 1, "version": "test", "started_at_ms": now,
+        "last_tick_ms": now, "sweep_secs": 15, "herdr_ok": true, "redis_ok": true,
+        "leads_watched": 2,
+    }))
+    .unwrap();
+    relay
+        .write_heartbeat(&heartbeat, Duration::from_secs(60))
+        .unwrap();
+    let program = relay
+        .put_program_doc(
+            "QSL",
+            None,
+            &json!({
+                "program":"QSL", "coordinator":watcher.address, "lanes":[{"address":LANE}],
+            }),
+            WATCHER,
+        )
+        .unwrap();
+    let scope = relay
+        .set_lane_scope(LANE, fixture.work.scope.as_ref().unwrap(), 0)
+        .unwrap();
+    let (_, revision) = relay.lane_scope_versioned(LANE).unwrap();
+    redis::cmd("HSET")
+        .arg(format!("{prefix}lane:scope-versions"))
+        .arg(format!("epoch:{}", LANE.to_lowercase()))
+        .arg(
+            json!({"revision":revision.to_string(), "set_at_ms":scope.set_at_ms,
+            "tickets":{TICKET:scope.set_at_ms}})
+            .to_string(),
+        )
+        .query::<usize>(&mut raw)
+        .unwrap();
+    let observed = relay.relay_now_ms().unwrap();
+    let request = CodexWakeRequest {
+        program_revision: program.revision,
+        scope_set_at_ms: scope.set_at_ms,
+        ticket_epoch_ms: scope.set_at_ms,
+        queued_at_ms: scope.set_at_ms,
+        running_at_ms: observed,
+        observed_at_ms: observed,
+        ..template.request
+    };
+    assert!(
+        relay
+            .renew_scoped_codex_wake("QSL", LANE, &watcher)
+            .unwrap()
+    );
+    let lease = relay
+        .register_codex_wake(&request, &watcher, &former)
+        .unwrap()
+        .unwrap();
+    report.scope_set_at_ms = scope.set_at_ms;
+    let mut record = stop_record(&report, &lease);
+    record.observed_at_ms = observed;
+    let mut wait = accepted_wait(&record, &report).unwrap();
+    wait.evidence.declared_case = Some(DeclaredCaseProof {
+        case_id: "case".into(),
+        assignment_generation: revision.to_string(),
+    });
+    let storage_key = format!("{prefix}codex-wake:{}", LANE.to_lowercase());
+    let original_expiry: i64 = redis::cmd("PEXPIRETIME")
+        .arg(&storage_key)
+        .query(&mut raw)
+        .unwrap();
+    let advance = |relay: &mut relay_core::Relay, stored: &CodexWakeLease| {
+        let mut replacement = stored.recipient.clone();
+        replacement.process_id += 1;
+        let next = rebound_lease(&wait, stored, &replacement).unwrap();
+        rebind_from_stored(
+            stored,
+            &next,
+            |previous| {
+                assert_eq!(previous, &stored.recipient);
+                Ok(())
+            },
+            |expected, recipient| {
+                relay
+                    .rebind_scoped_codex_wake(expected, recipient)
+                    .map_err(|_| "Relay rebind")
+            },
+        )
+        .unwrap()
+    };
+    let first = advance(&mut relay, &lease);
+    let second = advance(&mut relay, &first);
+    assert_eq!(
+        second,
+        CodexWakeLease {
+            recipient: second.recipient.clone(),
+            ..lease.clone()
+        }
+    );
+    assert!(
+        relay
+            .rebind_scoped_codex_wake(&lease, &second.recipient)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        redis::cmd("PEXPIRETIME")
+            .arg(&storage_key)
+            .query::<i64>(&mut raw)
+            .unwrap(),
+        original_expiry
+    );
+    assert_eq!(
+        read_accepted_lease(&mut relay, &report, &wait, observed).unwrap(),
+        second
+    );
+    let mut renewal = second.request.clone();
+    while relay.relay_now_ms().unwrap() <= renewal.observed_at_ms {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    renewal.observed_at_ms = relay.relay_now_ms().unwrap();
+    let retained_until = std::cell::Cell::new(None);
+    let renewed = renew_resumed_wait(
+        &second,
+        &renewal,
+        |until| {
+            retained_until.set(Some(until));
+            Ok(())
+        },
+        || {
+            assert!(retained_until.get().is_some());
+            relay
+                .renew_scoped_codex_wake_lease(&second, &renewal)
+                .map_err(|_| "Relay renewal")
+        },
+    )
+    .unwrap();
+    assert!(verified_resumed_renewal(&second, &renewed, &renewal));
+    assert!(renewed.expires_at_ms <= retained_until.get().unwrap());
+    assert!(
+        relay
+            .renew_scoped_codex_wake_lease(&second, &renewal)
+            .unwrap()
+            .is_none()
+    );
+    report.binding.pane = renewed.recipient.pane.to_string();
+    report.binding.process_id = renewed.recipient.process_id;
+    report.program_revision = program.revision;
+    report.observed_at_ms = relay.relay_now_ms().unwrap();
+    relay
+        .record_activity(
+            &LANE.parse().unwrap(),
+            &relay_core::ActivityEvent::new(
+                relay_core::ActivityKind::Idle,
+                relay_core::Harness::Codex,
+                renewed.recipient.session.as_str(),
+                report.observed_at_ms,
+            ),
+        )
+        .unwrap();
+    let completion = CodexWakeCompletion {
+        lease_id: renewed.id.clone(),
+        attempt_sha256: renewed.request.attempt_sha256.clone(),
+        finished_at_ms: report.observed_at_ms,
+        terminal_state: "succeeded".into(),
+    };
+    let duty = terminal_duty(&renewed, &completion);
+    let wake = recovery::wake_request(&report, &duty.ticket, duty.action, &duty.subject).unwrap();
+    let mut old_report = report;
+    old_report.binding.process_id = lease.recipient.process_id;
+    let old_claim = recovery::wake_request(&old_report, &duty.ticket, duty.action, &duty.subject)
+        .unwrap()
+        .claim;
+    assert_eq!(wake.claim, old_claim);
+    assert_eq!(
+        relay
+            .recover_codex_wake(&wake, &watcher, &renewed.recipient, true, &completion)
+            .unwrap(),
+        RecoveryOutcome::Queued
+    );
+    assert_eq!(
+        relay
+            .recover_codex_wake(&wake, &watcher, &renewed.recipient, true, &completion)
+            .unwrap(),
+        RecoveryOutcome::Duplicate
+    );
+    assert!(relay.recovery_spent(LANE).unwrap().contains(&wake.claim));
+    let mut after_claim = renewal.clone();
+    after_claim.observed_at_ms += 1;
+    assert!(
+        relay
+            .renew_scoped_codex_wake_lease(&renewed, &after_claim)
+            .unwrap()
+            .is_none()
+    );
+    redis::cmd("PEXPIREAT")
+        .arg(&storage_key)
+        .arg(1)
+        .query::<bool>(&mut raw)
+        .unwrap();
+    assert!(read_accepted_lease(&mut relay, &old_report, &wait, observed).is_err());
+    let mut replacement = second.recipient.clone();
+    replacement.process_id += 1;
+    assert!(
+        relay
+            .rebind_scoped_codex_wake(&renewed, &replacement)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        relay
+            .renew_scoped_codex_wake_lease(&renewed, &renewal)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 #[trace("FR-058-AC-2", "FR-062-AC-2")]
 fn swm1474_role_replay_completion_before_watcher_registration_is_rejected() {
     let fixture = Fixture::delivery(None);

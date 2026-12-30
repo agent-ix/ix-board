@@ -42,7 +42,11 @@ pub trait Reader: Sync {
         _pane: &str,
         request: &crate::agents::ProbeRequest,
         timeout: Duration,
+        resume_program: Option<&str>,
     ) -> Result<(crate::agents::Probe, Option<u32>), String> {
+        if resume_program.is_some() {
+            return Err("protected local Codex resume proof unavailable".into());
+        }
         self.probe(None, request, timeout)
             .map(|probe| (probe, None))
     }
@@ -100,6 +104,7 @@ impl Reader for SystemReader {
         pane: &str,
         request: &crate::agents::ProbeRequest,
         timeout: Duration,
+        resume_program: Option<&str>,
     ) -> Result<(crate::agents::Probe, Option<u32>), String> {
         let start = Instant::now();
         let raw = self.read(
@@ -111,6 +116,9 @@ impl Reader for SystemReader {
             serde_json::from_str(&raw).map_err(|_| "invalid Codex recipient snapshot")?;
         let binding = codex_recipient_binding(&snapshot, lane, pane, request)
             .ok_or("Codex recipient snapshot does not match the live native lane")?;
+        if let Some(program) = resume_program {
+            crate::agents::lead_eval::verify_resume_attachment(Some(program), binding)?;
+        }
         let probe = crate::agents::SystemHost::local()
             .with_timeout(timeout.saturating_sub(start.elapsed()))
             .probe_codex_recipient(binding, request)?;
@@ -1108,26 +1116,42 @@ fn collect_for(
                         let session = matching_rows.next()?.session_id.as_deref()?;
                         let mut selected = selected_agents();
                         let (agent, _) = selected.next()?;
-                        (matching_rows.next().is_none()
-                            && selected.next().is_none()
-                            && agent.session_id() == Some(session)
-                            && agents
-                                .iter()
-                                .filter(|a| a.session_id() == Some(session))
-                                .count()
-                                == 1)
-                            .then_some(agent)
+                        if matching_rows.next().is_some()
+                            || selected.next().is_some()
+                            || (agent.agent == "codex" && agent.has_non_native_session_report())
+                        {
+                            return None;
+                        }
+                        let reported = agents
+                            .iter()
+                            .filter(|a| a.session_id() == Some(session))
+                            .count();
+                        match agent.session_id() {
+                            Some(attached) if attached == session && reported == 1 => {
+                                Some((agent, session))
+                            }
+                            None if read.target.is_none()
+                                && config.program.is_some()
+                                && agent.agent == "codex"
+                                && reported == 0 =>
+                            {
+                                Some((agent, session))
+                            }
+                            _ => None,
+                        }
                     });
-                    let exact_session = exact_agent.and_then(|agent| agent.session_id());
                     let request = crate::agents::ProbeRequest {
                         worker_record_limit_bytes: policy.worker_record_limit_bytes,
                         sessions: selected_agents()
                             .take(128)
                             .filter_map(|(agent, _)| {
-                                let session = agent.session_id()?;
-                                if exact_lane.is_some() && exact_session != Some(session) {
-                                    return None;
-                                }
+                                let session = if exact_lane.is_some() {
+                                    exact_agent
+                                        .filter(|(selected, _)| std::ptr::eq(*selected, agent))?
+                                        .1
+                                } else {
+                                    agent.session_id()?
+                                };
                                 let kind = match agent.agent.as_str() {
                                     "codex" => crate::agents::HarnessKind::Codex,
                                     "claude" => crate::agents::HarnessKind::Claude,
@@ -1149,12 +1173,20 @@ fn collect_for(
                             Err("selected lane lacks a unique scoped native session".into()),
                             None,
                         )
-                    } else if let (Some(lane), None, Some(agent)) =
+                    } else if let (Some(lane), None, Some((agent, _))) =
                         (exact_lane, read.target, exact_agent)
                         && agent.agent == "codex"
                     {
-                        match reader.probe_local_codex_lane(lane, &agent.pane_id, &request, timeout)
-                        {
+                        match reader.probe_local_codex_lane(
+                            lane,
+                            &agent.pane_id,
+                            &request,
+                            timeout,
+                            config
+                                .program
+                                .as_deref()
+                                .filter(|_| agent.session_id().is_none()),
+                        ) {
                             Ok((probe, process_id)) => (Ok(probe), process_id),
                             Err(reason) => (Err(reason), None),
                         }
@@ -1188,11 +1220,21 @@ fn collect_for(
                             .iter()
                             .find(|row| row.lane.eq_ignore_ascii_case(&lane))
                             .and_then(|row| row.session_id.as_deref());
+                        let session = agent.session_id().or_else(|| {
+                            exact_agent
+                                .filter(|(selected, _)| {
+                                    std::ptr::eq(*selected, agent)
+                                        && probe.is_ok()
+                                        && process_id.is_some()
+                                })
+                                .map(|(_, session)| session)
+                        });
                         let mut input = Input {
                         native: probe.as_ref().ok().and_then(|probe| {
-                            let session = agent.session_id()?;
+                                let session = session?;
                             if Some(session) != relay_session_id ||
-                                agents.iter().filter(|a| a.session_id() == Some(session)).count() != 1 {
+                                    (agent.session_id().is_some() &&
+                                        agents.iter().filter(|a| a.session_id() == Some(session)).count() != 1) {
                                 return None;
                             }
                             crate::lead::native::Stamp::capture(probe, session, &agent.pane_id, &agent.agent)
@@ -1207,7 +1249,7 @@ fn collect_for(
                             .map(|probe| {
                                 Observation::known(crate::fleet::evidence::TurnFacts::from_probe(
                                     probe,
-                                    agent.session_id(),
+                                    session,
                                     relay_session_id,
                                 ))
                             })
@@ -1216,9 +1258,7 @@ fn collect_for(
                             .as_ref()
                             .map_err(Clone::clone)
                             .and_then(|probe| {
-                                agent
-                                    .session_id()
-                                    .and_then(|session| probe.sessions.get(session))
+                                session.and_then(|session| probe.sessions.get(session))
                                     .map(|session| {
                                         let failures: Vec<_> = session
                                             .lifecycle_availability
@@ -1240,14 +1280,14 @@ fn collect_for(
                                             }),
                                         }
                                     })
-                                    .ok_or_else(|| format!("lane session workers unavailable: session={:?}; requested_sessions={}; returned_sessions={}", agent.session_id(), request.sessions.len(), probe.sessions.len()))
+                                    .ok_or_else(|| format!("lane session workers unavailable: session={session:?}; requested_sessions={}; returned_sessions={}", request.sessions.len(), probe.sessions.len()))
                             })
                             .unwrap_or_else(Observation::unknown),
                         worker_partial: probe
                             .as_ref()
                             .ok()
                             .and_then(|probe| {
-                                agent.session_id().and_then(|id| probe.sessions.get(id))
+                                session.and_then(|id| probe.sessions.get(id))
                             })
                             .map(|session| {
                                 session
@@ -2746,6 +2786,8 @@ mod host_tests {
         inner: Fixture,
         home: std::path::PathBuf,
         duplicate: bool,
+        missing_session: bool,
+        resume_verified: bool,
         observed_at_ms: Option<u64>,
         queried: Mutex<Vec<String>>,
     }
@@ -2797,8 +2839,19 @@ mod host_tests {
             pane: &str,
             request: &crate::agents::ProbeRequest,
             timeout: Duration,
+            resume_program: Option<&str>,
         ) -> Result<(crate::agents::Probe, Option<u32>), String> {
             self.queried.lock().unwrap().push(format!("{lane}/{pane}"));
+            if let Some(program) = resume_program {
+                assert_eq!(program, "AIDLC");
+                if !self.resume_verified {
+                    return Err("native resume completion is not verified".into());
+                }
+                self.queried
+                    .lock()
+                    .unwrap()
+                    .push("protected resume verified".into());
+            }
             self.probe(None, request, timeout)
                 .map(|probe| (probe, Some(23)))
         }
@@ -2833,6 +2886,9 @@ mod host_tests {
             if self.duplicate {
                 topology["result"]["agents"][2]["agent_session"]["value"] = serde_json::json!("s2");
             }
+            if self.missing_session {
+                topology["result"]["agents"][1]["agent_session"] = serde_json::Value::Null;
+            }
             Ok(topology.to_string())
         }
 
@@ -2853,7 +2909,13 @@ mod host_tests {
     }
 
     #[test]
-    #[trace("FR-058-AC-2", "FR-058-AC-4", "FR-057-AC-9", "FR-062-AC-2")]
+    #[trace(
+        "FR-058-AC-2",
+        "FR-058-AC-4",
+        "FR-058-AC-5",
+        "FR-057-AC-9",
+        "FR-062-AC-2"
+    )]
     fn exact_watch_probes_one_verified_root_and_retains_its_child_and_producer_clock() {
         let dir = tempfile::tempdir().unwrap();
         let transcripts = dir.path().join(".codex/sessions");
@@ -2880,6 +2942,8 @@ mod host_tests {
             inner: Fixture(Mutex::new(Vec::new())),
             home: dir.path().to_owned(),
             duplicate: false,
+            missing_session: false,
+            resume_verified: false,
             observed_at_ms: Some(120_750),
             queried: Mutex::new(Vec::new()),
         };
@@ -2952,6 +3016,45 @@ mod host_tests {
             [format!("{lane}/p2"), "s2".into()]
         );
         assert!(local[lane].native.is_some());
+
+        reader.missing_session = true;
+        reader.queried.get_mut().unwrap().clear();
+        let unscoped = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert!(reader.queried.get_mut().unwrap().is_empty());
+        assert!(unscoped[lane].native.is_none());
+        config.program = Some("AIDLC".into());
+        reader.queried.get_mut().unwrap().clear();
+        let unverified = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert_eq!(*reader.queried.get_mut().unwrap(), [format!("{lane}/p2")]);
+        assert!(unverified[lane].native.is_none());
+        assert!(unverified[lane].turn.unknown.is_some());
+        reader.resume_verified = true;
+        reader.queried.get_mut().unwrap().clear();
+        let resumed = collect_for(&reader, &config, &report, &BTreeMap::new(), Some(lane));
+        assert_eq!(
+            *reader.queried.get_mut().unwrap(),
+            [
+                format!("{lane}/p2"),
+                "protected resume verified".into(),
+                "s2".into()
+            ],
+        );
+        assert!(resumed[lane].native.is_some());
+        assert_eq!(
+            resumed[lane]
+                .turn
+                .value
+                .as_ref()
+                .unwrap()
+                .session_id
+                .value()
+                .map(String::as_str),
+            Some("s2")
+        );
+        assert_eq!(
+            resumed[lane].workers.value.as_ref().unwrap()[0].id.0,
+            "child-s2"
+        );
 
         reader.duplicate = true;
         reader.queried.get_mut().unwrap().clear();

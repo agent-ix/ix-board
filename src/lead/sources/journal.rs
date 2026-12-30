@@ -115,6 +115,21 @@ pub(crate) fn record(
     results: &[RecoveryRow],
     at: i64,
 ) {
+    record_source(program, selected, Some(data), results, at);
+}
+
+#[implements("FR-058-AC-2")]
+pub(crate) fn record_declared_build(program: &str, row: &LaneRow, outcome: &RecoveryRow, at: i64) {
+    record_source(program, &[row], None, std::slice::from_ref(outcome), at);
+}
+
+fn record_source(
+    program: &str,
+    selected: &[&LaneRow],
+    data: Option<&WorkspaceSnapshot>,
+    results: &[RecoveryRow],
+    at: i64,
+) {
     let Some((prefix, mut conn)) = connect() else {
         return;
     };
@@ -125,22 +140,26 @@ pub(crate) fn record(
         .map(|t| t.to_ascii_uppercase())
         .collect();
     let issues: BTreeMap<_, _> = data
-        .issues
-        .iter()
+        .into_iter()
+        .flat_map(|snapshot| &snapshot.issues)
         .filter(|i| ids.contains(&i.identifier.to_ascii_uppercase()))
         .map(|i| (i.identifier.to_ascii_uppercase(), i))
         .collect();
     // Reuse already fetched PR heads. Never trigger another GitHub call for diagnostics.
-    let pulls = evidence::batch(
-        issues
-            .values()
-            .flat_map(|i| &i.pull_requests)
-            .take(256)
-            .map(|pr| ("", pr))
-            .collect(),
-        crate::coordinator::now_ms(),
-        evidence::Freshness::Decision,
-    );
+    let pulls = if issues.is_empty() {
+        evidence::Pulls::new()
+    } else {
+        evidence::batch(
+            issues
+                .values()
+                .flat_map(|i| &i.pull_requests)
+                .take(256)
+                .map(|pr| ("", pr))
+                .collect(),
+            crate::coordinator::now_ms(),
+            evidence::Freshness::Decision,
+        )
+    };
     let mut writes = redis::pipe();
     let stream = format!("{prefix}board:lead:events:v1:{program}");
     for (row, outcome) in selected.iter().zip(results) {
@@ -155,7 +174,7 @@ pub(crate) fn record(
             .into_iter()
             .map(|s| {
                 let id = s.to_ascii_uppercase();
-                let fact = issues.get(&id).map(|i| item(i, data, &pulls));
+                let fact = data.and_then(|data| issues.get(&id).map(|i| item(i, data, &pulls)));
                 (id, fact)
             })
             .collect();

@@ -46,6 +46,14 @@ An empty start queue carries no claim that the lead has completed its duties.
 | FR-057-AC-23 | `lead case-adopt` requires the verified current program coordinator, the exact registered lane, one explicit currently assigned ticket, a canonical case state and bounded traceable evidence references. Verify the target's current native session incarnation, assignment revision and ticket epoch at adoption. Atomically record the first case revision and its matching history entry. A retry reads back an identical adoption. A conflicting request leaves both records unchanged. | CLI and ledger tests |
 | FR-057-AC-24 | For a stock Codex `spawn_agent` callback, verify the fresh local Herdr and Relay parent binding, its current process generation in the callback's kernel ancestry, and the matching configured role, home, socket, pane and grant. Verify the exact event session and active persisted native turn and call. Fence each reservation and paired-receipt write atomically on the exact current Relay assignment revision and ticket epochs. A paired native receipt may be stored before Codex appends the output. Project the binding only after the protected parent transcript confirms that exact call, envelope and returned child ID. If the exact call is absent from the bounded transcript read, withhold that child's binding and retain other independently verified child bindings. The hook accepts valid callbacks without an interactive shell thread environment. Missing or conflicting authority refuses the native operation and reports the failed check. The interactive child repair command still requires independently verified interactive caller identity. | integration-testing |
 
+For the declared Codex build-only wait, verify the exact protected case, current
+Relay scope and ticket epochs, native session, live attributed attempt, and
+matching registered lease. Do not open or consult a tracker source or cached
+snapshot for that evaluation. Evaluate all in-scope protected cases against
+the declared policy and refuse the wait for an eligible independent move or
+missing required disposition evidence. Apply the existing tracker freshness
+requirements to tracker-derived dispositions and duties on their ordinary paths.
+
 The declaration uses the runtime's snake-case roles, states and moves. A `move`
 result requires one typed `next_move`. All other results leave it empty.
 The exit codes are `terminal` 0, `move` 10, `waiting` 11, `blocked` 12,

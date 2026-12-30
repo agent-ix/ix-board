@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 pub(super) mod journal;
-pub(super) use journal::{Args, events, guarded, record};
+pub(super) use journal::{Args, events, guarded, record, record_declared_build};
 
 /// Read the attributed ix-build source for the verified local native session.
 #[implements("FR-057-AC-18", "FR-058-AC-2", "FR-062-AC-2")]
