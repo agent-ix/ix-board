@@ -25,6 +25,41 @@ impl RoleHomeScope {
             lane: std::env::var(lane_key).ok()?,
         })
     }
+
+    #[implements("FR-057-AC-9")]
+    pub(crate) fn current_matches(lane: &str) -> bool {
+        let Some(role_home) = std::env::var_os("CODEX_HOME").map(PathBuf::from) else {
+            return false;
+        };
+        let Some(socket) = std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from) else {
+            return false;
+        };
+        let Some(owner_home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return false;
+        };
+        let scope = Self {
+            role_home,
+            socket,
+            lane: lane.into(),
+        };
+        Self::matches_home(&owner_home, &scope)
+    }
+
+    fn matches_home(owner_home: &Path, scope: &Self) -> bool {
+        if !scope.role_home.is_absolute() || !scope.socket.is_absolute() {
+            return false;
+        }
+        let Ok(owner) = fs::metadata(owner_home) else {
+            return false;
+        };
+        let mut budget = Budget {
+            record_limit: MAX_MANIFEST_BYTES,
+            remaining: MAX_MANIFEST_BYTES,
+            deadline: std::time::Instant::now() + std::time::Duration::from_millis(100),
+        };
+        role_binding(&scope.role_home, &owner, &mut budget)
+            .is_some_and(|binding| binding.matches(scope))
+    }
 }
 
 #[derive(Deserialize)]
@@ -78,6 +113,51 @@ fn session_root(path: &Path, owner: &Metadata, availability: &mut Availability) 
             availability.missing("role_sessions_directory_unavailable");
             None
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-058-AC-2")]
+    fn budget_selector_requires_the_exact_protected_role_home_lane_and_socket() {
+        let owner_home = tempfile::tempdir().unwrap();
+        let role_home = owner_home.path().join("role");
+        fs::create_dir(&role_home).unwrap();
+        fs::set_permissions(&role_home, fs::Permissions::from_mode(0o700)).unwrap();
+        let manifest = role_home.join(MANIFEST);
+        fs::write(
+            &manifest,
+            r#"{"lane":"titan:dev:aidlc-process","socket":"/home/peter/.config/herdr/herdr.sock"}"#,
+        )
+        .unwrap();
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+        let scope = RoleHomeScope {
+            role_home: role_home.clone(),
+            socket: "/home/peter/.config/herdr/herdr.sock".into(),
+            lane: "titan:dev:aidlc-process".into(),
+        };
+
+        assert!(RoleHomeScope::matches_home(owner_home.path(), &scope));
+        assert!(!RoleHomeScope::matches_home(
+            owner_home.path(),
+            &RoleHomeScope {
+                lane: "titan:dev:aidlc-core".into(),
+                ..scope
+            }
+        ));
+        assert!(!RoleHomeScope::matches_home(
+            owner_home.path(),
+            &RoleHomeScope {
+                role_home,
+                socket: "/tmp/other-herdr.sock".into(),
+                lane: "titan:dev:aidlc-process".into(),
+            }
+        ));
     }
 }
 

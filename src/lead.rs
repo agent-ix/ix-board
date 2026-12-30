@@ -30,6 +30,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(4);
+const CODEX_ROLE_STOP_TIMEOUT: Duration = Duration::from_secs(7);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
 const REPORT_AGE_MS: i64 = 30 * 60 * 1000;
 
@@ -82,6 +83,7 @@ pub(super) struct HaltMode<'a> {
     authority: Option<&'a std::path::Path>,
     deadline: std::time::Instant,
     raw_event: &'a [u8],
+    managed_code_lead: bool,
 }
 
 /// A native transcript format supported by protected assignment mode.
@@ -800,7 +802,14 @@ pub(super) fn inspect_with_native(
     let local = if native::needs_observation(&work) {
         match row {
             Some(row) => native::from_row(row, &work),
-            None => native::observe(&work, stop),
+            None => native::observe(
+                &work,
+                stop,
+                halt_mode
+                    .as_ref()
+                    .is_some_and(|mode| stop && mode.managed_code_lead),
+                halt_mode.as_ref().map(|mode| mode.deadline),
+            ),
         }
     } else {
         None
@@ -1181,6 +1190,7 @@ impl ScopedStop<'_> {
             authority: self.authority,
             deadline,
             raw_event,
+            managed_code_lead: self.managed_code_lead(),
         };
         let result =
             inspect_with_native(self.target, true, None, None, &mut None, Some(mode), event);
@@ -1274,8 +1284,33 @@ impl ScopedStop<'_> {
         if let Some(role) = self.role {
             command.args(["--role-state", role.as_str()]);
         }
-        review_authority::supervise_worker(&mut command, STOP_TIMEOUT)
+        review_authority::supervise_worker(&mut command, self.timeout())
     }
+
+    fn timeout(&self) -> Duration {
+        if self.managed_code_lead() {
+            CODEX_ROLE_STOP_TIMEOUT
+        } else {
+            STOP_TIMEOUT
+        }
+    }
+
+    fn managed_code_lead(&self) -> bool {
+        managed_code_lead_stop(
+            self.role,
+            self.assignment_file.is_some(),
+            crate::agents::RoleHomeScope::current_matches(&self.target.lane),
+        )
+    }
+}
+
+#[implements("FR-057-AC-18")]
+fn managed_code_lead_stop(
+    role: Option<crate::role_state::Role>,
+    protected_assignment: bool,
+    configured_role_home: bool,
+) -> bool {
+    role == Some(crate::role_state::Role::CodeLead) && !protected_assignment && configured_role_home
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.

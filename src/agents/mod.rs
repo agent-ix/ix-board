@@ -31,6 +31,7 @@ pub use probe::{
     Probe, ProbeRequest, SessionFiles, SessionQuery, SystemHost, parse_probe,
 };
 
+pub(crate) use collect::RoleHomeScope;
 pub use collect::collect_probe;
 use ix_trace_rs::implements;
 pub use lifecycle::{

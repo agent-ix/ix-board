@@ -14,6 +14,35 @@ use relay_work_wire::{Binding, Snapshot};
 use std::time::{Duration, Instant};
 
 const SAMPLE_AGE_MS: i64 = 60_000;
+const CODEX_ROLE_STOP_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const CODEX_ROLE_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(9);
+const OTHER_STOP_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const OTHER_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn probe_timeout(
+    kind: HarnessKind,
+    stop: bool,
+    local: bool,
+    managed_code_lead_stop: bool,
+    remaining: Option<Duration>,
+) -> Duration {
+    let configured = if kind == HarnessKind::Codex && local {
+        if stop && managed_code_lead_stop {
+            CODEX_ROLE_STOP_PROBE_TIMEOUT
+        } else if stop {
+            OTHER_STOP_PROBE_TIMEOUT
+        } else {
+            CODEX_ROLE_CHECK_PROBE_TIMEOUT
+        }
+    } else if stop {
+        OTHER_STOP_PROBE_TIMEOUT
+    } else {
+        OTHER_CHECK_PROBE_TIMEOUT
+    };
+    remaining.map_or(configured, |remaining| {
+        configured.min(remaining.saturating_sub(Duration::from_millis(250)))
+    })
+}
 
 /// Identity of an in-memory host sample. Never restored from the ledger.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,7 +293,12 @@ pub(crate) fn needs_observation(work: &Snapshot) -> bool {
 }
 
 #[implements("FR-057-AC-9")]
-pub(crate) fn observe(work: &Snapshot, stop: bool) -> Option<Evidence> {
+pub(crate) fn observe(
+    work: &Snapshot,
+    stop: bool,
+    managed_code_lead_stop: bool,
+    deadline: Option<Instant>,
+) -> Option<Evidence> {
     let binding = &work.binding;
     let kind = match binding.kind.as_str() {
         "codex" => HarnessKind::Codex,
@@ -272,25 +306,46 @@ pub(crate) fn observe(work: &Snapshot, stop: bool) -> Option<Evidence> {
         _ => return None,
     };
     let start = Instant::now();
-    let timeout = if stop {
-        Duration::from_millis(1500)
-    } else {
-        Duration::from_secs(5)
-    };
+    #[cfg(target_os = "linux")]
+    let local_codex = kind == HarnessKind::Codex
+        && relay_core::machine_name()
+            .ok()
+            .is_some_and(|machine| machine.as_str().eq_ignore_ascii_case(&binding.machine));
+    #[cfg(not(target_os = "linux"))]
+    let local_codex = false;
+    let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    let timeout = probe_timeout(kind, stop, local_codex, managed_code_lead_stop, remaining);
     let host =
         host_for(&binding.machine, stop)?.with_timeout(timeout.saturating_sub(start.elapsed()));
-    let host = if kind == HarnessKind::Codex {
-        host.with_codex_role_lane(&binding.address)
-    } else {
-        host
-    };
-    let Ok(probe) = host.probe(&ProbeRequest {
+    let request = ProbeRequest {
         sessions: vec![SessionQuery {
             kind,
             session_id: binding.session.clone(),
         }],
         ..Default::default()
-    }) else {
+    };
+    #[cfg(target_os = "linux")]
+    let probe = if local_codex {
+        host.probe_codex_recipient(binding, &request)
+            .map_err(|_| ())
+    } else {
+        let host = if kind == HarnessKind::Codex {
+            host.with_codex_role_lane(&binding.address)
+        } else {
+            host
+        };
+        host.probe(&request).map_err(|_| ())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let probe = {
+        let host = if kind == HarnessKind::Codex {
+            host.with_codex_role_lane(&binding.address)
+        } else {
+            host
+        };
+        host.probe(&request).map_err(|_| ())
+    };
+    let Ok(probe) = probe else {
         return Some(Evidence::missing(work, "native probe failed or timed out"));
     };
     let Some(stamp) = Stamp::capture(&probe, &binding.session, &binding.pane, &binding.kind) else {
@@ -328,6 +383,41 @@ mod tests {
     use crate::lead::tests::{NOW, fixture as lead_fixture};
     use ix_trace_rs::trace;
     use std::fs;
+
+    #[test]
+    #[trace("FR-057-AC-9")]
+    fn swm1474_verified_local_codex_gets_a_bounded_native_read_budget() {
+        assert_eq!(
+            probe_timeout(HarnessKind::Codex, true, true, true, None),
+            Duration::from_secs(6)
+        );
+        assert_eq!(
+            probe_timeout(HarnessKind::Codex, false, true, false, None),
+            Duration::from_secs(9)
+        );
+        assert_eq!(
+            probe_timeout(HarnessKind::Codex, true, true, false, None),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            probe_timeout(HarnessKind::Codex, true, false, true, None),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            probe_timeout(HarnessKind::Claude, true, true, true, None),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            probe_timeout(
+                HarnessKind::Codex,
+                true,
+                true,
+                true,
+                Some(Duration::from_secs(3))
+            ),
+            Duration::from_millis(2750)
+        );
+    }
 
     fn sample(resume: &str) -> Probe {
         let home = tempfile::tempdir().unwrap();
@@ -501,5 +591,40 @@ mod tests {
         files.parent_lifecycle.identity = Some((AgentId("other".into()), None));
         probe.sessions.insert("session".into(), files);
         assert!(bind(&probe, &work).is_none());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-11")]
+    fn swm1474_role_replay_c6_observer_unknown_replays_the_lead_evaluator_result() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/swm1474-real-failures.json"
+        ))
+        .unwrap();
+        let (program, work, snapshot) = lead_fixture();
+        let reason = match fixture["C6"]["observer_gap"].as_str() {
+            Some("incomplete or conflicting native graph") => {
+                "incomplete or conflicting native graph"
+            }
+            other => panic!("unexpected C6 observer fixture: {other:?}"),
+        };
+        let observed_native = Evidence::missing(&work, reason);
+        let report = crate::lead::evaluate_with_workers(
+            &work.binding.address,
+            &program,
+            &work,
+            &snapshot,
+            NOW,
+            Some(&observed_native),
+        )
+        .unwrap();
+        let observed = format!("{}/{}", report.status, report.gaps.join(";"));
+        assert_eq!(report.status, "UNKNOWN");
+        assert!(report.gaps.iter().any(|gap| gap == reason));
+        crate::role_state::replay_case(
+            "C6-observer-unknown-incomplete-native-graph",
+            "UNKNOWN/incomplete or conflicting native graph",
+            &observed,
+            &[],
+        );
     }
 }
