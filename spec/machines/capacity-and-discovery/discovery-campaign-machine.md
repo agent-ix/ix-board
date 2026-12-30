@@ -195,13 +195,13 @@ Pre: CampaignOverloadObserved
 
 ### m13_t23r
 
-M13-T23R records the qualified M13-CampaignEndRequested boundary for Discovering to Ended.  See the owning specification for input and effect details.
+M13-T23R records the qualified campaign ending with its exact closing evidence. The capacity controller records `complete` only when full coverage is verified. E083 preserves every accepted observation in order.
 
 Pre: EndAuthorized
 
 ### m13_t23d
 
-M13-T23D records the qualified M13-CampaignDeadlineElapsed boundary for Discovering to Ended.  See the owning specification for input and effect details.
+M13-T23D reads the exact original campaign deadline as ending evidence. For incomplete coverage the capacity controller records `incomplete` and retains every accepted observation in E083.
 
 Pre: DeadlineExact
 
@@ -210,7 +210,7 @@ Pre: DeadlineExact
 | State | Description |
 |---|---|
 | Discovering | Collecting governed samples for the active host-set campaign |
-| Ended | Final campaign disposition with accepted complete observations |
+| Ended | Final campaign disposition, exact ending evidence and every accepted observation |
 
 ## Transitions
 

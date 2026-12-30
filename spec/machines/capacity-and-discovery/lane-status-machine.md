@@ -380,6 +380,8 @@ operating_contract:
 
 The continuous lane/resource status has no terminal status. A retired lane's Unavailable is final by its M09 identity and cannot be resumed. Separate capacity results and accurate cleanup evidence do not grant an admission.
 
+On a qualified M13-T12 pause branch, the current M09 Paused control record supplies evidence for E081 `unavailable`. The projection names the exact lane, resource, source and applicable rule. An independently current measurement can supply `available_capacity`, including measured zero, while the pause suppresses offers and preserves custody.
+
 ## Diagram
 
 ```mermaid

@@ -516,7 +516,7 @@ Every command has exact scope, actor, control revision and original request ID. 
 | Fact | Issuer and fields |
 |---|---|
 | E022, E023, E024, E025 | M03 supplies scope:ScopeRef, roster:RosterRef, mode:ExecutionMode and results:ValidationResult for validation. Read back E023 or the published successor receipt with the exact governing M03 record and roster; this adds no direct E023 subscription. E024 carries revision and action for program control; E025 carries final_revision and disposition for retirement. E022's direct M09 consumer remains a catalogue candidate. |
-| E060 | Qualified operator pause record carries lane:LaneAddress, control_revision:Revision and duration:Duration. An indefinite operator pause needs a declared manual-only representation or absent deadline, never duration zero. A capacity completion parks under E063 and publishes no synthetic operator pause. |
+| E060 | Qualified operator pause record carries lane:LaneAddress, control_revision:Revision, pause:enum(timed,manual_only) and duration:Duration? exactly for timed. A manual-only pause remains in force until an independently authorized control revision changes it. Capacity completion parks under E063. |
 | E061 | Qualified operator or exact clock facts, lane:LaneAddress, revision:Revision and authoritative_time:Instant. The old pause and pending drain identities retain their own boundaries. |
 | E062 | lane:LaneAddress, reason:enum(capacity,retire), deadline:DeadlineRef and the original exact control revision in the common case binding. |
 | E063, E064 | E063 lane and remaining_custody_evidence:EvidenceRef[] prove drain without becoming roster removal. E064 lane and final_disposition:Disposition fix the retained retirement receipt. |
@@ -529,7 +529,7 @@ For completion and retirement consume independent current proof from M12 (assign
 
 | Clock or policy | Proposed disposition |
 |---|---|
-| Pause | Board M09 uses the authoritative Relay control-clock domain and binds exact pause, revision and optional deadline. An indefinite pause has no timer. An explicit operator resume or superseding control revision cancels the original instance. Timed expiry can clear only the matching pause and cannot cancel a drain or retirement. |
+| Pause | Board M09 uses the authoritative Relay control-clock domain. The pause deadline rule arms only on a timed E060 with its verified duration and exact control revision. A manual-only pause starts no timer. An explicit operator resume or superseding control revision cancels the original instance. Timed expiry can clear only the matching pause and cannot cancel a drain or retirement. |
 | Drain | Capture the existing FR-041 default ceiling of four hours from the qualified drain mark, configurable in the owning policy. Bind the timer to the original drain identity and its captured value. Cancel on verified drain completion or explicit drain cancellation. Expiry only supplies CompleteDrain evidence for M14; never release custody or conclude drained. |
 | Capacity park | D-033 retains an indefinite Paused state after qualified capacity drain. Require current authorized E061 to re-enable it. M03 pause may still prevent M12 action after resume. |
 | First observed lane | D-034 keeps registration, launch and activity with M16, M25 and M10. A lane without a session still uses the same control states. |
@@ -541,7 +541,7 @@ Only a positively current Enabled control plus a positively unpaused program adm
 | Rows | Positive fixture and refusal counterpart |
 |---|---|
 | T01 | Authenticated E022 with exact current Active published program and matching registered roster lane creates once. Draft or unpublished-successor E022, foreign or stale governing revision, unknown roster, lease/time alone and duplicate creation never establish another Enabled record. |
-| T02/T06 | Current operator pause retains exact assignments and pending drain. Wrong actor, expired intent and stale control revision refuse. |
+| T02/T06 | Current operator pause retains exact assignments and pending drain. A timed E060 requires its duration. A manual-only E060 omits duration and arms no expiry. Wrong actor, expired intent and stale control revision refuse. |
 | T03/T04/T03E/T04E | Resume or exact pause expiry with known no pending drain reaches Enabled. A known pending drain reaches Draining and retains its deadline. An unknown marker or stale timer never opens capacity. |
 | T05A/T05B/T14 | Current operator or qualifying capacity authority can mark the scoped drain. A paused retirement records pending intent without free capacity. A capacity controller cannot select the retirement-only branch. |
 | T07/T13 | Explicit operator cancellation retains history and respects revised control. Timer expiry cannot cancel. |
@@ -559,4 +559,4 @@ Retain the Relay control adapters and history. Bind the Board capacity drain/rem
 
 ## Did I fully develop this?
 
-All retained control states have qualified transitions and custody cannot disappear through pause, timer or roster observation. Local command and clock codec approval, the E060 indefinite marker and the independent review are still open.
+All retained control states have qualified transitions and custody cannot disappear through pause, timer or roster observation. FR-1546 declares E060's manual-only mode. Local command and clock codec approval and independent review are still open.

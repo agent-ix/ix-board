@@ -299,7 +299,7 @@ self.m01_t05_verified = true
 
 ### M01Guard06
 
-G01-planner and G01-reason; disposition discriminator is declined.
+G01-planner and G01-reason; E014 has disposition declined and `duplicate_of` is absent.
 
 ```filament
 self.m01_t06_verified = true
@@ -307,7 +307,7 @@ self.m01_t06_verified = true
 
 ### M01Guard07
 
-G01-planner, G01-existing-checked and named exact existing ticket; discriminator is duplicate.
+G01-planner and G01-existing-checked; E014 has disposition duplicate and names the verified original request or independently resolved existing work with its resolver evidence.
 
 ```filament
 self.m01_t07_verified = true
@@ -315,7 +315,7 @@ self.m01_t07_verified = true
 
 ### M01Guard08
 
-G01-planner and G01-reason; discriminator is declined.
+G01-planner and G01-reason; E014 has disposition declined and `duplicate_of` is absent.
 
 ```filament
 self.m01_t08_verified = true
@@ -363,7 +363,7 @@ self.m01_t13_verified = true
 
 ### M01Guard14
 
-G01-reason and verified owner or delegated planner authority; no committed plan membership; qualifier is declined.
+G01-reason and verified owner or delegated planner authority; no committed plan membership. E014 has disposition declined and `duplicate_of` is absent.
 
 ```filament
 self.m01_t14_verified = true
@@ -504,14 +504,14 @@ Pre: M01Guard15Branch2
 | M01-T03 | Proposed | E011 `work.clarification_requested` | Planner | `M01Guard03`. G01-planner; this intake and one exact authorized question and requestor route | Clarifying | Send the exact clarification through the Relay M17 route; track original effect readback and arm the clock only after a verified dispatch. | E093 from Relay when it verifies dispatch, never from M01. |
 | M01-T04 | Clarifying | E320 `work.clarified` | Requester | `M01Guard04`. G01-requester and the original clarification id and intake revision match | Proposed | Record the answer and cancel the named clarification clock. | None. |
 | M01-T05 | Clarifying | E321 `work.clarification_expired` | Board clock | `M01Guard05`. This current outstanding clarification and its named clock expiry are verified | Clarifying | Record expiry and ask M14 to track a planner disposition obligation. Preserve the intake. | E084 only from its owning deadline/observation source, scoped to the exact obligation. |
-| M01-T06 | Clarifying | E014 `work.disposed` | Planner | `M01Guard06`. G01-planner and G01-reason; disposition discriminator is declined | Declined | notify requester | E093 from Relay after verified notification dispatch. |
-| M01-T07 | Proposed | E014 `work.disposed` | Planner | `M01Guard07`. G01-planner, G01-existing-checked and named exact existing ticket; discriminator is duplicate | Duplicate | link to the existing item; notify requester | E093 from Relay after verified notification dispatch. |
-| M01-T08 | Proposed | E014 `work.disposed` | Planner | `M01Guard08`. G01-planner and G01-reason; discriminator is declined | Declined | notify requester | E093 from Relay after verified notification dispatch. |
+| M01-T06 | Clarifying | E014 `work.disposed` | Planner | `M01Guard06`. G01-planner and G01-reason. Declined requires an absent `duplicate_of`. | Declined | notify requester | E093 from Relay after verified notification dispatch. |
+| M01-T07 | Proposed | E014 `work.disposed` | Planner | `M01Guard07`. G01-planner and G01-existing-checked. Duplicate requires the exact verified original request or independently resolved existing work and its resolver evidence. | Duplicate | link to the existing item; notify requester | E093 from Relay after verified notification dispatch. |
+| M01-T08 | Proposed | E014 `work.disposed` | Planner | `M01Guard08`. G01-planner and G01-reason. Declined requires an absent `duplicate_of`. | Declined | notify requester | E093 from Relay after verified notification dispatch. |
 | M01-T09 | Proposed | E013 `work.folded` | Planner | `M01Guard09`. G01-planner, G01-destination-open | Folded | add the request to the destination ticket | None. |
 | M01-T10 | Proposed | E012 `work.accepted` | Planner | `M01Guard10`. G01-planner, G01-scope, G01-existing-checked, G01-acceptance and G01-project. Ticket readback is a postcondition | Accepted | Reserve a single exact protected tracker creation or binding intent through M31; perform with the original key only after permission, then retain the verified ticket receipt. | E012 carries a ticket only when acceptance includes verified ticket readback. Request exact M06 case bootstrap after protected Linear readback. The Board case controller commits and issues E330, with E012 as the intake origin. |
 | M01-T12 | Accepted | E026 `plan.item_added` | Planner | `M01Guard12`. G01-ticket-readback; current published plan membership resolves the exact intake ticket | Planned | none | None. |
 | M01-T13 | Accepted | E013 `work.folded` | Planner | `M01Guard13`. G01-planner and G01-destination-open; no committed plan membership; exact tracker fold/disposition readback | Folded | Complete the exact intake-created ticket disposition through M31 before committing Folded. | None. |
-| M01-T14 | Accepted | E014 `work.disposed` | Planner or owner | `M01Guard14`. G01-reason and verified owner or delegated planner authority; no committed plan membership; qualifier is declined | Declined | Complete the allowed tracker cancellation via M31, and reconcile any existing M06 case; retain the cancellation readback. | E048 is the authorized M06 cancellation, where a case already exists. |
+| M01-T14 | Accepted | E014 `work.disposed` | Planner or owner | `M01Guard14`. G01-reason and verified owner or delegated planner authority. No committed plan membership. Declined requires an absent `duplicate_of`. | Declined | Complete the allowed tracker cancellation via M31, and reconcile any existing M06 case; retain the cancellation readback. | E048 is the authorized M06 cancellation, where a case already exists. |
 | M01-T15-01 | Proposed | E008 `effect.uncertain` | Provider adapter | `M01Guard15Branch1`. Exact admitted event, authenticated source and current binding. | Proposed | Reconcile the original protected operation through M31. No new create is permitted. See T10 before committing Accepted. | Report divergence to E211 only through its owner. |
 | M01-T15-02 | Accepted | E008 `effect.uncertain` | Provider adapter | `M01Guard15Branch2`. Exact admitted event, authenticated source and current binding. | Accepted | Reconcile the original protected operation through M31. No new create is permitted. See T10 before committing Accepted. | Report divergence to E211 only through its owner. |
 
@@ -564,7 +564,7 @@ The source descriptions of false or refusal apply only when the named authority 
 | E011 `work.clarification_requested` | Planner | `work_request` | — | `request:WorkRequest`, `missing_information:ClarificationQuestion[]` |
 | E012 `work.accepted` | Planner | `work_request` | — | `request:WorkRequest`, `ticket:Ticket?`, `acceptance:DecisionRef`. A ticket reference requires verified readback. |
 | E013 `work.folded` | Planner | `work_request` | — | `request:WorkRequest`, `destination_ticket:Ticket` |
-| E014 `work.disposed` | Planner | `work_request` | — | `request:WorkRequest`, `outcome:enum(duplicate,declined)`, `reason:Reason` |
+| E014 `work.disposed` | Planner | `work_request` | — | `request:WorkRequest`, `outcome:enum(duplicate,declined)`, `reason:Reason`, `duplicate_of:Choice(request:WorkRequest,resolved:VerifiedDuplicateTarget)?`. The exact verified target is required only for duplicate. |
 | E026 `plan.item_added` | Planner | `plan` | — | `ticket:Ticket`, `scope:ScopeRef`, `specification:SpecRef`, `order:Ordinal` |
 | E320 `work.clarified` | Requester | `work_request` | — | `request:WorkRequest`, `answer:ClarificationAnswer` |
 | E321 `work.clarification_expired` | Board clock | `work_request` | — | `request:WorkRequest`, `due_at:Instant`, `deadline:DeadlineRef` |
@@ -626,8 +626,8 @@ Breadth-first enumeration of the normalized transition graph reaches 7 of 7 decl
 | M01-03 | Ticket and case ownership | Commit Accepted only after exact tracker ticket readback and attach one ticket to the intake. The Board case controller may create the single ticket case with an intake origin after that verified readback. Otherwise M04 membership can qualify a plan-origin case only when the same protected case-store comparison proves no intake-origin case was committed. Either path binds the exact Linear ticket, preserves the winning original origin, and issues E330 after commit. Plan placement is still required for Ready. M01 routes E093, E330 and E048 to their fact owners. |
 | M01-04 | Pre-commit uncertainty | T15 observes an original unresolved intent even before T10 can commit; reconcile it in Proposed. If replay after a committed acceptance has the same intent, reconcile in Accepted without issuing another create. |
 
-Confirm whether E010 `origin` can carry the M69 producer correlation without a separate registered kind and confirm ownership of the E321 draft codec with SWM-1546. E014's `duplicate` variant needs the exact existing-item target required by T07. Keep affected provider rows held until the catalogue accepts the required shapes.
+Confirm whether E010 `origin` can carry the M69 producer correlation without a separate registered kind and confirm ownership of the E321 draft codec with SWM-1546. Keep the affected E010 and E321 provider rows held pending those bindings.
 
 ## Verification status
 
-The structural check covers 7 states and 13 typed operating alternatives. The ticket records the independent design assessment. The owner still needs to decide the clarification deadline. The catalogue needs the exact intake and duplicate-result payloads.
+The structural check covers 7 states and 13 typed operating alternatives. The ticket records the independent design assessment. The owner still needs to decide the clarification deadline.
