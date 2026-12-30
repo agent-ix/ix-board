@@ -255,13 +255,13 @@ fn only_current_unambiguous_lane_evidence_permits_a_start() {
 #[test]
 #[trace("FR-057-AC-6", "FR-057-AC-14", "FR-057-AC-20")]
 fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
-    let (mut program, work, mut data) = fixture();
+    let (mut program, work, mut data, pulls) = pr_fixture(5655);
     assert!(work.paused.is_none());
     let mut body = program.to_body().unwrap();
     body["lanes"][0]["binding"] = json!({
         "role":"coder",
         "domain":"agent-ix/example",
-        "request":{"id":"driver","ticket":"QSL-2","scope_set_at_ms":42}
+        "request":{"id":"driver","ticket":"QSL-2","scope_set_at_ms":42,"pr":5655}
     });
     program = ProgramScope::from_body("QSL", &body).unwrap();
     data.issues[1]
@@ -276,7 +276,7 @@ fn swm1474_role_replay_truthful_blocked_case_records_the_missing_pause() {
     .unwrap();
     assert_eq!(blocked.result, crate::role_state::TurnResult::Blocked);
 
-    let report = decide(LANE, &program, &work, &data, NOW, &Default::default()).unwrap();
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     let refusal = report
         .gaps
         .iter()
