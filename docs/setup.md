@@ -63,6 +63,7 @@ ttl_seconds = 300
 plan_tier = "business"
 quota_share = 0.25
 quota_reserve = 0.1
+quota_operator_share = 0.1
 ```
 
 `IX_BOARD_CACHE_TTL_SECONDS` overrides the file lifetime. It must be a positive
@@ -77,11 +78,16 @@ coordinator guard behind the Stop hook stays fast and waits at most five
 seconds. A holder that has exited releases the lock at once.
 
 `IX_BOARD_LINEAR_PLAN_TIER`, `IX_BOARD_LINEAR_AUTH_MODE`,
-`IX_BOARD_LINEAR_QUOTA_SHARE`, and `IX_BOARD_LINEAR_QUOTA_RESERVE` override Linear settings.
+`IX_BOARD_LINEAR_QUOTA_SHARE`, `IX_BOARD_LINEAR_QUOTA_RESERVE`, and
+`IX_BOARD_LINEAR_QUOTA_OPERATOR_SHARE` override Linear settings.
 The default tier is `free`; supported tiers are `free`, `basic`, `business`, and
 `enterprise`. Auth modes are `api_key` and `oauth`, with `api_key` the default.
 Quota share must be finite and satisfy `0 < share <= 0.5`; the default is 0.5.
-The additional reserve defaults to 0.1 of that allocation.
+The reserve defaults to 0.1 of that share. The share, less the reserve, is the local
+allocation that applies only while no live observation of Linear's remaining quota exists.
+The operator share must satisfy `0 < share <= 0.5`; the default is 0.1. It is the part of the
+server limit, or of the local allocation, that background calls leave for operator calls.
+See [Cache](how-it-works.md#cache).
 
 Hourly fallback limits are 2,500 requests and 3,000,000 complexity for API keys,
 or 5,000 requests and 2,000,000 complexity for OAuth. Free and basic use these

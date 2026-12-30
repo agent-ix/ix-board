@@ -373,7 +373,7 @@ fn native_callback_assignment(
     Ok((work, epoch, callback))
 }
 
-fn native_registration_matches(
+pub(super) fn native_registration_matches(
     registrations: &[relay_core::Registration],
     binding: &relay_work_wire::Binding,
     now_ms: i64,

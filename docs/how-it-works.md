@@ -48,14 +48,34 @@ reservation exactly once. Missing cost information and unobserved requests keep
 their conservative estimates. Response headers supply actual limits and reset times.
 Local accounting uses a fixed window and generation, independent of rolling server
 reset headers. Late responses cannot refund charges from a newer local window.
-Server observations keep each remaining value with its own expiry and pending charges.
-A reset from another response cannot prolong an older reserve hold. Expired observations
-leave server headroom unknown; the configured local allocation still applies.
-Storage retains up to 131,072 paired observations. This covers the largest documented
-fallback allowance across adjacent full-window bursts with a one-window evidence horizon.
-Longer observation horizons or larger server-reported limits can reach this finite bound.
-A discarded constraint causes an unknown-evidence hold until its owning deadline.
-Increasing storage capacity preserves any such hold already recorded by an older client.
+
+Linear's own remaining quota decides admission. A call is admitted when the latest observed
+remaining value, plus the refill since then, minus the charges since then, stays at or above
+the reserve. Linear's limit is a leaky bucket: it refills all the time, by the full limit in
+one window. The window is the reset time of the answer minus the time it was observed. A hold
+ends when the refill clears it, not at that reset time. The credit never exceeds the limit.
+Every host and tool that spends the same allowance is counted by that number, so no host is
+held by a fixed slice of it. A newer response replaces an older observation. Responses to
+overlapping requests have no known server order, so the lower one governs until it expires
+or is replaced. A reset from another response cannot prolong a hold. A request that never got
+an answer stays charged for one window and is then dropped.
+
+The local allocation is a fallback. It limits a dimension only when no live server
+observation exists for it: none was recorded, or the last one expired.
+
+Operator calls keep a share of the quota. A command that a person or a coordinator runs by
+hand is an operator call: `fleet assign`, `fleet status`, `fleet capacity`, `scope`,
+`program`, `lead case-adopt`, `lead recover`, `coordinator check`, `agents`, `factory`, `auth`, the review readbacks and the plan commands other than the controller.
+Every other command is a background call, including `plan controller`, `flow`, `review post`,
+`review merge-ready`, `cadence` and any command the list does not name. With a 5,000-request
+limit and default settings, operator calls stop at 250 remaining (the reserve) and background
+calls stop at 750 (the reserve plus an operator share of 500). In the fallback, operator calls
+stop at 2,250 used and background calls at 2,025. A timer that runs an operator command can
+set `IX_BOARD_REQUEST_CALLER` to its own label, such as `display.scope`, to be counted as a
+background call.
+
+Storage retains up to 131,072 paired observations. A discarded observation causes an
+unknown-evidence hold until its owning deadline.
 Status summarizes nonblocking evidence by dimension and retains every active blocker.
 Server rate limits persist across processes; absent retry metadata means a 60-second cooldown.
 No request starts during cooldown, and commands do not sleep or retry.
@@ -66,13 +86,13 @@ command, program, and lane for the preceding hour without credentials or network
 accounting starts with the upgraded client; earlier aggregate quota records are not attributed
 retroactively. The caller list is local cache data and includes only requests admitted at the
 shared quota boundary.
-Run `ix-board cache requests --by-run` to see what each run of a command asked: its identity,
-the number of requests, how many of them observe, and the number by GraphQL operation. Use
-`--last 6h` to look back further, `--program` for one program and `--json` for the same data. A
-plan controller run may make eight Linear requests to observe. The report lists it also when it
-made none, with the evidence it deferred to a later run.
-The labeled `decision` evaluates one GraphQL request with a 10,000-unit complexity estimate.
-Its `blockers` distinguish local allocation, locally enforced server reserve, and actual server cooldown.
+Each caller row shows its class, `operator` or `background`.
+The text starts with one `gate:` line for operator calls and one for background calls. Each
+line says whether the gate is open or held, what decides it, and the numbers behind it.
+JSON has the same facts in `admission`.
+The labeled `decision` evaluates one operator GraphQL request with a 10,000-unit complexity estimate.
+Its `blockers` distinguish the local fallback allocation, the operator share, the locally
+enforced server reserve, and actual server cooldown.
 Each blocker carries its owning deadline and limiting dimension. `next_reevaluation_at`
 is the earliest transition; another blocker can still prevent admission then.
 Only an actual server cooldown populates an active `rate_limit_until`.
@@ -88,6 +108,12 @@ refusal, source failure, or lock refusal. Native summary callers obtain the same
 metadata through `summary_snapshot_cached_with_outcome()`. The captured quota decision
 belongs to that attempt. Bounded reads retain the decision through this accessor
 while preserving their existing typed errors and strict refusal of stale data. Older envelopes with absent outcome metadata read as unknown.
+
+Run `ix-board cache requests --by-run` to see what each run of a command asked: its identity,
+the number of requests, how many of them observe, and the number by GraphQL operation. Use
+`--last 6h` to look back further, `--program` for one program and `--json` for the same data. A
+plan controller run may make eight Linear requests to observe. The report lists it also when it
+made none, with the evidence it deferred to a later run.
 
 `IX_BOARD_CACHE_PATH` selects the database path. See [setup](setup.md#cache-location)
 for the default locations. `scope hygiene` also stores its most recent baseline

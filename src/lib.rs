@@ -40,6 +40,7 @@ pub mod program_registry;
 pub mod program_review;
 pub mod program_store;
 pub mod quota;
+mod quota_admission;
 mod quota_decision;
 mod read_bound;
 pub mod reconcile;

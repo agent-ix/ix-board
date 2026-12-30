@@ -513,6 +513,58 @@ fn validate_lane(policy: &Policy) -> Checked {
             "lane Stop allow lacks positive authority, child, disposition or HALT evidence",
         ));
     }
+    validate_awaiting_assignment(policy)
+}
+
+fn validate_awaiting_assignment(policy: &Policy) -> Checked {
+    use FactSource::{LaneScope, NativeJournal, ProtectedCase};
+    let mut empty = policy
+        .rules()
+        .flat_map(|rule| rule.branches.iter().map(move |branch| (rule, branch)))
+        .filter(|(_, branch)| branch.effect.result == EffectResult::AwaitAssignment);
+    let Some((rule, branch)) = empty.next() else {
+        return Ok(());
+    };
+    let required = [
+        ("lane_unassigned_verified", LaneScope),
+        ("lane_case_absence_verified", ProtectedCase),
+        ("lane_native_stop_verified", NativeJournal),
+    ];
+    let effect = &branch.effect;
+    if empty.next().is_some()
+        || policy.format != PolicyFormat::V2
+        || !policy.lane_rules.first().is_some_and(|rule| {
+            rule.id == "LaneAuthorityRequired"
+                && rule.branches.first().is_some_and(|branch| {
+                    branch.requires == ["lane_authority_missing"]
+                        && branch.effect.result == EffectResult::Hold
+                        && branch.effect.select == Some(Selector::MissingLaneSource)
+                })
+        })
+        || !policy
+            .lane_rules
+            .get(1)
+            .is_some_and(|lane| lane.id == rule.id)
+        || rule.id != "LaneAwaitingFleetAssignment"
+        || rule.branches.len() != 1
+        || branch.requires.len() != required.len()
+        || required.iter().any(|(fact, source)| {
+            !branch.requires.iter().any(|required| required == fact)
+                || policy.fact_sources(fact) != Some(std::slice::from_ref(source))
+        })
+        || effect.select != Some(Selector::VerifiedEmptyLane)
+        || effect.tracker_read != Some(TrackerRead::None)
+        || !plain_effect(effect)
+        || !no_operation(effect)
+        || effect.instruction.is_some()
+        || effect.disposition.is_some()
+        || effect.substate.is_some()
+        || effect.delivery.is_some()
+        || effect.lifecycle.is_some()
+        || !effect.matching.is_empty()
+    {
+        return Err(InvalidPolicy("invalid verified empty native Stop rule"));
+    }
     Ok(())
 }
 
@@ -722,6 +774,7 @@ fn valid_selector(effect: &Effect) -> bool {
     };
     match effect.select {
         None => true,
+        Some(Selector::VerifiedEmptyLane) => effect.result == EffectResult::AwaitAssignment,
         Some(Selector::MissingLaneSource) => {
             effect.instruction == Some(VerifyLaneAssignment) && effect.result == Hold
         }
