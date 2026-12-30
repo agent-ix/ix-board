@@ -24,6 +24,7 @@ evaluate current scoped evidence. Historical events only trigger a recheck.
 | FR-058-AC-2 | Only an idle, unpaused lane with a closed turn, verified work inactivity, empty input, current session, exact ticket assignment and an actionable decision can receive one reminder. Recheck the scope and session before the request. Observation cannot spend a claim. A queued outcome does not establish delivery. | Test |
 | FR-058-AC-3 | `lead recover` reconciles an explicit program or lane. `--watch` anchors its work-event cursor before the initial read, coalesces a batch, and reconciles on the fleet tick interval for transitions without an event. `fleet tick --recovery` uses the same evaluation and requires an explicit program. Only explicit enforcement permits a wake. Preserve unknown evidence and handle replay without repeating a duty. | Test |
 | FR-058-AC-4 | Anchor work and coordination streams before reading live state. Coalesce relevant lane events and refresh only affected roster members. Discard raw tool chatter, foreign programs and unsupported event versions. Program changes, reconnects and the independent periodic deadline trigger full reconciliation. Events cannot authorize a wake. | Test |
+| FR-058-AC-5 | A declared accepted build wait can continue on a replacement Codex process only on the same verified host, lane, pane and attached thread, with the old process absent and the exact program, scope revision, ticket epoch, case and build attempt current. Relay changes only the recipient process on the unexpired lease. The retained Stop and case lease prove the original acceptance. A reminder and its recipient readback still require the exact terminal attempt, and the recipient readback requires the same spent claim. A missing or expired lease cannot authorize continuation. | Test |
 
 An enforced watch may explicitly register a wait for a Codex lead after verifying
 the program authority, current native session, exact live lane and scope, ticket
@@ -76,6 +77,17 @@ registered lease and accepted Stop. Do not open or consult a tracker source or
 cached snapshot for this route. Journal the native decision with the same
 scope, attempt and receipt identities. Legacy wake behavior and ordinary
 tracker-derived duties retain their current evidence requirements.
+
+When Codex resumes the same thread, verify the session attached to the current
+Herdr pane, the current process's native activity and the absence of the former
+process on that host. A local shell completion used to report the attached
+thread does not advance the model turn. The accepted Stop and the case lease
+remain bound to the former process. The protected case projection for that
+process is scoped to the accepted build continuation, including the check for
+independent canonical moves. Applying this projection does not authorize
+ordinary case moves or another Stop on the replacement process. A resumed wait
+uses the existing Relay lease and its remaining retention window without
+extending its expiry or resetting the one delivery claim.
 
 ## Dependencies
 
