@@ -82,8 +82,6 @@ relationships:
     target: ix://agent-ix/ix-board/E074
   - type: raises
     target: ix://agent-ix/ix-board/E341
-  - type: raises
-    target: ix://agent-ix/ix-board/E071
 operating_contract:
   owner: ix://agent-ix/ix-board/FR-1572
   subject: ix://agent-ix/ix-board/M12-AssignmentOwnershipEpoch
@@ -666,7 +664,7 @@ operating_contract:
 
 [Owning specification](FR-1572-assignment-ownership-epoch.md) records guard evidence, operating effects, migrations, and diagnostic rows that select no state advance. The numbered event IDs are provisional reference bindings until the shared catalogue and exact production authorities are approved. Each local candidate input lists its own wire and authority dependencies without claiming a catalogue allocation.
 
-Creation is the M07-authorized Board proposal that records E071. It does not enter a transition with a nonexistent source. The Board authority owns all state changes. Input actor labels resolve to the qualified role and source declared in FR-1572, even where the Board accepts external evidence. The grant authority publishes its own grant references to the assignment decision. For dynamic transfer restoration each prior-state alternative is distinguished by the preserved prior state and custody guard.
+The Board creates Proposed from the exact original proposal qualified by M07. The durable proposal and its case bindings are sufficient for every eligible declared task kind. When there is an applicable ordered tracker-backed proposal, E071 projects the coordinator's original record with its real ticket list and can supply attributed evidence. The Board authority owns state changes and preserves the issuing authority of each input, including the original grant authority. Transfer restoration verifies the preserved prior state and custody guard before selecting its destination.
 
 ## Diagram
 
