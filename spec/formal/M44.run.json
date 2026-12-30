@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "M44.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/M44/partial-landing",
+        "document": "M44",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "partialLandingPreservesOutcomes",
+      "arguments": []
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m46-clocks.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/M46/qualified-clock-assurance",
+        "document": "M46",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "checkM46Clocks",
+      "arguments": []
+    }
+  }
+}
