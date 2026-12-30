@@ -1,0 +1,22 @@
+{
+  "C6": {
+    "observer_gap": "incomplete or conflicting native graph"
+  },
+  "C5": {
+    "job": "redacted-build-job",
+    "build_state": "succeeded",
+    "native_availability": "collection_timeout",
+    "wake_registered": false,
+    "turn_after_stop": "open"
+  },
+  "D1": {
+    "ticket": "SWM-1458",
+    "blocker": "SWM-1389",
+    "evidence": "linear:SWM-1389",
+    "held_request": "SWM-1458"
+  },
+  "A3": {
+    "ticket": "SWM-1388",
+    "pre_restart_session": "redacted-session"
+  }
+}

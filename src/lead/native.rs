@@ -502,4 +502,39 @@ mod tests {
         probe.sessions.insert("session".into(), files);
         assert!(bind(&probe, &work).is_none());
     }
+
+    #[test]
+    #[trace("FR-057-AC-11")]
+    fn swm1474_role_replay_c6_observer_unknown_replays_the_lead_evaluator_result() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/swm1474-real-failures.json"
+        ))
+        .unwrap();
+        let (program, work, snapshot) = lead_fixture();
+        let reason = match fixture["C6"]["observer_gap"].as_str() {
+            Some("incomplete or conflicting native graph") => {
+                "incomplete or conflicting native graph"
+            }
+            other => panic!("unexpected C6 observer fixture: {other:?}"),
+        };
+        let observed_native = Evidence::missing(&work, reason);
+        let report = crate::lead::evaluate_with_workers(
+            &work.binding.address,
+            &program,
+            &work,
+            &snapshot,
+            NOW,
+            Some(&observed_native),
+        )
+        .unwrap();
+        let observed = format!("{}/{}", report.status, report.gaps.join(";"));
+        assert_eq!(report.status, "UNKNOWN");
+        assert!(report.gaps.iter().any(|gap| gap == reason));
+        crate::role_state::replay_case(
+            "C6-observer-unknown-incomplete-native-graph",
+            "UNKNOWN/incomplete or conflicting native graph",
+            &observed,
+            &[],
+        );
+    }
 }
