@@ -28,12 +28,6 @@ relationships:
     target: ix://agent-ix/ix-board/E194
   - type: raises
     target: ix://agent-ix/ix-board/E195
-  - type: raises
-    target: ix://agent-ix/ix-board/M46-FindingUnansweredArmed
-  - type: raises
-    target: ix://agent-ix/ix-board/M46-FindingVerificationArmed
-  - type: raises
-    target: ix://agent-ix/ix-board/M46-FindingSettled
 operating_contract:
   owner: ix://agent-ix/ix-board/M46
   subject: ix://agent-ix/ix-board/M46
@@ -241,28 +235,28 @@ operating_contract:
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
+      emitted_events: []
     - id: M46-T028
       operation: m46_t028
       event: ix://agent-ix/ix-board/E194
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
+      emitted_events: []
     - id: M46-T029
       operation: m46_t029
       event: ix://agent-ix/ix-board/E194
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
+      emitted_events: []
     - id: M46-T030
       operation: m46_t030
       event: ix://agent-ix/ix-board/E194
       actor: verification_request
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingVerificationArmed]
+      emitted_events: []
     - id: M46-T031
       operation: m46_t031
       event: ix://agent-ix/ix-board/E194
@@ -276,28 +270,28 @@ operating_contract:
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T033
       operation: m46_t033
       event: ix://agent-ix/ix-board/E195
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T034
       operation: m46_t034
       event: ix://agent-ix/ix-board/E195
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T035
       operation: m46_t035
       event: ix://agent-ix/ix-board/E195
       actor: independent_reviewer
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T036
       operation: m46_t036
       event: ix://agent-ix/ix-board/E195
@@ -325,7 +319,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T040
       operation: m46_t040
       event: ix://agent-ix/ix-board/E196
@@ -339,7 +333,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T042
       operation: m46_t042
       event: ix://agent-ix/ix-board/E420
@@ -353,7 +347,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T044
       operation: m46_t044
       event: ix://agent-ix/ix-board/E196
@@ -367,7 +361,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T046
       operation: m46_t046
       event: ix://agent-ix/ix-board/E420
@@ -381,7 +375,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T048
       operation: m46_t048
       event: ix://agent-ix/ix-board/E196
@@ -395,7 +389,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T050
       operation: m46_t050
       event: ix://agent-ix/ix-board/E420
@@ -409,7 +403,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T052
       operation: m46_t052
       event: ix://agent-ix/ix-board/E196
@@ -423,7 +417,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T054
       operation: m46_t054
       event: ix://agent-ix/ix-board/E420
@@ -437,7 +431,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T056
       operation: m46_t056
       event: ix://agent-ix/ix-board/E196
@@ -451,7 +445,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T058
       operation: m46_t058
       event: ix://agent-ix/ix-board/E420
@@ -465,7 +459,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T060
       operation: m46_t060
       event: ix://agent-ix/ix-board/E196
@@ -479,7 +473,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T062
       operation: m46_t062
       event: ix://agent-ix/ix-board/E420
@@ -493,7 +487,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T064
       operation: m46_t064
       event: ix://agent-ix/ix-board/E196
@@ -507,7 +501,7 @@ operating_contract:
       actor: review_authority
       guard_mode: clause
       permitted_effects: []
-      emitted_events: [ix://agent-ix/ix-board/M46-FindingSettled]
+      emitted_events: []
     - id: M46-T066
       operation: m46_t066
       event: ix://agent-ix/ix-board/E420
@@ -1969,7 +1963,7 @@ E421 retirement was recorded on dev-team `ffb2132acaa24be1be8c1a476dce228d046e6d
 
 ### Clocks and scope
 
-M14 owns the original unanswered and verification duty clocks. The typed M46-FindingClockPolicy declares the source domains and unset duration values. M46-FindingUnansweredArmed projects only the committed Open admission; M46-FindingVerificationArmed projects only a qualified E194 that has durably committed the exact AwaitingVerification scope and a fresh configured clock. Neither a staged source receipt nor a retry replaces the original age. M46-FindingSettled is emitted only by a verified terminal disposition or durable successor/carry discharge commit, for each exact matching original armed kind and instance. StillOpen, a lead read receipt, unrelated or stale E195/E196/E420, and an unverified carry leave the original deadline intact. The M45 reviewer assignment clock and original M14 duty retain their own sources. Exact expiry is read from M14's E085 ResolveFindings or ObtainReview duty, without an added subscription.
+M14 owns the original unanswered and verification duty clocks. M46-FindingClockPolicy declares source domains and unset duration values. A qualified finding admission, verification or terminal outcome commits independently of any optional timer. Then the local [M46-FindingClockProjection](ix://agent-ix/ix-board/M46-FindingClockProjection) reads the exact original M14 duty and commit for each applicable configured or armed instance. It alone publishes the matching arm or terminal clock settlement. StillOpen, a lead read receipt, stale or unrelated E195/E196/E420 and unverified carry preserve original deadline and age. E085 remains an exact owning M14 due readback, with no added subscription.
 
 ### T3 §9 dispositions and joined boundaries
 

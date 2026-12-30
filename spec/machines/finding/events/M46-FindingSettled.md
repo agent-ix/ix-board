@@ -9,7 +9,7 @@ relationships:
 ---
 # [M46-FindingSettled] Finding disposition or carry committed
 
-M46 publishes this cancellation only from an exact durable terminal finding commit or durable qualified carry/discharge of the exact original case/finding/review. Bind the original clock policy, issuer, kind, instance and proposal scope when applicable. Publish once per matching armed instance in the terminal commit or its idempotent outbox. Raw E195/E196/E420, StillOpen, a read receipt, stale scope, or a missing carry do not cancel any clock and do not reset original age.
+M46 publishes this cancellation only from an exact durable terminal finding commit or durable qualified carry/discharge of the exact original case/finding/review. Bind the original clock policy, issuer, kind, instance and proposal scope when applicable. Publish once per matching actually armed instance from the independent owner readback post-commit projection. The core terminal commit has no clock output. Raw E195/E196/E420, StillOpen, a read receipt, stale scope, or a missing carry do not cancel any clock and do not reset original age. The [M46-FindingClockProjection](ix://agent-ix/ix-board/M46-FindingClockProjection) binding publishes this only after scoped readback of the original durable core commit and a current applicable owner instance. An absent, already projected or unknown instance produces no new occurrence.
 
 This is a Board-local typed design projection. It adds no numbered source subscription or write authority at a source owner.
 

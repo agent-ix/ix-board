@@ -9,7 +9,7 @@ relationships:
 ---
 # [M46-FindingVerificationArmed] Finding verification clock armed
 
-After the exact E194 for the current proposal commits AwaitingVerification, M46 projects the original configured M14 verification timer from its owning readback. A reused receipt, read or StillOpen cannot reset it. Later requests preserve the outstanding clock's original age and deadline unless an authentic and separately authorized M14 clock operation applies.
+After the exact E194 for the current proposal commits AwaitingVerification, M46 projects the original configured M14 verification timer from its owning readback. A reused receipt, read or StillOpen cannot reset it. Later requests preserve the outstanding clock's original age and deadline unless an authentic and separately authorized M14 clock operation applies. The [M46-FindingClockProjection](ix://agent-ix/ix-board/M46-FindingClockProjection) binding publishes this only after scoped readback of the original durable core commit and a current applicable owner instance. An absent, already projected or unknown instance produces no new occurrence.
 
 This is a Board-local typed design projection. It adds no numbered source subscription or write authority at a source owner.
 
