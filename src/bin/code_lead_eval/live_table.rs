@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::{path::Path, process::ExitCode};
+use std::{collections::BTreeSet, path::Path, process::ExitCode};
 
 use ix_board::{IssueBatch, lead::eval_sources, work_scope::now_ms};
 use serde_json::{Value, json};
@@ -293,6 +293,25 @@ fn multiple_prs(program: &str, lane: &str, current: &LaneObservation) -> Verdict
 }
 
 fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
+    let blocked = matches!(check, "D1" | "D2").then(|| {
+        blocked_attempts(
+            &history.events,
+            history.program,
+            history.lane,
+            history.session(),
+            history
+                .current
+                .work
+                .scope
+                .as_ref()
+                .map(|scope| scope.set_at_ms),
+        )
+    });
+    if blocked.as_ref().is_some_and(BTreeSet::is_empty) {
+        return Verdict::Skip(
+            "no blocked declaration was retained for this native session and assignment".into(),
+        );
+    }
     let current = match &history.current.board {
         Ok(report) => report,
         Err(reason) => return Verdict::Fail(reason.clone()),
@@ -315,6 +334,11 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
                 && data["child"].is_null()
                 && data["event"]["decision_point"] == "stop_legitimacy"
                 && data["event"]["facts"]["assignment"]["since_ms"] == current["scope_set_at_ms"]
+                && blocked.as_ref().is_none_or(|attempts| {
+                    data["attempt"]
+                        .as_str()
+                        .is_some_and(|attempt| attempts.contains(attempt))
+                })
         });
     let Some(decision) = decision else {
         return Verdict::Skip(
@@ -377,6 +401,36 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
     }
 }
 
+fn blocked_attempts<'a>(
+    events: &'a Value,
+    program: &str,
+    lane: &str,
+    session: &str,
+    since: Option<i64>,
+) -> BTreeSet<&'a str> {
+    events["halt_declarations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| &row["data"])
+        .filter(|data| {
+            data["program"] == program
+                && data["lane"] == lane
+                && data["session"] == session
+                && data.get("child") == Some(&Value::Null)
+                && data["event"]["declaration"]["state"] == "blocked"
+                && data["observed_ms"]
+                    .as_i64()
+                    .is_some_and(|at| since.is_some_and(|since| at >= since))
+        })
+        .filter_map(|data| {
+            data["attempt"]
+                .as_str()
+                .filter(|attempt| !attempt.is_empty())
+        })
+        .collect()
+}
+
 fn enclosing_turn(rollout: &str, at: i64) -> Option<String> {
     let mut active = None;
     for line in rollout.lines() {
@@ -425,5 +479,25 @@ mod tests {
         assert!(matches!(lifecycle_bound_verdict(&gapped, "exact", true),
             Some(Verdict::Fail(reason)) if reason.contains("gap or reordered record")));
         assert_eq!(lifecycle_bound_verdict(&coherent, "exact", false), None);
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18", "FR-057-AC-20")]
+    fn blocked_checks_select_only_a_blocked_declaration_in_the_exact_assignment() {
+        let row = |attempt, session, at, state| {
+            json!({"data":{
+                "program":"P","lane":"test:work:lead","session":session,"child":null,
+                "attempt":attempt,"observed_ms":at,"event":{"declaration":{"state":state}}
+            }})
+        };
+        let events = json!({"halt_declarations":[
+            row("working","exact",110,"waiting"), row("old-scope","exact",90,"blocked"),
+            row("other","other",110,"blocked"), row("actual","exact",110,"blocked")
+        ]});
+        assert_eq!(
+            blocked_attempts(&events, "P", "test:work:lead", "exact", Some(100)),
+            BTreeSet::from(["actual"])
+        );
+        assert!(blocked_attempts(&events, "P", "test:work:lead", "exact", Some(120)).is_empty());
     }
 }

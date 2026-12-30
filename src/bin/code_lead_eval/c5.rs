@@ -190,7 +190,7 @@ pub(crate) fn evaluate_live(
         ));
     }
     Verdict::Skip(format!(
-        "completed native turn has no attributable accepted waiting Stop; {detail}"
+        "completed native turn has no uniquely attributable accepted waiting Stop; boundary-second receipts need finer native timing; {detail}"
     ))
 }
 
@@ -403,6 +403,11 @@ fn accepted_live_wait(
     let event = &decision["event"];
     let facts = &event["facts"];
     if event["answer"] != "allow"
+        || !decision["observed_ms"].as_u64().is_some_and(|at| {
+            // Floor-second native boundaries cannot assign a same-second Board
+            // decision to one of two adjacent turns.
+            (turn.started_at_ms.saturating_add(1000)..end).contains(&at)
+        })
         || facts["open_obligation"] != Value::Null
         || facts.get("open_obligation").is_none()
         || facts["decision_inputs"]["evidence_unavailable"] != false
@@ -575,6 +580,13 @@ mod tests {
         assert!(matches!(
             evaluate_live(&sample, before.clone(), after.clone(), Ok(events.clone())),
             Verdict::Pass(_)
+        ));
+        let mut boundary = events.clone();
+        boundary["halt_declarations"][0]["data"]["observed_ms"] = json!(102100);
+        boundary["halt_declarations"][1]["data"]["observed_ms"] = json!(102100);
+        assert!(matches!(
+            evaluate_live(&sample, before.clone(), after.clone(), Ok(boundary)),
+            Verdict::Skip(reason) if reason.contains("boundary-second")
         ));
         let mut competing = events["halt_declarations"][0].clone();
         competing["data"]["attempt"] = json!("different-stop-attempt");
