@@ -271,7 +271,7 @@ mod tests {
                 self.updates.set(self.updates.get() + 1);
                 self.closed.set(true);
                 return Ok(json!({"issueUpdate":{"success":true,
-                    "issue":{"completedAt":"1970-01-01T00:00:10.045Z"}}}));
+                    "issue":{"id":ISSUE,"identifier":FIRST,"completedAt":"1970-01-01T00:00:10.045Z"}}}));
             }
             assert!(query.contains("query CompleteStates"));
             assert!(variables["id"] == FIRST || variables["id"] == ISSUE);
@@ -521,7 +521,7 @@ mod tests {
                         })
                         .unwrap();
                     assert_eq!(intent_count, 1);
-                    tracker.complete_exact_with_date(issue)
+                    tracker.complete_exact_with_date(issue, FIRST)
                 },
                 now_ms,
             },
@@ -591,7 +591,7 @@ mod tests {
         let settled = evaluate_case(policy, &closed, None).unwrap();
         assert_eq!(settled.resolution, Resolution::Matched);
         assert_eq!(settled.effect.result, EffectResult::Settled);
-        assert_eq!(due_stop_tickets(policy, &view).unwrap(), [NEXT]);
+        assert_eq!(due_stop_tickets(policy, &view, |_| false).unwrap(), [NEXT]);
         let issue = |id: &str, ticket: &str, state: &str, kind: &str, completed_at| {
             serde_json::from_value(json!({
                 "id":id,"identifier":ticket,"title":ticket,"state":state,"state_name":state,
@@ -694,20 +694,123 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-27")]
+    fn tracker_done_without_a_mutation_acknowledgment_holds_an_authorized_case() {
+        let policy = embedded().unwrap();
+        let (program, work, assignment) = two_ticket_scope();
+        let sample = native::fixture(&work, Vec::new());
+        let target = read_target(&work, &sample, &assignment);
+        for send in [false, true] {
+            let directory = protected_directory();
+            let path = directory.path().join("cases.sqlite3");
+            let mut store = CaseStore::open(&path, true).unwrap();
+            let request = Request {
+                lane: LANE,
+                ticket: FIRST,
+                state: "Merged",
+                evidence: &[format!("github:{MERGE_REPO}#8@{MERGE_COMMIT}")],
+            };
+            let original = store
+                .adopt_case(policy, &program, COORDINATOR, &request, &target)
+                .unwrap();
+            let merged = store
+                .corroborate_merge_with(
+                    &program,
+                    &original,
+                    NOW + 1,
+                    |_| Ok(merged_response()),
+                    || Ok(()),
+                )
+                .unwrap()
+                .unwrap();
+            let provider = FixtureTracker::default();
+            let tracker = LinearTracker(&provider);
+            let checks = Cell::new(0);
+            let result = store.close_exact_case(
+                policy,
+                &merged,
+                LANE,
+                None,
+                CloseSources {
+                    check_authority: || {
+                        let checked = checks.get() + 1;
+                        checks.set(checked);
+                        if !send && checked == 3 {
+                            return Err("scope changed before the native close could send".into());
+                        }
+                        Ok(())
+                    },
+                    read_tracker: || tracker.exact_completion(FIRST),
+                    complete_tracker: |issue, _| {
+                        assert!(send);
+                        tracker.complete_exact_with_date(issue, FIRST)?;
+                        Err("fixture lost the tracker response".into())
+                    },
+                    now_ms: || NOW + 2,
+                },
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                if send {
+                    "fixture lost the tracker response"
+                } else {
+                    "scope changed before the native close could send"
+                },
+            );
+            assert_eq!(provider.updates.get(), if send { 1 } else { 0 });
+            // A separate actor can produce the same issue state and timestamp.
+            provider.closed.set(true);
+            drop(store);
+            let mut store = CaseStore::open(&path, true).unwrap();
+            let retried = store.close_exact_case(
+                policy,
+                &merged,
+                LANE,
+                None,
+                CloseSources {
+                    check_authority: || Ok(()),
+                    read_tracker: || tracker.exact_completion(FIRST),
+                    complete_tracker: |_: &str, _| panic!("an unresolved close must never resend"),
+                    now_ms: || NOW + 4,
+                },
+            );
+            assert_eq!(
+                retried.unwrap_err(),
+                "the exact tracker close attempt has no provider acknowledgment"
+            );
+            let view = store
+                .project(
+                    policy,
+                    program.name(),
+                    LANE,
+                    &work,
+                    &sample,
+                    &assignment,
+                    NOW + 4,
+                )
+                .unwrap();
+            assert_eq!(view.cases, [merged]);
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-27")]
     fn planned_close_requires_reconciliation_of_the_named_governed_operation() {
         use crate::{
             factory::{
                 event::{ActivityRecorded, Event, Moved, NewEvent, Origin, Payload},
                 model::{ItemId, Subject, Ticket},
             },
-            plan::controller::{CLOSE_AUTHORIZED, CLOSE_RECONCILED},
+            plan::{
+                controller::{CLOSE_AUTHORIZED, CLOSE_RECONCILED},
+                handoff::{Operation, OperationSubject},
+            },
         };
 
         let policy = embedded().unwrap();
         let (program, work, assignment) = two_ticket_scope();
         let sample = native::fixture(&work, Vec::new());
         let target = read_target(&work, &sample, &assignment);
-        let case = adoption_record(
+        let mut case = adoption_record(
             policy,
             &program,
             COORDINATOR,
@@ -715,16 +818,24 @@ mod tests {
                 lane: LANE,
                 ticket: FIRST,
                 state: "Merged",
-                evidence: &["linear:SWM-1389".into()],
+                evidence: &[format!("github:{MERGE_REPO}#8@{MERGE_COMMIT}")],
             },
             &target,
         )
         .unwrap();
+        case.verified_merge = verify(&program, &case, NOW, |_| Ok(merged_response())).unwrap();
         let change = serde_json::from_value(json!({
             "ticket":FIRST,"repository":MERGE_REPO,
             "status":{"lifecycle":"declared","state":"Closed","since_ms":NOW+2,"ended":true},
         }))
         .unwrap();
+        let expected = Operation {
+            change: FIRST.into(),
+            subject: OperationSubject::Change,
+            from: "Merged".into(),
+            operation: "finish".into(),
+            to: "Closed".into(),
+        };
         let event = |id, at, payload| {
             let time = Timestamp::from_millis(at).unwrap();
             Event {
@@ -777,15 +888,46 @@ mod tests {
                 }),
             )
         };
-        assert!(planned_close(&case, &change, &[authorize.clone(), reconcile.clone()]).is_err());
         assert!(
             planned_close(
                 &case,
                 &change,
+                &expected,
+                &[authorize.clone(), reconcile.clone()]
+            )
+            .is_err()
+        );
+        assert!(
+            planned_close(
+                &case,
+                &change,
+                &expected,
                 &[authorize.clone(), reconcile.clone(), moved("close")],
             )
             .is_err()
         );
-        assert!(planned_close(&case, &change, &[authorize, reconcile, moved("finish")]).is_ok());
+        let early = event(
+            "earlier-authorization",
+            NOW - 100,
+            activity(CLOSE_AUTHORIZED, 4, NOW - 100, Some("finish".into())),
+        );
+        assert!(
+            planned_close(
+                &case,
+                &change,
+                &expected,
+                &[early, reconcile.clone(), moved("finish")],
+            )
+            .is_err()
+        );
+        assert!(
+            planned_close(
+                &case,
+                &change,
+                &expected,
+                &[authorize, reconcile, moved("finish")]
+            )
+            .is_ok()
+        );
     }
 }

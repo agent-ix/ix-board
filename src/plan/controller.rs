@@ -53,6 +53,27 @@ pub(crate) fn close_deadline(authorization: &Event) -> i64 {
         .saturating_add(crate::linear::REQUEST_TIMEOUT.as_secs() as i64 * 2_000)
 }
 
+/// Resolve the same governed change close that the plan controller would authorize.
+#[cfg(target_os = "linux")]
+pub(crate) fn protected_close_operation(
+    plan: &super::document::Plan,
+    rules: &super::rules::Rules,
+    ticket: &str,
+) -> Result<Option<Operation>, String> {
+    let pack = &rules
+        .of(Kind::Change)
+        .map_err(|error| error.to_string())?
+        .pack;
+    Editor::new(
+        plan.clone(),
+        rules,
+        "lead case-close",
+        "",
+        crate::work_scope::now_ms(),
+    )
+    .close_binding(ticket, pack, None)
+}
+
 /// The fact of a batch or group: every pull request of its members is merged.
 pub(super) const ALL_MEMBERS_MERGED: &str = "all_members_merged";
 

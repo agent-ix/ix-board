@@ -8,7 +8,7 @@ pub(crate) use merge::{VerifiedMerge, verified_merge_for_case};
 
 mod close;
 #[cfg(target_os = "linux")]
-pub(crate) use close::{CloseSources, planned_close};
+pub(crate) use close::{CloseSources, PlanClose, planned_close};
 pub(crate) use close::{VerifiedClose, verified_close_for_case};
 
 use super::*;

@@ -152,8 +152,6 @@ pub(crate) fn run_close(args: CloseArgs) -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn close(args: CloseArgs) -> Result<Value, String> {
-    use crate::factory::{log::FactoryLog, model::ProgramId};
-
     let policy = declared_policy::embedded().map_err(|error| error.to_string())?;
     let ticket = args.ticket.to_ascii_uppercase();
     if !crate::work_scope::is_ticket_identifier(&ticket) {
@@ -229,18 +227,7 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         }
         super::codex_wake::verify_case_resumes_settled(case)
     };
-    let planned = if !adopt::verified_close_for_case(case)
-        && let Some(change) = program.scope().plan.change(&ticket)
-    {
-        let mut relay = connect_within(timeout).map_err(|error| error.to_string())?;
-        let program_id = ProgramId::new(program.name()).map_err(|error| error.to_string())?;
-        let events = FactoryLog::new(&mut relay, &program_id)
-            .read()
-            .map_err(|error| error.to_string())?;
-        Some(adopt::planned_close(case, change, &events)?)
-    } else {
-        None
-    };
+    let planned = governed_plan_close(&program, case, timeout)?;
     let closed = store.close_exact_case(
         policy,
         case,
@@ -249,7 +236,7 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         adopt::CloseSources {
             check_authority,
             read_tracker: || read_tracker_close(&ticket),
-            complete_tracker: send_tracker_close,
+            complete_tracker: |issue_id, until_ms| send_tracker_close(issue_id, &ticket, until_ms),
             now_ms: crate::work_scope::now_ms,
         },
     )?;
@@ -259,6 +246,62 @@ fn close(args: CloseArgs) -> Result<Value, String> {
         "scope_revision":closed.scope_revision, "actor":closed.transition.actor,
         "operation":closed.transition.operation
     }))
+}
+
+#[cfg(target_os = "linux")]
+fn governed_plan_close(
+    program: &crate::program_registry::ProgramDefinition,
+    case: &crate::fleet::ledger::declared_cases::CaseRecord,
+    timeout: Duration,
+) -> Result<Option<adopt::PlanClose>, String> {
+    use std::path::PathBuf;
+
+    use crate::{
+        factory::{log::FactoryLog, model::ProgramId},
+        plan::{
+            controller::protected_close_operation,
+            rules::{Fsl, PackDirs, Rules},
+        },
+    };
+
+    if adopt::verified_close_for_case(case) {
+        return Ok(None);
+    }
+    let plan = &program.scope().plan;
+    let mut uses = plan
+        .handoffs
+        .uses
+        .iter()
+        .filter(|usage| {
+            usage.operation.change == case.ticket && usage.operation.subject.is_change()
+        })
+        .peekable();
+    if uses.peek().is_none() {
+        return Ok(None);
+    }
+    if uses.any(|usage| plan.handoffs.output(&usage.input).is_none()) {
+        return Err("a named plan input for this case has no protected declaration".into());
+    }
+    let change = plan
+        .change(&case.ticket)
+        .ok_or("the governing plan has no current exact change")?;
+    let dirs = PackDirs {
+        change_pack: std::env::var_os("IX_BOARD_PLAN_CHANGE_PACK").map(PathBuf::from),
+        batch_pack: None,
+        landing_pack: None,
+        fsl: PathBuf::from("fsl"),
+    };
+    let rules =
+        Rules::load(&dirs, Box::new(Fsl(dirs.fsl.clone()))).map_err(|error| error.to_string())?;
+    let Some(operation) = protected_close_operation(plan, &rules, &case.ticket)? else {
+        return Ok(None);
+    };
+    let mut relay = connect_within(timeout).map_err(|error| error.to_string())?;
+    let program_id = ProgramId::new(program.name()).map_err(|error| error.to_string())?;
+    let events = FactoryLog::new(&mut relay, &program_id)
+        .read()
+        .map_err(|error| error.to_string())?;
+    adopt::planned_close(case, change, &operation, &events).map(Some)
 }
 
 #[cfg(target_os = "linux")]
@@ -280,7 +323,11 @@ fn read_tracker_close(ticket: &str) -> Result<crate::tracker::ExactCompletion, S
 }
 
 #[cfg(target_os = "linux")]
-fn send_tracker_close(issue_id: &str, until_ms: i64) -> Result<i64, String> {
+fn send_tracker_close(
+    issue_id: &str,
+    ticket: &str,
+    until_ms: i64,
+) -> Result<crate::tracker::ExactCloseAcknowledgment, String> {
     use crate::{
         read_bound::Deadline,
         tracker::{BoundedLinear, LinearTracker},
@@ -291,5 +338,5 @@ fn send_tracker_close(issue_id: &str, until_ms: i64) -> Result<i64, String> {
         .filter(|left| *left > 0)
         .ok_or("the exact tracker close attempt expired")?;
     let deadline = Deadline::start(&crate::SystemClock, Duration::from_millis(left));
-    LinearTracker(BoundedLinear(source, &deadline)).complete_exact_with_date(issue_id)
+    LinearTracker(BoundedLinear(source, &deadline)).complete_exact_with_date(issue_id, ticket)
 }

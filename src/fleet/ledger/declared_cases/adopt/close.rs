@@ -4,11 +4,13 @@
 //! Protected declared-case closure following independent tracker readback.
 
 use super::*;
+use crate::tracker::ExactCloseAcknowledgment;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerifiedClose {
     attempt: CloseAttempt,
+    provider_ack: Option<ExactCloseAcknowledgment>,
     completed_at_ms: i64,
 }
 
@@ -49,6 +51,12 @@ impl CloseAttempt {
             && self.assignment_epoch_ms == case.assignment_epoch_ms
             && self.binding == case.binding
     }
+
+    fn accepts_ack(&self, ack: &ExactCloseAcknowledgment) -> bool {
+        ack.issue_id == self.issue_id
+            && ack.ticket == self.ticket
+            && (self.authorized_at_ms..self.expires_at_ms).contains(&ack.completed_at_ms)
+    }
 }
 
 pub(crate) fn verified_close_for_case(case: &CaseRecord) -> bool {
@@ -64,10 +72,17 @@ pub(crate) fn verified_close_for_case(case: &CaseRecord) -> bool {
         && case.facts.get("registered_resume_settled") == Some(&Some(true))
         && attempt.same_case(case)
         && attempt.case_revision.checked_add(1) == Some(case.revision)
+        && match (&attempt.plan, &verified.provider_ack) {
+            (Some(_), None) => true,
+            (None, Some(ack)) => {
+                attempt.accepts_ack(ack) && ack.completed_at_ms == verified.completed_at_ms
+            }
+            _ => false,
+        }
         && (attempt.authorized_at_ms..attempt.expires_at_ms).contains(&verified.completed_at_ms)
         && verified.completed_at_ms <= case.transition.at_ms
         && verified_merge_for_case(case)
-            .is_some_and(|merge| merge.completed_at_ms() <= verified.completed_at_ms)
+            .is_some_and(|merge| merge.completed_at_ms() <= attempt.authorized_at_ms)
         && crate::tracker::valid_linear_issue_id(&attempt.issue_id)
 }
 

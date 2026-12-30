@@ -10,6 +10,7 @@ use crate::{
     plan::{
         controller::{CLOSE_AUTHORIZED, CLOSE_RECONCILED, close_deadline},
         document::Change,
+        handoff::Operation,
     },
     tracker::ExactCompletion,
 };
@@ -25,13 +26,25 @@ pub(crate) struct CloseSources<A, R, W, C> {
     pub(crate) now_ms: C,
 }
 
+enum CloseRoute {
+    Send,
+    Planned,
+    Reconcile(ExactCloseAcknowledgment),
+}
+
 /// Join the recorded plan authorization, reconciliation, and governed move.
 pub(crate) fn planned_close(
     case: &CaseRecord,
     change: &Change,
+    expected: &Operation,
     events: &[Event],
 ) -> Result<PlanClose, String> {
-    if change.ticket != case.ticket || !change.status.ended {
+    if change.ticket != case.ticket
+        || expected.change != case.ticket
+        || !expected.subject.is_change()
+        || !change.status.ended
+        || change.status.state != expected.to
+    {
         return Err("the current planned change has no verified terminal move".into());
     }
     let (index, authorizer, authorization) = events
@@ -48,10 +61,9 @@ pub(crate) fn planned_close(
         })
         .ok_or("the current plan has no recorded tracker close authorization")?;
     let authorized = &authorization.activity;
-    let operation = authorized
-        .other
-        .as_deref()
-        .ok_or("the recorded plan authorization has no named governed close operation")?;
+    if authorized.other.as_deref() != Some(expected.operation.as_str()) {
+        return Err("the recorded plan authorization names a different close operation".into());
+    }
     let deadline = close_deadline(authorized);
     let after = &events[index + 1..];
     let (reconciliation, moved) = after
@@ -73,8 +85,9 @@ pub(crate) fn planned_close(
                 matches!(&event.payload, Payload::PlanMoved(moved)
                     if moved.item.as_str() == case.ticket
                         && moved.revision == entry.revision
-                        && moved.operation == operation
-                        && moved.to == change.status.state
+                        && moved.operation == expected.operation
+                        && moved.from == expected.from
+                        && moved.to == expected.to
                         && moved.r#final
                         && moved.guard_not_checked.is_none()
                         && moved.origin == Origin::Command)
@@ -82,8 +95,15 @@ pub(crate) fn planned_close(
             Some((event, moved))
         })
         .ok_or("the recorded plan authorization has no exact close reconciliation and move")?;
-    if authorized.at_ms < case.assignment_epoch_ms || deadline <= authorized.at_ms {
-        return Err("the recorded plan authorization is outside the exact case assignment".into());
+    let merged = verified_merge_for_case(case)
+        .ok_or("the planned case has no exact verified merge proof")?;
+    if authorized.at_ms < case.assignment_epoch_ms
+        || authorized.at_ms < merged.completed_at_ms()
+        || deadline <= authorized.at_ms
+    {
+        return Err(
+            "the recorded plan authorization is outside the exact case assignment and merge".into(),
+        );
     }
     Ok(PlanClose {
         authorization_id: authorizer.id.as_str().into(),
@@ -105,7 +125,7 @@ impl CaseStore {
         mut source: CloseSources<
             impl FnMut() -> Result<(), String>,
             impl FnMut() -> Result<ExactCompletion, String>,
-            impl FnOnce(&str, i64) -> Result<i64, String>,
+            impl FnOnce(&str, i64) -> Result<ExactCloseAcknowledgment, String>,
             impl Fn() -> i64,
         >,
     ) -> Result<CaseRecord, String> {
@@ -133,27 +153,38 @@ impl CaseStore {
         (source.check_authority)()?;
         let initial = (source.read_tracker)()?;
         let now_ms = (source.now_ms)();
-        let (attempt, send) = if let Some(plan) = plan {
+        let (attempt, route) = if let Some(plan) = plan {
             (
                 CloseAttempt::new(case, initial.issue_id.clone(), now_ms, Some(plan))?,
-                false,
+                CloseRoute::Planned,
             )
         } else {
             self.reserve_close(case, &initial, now_ms, &mut source.check_authority)?
         };
-        let (confirmed, update_time) = if send {
-            (source.check_authority)()?;
-            let response = (source.complete_tracker)(&attempt.issue_id, attempt.expires_at_ms)?;
-            ((source.read_tracker)()?, Some(response))
-        } else {
-            (initial, None)
+        let (confirmed, provider_ack) = match route {
+            CloseRoute::Send => {
+                (source.check_authority)()?;
+                let ack = (source.complete_tracker)(&attempt.issue_id, attempt.expires_at_ms)?;
+                if !attempt.accepts_ack(&ack) {
+                    return Err(
+                        "the tracker acknowledgment conflicts with the exact close authorization"
+                            .into(),
+                    );
+                }
+                self.record_close_ack(&attempt, &ack)?;
+                ((source.read_tracker)()?, Some(ack))
+            }
+            CloseRoute::Reconcile(ack) => (initial, Some(ack)),
+            CloseRoute::Planned => (initial, None),
         };
         let completed_at_ms = confirmed
             .completed_at_ms
             .ok_or("the authorized tracker close has no completed readback")?;
         let at_ms = (source.now_ms)();
         if confirmed.issue_id != attempt.issue_id
-            || update_time.is_some_and(|time| time != completed_at_ms)
+            || provider_ack
+                .as_ref()
+                .is_some_and(|ack| ack.completed_at_ms != completed_at_ms)
             || !(attempt.authorized_at_ms..attempt.expires_at_ms).contains(&completed_at_ms)
             || completed_at_ms < merged.completed_at_ms()
             || completed_at_ms > at_ms
@@ -175,6 +206,7 @@ impl CaseStore {
             ));
             next.verified_close = Some(VerifiedClose {
                 attempt,
+                provider_ack,
                 completed_at_ms,
             });
             next.transition = CaseTransition {
@@ -195,7 +227,7 @@ impl CaseStore {
         tracker: &ExactCompletion,
         now_ms: i64,
         check_authority: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(CloseAttempt, bool), String> {
+    ) -> Result<(CloseAttempt, CloseRoute), String> {
         let revision =
             i64::try_from(case.revision).map_err(|_| "declared case revision exceeds its bound")?;
         let tx = self
@@ -205,6 +237,12 @@ impl CaseStore {
         read_current_revision(&tx, case, revision)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS declared_close_attempt(
+                 case_id TEXT NOT NULL,
+                 case_revision INTEGER NOT NULL,
+                 authorized_at_ms INTEGER NOT NULL,
+                 payload TEXT NOT NULL,
+                 PRIMARY KEY(case_id,case_revision,authorized_at_ms));
+             CREATE TABLE IF NOT EXISTS declared_close_ack(
                  case_id TEXT NOT NULL,
                  case_revision INTEGER NOT NULL,
                  authorized_at_ms INTEGER NOT NULL,
@@ -234,7 +272,14 @@ impl CaseStore {
                 return Err("protected close authorization conflicts with the exact case".into());
             }
             if tracker.completed_at_ms.is_some() {
-                return Ok((attempt, false));
+                let ack = read_close_ack(&tx, &attempt)?
+                    .ok_or("the exact tracker close attempt has no provider acknowledgment")?;
+                return Ok((attempt, CloseRoute::Reconcile(ack)));
+            }
+            if read_close_ack(&tx, &attempt)?.is_some() {
+                return Err(
+                    "the tracker issue conflicts with its protected close acknowledgment".into(),
+                );
             }
             if now_ms < attempt.expires_at_ms {
                 return Err("the exact tracker close attempt is still unconfirmed".into());
@@ -258,8 +303,79 @@ impl CaseStore {
         .map_err(|_| "protected close authorization write failed")?;
         tx.commit()
             .map_err(|_| "protected close authorization commit failed")?;
-        Ok((attempt, true))
+        Ok((attempt, CloseRoute::Send))
     }
+
+    fn record_close_ack(
+        &mut self,
+        attempt: &CloseAttempt,
+        ack: &ExactCloseAcknowledgment,
+    ) -> Result<(), String> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "protected tracker acknowledgment fence is unavailable")?;
+        let revision = i64::try_from(attempt.case_revision)
+            .map_err(|_| "declared case revision exceeds its bound")?;
+        let stored: String = tx
+            .query_row(
+                "SELECT payload FROM declared_close_attempt
+             WHERE case_id=?1 AND case_revision=?2 AND authorized_at_ms=?3",
+                params![attempt.case_id, revision, attempt.authorized_at_ms],
+                |row| row.get(0),
+            )
+            .map_err(|_| "the exact protected close authorization is unavailable")?;
+        if serde_json::from_str::<CloseAttempt>(&stored).as_ref().ok() != Some(attempt) {
+            return Err("the exact protected close authorization changed".into());
+        }
+        if let Some(previous) = read_close_ack(&tx, attempt)? {
+            return if previous == *ack {
+                Ok(())
+            } else {
+                Err("the tracker returned conflicting close acknowledgments".into())
+            };
+        }
+        tx.execute(
+            "INSERT INTO declared_close_ack(case_id,case_revision,authorized_at_ms,payload)
+             VALUES(?1,?2,?3,?4)",
+            params![
+                attempt.case_id,
+                revision,
+                attempt.authorized_at_ms,
+                serde_json::to_string(ack)
+                    .map_err(|_| "tracker acknowledgment serialization failed")?
+            ],
+        )
+        .map_err(|_| "protected tracker acknowledgment write failed")?;
+        tx.commit()
+            .map_err(|_| "protected tracker acknowledgment commit failed".into())
+    }
+}
+
+fn read_close_ack(
+    tx: &rusqlite::Transaction<'_>,
+    attempt: &CloseAttempt,
+) -> Result<Option<ExactCloseAcknowledgment>, String> {
+    let revision = i64::try_from(attempt.case_revision)
+        .map_err(|_| "declared case revision exceeds its bound")?;
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM declared_close_ack
+         WHERE case_id=?1 AND case_revision=?2 AND authorized_at_ms=?3",
+            params![attempt.case_id, revision, attempt.authorized_at_ms],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "protected tracker acknowledgment read failed")?;
+    payload
+        .map(|payload| {
+            let ack: ExactCloseAcknowledgment = serde_json::from_str(&payload)
+                .map_err(|_| "protected tracker acknowledgment is malformed")?;
+            attempt.accepts_ack(&ack).then_some(ack).ok_or_else(|| {
+                "the protected tracker acknowledgment conflicts with its authorization".into()
+            })
+        })
+        .transpose()
 }
 
 impl CloseAttempt {
