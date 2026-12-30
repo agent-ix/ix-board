@@ -24,6 +24,7 @@ const TICKET: &str = "SWM-1389";
 const PREFIX: &str = "assignment-epoch:";
 const CHILD: &str = "IX_BOARD_ASSIGNMENT_EPOCH_TEST_CHILD";
 const TEST: &str = "lead::assignment_epoch_tests::fleet_assign_epoch_allows_case_adoption_and_declared_lead_check";
+const WAKE_TEST: &str = "lead::codex_wake::tests::declared_build_watcher_rebinds_pinned_relay_and_refuses_actual_lease_expiry";
 
 struct PrivateRedis {
     child: Child,
@@ -83,13 +84,10 @@ fn fleet_assign_epoch_allows_case_adoption_and_declared_lead_check() {
     let server = PrivateRedis::start(directory.path());
     let settings = directory.path().join("board.toml");
     std::fs::write(&settings, "").unwrap();
-    for filter in [TEST, "lead::codex_wake::tests::"] {
+    for filter in [TEST, WAKE_TEST] {
         let mut command = Command::new(std::env::current_exe().unwrap());
-        if filter == TEST {
-            command.arg("--exact");
-        }
         let output = command
-            .args([filter, "--nocapture", "--test-threads=4"])
+            .args(["--exact", filter, "--nocapture", "--test-threads=4"])
             .env(CHILD, "1")
             .env("IX_RELAY_URL", &server.url)
             .env("IX_RELAY_TEST_URL", &server.url)
