@@ -492,7 +492,9 @@ fn builds_for_source(
             || lane
                 .rsplit_once(':')
                 .is_some_and(|(_, tab)| owner.label.eq_ignore_ascii_case(tab));
-        if exact && let Some(build) = crate::lead::sources::Build::from_request(row, now) {
+        if exact && let Some(mut build) = crate::lead::sources::Build::from_request(row, now) {
+            let verified_owner = configured.is_some() || owner.lane_address.is_some();
+            build.retain_exact_request_attribution(lane, verified_owner);
             out.tickets.push(build);
         }
         match trace.lifecycle_state.as_str() {

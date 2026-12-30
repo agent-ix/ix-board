@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Rule, Violation};
 
+mod request_evidence;
+pub(crate) use request_evidence::RequestObservation;
+
 /// A parsed ix-build owner, either `user@host:label` or a lane address.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +109,8 @@ pub(crate) struct AttributedRequest {
     pub(crate) request: RequestProjection,
     #[serde(skip)]
     pub(crate) unknown_code: Option<String>,
+    #[serde(skip)]
+    pub(crate) evidence: Option<RequestObservation>,
 }
 
 /// Decoded `ix-build status` rows.
@@ -135,11 +140,13 @@ impl Status {
 #[implements("FR-053-AC-4", "FR-034-AC-25", "FR-062-AC-2")]
 pub(crate) fn status(text: &str) -> Result<Status, Violation> {
     let fail = |detail: String| Violation::new(Rule::IxbuildStatusDecode, &detail);
-    let prepared = crate::build_input::prepare(text, &["ticket"]).map_err(|e| {
+    let value = serde_json::from_str(text).map_err(|e| {
         fail(format!(
             "ix-build status JSON (extra remote-shell output is not accepted): {e}"
         ))
     })?;
+    let evidence = request_evidence::observations(&value);
+    let prepared = crate::build_input::prepare_value(value, &["ticket"]);
     let ignored = prepared.ignored_counts();
     let observed_at_ms = prepared.value["observed_at_ms"]
         .as_i64()
@@ -158,6 +165,11 @@ pub(crate) fn status(text: &str) -> Result<Status, Violation> {
             let mut row: AttributedRequest = serde_json::from_value(value)
                 .map_err(|e| fail(format!("invalid attributed request {index}: {e}")))?;
             row.unknown_code = unknown_code;
+            row.evidence = evidence
+                .as_ref()
+                .and_then(|observations| observations.get(index))
+                .cloned()
+                .flatten();
             Ok(row)
         })
         .collect::<Result<Vec<_>, Violation>>()?;
