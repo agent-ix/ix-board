@@ -3,6 +3,8 @@
 
 //! Read-only source access for the code-lead evaluator.
 
+pub mod guardrail_coverage;
+
 use std::{path::PathBuf, process::Command, time::Duration};
 
 use relay_work_wire::{Binding, Snapshot};
