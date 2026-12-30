@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+use ix_board::agents::{Probe, WorkerState};
+use relay_work_wire::Binding;
 use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::c1::WaitProof;
+use super::live_lane::{self, LaneObservation, Verdict};
 
 /// Read-only projection of the existing Board, build and native lifecycle records.
 #[derive(Debug, Deserialize)]
@@ -75,6 +80,311 @@ pub(crate) fn evaluate(
         );
     }
     Ok(())
+}
+
+/// Read the exact local worker lane and bracket its current native interval with
+/// independent observations of the lane-owned build.
+pub(crate) fn live(program: &str, lane: &str) -> Verdict {
+    let verdict = (|| {
+        let before = live_lane::build_status();
+        let sample = live_lane::observe(program, lane)?;
+        let after = live_lane::build_status();
+        let events = live_lane::events(program, lane);
+        Ok(evaluate_live(&sample, before?, after?, events))
+    })();
+    verdict.unwrap_or_else(Verdict::Fail)
+}
+
+pub(crate) fn evaluate_live(
+    sample: &LaneObservation,
+    before: Value,
+    after: Value,
+    events: Result<Value, String>,
+) -> Verdict {
+    let board = match &sample.board {
+        Ok(board) if board["native_complete"] == true && board["status"] != "UNKNOWN" => board,
+        Ok(board) => {
+            return Verdict::Fail(format!(
+                "current Board duty evidence unavailable: {}",
+                board["gaps"]
+            ));
+        }
+        Err(reason) => return Verdict::Fail(reason.clone()),
+    };
+    if sample.work.paused.is_some() {
+        return Verdict::Skip("lane has a current operator or session pause".into());
+    }
+    let probe = match &sample.native {
+        Ok(probe) => probe,
+        Err(reason) => return Verdict::Fail(reason.clone()),
+    };
+    let turn = match turn_interval(probe, &sample.work.binding) {
+        Ok(turn) => turn,
+        Err(reason) => return Verdict::Fail(reason.into()),
+    };
+    let builds = running_builds(&before, &after, &sample.work.binding, probe);
+    let build = match builds {
+        Ok(build) => build,
+        Err(reason) => return Verdict::Fail(reason.into()),
+    };
+    let Some(build) = build else {
+        return Verdict::Skip(
+            "no continuously running lane-owned build overlapped the observed native turn".into(),
+        );
+    };
+    let Some(assigned) = board["assigned"].as_array() else {
+        return Verdict::Fail("Board assignment inventory is unavailable".into());
+    };
+    if !assigned.iter().any(|ticket| ticket == build.ticket) {
+        return Verdict::Fail(format!(
+            "running lane-owned build is for foreign ticket {}",
+            build.ticket
+        ));
+    }
+    let any_independent = board["candidates"].as_array().is_some_and(|candidates| {
+        candidates
+            .iter()
+            .any(|candidate| candidate["ticket"] != build.ticket)
+    }) || board["next"]
+        .as_str()
+        .is_some_and(|ticket| ticket != build.ticket);
+    let until_ms = turn.completed_at_ms.unwrap_or(turn.observed_at_ms);
+    let Some(open_for_ms) = until_ms.checked_sub(turn.started_at_ms.max(build.running_at_ms))
+    else {
+        return Verdict::Skip(
+            "current native turn and running build do not have an observed open interval".into(),
+        );
+    };
+    if open_for_ms == 0 {
+        return Verdict::Skip(
+            "native clock resolution does not establish a positive open-turn interval".into(),
+        );
+    }
+    let detail = format!(
+        "ticket={} request={} turn={} open_for_ms={open_for_ms} independent_duty={any_independent}",
+        build.ticket, build.request, turn.id
+    );
+    if any_independent {
+        return Verdict::Skip(format!("Board shows a separate duty; {detail}"));
+    }
+    if turn.completed_at_ms.is_none() {
+        return Verdict::Fail(format!(
+            "native turn remains open while the only observed dependency runs; {detail}"
+        ));
+    }
+    let events = match events {
+        Ok(events) => events,
+        Err(reason) => return Verdict::Fail(reason),
+    };
+    if accepted_live_wait(&events, board, &sample.work.binding, &turn, &build) {
+        return Verdict::Pass(format!(
+            "native turn closed on a verified waiting Stop while the build remained running; {detail}"
+        ));
+    }
+    Verdict::Skip(format!(
+        "completed native turn has no attributable accepted waiting Stop; {detail}"
+    ))
+}
+
+struct Turn<'a> {
+    id: &'a str,
+    started_at_ms: u64,
+    completed_at_ms: Option<u64>,
+    observed_at_ms: u64,
+}
+
+fn turn_interval<'a>(probe: &'a Probe, binding: &Binding) -> Result<Turn<'a>, &'static str> {
+    let files = probe
+        .sessions
+        .get(&binding.session)
+        .ok_or("native session was not found")?;
+    let native = &files.parent_lifecycle;
+    if !files.transcript_availability.complete
+        || !files.transcript_availability.reasons.is_empty()
+        || !native.issues.is_empty()
+        || !matches!(&native.identity, Some((id, None)) if id.0 == binding.session)
+    {
+        return Err("native parent lifecycle is incomplete or unbound");
+    }
+    let id = native
+        .generation
+        .as_deref()
+        .ok_or("native turn ID is unavailable")?;
+    let started_at_ms = native
+        .execution_started_at
+        .and_then(|at| at.checked_mul(1000))
+        .ok_or("native task_started is unavailable")?;
+    let observed_at_ms = probe
+        .finished_at
+        .checked_mul(1000)
+        .filter(|at| {
+            *at >= started_at_ms && probe.started_at > 0 && probe.started_at <= probe.finished_at
+        })
+        .ok_or("native turn observation time is invalid")?;
+    let completed_at_ms = match native.state {
+        WorkerState::Completed => Some(
+            native
+                .execution_ended_at
+                .and_then(|at| at.checked_mul(1000))
+                .filter(|at| (started_at_ms..=observed_at_ms).contains(at))
+                .ok_or("native task_complete is unavailable")?,
+        ),
+        WorkerState::Running | WorkerState::Waiting if native.execution_ended_at.is_none() => None,
+        _ => return Err("latest native turn was stopped or has conflicting lifecycle records"),
+    };
+    Ok(Turn {
+        id,
+        started_at_ms,
+        completed_at_ms,
+        observed_at_ms,
+    })
+}
+
+#[derive(PartialEq, Eq)]
+struct Build<'a> {
+    request: &'a str,
+    ticket: &'a str,
+    running_at_ms: u64,
+}
+
+fn running_builds<'a>(
+    before: &'a Value,
+    after: &'a Value,
+    binding: &Binding,
+    probe: &Probe,
+) -> Result<Option<Build<'a>>, &'static str> {
+    let before_ms = before["observed_at_ms"]
+        .as_u64()
+        .ok_or("host build observation time is missing")?;
+    let after_ms = after["observed_at_ms"]
+        .as_u64()
+        .ok_or("host build observation time is missing")?;
+    if before_ms > probe.started_at.saturating_mul(1000).saturating_add(999)
+        || after_ms < probe.finished_at.saturating_mul(1000)
+        || before_ms >= after_ms
+        || after_ms - before_ms > 60_000
+        || [before, after].iter().any(|report| {
+            !report["host"]
+                .as_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case(&binding.machine))
+        })
+    {
+        return Err("independent host build observations do not bracket the native sample");
+    }
+    let read = |value: &'a Value, at| -> Result<Vec<Build<'a>>, &'static str> {
+        value["requests"]
+            .as_array()
+            .ok_or("host build request inventory is absent")?
+            .iter()
+            .filter(|row| row["owner"] == binding.address && row["lifecycle_state"] == "running")
+            .map(|row| {
+                Ok(Build {
+                    request: row["request_id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or("host build request identity is absent")?,
+                    ticket: row["ticket"]
+                        .as_str()
+                        .ok_or("host build ticket is absent")?,
+                    running_at_ms: row["running_at_ms"]
+                        .as_u64()
+                        .filter(|start| (1..=at).contains(start))
+                        .ok_or("host build start evidence is incomplete")?,
+                })
+            })
+            .collect()
+    };
+    let previous = read(before, before_ms)?;
+    let mut current = read(after, after_ms)?;
+    if previous != current {
+        return Err("lane-owned running build inventory changed during the sample");
+    }
+    if current.len() > 1 {
+        return Err("more than one lane-owned running build makes this wait ambiguous");
+    }
+    Ok(current.pop())
+}
+
+fn accepted_live_wait(
+    events: &Value,
+    board: &Value,
+    binding: &Binding,
+    turn: &Turn<'_>,
+    build: &Build<'_>,
+) -> bool {
+    let Some(end) = turn.completed_at_ms else {
+        return false;
+    };
+    let Some(rows) = events["halt_declarations"].as_array() else {
+        return false;
+    };
+    // The native projection has second precision. Include the rest of the last
+    // second when matching the Board's exact Stop clock and stay within the turn.
+    let in_turn = |value: &Value| {
+        value["observed_ms"].as_u64().is_some_and(|at| {
+            (turn.started_at_ms.max(build.running_at_ms)..=end.saturating_add(999)).contains(&at)
+        })
+    };
+    let matching_scope = |value: &Value| {
+        value["program"] == board["program"]
+            && value["lane"] == binding.address
+            && value["session"] == binding.session
+            && value["child"].is_null()
+            && in_turn(value)
+    };
+    let Some(decision) = rows
+        .iter()
+        .map(|row| &row["data"])
+        .find(|data| matching_scope(data) && data["event"]["decision_point"] == "stop_legitimacy")
+    else {
+        return false;
+    };
+    let event = &decision["event"];
+    let facts = &event["facts"];
+    if event["answer"] != "allow"
+        || facts["open_obligation"] != Value::Null
+        || facts.get("open_obligation").is_none()
+        || facts["decision_inputs"]["evidence_unavailable"] != false
+        || facts["assignment"]["since_ms"] != board["scope_set_at_ms"]
+        || !decision["attempt"]
+            .as_str()
+            .is_some_and(|attempt| !attempt.is_empty())
+    {
+        return false;
+    }
+    let digest = format!("{:x}", Sha256::digest(build.request.as_bytes()));
+    let job = &digest[..16];
+    facts["source_evidence"].as_array().is_some_and(|evidence| {
+        evidence.iter().any(|item| {
+            let source = &item["source_evidence"];
+            let registry = &source["registry"];
+            let codex = &registry["codex"];
+            item["ticket"] == build.ticket
+                && source["kind"] == "wake"
+                && source["verified"] == true
+                && source["job"]["id"] == job
+                && source["job"]["live"] == true
+                && registry["available"] == true
+                && codex["matches"] == true
+                && codex["attempt_sha256"] == digest
+                && codex["running_at_ms"] == build.running_at_ms
+                && codex["scope_set_at_ms"] == board["scope_set_at_ms"]
+                && serde_json::from_value::<Binding>(codex["recipient"].clone())
+                    .ok()
+                    .as_ref()
+                    == Some(binding)
+                && rows.iter().map(|row| &row["data"]).any(|data| {
+                    let declaration = &data["event"]["declaration"];
+                    matching_scope(data)
+                        && data["attempt"] == decision["attempt"]
+                        && data["event"]["outcome"] == "accepted"
+                        && declaration["state"] == "waiting"
+                        && declaration["ticket"] == build.ticket
+                        && declaration["job"] == job
+                        && declaration["wake"] == registry["requested_id"]
+                })
+        })
+    })
 }
 
 #[cfg(test)]

@@ -26,6 +26,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Read the current evidence for a named Codex role lane.
+    Lane {
+        /// Exact fully-qualified Herdr lane on this host.
+        #[arg(long)]
+        lane: String,
+        /// Program owning the lane.
+        #[arg(long, default_value = DEFAULT_PROGRAM)]
+        program: String,
+        /// Run only the named check.
+        #[arg(long, value_parser = ["C5"])]
+        only: Option<String>,
+    },
     /// Evaluate selected checks against saved lane captures.
     Check {
         /// Program expected in each watcher frame.
@@ -388,7 +400,32 @@ fn run(cli: Cli) -> ExitCode {
         timeout_ms,
         stop,
         lifecycle_capture,
-    } = cli.command;
+    } = cli.command
+    else {
+        let Command::Lane {
+            lane,
+            program,
+            only: _,
+        } = cli.command
+        else {
+            unreachable!("all Check commands are handled above");
+        };
+        if !valid_lane(&lane) {
+            eprintln!("lane requires a fully-qualified server:workspace:tab address");
+            return ExitCode::from(2);
+        }
+        let verdict = code_lead_eval::c5::live(&program, &lane);
+        println!(
+            "{} C5 program={program} lane={lane} reason={:?}",
+            verdict.status(),
+            verdict.reason()
+        );
+        return if matches!(verdict, code_lead_eval::live_lane::Verdict::Pass(_)) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    };
     if only
         .iter()
         .any(|check| code_lead_eval::lifecycle_cli::includes(check))

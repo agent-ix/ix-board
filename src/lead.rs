@@ -15,6 +15,8 @@ mod cleanup;
 pub(crate) mod codex_wake;
 mod duty;
 mod epochs;
+#[doc(hidden)]
+pub mod eval_sources;
 mod evidence;
 pub use evidence::{Freshness, prefetch_program};
 pub mod list;

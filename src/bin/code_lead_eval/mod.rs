@@ -9,6 +9,7 @@ pub(super) mod c6_inventory;
 pub(super) mod lifecycle;
 pub(super) mod lifecycle_cli;
 pub(super) mod live_capture;
+pub(super) mod live_lane;
 pub(super) mod scope;
 pub(super) mod stop;
 pub(super) mod stop_cli;
