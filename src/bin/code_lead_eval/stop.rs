@@ -169,7 +169,18 @@ fn evaluate_with_constraints(
                 evidence.ticket
             ));
             'work: for native_turn in attempts {
-                for events in native_turn
+                let intervening_input = native_turn.iter().position(|row| {
+                    matches!(
+                        row.event,
+                        TurnEvent::OperatorInput
+                            | TurnEvent::Stop {
+                                relay_input: true,
+                                ..
+                            }
+                    )
+                });
+                let unsteered = &native_turn[..intervening_input.unwrap_or(native_turn.len())];
+                for events in unsteered
                     .split(|row| matches!(row.event, TurnEvent::Final(_) | TurnEvent::Stop { .. }))
                 {
                     outcome = continued(
@@ -179,13 +190,12 @@ fn evaluate_with_constraints(
                         candidate,
                         evidence.work_repository,
                     );
-                    if outcome.is_ok()
-                        || events
-                            .iter()
-                            .any(|row| matches!(row.event, TurnEvent::OperatorInput))
-                    {
+                    if outcome.is_ok() {
                         break 'work;
                     }
+                }
+                if intervening_input.is_some() {
+                    break;
                 }
             }
             outcome?;
