@@ -1,0 +1,86 @@
+// M49 bounded transition model for two independent member epochs on one lane.
+// Positive custody predicates represent independently qualified owner records.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Active, DeliveryComplete, Children, Resources, Effects, Authorized, Released, Available, Held }
+enum Epoch { Original, Neighbour }
+enum Profile { Ticket, OtherCase }
+enum Command { Outcome, Start, Child, Resource, Effect, Release, Measure }
+
+record Custody {
+  children: Boolean;
+  resources: Boolean;
+  effects: Boolean;
+  waits: Boolean;
+}
+record Ledger {
+  phase: Phase;
+  neighbourLive: Boolean;
+  ticketProjection: Boolean;
+  releaseCount: Int[0, 1];
+  laneDuty: Boolean;
+  outsideDuty: Boolean;
+}
+
+function ledger using v(phase: Phase, neighbourLive: Boolean, ticketProjection: Boolean,
+                         releaseCount: Int[0, 1], laneDuty: Boolean, outsideDuty: Boolean): Ledger pure {
+  Ledger { phase: phase, neighbourLive: neighbourLive, ticketProjection: ticketProjection,
+    releaseCount: releaseCount, laneDuty: laneDuty, outsideDuty: outsideDuty }
+}
+
+function next using v(before: Ledger, phase: Phase): Ledger pure {
+  ledger(phase, before.neighbourLive, before.ticketProjection, before.releaseCount, before.laneDuty, before.outsideDuty)
+}
+
+function advance using v(before: Ledger, command: Command, epoch: Epoch, caseProfile: Profile,
+                              verified: Boolean, custody: Custody, measured: Boolean, freeSlot: Boolean): Ledger pure {
+  if epoch != Epoch::Original or not verified then before
+  else if command = Command::Outcome and before.phase = Phase::Active then next(before, Phase::DeliveryComplete)
+  else if command = Command::Start and before.phase = Phase::DeliveryComplete then next(before, Phase::Children)
+  else if command = Command::Child and before.phase = Phase::Children and not custody.children then next(before, Phase::Resources)
+  else if command = Command::Resource and before.phase = Phase::Resources and not custody.resources then next(before, Phase::Effects)
+  else if command = Command::Effect and before.phase = Phase::Effects and not custody.effects and not custody.waits
+    then next(before, Phase::Authorized)
+  else if command = Command::Release and before.phase = Phase::Authorized and before.releaseCount = 0
+    and not custody.children and not custody.resources and not custody.effects and not custody.waits
+    then ledger(Phase::Released, before.neighbourLive, caseProfile = Profile::Ticket, 1, before.laneDuty, before.outsideDuty)
+  else if command = Command::Measure and before.phase = Phase::Released and measured
+    then next(before, if freeSlot and not before.laneDuty then Phase::Available else Phase::Held)
+  else before
+}
+
+function checkCustody using v(caseProfile: Profile, children: Boolean, resources: Boolean, effects: Boolean, waits: Boolean,
+                        laneDuty: Boolean, outsideDuty: Boolean, measured: Boolean, freeSlot: Boolean): Boolean pure {
+  let settled: Custody = Custody { children: false, resources: false, effects: false, waits: false } in
+  let observed: Custody = Custody { children: children, resources: resources, effects: effects, waits: waits } in
+  let start: Ledger = ledger(Phase::Active, true, false, 0, laneDuty, outsideDuty) in
+  let outcome: Ledger = advance(start, Command::Outcome, Epoch::Original, caseProfile, true, settled, false, false) in
+  let child: Ledger = advance(outcome, Command::Start, Epoch::Original, caseProfile, true, settled, false, false) in
+  let resource: Ledger = advance(child, Command::Child, Epoch::Original, caseProfile, true, settled, false, false) in
+  let effectsPhase: Ledger = advance(resource, Command::Resource, Epoch::Original, caseProfile, true, settled, false, false) in
+  let granted: Ledger = advance(effectsPhase, Command::Effect, Epoch::Original, caseProfile, true, settled, false, false) in
+  let releasedLedger: Ledger = advance(granted, Command::Release, Epoch::Original, caseProfile, true, observed, false, false) in
+  let replay: Ledger = advance(releasedLedger, Command::Release, Epoch::Original, caseProfile, true, observed, measured, freeSlot) in
+  let accounting: Ledger = advance(replay, Command::Measure, Epoch::Original, caseProfile, true, observed, measured, freeSlot) in
+  let empty: Boolean = not children and not resources and not effects and not waits in
+  advance(start, Command::Outcome, Epoch::Original, caseProfile, false, settled, false, false) = start
+    and advance(granted, Command::Release, Epoch::Neighbour, caseProfile, true, observed, measured, freeSlot) = granted
+    and advance(child, Command::Release, Epoch::Original, caseProfile, true, settled, false, false) = child
+    and (releasedLedger.phase = Phase::Released) = empty
+    and releasedLedger.neighbourLive and replay = releasedLedger
+    and (releasedLedger.ticketProjection = (empty and caseProfile = Profile::Ticket))
+    and accounting.outsideDuty = outsideDuty and accounting.laneDuty = laneDuty and accounting.neighbourLive
+    and (accounting.phase = Phase::Available) = (empty and measured and freeSlot and not laneDuty)
+    and (accounting.phase = Phase::Held) = (empty and measured and (not freeSlot or laneDuty))
+}
+
+function LaneCannotReleaseHeldCustody using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  let kinds: Sequence<Profile>[2, 2] = sequence[Profile::Ticket, Profile::OtherCase] in
+  forall(kind in kinds: forall(children in flags: forall(resources in flags: forall(effects in flags:
+    forall(waits in flags: forall(lane in flags: forall(outside in flags: forall(measured in flags:
+      forall(freeSlot in flags: checkCustody(kind, children, resources, effects, waits, lane, outside, measured, freeSlot))
+    ))))
+  ))))
+}
