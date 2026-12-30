@@ -37,6 +37,8 @@ flowchart TD
 
 All action-grade facts name their source, observed time, freshness window, covered interval and exact lane or native generation. When attribution or scope fails, the fact remains unknown.
 
+To attribute activity or absence to an assignment, join the sealed evidence to the current M12 record for the exact role and task kind definitions and revisions and the case of that kind and case revision. Apply only the owning policy for that binding. Missing or mismatched evidence leaves assignment attribution unknown and supplies no verified assignment inactivity or availability. Independently observed process activity may still be reported for its own native scope.
+
 | Input | Required evidence and ownership |
 |---|---|
 | Lane control and program pause | Current M09 control revision and exact M03 program revision. Retired, parked and verified paused are read facts; a failed read remains a control gap. Draining is distinct from pause. |

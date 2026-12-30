@@ -9,7 +9,7 @@ relationships:
 ---
 # [M12-ReservationRequested] Assignment reservation requested
 
-This local candidate input supports FR-1572. It has no numbered catalogue allocation and cannot authorize a runtime transition until schema, issuer and causal binding are approved. The proposal owns the ordered ticket list and exact per-member prerequisites.
+This local candidate input supports FR-1572. It has no numbered catalogue allocation and cannot authorize a runtime transition until schema, issuer and causal binding are approved. The proposal reference resolves the exact durable Assignment case binding, with the declared role, task kind, case and their pinned revisions. An ordered ticket list and its per-member requirements apply only when the owning policy uses that projection. Read required grant and reservation evidence from the respective owners for the bound cases.
 
 ## Properties
 

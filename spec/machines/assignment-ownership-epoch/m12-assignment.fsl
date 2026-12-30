@@ -112,7 +112,6 @@ function normal using v(state: Presentation): Presentation pure {
   else if state = Presentation::Committed then Presentation::DispatchPending
   else if state = Presentation::DispatchPending then Presentation::Delivered
   else if state = Presentation::Delivered then Presentation::Adopted
-  else if state = Presentation::Active then Presentation::Released
   else if state = Presentation::TransferPending then Presentation::Superseded
   else state
 }
@@ -128,7 +127,7 @@ function checkModel using v(): Boolean pure {
     and qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, false, true, true) = Presentation::Adopted
     and qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, true, false, true) = Presentation::Adopted
     and qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, true, true, false) = Presentation::Adopted
-    and normal(active) = Presentation::Released
+    and normal(active) = Presentation::Active
     and normal(Presentation::TransferPending) = Presentation::Superseded
     and normal(Presentation::Refused) = Presentation::Refused
     and normal(Presentation::Cancelled) = Presentation::Cancelled

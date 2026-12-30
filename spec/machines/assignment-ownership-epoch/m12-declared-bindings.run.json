@@ -1,0 +1,16 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m12-declared-bindings.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/FR-1572/declared-bindings",
+        "document": "m12-declared-bindings",
+        "formal_revision": 1
+      }
+    },
+    "call": { "function": "checkDeclaredBindings", "arguments": [] }
+  }
+}

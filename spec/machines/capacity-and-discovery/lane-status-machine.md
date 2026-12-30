@@ -456,7 +456,7 @@ For an E130-triggered comparison, verify the exact triggering inventory from the
 
 ### FreshCompleteRoom
 
-Qualified current complete sources expose positive headroom for this exact work and resource kind.
+Qualified current complete sources expose positive headroom for the exact declared work and resource kind under FR-1573. A role-dependent quote requires the current declaration and policy. An assignment-backed observation also requires the exact M12 role and task kind definitions and revisions and the matching case and case revision.
 
 ```filament
 self.freshcompleteroom_established = true
@@ -464,7 +464,7 @@ self.freshcompleteroom_established = true
 
 ### FreshCompleteFull
 
-Qualified current complete sources prove exhausted headroom for the exact work/resource kind without overload.
+Qualified current complete sources prove exhausted headroom for the exact declared work and resource kind without overload. An unresolved kind or applicable policy supplies no proof of exhaustion for that quote.
 
 ```filament
 self.freshcompletefull_established = true

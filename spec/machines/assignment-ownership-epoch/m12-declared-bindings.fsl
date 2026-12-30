@@ -1,0 +1,228 @@
+// Finite witnesses for opaque declaration identifiers and their revisions.
+// Empty strings stand for missing coordinates in this model only.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum OwnershipEpoch { NoEpoch, PriorEpoch, LiveEpoch }
+enum OrderProjection { StandaloneCase, TicketOrder }
+enum Applicability { ExactPayload, ProvenInapplicable, UnknownPayload }
+enum WriteKind { Reserve, Commit, Append, Transfer }
+enum MemberPhase { AdoptedMember, ActiveMember, MemberSettled, AssignmentReleased }
+enum ReleaseEvidence { OriginalM49Release, CapacityObservation, UnreadableRelease }
+enum SuccessorEvidence { OriginalChangeMove, ForeignMove, UnverifiedMove }
+enum Variation { Exact, MissingRole, WrongRole, MissingRoleRevision, WrongRoleRevision,
+  MissingTaskKind, WrongTaskKind, MissingTaskRevision, WrongTaskRevision,
+  MissingCase, WrongCase, MissingCaseRevision, WrongCaseRevision }
+
+record CaseBinding {
+  roleDefinition: String;
+  roleDefinitionRevision: String;
+  taskKindDefinition: String;
+  taskKindDefinitionRevision: String;
+  caseIdentity: String;
+  caseRevision: String;
+}
+
+function binding using v(roleId: String, roleRevision: String, taskId: String, taskRevision: String,
+                         caseId: String, revision: String): CaseBinding pure {
+  CaseBinding { roleDefinition: roleId, roleDefinitionRevision: roleRevision,
+    taskKindDefinition: taskId, taskKindDefinitionRevision: taskRevision,
+    caseIdentity: caseId, caseRevision: revision }
+}
+
+function completeBinding using v(candidate: CaseBinding): Boolean pure {
+  candidate.roleDefinition != "" and candidate.roleDefinitionRevision != ""
+    and candidate.taskKindDefinition != "" and candidate.taskKindDefinitionRevision != ""
+    and candidate.caseIdentity != "" and candidate.caseRevision != ""
+}
+
+function sameDeclaredCase using v(pinned: CaseBinding, observed: CaseBinding): Boolean pure {
+  completeBinding(pinned) and completeBinding(observed)
+    and pinned.roleDefinition = observed.roleDefinition
+    and pinned.roleDefinitionRevision = observed.roleDefinitionRevision
+    and pinned.taskKindDefinition = observed.taskKindDefinition
+    and pinned.taskKindDefinitionRevision = observed.taskKindDefinitionRevision
+    and pinned.caseIdentity = observed.caseIdentity
+}
+
+function exactPin using v(pinned: CaseBinding, observed: CaseBinding, compatible: Boolean): Boolean pure {
+  compatible and sameDeclaredCase(pinned, observed) and pinned.caseRevision = observed.caseRevision
+}
+
+function adopt using v(pinned: CaseBinding, observed: CaseBinding, expected: OwnershipEpoch,
+                      actual: OwnershipEpoch, compatible: Boolean, currentReceipt: Boolean): Boolean pure {
+  exactPin(pinned, observed, compatible) and expected = actual and actual != OwnershipEpoch::NoEpoch
+    and currentReceipt
+}
+
+function adoptChangeSuccessor using v(pinned: CaseBinding, beforeMove: CaseBinding, recordedSuccessor: CaseBinding,
+                                     currentCase: CaseBinding, currentEpoch: OwnershipEpoch, observedEpoch: OwnershipEpoch,
+                                     evidence: SuccessorEvidence, currentReceipt: Boolean): Boolean pure {
+  evidence = SuccessorEvidence::OriginalChangeMove
+    and exactPin(pinned, beforeMove, true)
+    and sameDeclaredCase(pinned, recordedSuccessor)
+    and beforeMove.caseRevision != recordedSuccessor.caseRevision
+    and adopt(recordedSuccessor, currentCase, currentEpoch, observedEpoch, true, currentReceipt)
+}
+
+function replaceOwner using v(predecessor: CaseBinding, incumbent: CaseBinding, successor: CaseBinding,
+                              qualifiedSuccessor: CaseBinding, expected: OwnershipEpoch, actual: OwnershipEpoch,
+                              compatible: Boolean, predecessorFenced: Boolean): Boolean pure {
+  exactPin(predecessor, incumbent, true) and exactPin(successor, qualifiedSuccessor, compatible)
+    and expected = actual and actual != OwnershipEpoch::NoEpoch and predecessorFenced
+}
+
+function projectsTicketOrder using v(allowedCommit: Boolean, projection: OrderProjection): Boolean pure {
+  allowedCommit and projection = OrderProjection::TicketOrder
+}
+
+function variantOf using v(original: CaseBinding, variationChoice: Variation): CaseBinding pure {
+  binding(
+    if variationChoice = Variation::MissingRole then "" else if variationChoice = Variation::WrongRole then "foreign-role" else original.roleDefinition,
+    if variationChoice = Variation::MissingRoleRevision then "" else if variationChoice = Variation::WrongRoleRevision then "foreign-rev" else original.roleDefinitionRevision,
+    if variationChoice = Variation::MissingTaskKind then "" else if variationChoice = Variation::WrongTaskKind then "foreign-kind" else original.taskKindDefinition,
+    if variationChoice = Variation::MissingTaskRevision then "" else if variationChoice = Variation::WrongTaskRevision then "foreign-rev" else original.taskKindDefinitionRevision,
+    if variationChoice = Variation::MissingCase then "" else if variationChoice = Variation::WrongCase then "foreign-case" else original.caseIdentity,
+    if variationChoice = Variation::MissingCaseRevision then "" else if variationChoice = Variation::WrongCaseRevision then "foreign-rev" else original.caseRevision
+  )
+}
+
+function checkBinding using v(roleId: String, taskId: String, variationChoice: Variation): Boolean pure {
+  let original: CaseBinding = binding(roleId, "role-rev", taskId, "kind-rev", "standalone-case", "case-rev") in
+  let successor: CaseBinding = binding("successor-role", "next-role-rev", taskId, "kind-rev", "standalone-case", "case-rev") in
+  let observed: CaseBinding = variantOf(original, variationChoice) in
+  let proposedSuccessor: CaseBinding = variantOf(successor, variationChoice) in
+  let isExact: Boolean = variationChoice = Variation::Exact in
+  (exactPin(original, observed, true) = isExact)
+    and not exactPin(observed, observed, false)
+    and not exactPin(binding("", "", "", "", "", ""), binding("", "", "", "", "", ""), true)
+    and (adopt(original, observed, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch, true, true) = isExact)
+    and not adopt(original, observed, OwnershipEpoch::PriorEpoch, OwnershipEpoch::LiveEpoch, true, true)
+    and not adopt(original, observed, OwnershipEpoch::NoEpoch, OwnershipEpoch::NoEpoch, true, true)
+    and not adopt(original, observed, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch, true, false)
+    and (replaceOwner(original, observed, successor, proposedSuccessor, OwnershipEpoch::LiveEpoch,
+          OwnershipEpoch::LiveEpoch, true, true) = isExact)
+    and (replaceOwner(original, original, successor, proposedSuccessor, OwnershipEpoch::LiveEpoch,
+          OwnershipEpoch::LiveEpoch, true, true) = isExact)
+    and (replaceOwner(original, observed, successor, successor, OwnershipEpoch::LiveEpoch,
+          OwnershipEpoch::LiveEpoch, true, true) = isExact)
+    and not replaceOwner(original, original, successor, successor, OwnershipEpoch::PriorEpoch,
+          OwnershipEpoch::LiveEpoch, true, true)
+    and not replaceOwner(original, original, successor, successor, OwnershipEpoch::LiveEpoch,
+          OwnershipEpoch::LiveEpoch, true, false)
+    and (projectsTicketOrder(exactPin(original, observed, true), OrderProjection::TicketOrder) = isExact)
+    and not projectsTicketOrder(exactPin(original, observed, true), OrderProjection::StandaloneCase)
+}
+
+function checkDeclaredBindings using v(): Boolean pure {
+  let roles: Sequence<String>[2, 2] = sequence["declared-role-a", "declared-role-b"] in
+  let kinds: Sequence<String>[2, 2] = sequence["declared-kind-a", "declared-kind-b"] in
+  let variants: Sequence<Variation>[13, 13] = sequence[Variation::Exact, Variation::MissingRole,
+    Variation::WrongRole, Variation::MissingRoleRevision, Variation::WrongRoleRevision,
+    Variation::MissingTaskKind, Variation::WrongTaskKind, Variation::MissingTaskRevision,
+    Variation::WrongTaskRevision, Variation::MissingCase, Variation::WrongCase,
+    Variation::MissingCaseRevision, Variation::WrongCaseRevision] in
+  forall(roleId in roles: forall(taskId in kinds: forall(variationChoice in variants:
+    checkBinding(roleId, taskId, variationChoice)
+  ))) and checkChangeSuccessor() and checkMemberSettlement() and checkPublication()
+}
+
+function activateDeclared using v(phase: MemberPhase, pinned: CaseBinding, observed: CaseBinding,
+  actorQualified: Boolean, currentAdoption: Boolean): MemberPhase pure {
+  if phase = MemberPhase::AdoptedMember and exactPin(pinned, observed, true) and actorQualified and currentAdoption
+  then MemberPhase::ActiveMember else phase
+}
+
+function settleDeclared using v(phase: MemberPhase, pinned: CaseBinding, observed: CaseBinding,
+  declaredOwnerReceipt: Boolean, exactEpoch: Boolean, custodyAndEffects: Boolean): MemberPhase pure {
+  if phase = MemberPhase::ActiveMember and exactPin(pinned, observed, true)
+    and declaredOwnerReceipt and exactEpoch and custodyAndEffects
+  then MemberPhase::MemberSettled else phase
+}
+
+function releaseDeclared using v(phase: MemberPhase, evidence: ReleaseEvidence, exactAssignment: Boolean,
+  allClosed: Boolean): MemberPhase pure {
+  if phase = MemberPhase::MemberSettled and evidence = ReleaseEvidence::OriginalM49Release
+    and exactAssignment and allClosed
+  then MemberPhase::AssignmentReleased else phase
+}
+
+function checkMemberSettlement using v(): Boolean pure {
+  let freshKind: CaseBinding = binding("declared-inspector", "role-7", "inspection-kind", "kind-2",
+    "inspection-case-19", "case-3") in
+  let otherKind: CaseBinding = binding("declared-inspector", "role-7", "foreign-kind", "kind-2",
+    "inspection-case-19", "case-3") in
+  let active: MemberPhase = activateDeclared(MemberPhase::AdoptedMember, freshKind, freshKind, true, true) in
+  let settled: MemberPhase = settleDeclared(active, freshKind, freshKind, true, true, true) in
+  active = MemberPhase::ActiveMember and settled = MemberPhase::MemberSettled
+    and activateDeclared(MemberPhase::AdoptedMember, freshKind, freshKind, true, false) = MemberPhase::AdoptedMember
+    and settleDeclared(active, freshKind, otherKind, true, true, true) = MemberPhase::ActiveMember
+    and settleDeclared(active, freshKind, freshKind, false, true, true) = MemberPhase::ActiveMember
+    and settleDeclared(active, freshKind, freshKind, true, false, true) = MemberPhase::ActiveMember
+    and settleDeclared(active, freshKind, freshKind, true, true, false) = MemberPhase::ActiveMember
+    and settleDeclared(settled, freshKind, freshKind, true, true, true) = settled
+    and releaseDeclared(settled, ReleaseEvidence::OriginalM49Release, true, true) = MemberPhase::AssignmentReleased
+    and releaseDeclared(active, ReleaseEvidence::OriginalM49Release, true, true) = MemberPhase::ActiveMember
+    and releaseDeclared(settled, ReleaseEvidence::OriginalM49Release, false, true) = settled
+    and releaseDeclared(settled, ReleaseEvidence::OriginalM49Release, true, false) = settled
+    and releaseDeclared(settled, ReleaseEvidence::CapacityObservation, true, true) = settled
+    and releaseDeclared(settled, ReleaseEvidence::UnreadableRelease, true, true) = settled
+}
+
+record WriteResult {
+  wrote: Boolean;
+  optionalWire: Boolean;
+  transferWire: Boolean;
+  grantSpent: Boolean;
+  originalClockStarted: Boolean;
+  originalClockSettled: Boolean;
+}
+
+function commitResult using v(operation: WriteKind, applicability: Applicability,
+  exactAuthority: Boolean, replayed: Boolean, grantRequired: Boolean): WriteResult pure {
+  let committed: Boolean = exactAuthority and not replayed and applicability != Applicability::UnknownPayload in
+  WriteResult {
+    wrote: committed,
+    optionalWire: committed and applicability = Applicability::ExactPayload,
+    transferWire: committed and operation = WriteKind::Transfer,
+    grantSpent: committed and operation != WriteKind::Reserve and grantRequired,
+    originalClockStarted: committed and operation = WriteKind::Reserve,
+    originalClockSettled: committed and operation = WriteKind::Commit
+  }
+}
+
+function checkPublication using v(): Boolean pure {
+  let writes: Sequence<WriteKind>[4, 4] = sequence[WriteKind::Reserve, WriteKind::Commit, WriteKind::Append, WriteKind::Transfer] in
+  let decisions: Sequence<Applicability>[3, 3] = sequence[Applicability::ExactPayload,
+    Applicability::ProvenInapplicable, Applicability::UnknownPayload] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(operation in writes: forall(applicability in decisions: forall(authorized in flags:
+    forall(replay in flags: forall(spend in flags:
+      let actual: WriteResult = commitResult(operation, applicability, authorized, replay, spend) in
+      let expectedWrite: Boolean = authorized and not replay and applicability != Applicability::UnknownPayload in
+      actual.wrote = expectedWrite
+        and actual.optionalWire = (expectedWrite and applicability = Applicability::ExactPayload)
+        and actual.transferWire = (expectedWrite and operation = WriteKind::Transfer)
+        and actual.grantSpent = (expectedWrite and operation != WriteKind::Reserve and spend)
+        and actual.originalClockStarted = (expectedWrite and operation = WriteKind::Reserve)
+        and actual.originalClockSettled = (expectedWrite and operation = WriteKind::Commit)
+    )))))
+}
+
+function checkChangeSuccessor using v(): Boolean pure {
+  let pinned: CaseBinding = binding("change-role", "role-rev", "change-kind", "kind-rev", "case-a", "ready-rev") in
+  let assigned: CaseBinding = binding("change-role", "role-rev", "change-kind", "kind-rev", "case-a", "assigned-rev") in
+  let drifted: CaseBinding = binding("change-role", "role-rev", "change-kind", "changed-kind-rev", "case-a", "assigned-rev") in
+  adoptChangeSuccessor(pinned, pinned, assigned, assigned, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch,
+    SuccessorEvidence::OriginalChangeMove, true)
+    and not adoptChangeSuccessor(pinned, pinned, assigned, assigned, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch,
+      SuccessorEvidence::ForeignMove, true)
+    and not adoptChangeSuccessor(pinned, pinned, assigned, assigned, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch,
+      SuccessorEvidence::UnverifiedMove, true)
+    and not adoptChangeSuccessor(pinned, assigned, assigned, assigned, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch,
+      SuccessorEvidence::OriginalChangeMove, true)
+    and not adoptChangeSuccessor(pinned, pinned, drifted, drifted, OwnershipEpoch::LiveEpoch, OwnershipEpoch::LiveEpoch,
+      SuccessorEvidence::OriginalChangeMove, true)
+    and not adoptChangeSuccessor(pinned, pinned, assigned, assigned, OwnershipEpoch::LiveEpoch, OwnershipEpoch::PriorEpoch,
+      SuccessorEvidence::OriginalChangeMove, true)
+}

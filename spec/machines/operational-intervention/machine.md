@@ -828,7 +828,7 @@ self.duecurrent_established = true
 
 ### ClaimPermitted
 
-Atomic current claim absence, exact current epoch/executor, authorized action and control, condition, recipient gap and original lookup key all qualified.
+Atomic current claim absence, exact current epoch/executor, authorized action and control, condition, recipient gap and original lookup key all qualified. For a role-dependent action, the current assignment's declared role and task kind definitions and revisions, matching case of that kind and case revision, and applicable policy must all qualify under FR-1574.
 
 ```filament
 self.claimpermitted_established = true

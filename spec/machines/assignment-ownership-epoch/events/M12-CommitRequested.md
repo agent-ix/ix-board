@@ -9,7 +9,7 @@ relationships:
 ---
 # [M12-CommitRequested] Assignment commit requested
 
-This local candidate input supports FR-1572. It has no numbered catalogue allocation and cannot authorize a runtime transition until schema, issuer and causal binding are approved. The durable reservation reference resolves to the exact ordered members and original approved grant claims. The original lookup retrieves the matching durable M05 preparation for each member. These authority receipts are read from the owning Board records and carry no permanent spend or issued epoch.
+This local candidate input supports FR-1572. It has no numbered catalogue allocation and cannot authorize a runtime transition until schema, issuer and causal binding are approved. The durable reservation reference resolves to the exact bound cases and their original role, task-kind, case and approval pins. The original lookup retrieves the matching durable M05 preparations only for claims governed by M05. An ordered ticket set applies only when the owning policy declares that projection. The original authorization and preparation receipts carry no permanent spend or issued epoch.
 
 ## Properties
 

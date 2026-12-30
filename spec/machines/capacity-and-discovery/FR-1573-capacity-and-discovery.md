@@ -47,11 +47,13 @@ Concurrent campaign requests over the same host set choose at most one successfu
 | Guard | Source and evidence | Missing or stale |
 |---|---|---|
 | Fresh | E080 qualified source sample time and source revision. M56 publishes source coverage and E002 freshness expiry with exact original deadline identity | Unmeasured or a retained control/overload hold |
-| Complete | M12 current assignment facts, M25 seat custody, M28 child facts, M37 placement/reservations, M49 release records and E130 complete local inventory | Unmeasured. Unknown pending reservations invalidate capacity offers |
-| Room | Current policy in Board, normalized work kind and positive measured headroom for every limiting resource, counting allocation and pending reservations once | Unmeasured where unassessed. Full requires authoritative evidence of insufficiency. Overloaded requires a positive limit breach |
+| Complete | M12 current assignment facts, M25 seat custody, M28 child facts, M37 placement/reservations, M49 release records and E130 complete local inventory. Assignment-backed facts bind the exact role and task kind definitions and revisions and the matching case of that kind and case revision | Unmeasured. Unknown pending reservations or mismatched assignment bindings invalidate the dependent capacity offer |
+| Room | Current policy in Board, exact declared role and task kind compatibility for the scoped offer, and positive measured headroom for every limiting resource, counting allocation and pending reservations once | Unmeasured where the scoped assessment, declaration or required policy is unavailable. Full requires authoritative evidence of insufficiency. Overloaded requires a positive limit breach |
 | Operator | M03 scoped coordinator/host operator authority plus exact campaign lease | Refuse the command and keep current state |
 
 A quote covers only the named work kind and snapshot. Proposal priority and lease admission belong to other owners, including M39 for build resources. The capacity controller shall record sample freshness under the owning source profile and its clock. A campaign pins a finite window, deadline and policy revision at creation, and its monotonic clock emits only its exact due event. Site-configured policy supplies freshness, accepted host limits and overload hysteresis under the repository contract.
+
+The owning compatibility policy resolves task and role definitions by identity and revision. It can cover newly declared kinds through the same resource rules. An unassigned capacity query uses its explicitly declared prospect and policy. When a quote depends on current assigned work, match the authoritative M12 declaration and case binding. Physical usage and retained custody continue to count when an assignment kind is unresolved.
 
 ## Event bindings
 
