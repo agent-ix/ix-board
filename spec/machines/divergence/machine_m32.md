@@ -278,7 +278,7 @@ operating_contract:
     - id: m32_t12_awaitingevidence_1_1
       operation: m32_t12_awaitingevidence_1_1
       event: ix://agent-ix/ix-board/E085
-      actor: board_deadline_evaluator
+      actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: ["ix://agent-ix/ix-board/E393"]
@@ -306,14 +306,14 @@ operating_contract:
     - id: m32_t14_reconciling_1_1
       operation: m32_t14_reconciling_1_1
       event: ix://agent-ix/dev-team/E009
-      actor: reconciliation_controller
+      actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: ["ix://agent-ix/ix-board/E393"]
     - id: m32_t15_reconciling_1_1
       operation: m32_t15_reconciling_1_1
       event: ix://agent-ix/ix-board/m32_read_authorization_refusal
-      actor: source_authorization_owner
+      actor: board_case_controller
       guard_mode: clause
       permitted_effects: ["ix://agent-ix/ix-board/FR-1593-AC-2"]
       emitted_events: ["ix://agent-ix/ix-board/E393"]
@@ -849,7 +849,7 @@ operating_contract:
     - clause: exact_evidence_deadline_due
       evidence:
         - fact: ix://agent-ix/ix-board/E085
-          authority: ix://agent-ix/ix-board/FR-1593
+          authority: ix://agent-ix/ix-board/FR-1574
       on_unknown: refuse
     - clause: exact_independent_read_refused
       evidence:
@@ -905,12 +905,12 @@ operating_contract:
     - clause: original_investigation_due_and_retained
       evidence:
         - fact: ix://agent-ix/ix-board/E085
-          authority: ix://agent-ix/ix-board/FR-1593
+          authority: ix://agent-ix/ix-board/FR-1574
       on_unknown: wait-for-evidence
     - clause: outstanding_obligation_due
       evidence:
         - fact: ix://agent-ix/ix-board/E085
-          authority: ix://agent-ix/ix-board/FR-1593
+          authority: ix://agent-ix/ix-board/FR-1574
       on_unknown: refuse
     - clause: owner_interrupted
       evidence:
