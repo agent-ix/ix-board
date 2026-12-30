@@ -8,12 +8,14 @@ mod history;
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 pub use history::{HistoryActor, HistoryError, HistoryEvent, IssueHistory};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use ix_trace_rs::implements;
 
+use crate::review::record;
 use crate::{LinearGraphQlSource, MarkerComment, read_bound::Deadline};
 
 /// One tracker ticket with its comments.
@@ -57,7 +59,8 @@ pub struct ReviewCommentHistory {
     pub original: MarkerComment,
     /// Last update time reported by the provider.
     pub updated_at: String,
-    /// Complete issue history for the review method parser to evaluate.
+    /// Every comment of the issue that can be a review or lead record, for the review method
+    /// parser to evaluate. The issue's other comments say nothing to that parser.
     pub comments: Vec<MarkerComment>,
 }
 
@@ -80,8 +83,35 @@ pub trait Tracker {
     fn review_ticket(&self, key: &str) -> Result<Ticket, String> {
         self.ticket(key)
     }
+    /// What [`Self::review_ticket`] would now add to an earlier read of the issue: every comment
+    /// of it that can carry a review marker and was updated at `since` or later, or ever when
+    /// `since` is absent, and the comments `ids`, whatever their bodies. Implementations may
+    /// include other comments.
+    ///
+    /// # Errors
+    ///
+    /// The tracker could not be read to the end of the list.
+    fn review_changes(
+        &self,
+        issue_id: &str,
+        _since: Option<DateTime<Utc>>,
+        _ids: &[String],
+    ) -> Result<Vec<MarkerComment>, String> {
+        self.ticket(issue_id).map(|ticket| ticket.comments)
+    }
     /// Post a comment and return its id.
     fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String>;
+    /// Like [`Self::post_comment`], telling a comment the tracker refused, which is not on the
+    /// ticket, from one without an answer, which may be. An implementation that cannot tell calls
+    /// every failure unanswered.
+    ///
+    /// # Errors
+    ///
+    /// The tracker gave no comment id.
+    fn try_post_comment(&self, issue_id: &str, body: &str) -> Result<String, CallFailure> {
+        self.post_comment(issue_id, body)
+            .map_err(CallFailure::Unanswered)
+    }
     /// The body of one comment as the tracker returns it.
     fn comment_body(&self, comment_id: &str) -> Result<String, String>;
     /// Put a label on the ticket, reusing a workspace or team label of that name.
@@ -160,11 +190,11 @@ query ReviewTicket($id: String!, $after: String) {
 }"#;
 
 const REVIEW_TICKET_QUERY: &str = r#"
-query ReviewPostTicket($id: String!, $after: String) {
+query ReviewPostTicket($id: String!, $after: String, $filter: CommentFilter!) {
   issue(id: $id) {
     id identifier team { id }
     labels(first: 100) { nodes { name } }
-    comments(first: 100, after: $after, filter: {and: [{body: {contains: "<!--"}}, {body: {contains: "reviewer"}}]}) {
+    comments(first: 100, after: $after, filter: $filter) {
       nodes { id createdAt body }
       pageInfo { hasNextPage endCursor }
     }
@@ -485,7 +515,8 @@ impl<G: GraphQl> LinearTracker<G> {
         }
     }
 
-    /// Read a protected post's exact provider identity, then its full issue history.
+    /// Read a protected post's exact provider identity, then every review and lead record of its
+    /// issue.
     ///
     /// The caller supplies the binding from the durable post operation and uses
     /// an independent provider client. This operation makes only read requests.
@@ -515,7 +546,7 @@ impl<G: GraphQl> LinearTracker<G> {
             return Err("protected review comment does not match the recorded post".into());
         }
 
-        let ticket = self.ticket(&issue.id)?;
+        let ticket = self.record_history(&issue.id)?;
         if ticket.id != issue.id || !ticket.identifier.eq_ignore_ascii_case(expected.ticket) {
             return Err("protected review issue history does not match the recorded issue".into());
         }
@@ -553,13 +584,30 @@ impl<G: GraphQl> LinearTracker<G> {
 }
 
 impl<G: GraphQl> LinearTracker<G> {
+    /// The ticket with every comment [`record::read`] can take for a record, review or lead. That
+    /// parser reads the same records from these as from all of the ticket's comments.
+    #[implements("FR-066-AC-12")]
+    pub(crate) fn record_history(&self, key: &str) -> Result<Ticket, String> {
+        self.read_ticket(key, REVIEW_TICKET_QUERY, Some(&record::any_record_filter()))
+    }
+
+    /// `filter` is given exactly when `query` takes one.
     #[implements("FR-066-AC-14")]
-    fn read_ticket(&self, key: &str, query: &str) -> Result<Ticket, String> {
+    fn read_ticket(
+        &self,
+        key: &str,
+        query: &str,
+        filter: Option<&serde_json::Value>,
+    ) -> Result<Ticket, String> {
         let mut ticket: Option<Ticket> = None;
         let mut after: Option<String> = None;
         let mut cursors = BTreeSet::new();
         for _ in 0..PAGE_LIMIT {
-            let data: TicketData = self.call(query, json!({"id": key, "after": after}))?;
+            let mut variables = json!({"id": key, "after": after});
+            if let Some(filter) = filter {
+                variables["filter"] = filter.clone();
+            }
+            let data: TicketData = self.call(query, variables)?;
             let raw = data
                 .issue
                 .ok_or_else(|| format!("ticket {key} not found"))?;
@@ -598,12 +646,32 @@ impl<G: GraphQl> LinearTracker<G> {
 
 impl<G: GraphQl> Tracker for LinearTracker<G> {
     fn ticket(&self, key: &str) -> Result<Ticket, String> {
-        self.read_ticket(key, TICKET_QUERY)
+        self.read_ticket(key, TICKET_QUERY, None)
     }
 
     #[implements("FR-066-AC-14")]
     fn review_ticket(&self, key: &str) -> Result<Ticket, String> {
-        self.read_ticket(key, REVIEW_TICKET_QUERY)
+        self.read_ticket(key, REVIEW_TICKET_QUERY, Some(&record::review_filter()))
+    }
+
+    #[implements("FR-066-AC-9", "FR-066-AC-15")]
+    fn review_changes(
+        &self,
+        issue_id: &str,
+        since: Option<DateTime<Utc>>,
+        ids: &[String],
+    ) -> Result<Vec<MarkerComment>, String> {
+        let mut changed = record::review_filter();
+        if let Some(since) = since {
+            changed["updatedAt"] = json!({"gte": since.to_rfc3339_opts(SecondsFormat::Secs, true)});
+        }
+        let filter = if ids.is_empty() {
+            changed
+        } else {
+            json!({"or": [{"id": {"in": ids}}, changed]})
+        };
+        self.read_ticket(issue_id, REVIEW_TICKET_QUERY, Some(&filter))
+            .map(|ticket| ticket.comments)
     }
 
     fn pull_requests(&self, key: &str) -> Result<Vec<String>, String> {
@@ -636,14 +704,30 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
     }
 
     fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String> {
-        let data: CreateData =
-            self.call(COMMENT_CREATE, json!({"issueId": issue_id, "body": body}))?;
+        self.try_post_comment(issue_id, body)
+            .map_err(CallFailure::into_message)
+    }
+
+    #[implements("FR-066-AC-17")]
+    fn try_post_comment(&self, issue_id: &str, body: &str) -> Result<String, CallFailure> {
+        let answer = self
+            .0
+            .try_call(COMMENT_CREATE, json!({"issueId": issue_id, "body": body}))?;
+        // An answer that cannot be read does not say that nothing was written.
+        let data: CreateData = serde_json::from_value(answer.data).map_err(|error| {
+            CallFailure::Unanswered(format!("unexpected tracker response: {error}"))
+        })?;
         match data.comment_create {
             Created {
                 success: true,
                 comment: Some(c),
             } => Ok(c.id),
-            _ => Err("tracker did not create the comment".into()),
+            Created { success: true, .. } => Err(CallFailure::Unanswered(
+                "tracker named no comment for the post".into(),
+            )),
+            Created { success: false, .. } => Err(CallFailure::Refused(
+                "tracker did not create the comment".into(),
+            )),
         }
     }
 

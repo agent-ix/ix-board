@@ -3,13 +3,14 @@
 
 use std::{cell::RefCell, collections::BTreeMap};
 
+use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser};
 use ix_trace_rs::trace;
 
 use super::{
     Code, Command,
     diff::Diff,
-    post::{PostRequest, check_ticket_key, plan, post},
+    post::{Batch, PostRequest, check_ticket_key, plan, post_all},
     ready::{ReadyRequest, Reason, Required, RequiredBy, Requirements, evaluate, merge_ready},
     record::{
         self, Binding, Check, Confidence, Disposition, DispositionData, Finding, Outcome,
@@ -171,6 +172,8 @@ struct Fake {
     relay_down: bool,
     /// How many times they were read.
     program_reads: RefCell<usize>,
+    /// The issue and comment ids the local evidence was given.
+    kept: RefCell<Vec<(String, Vec<String>)>>,
 }
 
 impl Tracker for Fake {
@@ -201,20 +204,25 @@ impl Tracker for Fake {
         comments.push(comment(&id, minute, body));
         Ok(id)
     }
+    fn review_changes(
+        &self,
+        _: &str,
+        _: Option<DateTime<Utc>>,
+        _: &[String],
+    ) -> Result<Vec<MarkerComment>, String> {
+        self.calls.borrow_mut().push("changes");
+        let mut comments = self.comments.borrow().clone();
+        if self.mangle {
+            for comment in &mut comments {
+                comment.body = comment.body.replacen("+++ [reviewer data]", "---", 1);
+            }
+        }
+        Ok(comments)
+    }
     fn comment_body(&self, id: &str) -> Result<String, String> {
-        self.calls.borrow_mut().push("read");
-        let body = self
-            .comments
-            .borrow()
-            .iter()
-            .find(|c| c.id.as_deref() == Some(id))
-            .map(|c| c.body.clone())
-            .ok_or("missing")?;
-        Ok(if self.mangle {
-            body.replacen("+++ [reviewer data]", "---", 1)
-        } else {
-            body
-        })
+        Err(format!(
+            "comment {id} is listed and needs no read of its own"
+        ))
     }
     fn ensure_label(&self, _: &Ticket, name: &str) -> Result<LabelChange, String> {
         self.calls.borrow_mut().push("label");
@@ -256,6 +264,17 @@ fn refused(result: Result<impl std::fmt::Debug, super::ReviewError>, code: Code,
         "{:?} does not contain {text:?}",
         error.message
     );
+}
+
+/// Post one record.
+fn post(
+    request: &PostRequest,
+    file: &SrFile,
+    tracker: &dyn Tracker,
+) -> Result<super::Posted, super::ReviewError> {
+    let Batch { mut results, .. } = post_all(&[(request, file)], tracker)?;
+    assert_eq!(results.len(), 1);
+    results.remove(0)
 }
 
 /// Post a review into the fake through the real command path.
@@ -820,10 +839,7 @@ fn github_targets_are_refused_before_any_tracker_call() {
 fn a_post_labels_the_ticket_reads_back_and_reports_json() {
     let fake = Fake::default();
     let result = posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
-    assert_eq!(
-        *fake.calls.borrow(),
-        ["ticket", "post", "label", "read", "ticket"]
-    );
+    assert_eq!(*fake.calls.borrow(), ["ticket", "post", "changes", "label"]);
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(
         json,
@@ -1531,6 +1547,14 @@ impl Tracker for Lent<'_> {
     fn post_comment(&self, issue: &str, body: &str) -> Result<String, String> {
         self.0.post_comment(issue, body)
     }
+    fn review_changes(
+        &self,
+        issue: &str,
+        since: Option<DateTime<Utc>>,
+        ids: &[String],
+    ) -> Result<Vec<MarkerComment>, String> {
+        self.0.review_changes(issue, since, ids)
+    }
     fn comment_body(&self, id: &str) -> Result<String, String> {
         self.0.comment_body(id)
     }
@@ -1548,6 +1572,11 @@ fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
     let diff = |_: &std::path::Path| -> Box<dyn Diff> { Box::new(no_diff()) };
     let env = super::Env {
         tracker: &tracker,
+        keep: &|issue, comments| {
+            let ids = comments.iter().filter_map(|c| c.id.clone()).collect();
+            fake.kept.borrow_mut().push((issue.to_owned(), ids));
+            Ok(())
+        },
         diff: &diff,
         records: &|repository, commit| {
             fake.reads
@@ -1835,6 +1864,153 @@ fn exit_statuses_follow_the_table() {
     assert_eq!(call(&down, ready(&a, "EX-7")).0, 4);
 }
 
+/// The arguments of [`post_args`] for a review by each method with its file.
+fn batch_args<'a>(records: &[(&'a str, &'a str)], head: &'a str) -> Vec<&'a str> {
+    let mut args = post_args("", head, "EX-7");
+    for name in ["--method", "--file"] {
+        let at = args.iter().position(|arg| *arg == name).unwrap();
+        args.drain(at..at + 2);
+    }
+    for (method, file) in records {
+        args.extend(["--method", method, "--file", file]);
+    }
+    args
+}
+
+#[test]
+#[trace("FR-066-AC-8", "FR-066-AC-16", "FR-066-AC-18")]
+fn several_records_in_one_call_are_reported_in_order_and_a_rerun_posts_only_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (one, two, three) = (path("one.md"), path("two.md"), path("three.md"));
+    for file in [&one, &two, &three] {
+        std::fs::write(file, clean("SR-999").text).unwrap();
+    }
+    let id_in = |file: &str| {
+        let text = std::fs::read_to_string(file).unwrap();
+        SrFile::parse(&text).unwrap().id
+    };
+    let a = head('a');
+    let records = [
+        ("code-review", one.as_str()),
+        ("rust-review", &two),
+        ("gap-analysis", &three),
+    ];
+
+    // The second record loses its id to a concurrent review of another pull request.
+    let fake = Fake::default();
+    let (code, json) = run(&fake, &batch_args(&records[..1], &a));
+    assert_eq!((code, json["sr_id"].as_str()), (0, Some("SR-001")));
+    let mut theirs = review_request("code-review", 'a');
+    theirs.pr = "example-repo#43".into();
+    theirs.first_id = Some(3);
+    let race = plan(&theirs, &clean("SR-001"), &[]).unwrap().body;
+    *fake.race.borrow_mut() = Some((0, race));
+    let (code, json) = run(&fake, &batch_args(&records, &a));
+    assert_eq!(code, 6, "{json}");
+    let results = json["records"].as_array().unwrap();
+    let field = |index: usize, name: &str| results[index][name].as_str().unwrap();
+    assert_eq!(
+        [0, 1, 2].map(|index| field(index, "method")),
+        ["code-review", "rust-review", "gap-analysis"]
+    );
+    assert_eq!(field(2, "file"), three);
+    assert_eq!(field(0, "error"), "duplicate");
+    assert_eq!(field(1, "outcome"), "posted");
+    assert_eq!(field(2, "outcome"), "sr_id_collision");
+    assert_eq!(
+        [&one, &two, &three].map(|file| id_in(file)),
+        ["SR-001", "SR-002", "SR-999"]
+    );
+    let kept = fake.kept.borrow().clone();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].0, "issue-1");
+    assert_eq!(
+        kept[1].1,
+        [field(1, "comment_id"), field(2, "comment_id")],
+        "the evidence gets every comment that was posted and verified"
+    );
+
+    let before = fake.comments.borrow().len();
+    let (code, json) = run(&fake, &batch_args(&records, &a));
+    assert_eq!(code, 2, "{json}");
+    assert_eq!(json["records"][2]["sr_id"], "SR-004");
+    assert_eq!(fake.comments.borrow().len(), before + 1);
+    assert_eq!(id_in(&three), "SR-004");
+}
+
+#[test]
+#[trace("FR-066-AC-16")]
+fn a_batch_with_one_bad_record_or_unmatched_arguments_posts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.md");
+    let bad = dir.path().join("bad.md");
+    std::fs::write(&good, clean("SR-001").text).unwrap();
+    // The data block is not clean while the table is.
+    let wrong = sr(
+        "SR-001",
+        &placeholder(),
+        &data(vec![finding("FND-001", Severity::High)]),
+        "",
+    );
+    std::fs::write(&bad, wrong.text).unwrap();
+    let (good, bad) = (good.to_str().unwrap(), bad.to_str().unwrap());
+    let a = head('a');
+    let mut one_file_short = batch_args(&[("code-review", good)], &a);
+    one_file_short.extend(["--method", "gap-analysis"]);
+    let mut one_lang_over = batch_args(&[("code-review", good)], &a);
+    one_lang_over.extend(["--lang", "spec"]);
+    for (args, text) in [
+        (
+            batch_args(&[("code-review", good), ("gap-analysis", bad)], &a),
+            "gap-analysis: ",
+        ),
+        (
+            batch_args(&[("code-review", good), ("gap-analysis", good)], &a),
+            "given twice",
+        ),
+        (one_file_short, "one --file for each --method"),
+        (one_lang_over, "once for each --method"),
+    ] {
+        let fake = Fake::default();
+        let (code, json) = run(&fake, &args);
+        assert_eq!((code, json["error"].as_str()), (3, Some("invalid")));
+        let message = json["message"].as_str().unwrap();
+        assert!(message.contains(text), "{message}");
+        assert!(fake.comments.borrow().is_empty());
+        assert!(fake.kept.borrow().is_empty());
+    }
+    let (first, second) = (clean("SR-001"), clean("SR-001"));
+    let request = review_request("code-review", 'a');
+    let fake = Fake::default();
+    let twice = post_all(&[(&request, &first), (&request, &second)], &fake).map(|_| ());
+    refused(twice, Code::Invalid, "code-review is given twice");
+    assert!(fake.comments.borrow().is_empty());
+}
+
+#[test]
+#[trace("FR-066-AC-3", "FR-066-AC-16")]
+fn each_record_of_a_batch_can_name_its_own_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["one.md", "two.md"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, clean("SR-001").text).unwrap();
+        path.to_str().unwrap().to_owned()
+    });
+    let a = head('a');
+    let records = [
+        ("code-review", files[0].as_str()),
+        ("spec-review", &files[1]),
+    ];
+    let fake = Fake::default();
+    let mut args = batch_args(&records, &a);
+    args.extend(["--lang", "spec"]);
+    assert_eq!(run(&fake, &args).0, 0);
+    let comments = fake.comments.borrow();
+    assert!(comments[0].body.contains("method=code-review lang=rust "));
+    assert!(comments[1].body.contains("method=spec-review lang=spec "));
+}
+
 #[test]
 #[trace("FR-066-AC-6", "FR-067-AC-5")]
 fn a_ticket_the_tracker_resolves_to_another_identifier_is_refused() {
@@ -2072,7 +2248,11 @@ fn protected_review_readback_requires_exact_identity_and_complete_consistent_his
     assert_eq!(observed.comments.len(), 1);
     assert_eq!(
         tracker.0.operations(),
-        ["ProtectedReviewComment", "ReviewTicket", "ReviewTicket"]
+        [
+            "ProtectedReviewComment",
+            "ReviewPostTicket",
+            "ReviewPostTicket"
+        ]
     );
     assert_eq!(tracker.0.sent.borrow()[2].1["after"], "next");
 

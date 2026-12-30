@@ -33,7 +33,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::pack::time_text;
+use super::pack::{time_seconds, time_text};
 use super::sources::{self, Comments, Connection as Nodes, TICKETS_PER_QUERY, TicketRef};
 use crate::MarkerComment;
 use crate::cache::RefreshLock;
@@ -775,6 +775,62 @@ impl<'a> Kept<'a> {
     }
 }
 
+/// Adds records just posted on `ticket` to the evidence kept at `path`, as their next read from
+/// the tracker would. It says nothing of the ticket's other records, so it completes no ticket and
+/// settles no pull request, and evidence that no run has begun yet is left alone. A comment the
+/// evidence already holds came from the tracker and stays as it is.
+///
+/// It takes no [`RefreshLock`], which a run holds while it reads the tracker: the one write is
+/// whole by itself.
+#[implements("FR-066-AC-18")]
+pub(crate) fn keep_posted(
+    path: &Path,
+    namespace: &str,
+    ticket: &str,
+    comments: &[MarkerComment],
+) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut connection = Connection::open(path).map_err(text)?;
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(text)?;
+    connection.execute_batch(SCHEMA).map_err(text)?;
+    let transaction = connection.transaction().map_err(text)?;
+    for comment in comments {
+        // Without the tracker's time for it, the next run reads the comment as an update.
+        let (Some(id), Some(created_at)) = (&comment.id, &comment.created_at) else {
+            continue;
+        };
+        let Some(at) = time_seconds(created_at) else {
+            continue;
+        };
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO review_evidence_records\
+                 (namespace, id, ticket, created_at, body, pulls, confirmed_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 FROM review_evidence WHERE namespace = ?1",
+                params![
+                    namespace,
+                    id,
+                    ticket,
+                    created_at,
+                    comment.body,
+                    pulls_text(&comment.body),
+                    at
+                ],
+            )
+            .map_err(text)?;
+    }
+    transaction.commit().map_err(text)
+}
+
+/// The pull requests `body` names, as a kept record holds them.
+fn pulls_text(body: &str) -> String {
+    named_pulls(body).into_iter().collect::<Vec<_>>().join("\n")
+}
+
 /// The filter of the records updated at `since` or later.
 fn updates_since(since: i64) -> Value {
     json!({ "updatedAt": { "gte": time_text(since) }, "or": sources::is_record() })
@@ -789,10 +845,7 @@ fn keep_node(
 ) -> Result<(), String> {
     match (node.issue, node.id, node.created_at, node.body) {
         (Some(ticket), Some(id), Some(created_at), Some(body)) => {
-            let pulls = named_pulls(&body)
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join("\n");
+            let pulls = pulls_text(&body);
             transaction
                 .execute(
                     "INSERT OR REPLACE INTO review_evidence_records\
