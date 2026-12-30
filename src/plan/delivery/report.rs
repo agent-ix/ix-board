@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! What is delivered, what is left and what it waits on (FR-098).
+//! What is delivered, what is left and what it waits on (FR-099).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -324,7 +324,7 @@ impl Reader<'_> {
     }
 
     /// Only started work that cannot go on is blocked; what waits in the queue is queued.
-    #[implements("FR-098-AC-2")]
+    #[implements("FR-099-AC-2")]
     fn progress(&self, ticket: &str) -> Progress {
         let Some(status) = self.plan.status(ticket) else {
             return Progress::Queued;
@@ -413,7 +413,7 @@ impl Reader<'_> {
     }
 
     /// Everything the ticket waits for or waited for: its own needs, whole tickets, milestones.
-    #[implements("FR-098-AC-3")]
+    #[implements("FR-099-AC-3")]
     fn needs(&self, ticket: &str) -> Vec<NeedRow> {
         let delivery = &self.plan.delivery;
         let mut rows: Vec<_> = delivery
@@ -506,7 +506,7 @@ impl Reader<'_> {
             .collect()
     }
 
-    #[implements("FR-098-AC-4")]
+    #[implements("FR-099-AC-4")]
     fn milestone(&self, milestone: &Milestone) -> MilestoneRow {
         let left = self.state.left(milestone, None);
         let holds = self
@@ -563,7 +563,7 @@ impl Reader<'_> {
     }
 
     /// What no ticket will bring: undelivered and dropped pieces, by themselves or in a milestone.
-    #[implements("FR-098-AC-5")]
+    #[implements("FR-099-AC-5")]
     fn gaps(&self, milestones: &[MilestoneRow]) -> Vec<GapRow> {
         let mut gaps: BTreeMap<Gap, BTreeSet<String>> = BTreeMap::new();
         for row in milestones {
@@ -602,7 +602,7 @@ impl Reader<'_> {
 }
 
 /// The delivery report of a plan. `at` is the moment it is for, when there is one.
-#[implements("FR-098-AC-1")]
+#[implements("FR-099-AC-1")]
 pub(crate) fn report(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>) -> Report {
     whole(plan, rules, at, false)
 }
@@ -613,7 +613,7 @@ pub(crate) fn report(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>) ->
 /// # Errors
 ///
 /// The plan holds nothing of that name.
-#[implements("FR-098-AC-6")]
+#[implements("FR-099-AC-6")]
 pub(crate) fn about(
     plan: &Plan,
     rules: Option<&KindRules>,

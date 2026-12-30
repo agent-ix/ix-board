@@ -164,7 +164,7 @@ pub(crate) fn recorded_waits<'a>(plan: &'a Plan, id: &'a str) -> Vec<(&'a str, &
 }
 
 /// Whether nothing but `members` will release the hold, so work on them together is not held.
-#[implements("FR-097-AC-9")]
+#[implements("FR-098-AC-9")]
 fn within<T: AsRef<str>>(held: &Held, members: impl IntoIterator<Item = T> + Clone) -> bool {
     held.missing().is_empty()
         && held.tickets().iter().all(|ticket| {
@@ -176,7 +176,7 @@ fn within<T: AsRef<str>>(held: &Held, members: impl IntoIterator<Item = T> + Clo
 }
 
 /// Return every reason this item cannot move, in the same order in both consumers.
-#[implements("FR-090-AC-5", "FR-090-AC-6", "FR-090-AC-7", "FR-097-AC-2")]
+#[implements("FR-090-AC-5", "FR-090-AC-6", "FR-090-AC-7", "FR-098-AC-2")]
 pub(crate) fn eligibility(
     plan: &Plan,
     id: &str,

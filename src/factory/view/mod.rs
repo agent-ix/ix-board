@@ -229,7 +229,7 @@ impl FactoryView {
             }
         }
         /// A hold of the delivery records in the kinds the first contract has.
-        #[implements("FR-097-AC-10")]
+        #[implements("FR-098-AC-10")]
         fn legacy_delivery(hold: Hold, at_ms: i64) -> Vec<Hold> {
             let (why, tickets, missing) = match hold {
                 Hold::DeliverableOpen { need } => {
@@ -692,7 +692,7 @@ pub(crate) fn derive_with_history_at(
         gantt,
         planning: None,
         waves: selected(Section::Waves).then(|| {
-            let mut schedule = waves::schedule(plan, &events, &builds, &holds);
+            let mut schedule = waves::schedule(plan, &events, &builds, &holds, evidence.at);
             schedule.plan.handoffs = handoffs;
             section(schedule, &coverage, dispatch)
         }),

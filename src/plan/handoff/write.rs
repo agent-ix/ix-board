@@ -348,7 +348,7 @@ pub(crate) fn typed_activity(
     })
 }
 
-#[implements("FR-075-AC-31", "FR-088-AC-25", "FR-096-AC-9")]
+#[implements("FR-075-AC-31", "FR-088-AC-25", "FR-097-AC-9")]
 pub(crate) fn apply_activity(plan: &mut Plan, event: &Event, forward: bool) {
     if is_activity(event) {
         let value = if forward { &event.to } else { &event.from };

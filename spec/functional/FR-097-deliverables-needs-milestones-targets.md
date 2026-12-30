@@ -1,5 +1,5 @@
 ---
-id: FR-096
+id: FR-097
 title: Record deliverables, needs, milestones and targets in the stored plan
 type: FR
 relationships:
@@ -14,7 +14,7 @@ relationships:
 provenance:
   source: SWM-1485
 ---
-# FR-096: Record deliverables, needs, milestones and targets in the stored plan
+# FR-097: Record deliverables, needs, milestones and targets in the stored plan
 
 ## Description
 
@@ -56,7 +56,8 @@ tickets that name it and those that name none.
 The whole is `in_place` when all the tickets that deliver it or a part of it at that level are done.
 A ticket or a mark that brings one part to `agreed` or `proven` says nothing of the whole. The whole
 reaches those levels by a ticket or a mark for the whole, or, while every ticket that puts it in
-place names a part, when each of those parts has.
+place names a part, when each of those parts has. Before any ticket puts it in place, its parts are
+those that tickets agree.
 
 A ticket is done when its change is in a final state that no cancelling operation led to. Where
 its record names an `output`, the ticket is done only while a current observation meets that
@@ -98,13 +99,19 @@ A command is refused, and nothing is written, when it would leave the plan with:
 
 The first check and the last apply to every plan command: an edit of a batch or a radius cannot create
 such a chain, and an edit of the named handoffs cannot take away a wave or an output that a record
-names. Work that is over is no part of a chain. A command that changes no wait, such as one that
-withdraws a mark or an observation, is not refused for a chain.
+names. Work that is over is no part of a chain. A need that a named output will meet waits for that
+output and not for the end of its ticket. A need that a mark of `agreed` could meet before the work
+is done makes no chain. A command that changes no wait, such as one that withdraws a mark or an
+observation, is not refused for a chain, and neither is a command on a plan that already held one.
 
 A cancelling operation on a ticket marks its `delivers` entries as dropped, and so does recording an
 entry for a ticket that was cancelled. A dropped entry stays in the plan, is not done, and is listed
-as dropped until it is removed or its ticket is taken up again. An entry for a ticket that is over
-needs the change pack, which says whether it was done or cancelled.
+as dropped until it is removed or its ticket is taken up again.
+
+Recording what a ticket delivers needs the change pack, because only its operations marked `cancels`
+say whether a ticket that is over was done or cancelled. The record is refused when the lifecycle has
+several final states and the pack marks no such operation, and for a ticket that is over in a state
+that does not say which it was.
 
 Removing a deliverable, or the last ticket that delivers a part, removes the marks on it.
 
@@ -115,23 +122,23 @@ into another, the milestone opens that one.
 
 | ID | Constraint | Type | Validation |
 |----|------------|------|------------|
-| FR-096-CON-1 | A plan without delivery records is written byte for byte as before. An ix-board that does not know the field refuses a document that has it, so every host is upgraded before a program records its first deliverable. | Compatibility | Test |
-| FR-096-CON-2 | The command names no lifecycle state, repository, branch or build. | Generality | Inspection |
+| FR-097-CON-1 | A plan without delivery records is written byte for byte as before. An ix-board that does not know the field refuses a document that has it, so every host is upgraded before a program records its first deliverable. | Compatibility | Test |
+| FR-097-CON-2 | The command names no lifecycle state, repository, branch or build. | Generality | Inspection |
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-096-AC-1 | `apply` adds, replaces and removes records of every list in one write, and appends the events of this requirement, each with what it replaced and what it left. A document with one bad entry writes nothing. | Test |
-| FR-096-AC-2 | Two tickets that each deliver a part of one deliverable bring each part to `in_place` as each finishes, and the whole only when both have. | Test |
-| FR-096-AC-3 | `agreed` is reached by a finished ticket that delivers it at `agreed`, by a mark, or by being in place. `proven` needs both `in_place` and a finished proving ticket or a current mark. Either level of one part leaves the whole as it was until every part has it. | Test |
-| FR-096-AC-4 | A `proven` mark stops counting when a ticket it covers finishes after the mark, and when it is withdrawn. | Test |
-| FR-096-AC-5 | A `delivers` entry that names an output counts only while a current observation meets the output, whatever the state of the ticket. | Test |
-| FR-096-AC-6 | Each refusal of this requirement leaves the plan and the log unchanged and names the entry at fault. | Test |
-| FR-096-AC-7 | A chain through a need, a milestone link, a batch wait and a recorded dependency that leads back to its start is refused by `plan delivery`, `plan radius set` and `plan batch` commands, naming the chain. Finished tickets make no chain, and withdrawing evidence is never refused for one. | Test |
-| FR-096-AC-8 | Cancelling a ticket marks its `delivers` entries as dropped, and a deliverable with a dropped entry is not reached until the entry is removed and other tickets have brought it there. Giving the same entry again, or first recording one for a cancelled ticket, does not count it as done. | Test |
-| FR-096-AC-9 | A plan without delivery records reads and writes back unchanged, and replaying the events of a plan with them to an earlier cut gives the records of that cut. | Test |
-| FR-096-AC-10 | A plan whose changes name no software idea beyond the repository field that FR-075 requires, with a lifecycle of its own, records and reaches deliverables by the same rules. | Test |
+| FR-097-AC-1 | `apply` adds, replaces and removes records of every list in one write, and appends the events of this requirement, each with what it replaced and what it left. A document with one bad entry writes nothing. | Test |
+| FR-097-AC-2 | Two tickets that each deliver a part of one deliverable bring each part to `in_place` as each finishes, and the whole only when both have. | Test |
+| FR-097-AC-3 | `agreed` is reached by a finished ticket that delivers it at `agreed`, by a mark, or by being in place. `proven` needs both `in_place` and a finished proving ticket or a current mark. Either level of one part leaves the whole as it was until every part has it. | Test |
+| FR-097-AC-4 | A `proven` mark stops counting when a ticket it covers finishes after the mark, and when it is withdrawn. | Test |
+| FR-097-AC-5 | A `delivers` entry that names an output counts only while a current observation meets the output, whatever the state of the ticket. | Test |
+| FR-097-AC-6 | Each refusal of this requirement leaves the plan and the log unchanged and names the entry at fault. | Test |
+| FR-097-AC-7 | A chain through a need, a milestone link, a batch wait and a recorded dependency that leads back to its start is refused by `plan delivery`, `plan radius set` and `plan batch` commands, naming the chain. Finished tickets make no chain, a named output counts from the step that brings it, and withdrawing evidence is never refused for one. | Test |
+| FR-097-AC-8 | Cancelling a ticket marks its `delivers` entries as dropped, and a deliverable with a dropped entry is not reached until the entry is removed and other tickets have brought it there. Giving the same entry again, or first recording one for a cancelled ticket, does not count it as done. A pack that cannot tell a cancelled ticket from a done one refuses the record. | Test |
+| FR-097-AC-9 | A plan without delivery records reads and writes back unchanged, and replaying the events of a plan with them to an earlier cut gives the records of that cut. | Test |
+| FR-097-AC-10 | A plan whose changes name no software idea beyond the repository field that FR-075 requires, with a lifecycle of its own, records and reaches deliverables by the same rules. | Test |
 
 ## Dependencies
 

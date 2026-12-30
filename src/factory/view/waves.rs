@@ -67,12 +67,18 @@ pub struct Interval {
 }
 
 #[implements("FR-090-AC-8", "FR-089-AC-5")]
-pub(super) fn schedule(plan: &Plan, events: &[&Event], builds: &Builds, holds: &Holds) -> Schedule {
-    let mut levels = waves::waves(plan);
+pub(super) fn schedule(
+    plan: &Plan,
+    events: &[&Event],
+    builds: &Builds,
+    holds: &Holds,
+    at: Option<i64>,
+) -> Schedule {
+    let mut levels = waves::waves_at(plan, at);
     let mut prerequisites: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut overlap = Vec::new();
     for batch in plan.batches.iter().filter(|b| !b.status.ended) {
-        let waits: BTreeSet<String> = waves::waits_of(plan, batch)
+        let waits: BTreeSet<String> = waves::waits_of(plan, batch, at)
             .into_iter()
             .map(str::to_owned)
             .collect();

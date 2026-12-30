@@ -3,11 +3,11 @@ id: US-013
 title: Plan by what is delivered and see what is left before a release
 type: US
 relationships:
-  - target: "ix://agent-ix/ix-board/FR-096"
-    type: traces_to
   - target: "ix://agent-ix/ix-board/FR-097"
     type: traces_to
   - target: "ix://agent-ix/ix-board/FR-098"
+    type: traces_to
+  - target: "ix://agent-ix/ix-board/FR-099"
     type: traces_to
 ---
 # US-013: Plan by what is delivered and see what is left before a release

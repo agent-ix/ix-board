@@ -60,7 +60,7 @@ pub(super) fn predecessors(plan: &Plan, id: &str) -> Result<Vec<(String, Constra
     predecessors_with(plan, id, &Evidence::default())
 }
 
-#[implements("FR-097-AC-8")]
+#[implements("FR-098-AC-8")]
 pub(super) fn predecessors_with(
     plan: &Plan,
     id: &str,

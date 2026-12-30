@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! What a plan delivers: deliverables, needs, milestones and targets (FR-096 to FR-098).
+//! What a plan delivers: deliverables, needs, milestones and targets (FR-097 to FR-099).
 
 mod report;
 mod state;
@@ -13,7 +13,7 @@ pub use report::{
 };
 pub(crate) use report::{about, report, text};
 pub use state::{Cause, Gap, OpenMilestone, OpenNeed};
-pub(crate) use state::{Held, State};
+pub(crate) use state::{First, Held, State};
 pub(crate) use write::{Command, settle};
 
 pub use crate::factory::model::delivery::{

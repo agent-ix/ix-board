@@ -231,7 +231,7 @@ fn check_name(what: &str, name: &str) -> Result<(), PlanError> {
 }
 
 /// Refuses records that name something the plan does not hold.
-#[implements("FR-096-AC-6")]
+#[implements("FR-097-AC-6")]
 fn check(plan: &Plan) -> Result<(), PlanError> {
     let delivery = &plan.delivery;
     let ticket = |what: &str, id: &str| {
@@ -403,7 +403,7 @@ fn same_waits(one: &Plan, other: &Plan) -> bool {
 
 /// Refuses a command that makes waits lead back to themselves through what the tickets need. One
 /// that only moves work or withdraws evidence is never refused for it.
-#[implements("FR-096-AC-7")]
+#[implements("FR-097-AC-7")]
 fn check_cycle(earlier: &Plan, plan: &Plan) -> Result<(), PlanError> {
     if same_waits(earlier, plan) {
         return Ok(());
@@ -421,9 +421,7 @@ fn cycle(plan: &Plan) -> Option<String> {
     let mut before = Vec::new();
     for change in plan.changes.iter().filter(|change| !change.status.ended) {
         for first in state.before(&change.ticket) {
-            if let Some(first) = plan.change(&first) {
-                before.push((first.ticket.as_str(), change.ticket.as_str()));
-            }
+            before.push((first, change.ticket.as_str()));
         }
     }
     Graph::cycle_with(plan, before)
@@ -449,7 +447,7 @@ impl Command {
     }
 
     /// Makes the command's change; `show` makes none.
-    #[implements("FR-096-AC-1")]
+    #[implements("FR-097-AC-1")]
     pub(crate) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         let upper = crate::plan::cli::id;
         match self {
@@ -527,10 +525,8 @@ fn put(editor: &mut Editor<'_>, input: &Input) -> Result<(), PlanError> {
             "dropped is recorded when a ticket is cancelled and cannot be given",
         ));
     }
-    let ended = |id: &str| editor.plan.status(id).is_some_and(|status| status.ended);
-    if input.delivers.iter().any(|entry| ended(&entry.ticket)) {
-        // Only the pack says whether a ticket that is over was done or cancelled.
-        editor.rules().of(Kind::Change)?;
+    if !input.delivers.is_empty() {
+        check_endings(editor, &before, &input.delivers)?;
     }
     let next = &mut editor.plan.delivery;
     merge(
@@ -584,7 +580,7 @@ fn mark(
         return finish(editor, &before);
     };
     refuse_blank("--evidence", evidence)?;
-    let event = editor.event(&name);
+    let mut event = editor.event(&name);
     match level {
         Level::InPlace => {
             return Err(PlanError::refused(
@@ -593,7 +589,8 @@ fn mark(
         }
         Level::Proven => {
             let piece = Piece::new(&deliverable, part.as_ref());
-            if !State::new(&editor.plan, None).reached(piece, Level::InPlace) {
+            let state = State::new(&editor.plan, Some(event.at_ms));
+            if !state.reached(piece, Level::InPlace) {
                 return Err(PlanError::refused(format!(
                     "{name} is not in place, so it cannot be proven yet"
                 )));
@@ -615,6 +612,8 @@ fn mark(
                     event.by, maker.ticket
                 )));
             }
+            // The host that finished the work may have had a clock ahead of this one.
+            event.at_ms = state.last_done(piece).unwrap_or_default().max(event.at_ms);
         }
         Level::Agreed => {}
     }
@@ -632,10 +631,13 @@ fn mark(
 }
 
 /// Whether a ticket in this final state was cancelled; `None` where the lifecycle reaches the state
-/// by cancelling and by other moves, so that the state alone does not say.
+/// by cancelling and by other moves or not at all, so that the state alone does not say.
 pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
     if !status.ended {
         return Some(false);
+    }
+    if rules.lifecycle.id != status.lifecycle {
+        return None;
     }
     let cancels: BTreeSet<_> = rules
         .lifecycle
@@ -645,7 +647,45 @@ pub(super) fn cancelled(rules: &KindRules, status: &Status) -> Option<bool> {
             declared.is_some_and(|declared| declared.cancels)
         })
         .collect();
-    (cancels.len() < 2).then(|| cancels.contains(&true))
+    (cancels.len() == 1).then(|| cancels.contains(&true))
+}
+
+/// Refuses to record what a ticket delivers where nobody could tell later, or now, whether the ticket
+/// was done or cancelled: only the change pack says so.
+fn check_endings(
+    editor: &Editor<'_>,
+    before: &Delivery,
+    given: &[Delivers],
+) -> Result<(), PlanError> {
+    let rules = editor.rules().of(Kind::Change)?;
+    let lifecycle = &rules.lifecycle;
+    let endings: Vec<_> = lifecycle
+        .states
+        .iter()
+        .filter(|state| lifecycle.is_final(state))
+        .map(String::as_str)
+        .collect();
+    let cancels = |operation: &String| rules.pack.operations[operation].cancels;
+    if endings.len() > 1 && !rules.pack.operations.keys().any(cancels) {
+        return Err(PlanError::refused(format!(
+            "lifecycle {} ends in {}, and its pack declares no operation that cancels; without \"cancels\": true on one, a cancelled ticket would count as done",
+            lifecycle.id,
+            endings.join(" and ")
+        )));
+    }
+    for entry in given {
+        let unknown = editor
+            .plan
+            .status(&entry.ticket)
+            .is_some_and(|status| cancelled(rules, status).is_none());
+        if unknown && !before.delivers.iter().any(|old| old.ticket == entry.ticket) {
+            return Err(PlanError::refused(format!(
+                "{} is over, and lifecycle {} does not say whether it was done or cancelled",
+                entry.ticket, lifecycle.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Marks what a cancelled ticket was to deliver as dropped, and what one taken up again delivers as
@@ -784,7 +824,7 @@ fn differences(before: &Delivery, after: &Delivery) -> Vec<Edit> {
 ///
 /// The command takes away something the records name, or makes a chain of waits that leads back to
 /// its start.
-#[implements("FR-096-AC-7", "FR-096-AC-8")]
+#[implements("FR-097-AC-7", "FR-097-AC-8")]
 pub(crate) fn settle(earlier: &Plan, editor: &mut Editor<'_>) -> Result<(), PlanError> {
     if editor.plan.delivery.is_empty() {
         return Ok(());
@@ -825,7 +865,7 @@ pub(crate) fn settle(earlier: &Plan, editor: &mut Editor<'_>) -> Result<(), Plan
                 follow.extend(
                     batches
                         .iter()
-                        .filter(|batch| batch.name != *name)
+                        .filter(|batch| batch.name != *name && !batch.status.ended)
                         .filter(|batch| gone || earlier.batch(&batch.name).is_none())
                         .filter(|batch| batch.members.iter().any(|m| old.members.contains(m)))
                         .map(|batch| Opens::Batch(batch.name.clone())),

@@ -251,7 +251,7 @@ impl Context<'_> {
                 .plan
                 .batch(id)
                 .map(|b| {
-                    crate::plan::waves::waits_of(self.plan, b)
+                    crate::plan::waves::waits_of(self.plan, b, self.evidence.at)
                         .into_iter()
                         .map(str::to_owned)
                         .collect()

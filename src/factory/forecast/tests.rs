@@ -78,7 +78,7 @@ fn recorded_wait_kinds_are_not_assumed_to_clear_when_an_item_with_the_same_name_
 }
 
 #[test]
-#[ix_trace_rs::trace("FR-097-AC-8")]
+#[ix_trace_rs::trace("FR-098-AC-8")]
 fn a_need_is_placed_after_its_tickets_and_undated_when_none_will_meet_it() {
     use super::{Constraint, schedule::predecessors};
     let mut plan = crate::factory::tests::plan();

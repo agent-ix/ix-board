@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! What a program delivers, which tickets deliver it, what each ticket needs, and the milestones
-//! and targets that point at it (FR-096).
+//! and targets that point at it (FR-097).
 
 use serde::{Deserialize, Serialize};
 

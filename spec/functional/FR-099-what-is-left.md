@@ -1,20 +1,20 @@
 ---
-id: FR-098
+id: FR-099
 title: Show what is delivered, what is left and what it waits on
 type: FR
 relationships:
   - target: "ix://agent-ix/ix-board/US-013"
     type: satisfies
-  - target: "ix://agent-ix/ix-board/FR-096"
-    type: depends_on
   - target: "ix://agent-ix/ix-board/FR-097"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-098"
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-090"
     type: depends_on
 provenance:
   source: SWM-1487
 ---
-# FR-098: Show what is delivered, what is left and what it waits on
+# FR-099: Show what is delivered, what is left and what it waits on
 
 ## Description
 
@@ -71,16 +71,16 @@ are listed under `gaps`, each with its name and cause.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-098-AC-1 | For a release of several deliverables the report names those that are done, those that are left, the tickets that deliver each remaining one, their progress, and their unmet needs with reasons. | Test |
-| FR-098-AC-2 | A ticket in the start state with unmet needs is `queued`, and one that has started with an unmet need or a recorded wait is `blocked`. A ticket that waits to be assigned is `queued`. | Test |
-| FR-098-AC-3 | A ticket lists every need it has, met and unmet; a recorded dependency is listed without a reason and counted. | Test |
-| FR-098-AC-4 | A milestone names its contents, what is left, the work it opens in each project, and the targets on it. | Test |
-| FR-098-AC-5 | A deliverable that no ticket delivers and a dropped entry are listed as gaps, and a milestone with either is not reached. | Test |
-| FR-098-AC-6 | `show <name>` prints one release, milestone, deliverable, target or ticket, and refuses a name the plan does not hold. | Test |
-| FR-098-AC-7 | The `delivery` section of `factory view` at an earlier cut gives the records and levels of that cut, is given only when it is asked for by name, and writes nothing. | Test |
+| FR-099-AC-1 | For a release of several deliverables the report names those that are done, those that are left, the tickets that deliver each remaining one, their progress, and their unmet needs with reasons. | Test |
+| FR-099-AC-2 | A ticket in the start state with unmet needs is `queued`, and one that has started with an unmet need or a recorded wait is `blocked`. A ticket that waits to be assigned is `queued`. | Test |
+| FR-099-AC-3 | A ticket lists every need it has, met and unmet; a recorded dependency is listed without a reason and counted. | Test |
+| FR-099-AC-4 | A milestone names its contents, what is left, the work it opens in each project, and the targets on it. | Test |
+| FR-099-AC-5 | A deliverable that no ticket delivers and a dropped entry are listed as gaps, and a milestone with either is not reached. | Test |
+| FR-099-AC-6 | `show <name>` prints one release, milestone, deliverable, target or ticket, and refuses a name the plan does not hold. | Test |
+| FR-099-AC-7 | The `delivery` section of `factory view` at an earlier cut gives the records and levels of that cut, is given only when it is asked for by name, and writes nothing. | Test |
 
 ## Dependencies
 
-- [FR-096](./FR-096-deliverables-needs-milestones-targets.md), the records and levels.
-- [FR-097](./FR-097-release-work-by-needs-and-milestones.md), the holds.
+- [FR-097](./FR-097-deliverables-needs-milestones-targets.md), the records and levels.
+- [FR-098](./FR-098-release-work-by-needs-and-milestones.md), the holds.
 - [FR-090](./FR-090-factory-read-models.md), the sections and cuts of `factory view`.

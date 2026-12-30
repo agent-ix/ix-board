@@ -11,6 +11,7 @@ use super::{
     bindings::{Bindings, Effect},
 };
 use crate::plan::{
+    delivery::First,
     document::{Batch, Plan, Status},
     lifecycle::Lifecycle,
     rules::KindRules,
@@ -296,11 +297,11 @@ impl<'a> Graph<'a> {
     }
 
     /// Whether the waits of the open work lead back to themselves once each ticket also waits for
-    /// `before`, the tickets that its delivery records put ahead of it.
-    #[implements("FR-096-AC-7")]
+    /// `before`, the tickets and outputs that its delivery records put ahead of it.
+    #[implements("FR-097-AC-7")]
     pub(crate) fn cycle_with(
         plan: &'a Plan,
-        before: impl IntoIterator<Item = (&'a str, &'a str)>,
+        before: impl IntoIterator<Item = (First, &'a str)>,
     ) -> Option<String> {
         let mut graph = Self::new(plan, &plan.handoffs, None, 0);
         if plan.handoffs.is_empty() {
@@ -308,7 +309,16 @@ impl<'a> Graph<'a> {
             graph.add_batches();
         }
         for (first, after) in before {
-            graph.edge(Node::ChangeEnd(first), Node::ChangeStart(after));
+            let first = match &first {
+                First::Ticket(id) => plan.change(id).map(|c| Node::ChangeEnd(&c.ticket)),
+                First::Output(id) => plan
+                    .handoffs
+                    .output(id)
+                    .map(|declared| Node::Output(&declared.output.id)),
+            };
+            if let Some(first) = first {
+                graph.edge(first, Node::ChangeStart(after));
+            }
         }
         // What is over keeps its records and holds nothing.
         let over = |node: &Node<'_>| {

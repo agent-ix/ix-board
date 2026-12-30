@@ -22,7 +22,7 @@ use super::{
     queue::{Queue, next_with_factory_events},
     render,
     rules::{Fsl, PackDirs, Rules, Untold},
-    waves::{Waves, queue, waves},
+    waves::{Waves, queue},
 };
 use crate::{
     factory::{
@@ -1355,7 +1355,7 @@ fn show_with_history(
         waves: if item.is_some() {
             Waves::default()
         } else {
-            waves(&plan)
+            super::waves::waves_at(&plan, Some(now_ms()))
         },
         planning: super::analysis::report(
             &program.scope().plan,

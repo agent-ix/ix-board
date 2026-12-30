@@ -41,13 +41,13 @@ pub struct Waves {
 }
 
 /// The open batches `batch` waits on: the batches it names, and the batches that hold the open
-/// tickets its changes depend on or need something from, collapsed to one edge each.
-#[implements("FR-097-AC-7")]
-pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str> {
+/// tickets its changes depend on or need something from `at` that moment, collapsed to one edge each.
+#[implements("FR-098-AC-7")]
+pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch, at: Option<i64>) -> BTreeSet<&'a str> {
     let delivered: Vec<&str> = if plan.delivery.is_empty() {
         Vec::new()
     } else {
-        let state = super::delivery::State::new(plan, None);
+        let state = super::delivery::State::new(plan, at);
         batch
             .members
             .iter()
@@ -87,6 +87,11 @@ pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str
 #[must_use]
 #[implements("FR-075-AC-19")]
 pub fn waves(plan: &Plan) -> Waves {
+    waves_at(plan, None)
+}
+
+/// The waves as they are `at` a moment, which judges whether evidence has expired.
+pub(crate) fn waves_at(plan: &Plan, at: Option<i64>) -> Waves {
     let open: Vec<_> = plan
         .batches
         .iter()
@@ -94,7 +99,7 @@ pub fn waves(plan: &Plan) -> Waves {
         .collect();
     let waits: BTreeMap<&str, BTreeSet<&str>> = open
         .iter()
-        .map(|batch| (batch.name.as_str(), waits_of(plan, batch)))
+        .map(|batch| (batch.name.as_str(), waits_of(plan, batch, at)))
         .collect();
     let external = open
         .iter()

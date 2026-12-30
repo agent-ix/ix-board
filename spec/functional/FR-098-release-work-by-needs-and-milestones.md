@@ -1,11 +1,11 @@
 ---
-id: FR-097
+id: FR-098
 title: Hold and release work by its needs and by the milestones that open it
 type: FR
 relationships:
   - target: "ix://agent-ix/ix-board/US-013"
     type: satisfies
-  - target: "ix://agent-ix/ix-board/FR-096"
+  - target: "ix://agent-ix/ix-board/FR-097"
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-090"
     type: depends_on
@@ -14,7 +14,7 @@ relationships:
 provenance:
   source: SWM-1486
 ---
-# FR-097: Hold and release work by its needs and by the milestones that open it
+# FR-098: Hold and release work by its needs and by the milestones that open it
 
 ## Description
 
@@ -33,7 +33,7 @@ exists.
 ### Needs
 
 A need is met when the deliverable or part it names has reached the level it names
-([FR-096](./FR-096-deliverables-needs-milestones-targets.md)). It is released at that moment,
+([FR-097](./FR-097-deliverables-needs-milestones-targets.md)). It is released at that moment,
 whatever else is open in the same deliverable, batch or wave.
 
 ### Milestone links
@@ -81,20 +81,20 @@ A view in the `factory-view/1` contract gives each open ticket of these holds as
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-097-AC-1 | A ticket that needs one part is offered as soon as the part reaches its level, while another part of the same deliverable and other tickets of the same earlier wave are open. | Test |
-| FR-097-AC-2 | `plan next` and `why_not_moving` name the same unmet need with its level, reason and open tickets, judged at the same moment when an observation can expire. | Test |
-| FR-097-AC-3 | A milestone that opens a batch holds its members until every one of the milestone's contents is reached, and the hold names what is left. It keeps holding them after the batch is split or merged. | Test |
-| FR-097-AC-4 | A ticket of an opened batch or wave that has a need or a named input is held by that alone, and is offered before the milestone is reached. | Test |
-| FR-097-AC-5 | A delivery wave that no milestone opens is not held by the wave before it, and a target holds nothing. | Test |
-| FR-097-AC-6 | A milestone opens a ticket of another project of the program by the same rules. | Test |
-| FR-097-AC-7 | The derived waves place a batch after the batches that hold the open tickets of its needs and milestones. | Test |
-| FR-097-AC-8 | A forecast places a held ticket after the tickets that release it, and gives no estimate for a ticket whose hold names something no open ticket will bring, naming it. | Test |
-| FR-097-AC-9 | A hold that only members of the same batch will release does not withhold the batch. | Test |
-| FR-097-AC-10 | A `factory-view/1` result carries no hold kind that its earlier readers do not know. | Test |
+| FR-098-AC-1 | A ticket that needs one part is offered as soon as the part reaches its level, while another part of the same deliverable and other tickets of the same earlier wave are open. | Test |
+| FR-098-AC-2 | `plan next` and `why_not_moving` name the same unmet need with its level, reason and open tickets, judged at the same moment when an observation can expire. | Test |
+| FR-098-AC-3 | A milestone that opens a batch holds its members until every one of the milestone's contents is reached, and the hold names what is left. It keeps holding them after the batch is split or merged. | Test |
+| FR-098-AC-4 | A ticket of an opened batch or wave that has a need or a named input is held by that alone, and is offered before the milestone is reached. | Test |
+| FR-098-AC-5 | A delivery wave that no milestone opens is not held by the wave before it, and a target holds nothing. | Test |
+| FR-098-AC-6 | A milestone opens a ticket of another project of the program by the same rules. | Test |
+| FR-098-AC-7 | The derived waves place a batch after the batches that hold the open tickets of its needs and milestones. | Test |
+| FR-098-AC-8 | A forecast places a held ticket after the tickets that release it, and gives no estimate for a ticket whose hold names something no open ticket will bring, naming it. | Test |
+| FR-098-AC-9 | A hold that only members of the same batch will release does not withhold the batch. | Test |
+| FR-098-AC-10 | A `factory-view/1` result carries no hold kind that its earlier readers do not know. | Test |
 
 ## Dependencies
 
-- [FR-096](./FR-096-deliverables-needs-milestones-targets.md), the records and levels.
+- [FR-097](./FR-097-deliverables-needs-milestones-targets.md), the records and levels.
 - [FR-075](./FR-075-stored-plan.md) and [FR-081](./FR-081-blast-radius-and-risk.md), `plan next` and the recorded waits it keeps.
 - [FR-090](./FR-090-factory-read-models.md), the eligibility function and the holds.
 - [FR-091](./FR-091-forecasts-and-resource-scheduling.md), the schedule.

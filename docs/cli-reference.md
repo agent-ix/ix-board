@@ -883,9 +883,13 @@ project of the program.
 left of the one you name. Only started work that cannot go on is `blocked`; work that waits
 its turn is `queued`. `ix-board factory view --section delivery --json` gives the same report
 at an earlier time with `--at`. See
-[FR-096](../spec/functional/FR-096-deliverables-needs-milestones-targets.md),
-[FR-097](../spec/functional/FR-097-release-work-by-needs-and-milestones.md) and
-[FR-098](../spec/functional/FR-098-what-is-left.md).
+[FR-097](../spec/functional/FR-097-deliverables-needs-milestones-targets.md),
+[FR-098](../spec/functional/FR-098-release-work-by-needs-and-milestones.md) and
+[FR-099](../spec/functional/FR-099-what-is-left.md).
+
+Recording what a ticket delivers needs `--change-pack`. Where its lifecycle has several final
+states, the pack has to mark the operation that cancels, as in `"cancel": {"cancels": true}`, so that
+a cancelled ticket does not count as done.
 
 A program document with these records cannot be read by an older `ix-board`. Upgrade every
 host before the first one.

@@ -104,6 +104,7 @@ impl Desk {
 /// Six cleared jobs. EX-1 makes the reader and EX-2 the writer of `import`; EX-3 makes `guide`.
 fn planned() -> Desk {
     let mut desk = Desk::with_jobs(6);
+    desk.rules = cancelling();
     for ticket in tickets(1..=6) {
         desk.moves(&ticket, &["clear"]);
     }
@@ -152,7 +153,7 @@ fn milestone(opens: Value) -> Value {
 }
 
 #[test]
-#[trace("FR-096-AC-1")]
+#[trace("FR-097-AC-1")]
 fn apply_adds_replaces_and_removes_in_one_step_or_does_nothing() {
     let mut desk = planned();
     let events = desk
@@ -187,7 +188,7 @@ fn apply_adds_replaces_and_removes_in_one_step_or_does_nothing() {
 }
 
 #[test]
-#[trace("FR-096-AC-2")]
+#[trace("FR-097-AC-2")]
 fn two_tickets_finish_one_deliverable_part_by_part() {
     let mut desk = planned();
     assert_eq!(desk.reached("import"), None);
@@ -205,7 +206,7 @@ fn two_tickets_finish_one_deliverable_part_by_part() {
 }
 
 #[test]
-#[trace("FR-096-AC-3")]
+#[trace("FR-097-AC-3")]
 fn agreement_and_proof_come_from_tickets_or_from_marks() {
     let mut desk = planned();
     desk.mark("import", Level::Agreed).unwrap();
@@ -231,7 +232,7 @@ fn agreement_and_proof_come_from_tickets_or_from_marks() {
 }
 
 #[test]
-#[trace("FR-096-AC-4")]
+#[trace("FR-097-AC-4")]
 fn a_proof_lapses_when_its_work_is_finished_again_or_it_is_withdrawn() {
     let mut desk = planned();
     let early = desk.mark("import", Level::Proven).unwrap_err();
@@ -267,7 +268,7 @@ fn a_proof_lapses_when_its_work_is_finished_again_or_it_is_withdrawn() {
 }
 
 #[test]
-#[trace("FR-096-AC-5")]
+#[trace("FR-097-AC-5")]
 fn a_named_output_decides_in_place_of_the_ticket_state() {
     let mut desk = planned();
     let output = json!({"provider":"EX-1", "output":"file-format"});
@@ -316,7 +317,7 @@ fn a_named_output_decides_in_place_of_the_ticket_state() {
 }
 
 #[test]
-#[trace("FR-096-AC-6")]
+#[trace("FR-097-AC-6")]
 fn a_record_that_names_nothing_or_says_nothing_is_refused() {
     let mut desk = planned();
     desk.give(&milestone(json!([]))).unwrap();
@@ -408,7 +409,7 @@ fn a_record_that_names_nothing_or_says_nothing_is_refused() {
 }
 
 #[test]
-#[trace("FR-096-AC-7")]
+#[trace("FR-097-AC-7")]
 fn waits_that_lead_back_to_themselves_are_refused_by_every_command() {
     let mut desk = planned();
     let own = desk.need("EX-3", "guide", Level::InPlace).unwrap_err();
@@ -448,10 +449,9 @@ fn waits_that_lead_back_to_themselves_are_refused_by_every_command() {
 }
 
 #[test]
-#[trace("FR-096-AC-8", "FR-098-AC-5")]
+#[trace("FR-097-AC-8", "FR-099-AC-5")]
 fn a_cancelled_ticket_no_longer_delivers() {
     let mut desk = planned();
-    desk.rules = cancelling();
     desk.give(&milestone(json!([{"ticket":"EX-4"}]))).unwrap();
     desk.end("EX-1");
     desk.end("EX-2");
@@ -482,14 +482,14 @@ fn a_cancelled_ticket_no_longer_delivers() {
 }
 
 #[test]
-#[trace("FR-096-AC-9", "FR-096-CON-1", "FR-098-AC-7")]
+#[trace("FR-097-AC-9", "FR-097-CON-1", "FR-099-AC-7")]
 fn the_log_gives_the_records_of_an_earlier_cut() {
     use crate::factory::{
         fold::{FoldKind, Replay},
         view::{Section, SectionResult, derive},
     };
     let mut store = store();
-    let rules = rules();
+    let rules = cancelling();
     write_plan(&mut store, &rules, &with_events("add", None), |e| {
         e.add(&tickets([1, 2]), REPO)
     })
@@ -560,7 +560,7 @@ fn the_log_gives_the_records_of_an_earlier_cut() {
 }
 
 #[test]
-#[trace("FR-097-AC-1", "FR-097-AC-2")]
+#[trace("FR-098-AC-1", "FR-098-AC-2")]
 fn a_need_releases_as_soon_as_its_own_part_is_ready() {
     let mut desk = planned();
     desk.need("EX-4", "import/reader", Level::InPlace).unwrap();
@@ -597,7 +597,7 @@ fn a_need_releases_as_soon_as_its_own_part_is_ready() {
 }
 
 #[test]
-#[trace("FR-097-AC-3", "FR-097-AC-4", "FR-097-AC-7")]
+#[trace("FR-098-AC-3", "FR-098-AC-4", "FR-098-AC-7")]
 fn a_milestone_opens_a_batch_and_a_ticket_with_its_own_need_goes_ahead() {
     let mut desk = planned();
     desk.done("batch create", |e| {
@@ -635,7 +635,7 @@ fn a_milestone_opens_a_batch_and_a_ticket_with_its_own_need_goes_ahead() {
 }
 
 #[test]
-#[trace("FR-097-AC-5", "FR-097-AC-6", "FR-098-AC-4")]
+#[trace("FR-098-AC-5", "FR-098-AC-6", "FR-099-AC-4")]
 fn only_a_recorded_link_opens_a_wave_and_it_may_cross_projects() {
     let mut desk = planned();
     let wave = |id: &str, order: u32, member: &str| json!({"id":id, "order":order, "name":id, "purpose":"work", "milestone":"external", "members":[member]});
@@ -672,7 +672,7 @@ fn only_a_recorded_link_opens_a_wave_and_it_may_cross_projects() {
 }
 
 #[test]
-#[trace("FR-097-AC-3")]
+#[trace("FR-098-AC-3")]
 fn a_milestone_follows_a_batch_that_is_split_or_merged() {
     let mut desk = planned();
     desk.done("batch create", |e| {
@@ -693,7 +693,7 @@ fn a_milestone_follows_a_batch_that_is_split_or_merged() {
 }
 
 #[test]
-#[trace("FR-097-AC-9")]
+#[trace("FR-098-AC-9")]
 fn work_that_releases_itself_inside_one_batch_is_offered_as_a_batch() {
     let mut desk = planned();
     desk.done("batch create", |e| {
@@ -704,7 +704,7 @@ fn work_that_releases_itself_inside_one_batch_is_offered_as_a_batch() {
 }
 
 #[test]
-#[trace("FR-097-AC-10")]
+#[trace("FR-098-AC-10")]
 fn the_first_view_contract_gives_only_kinds_its_readers_know() {
     use crate::factory::{
         fold::Replay,
@@ -751,7 +751,7 @@ fn the_first_view_contract_gives_only_kinds_its_readers_know() {
 }
 
 #[test]
-#[trace("FR-098-AC-1", "FR-098-AC-2", "FR-098-AC-3", "FR-098-AC-6")]
+#[trace("FR-099-AC-1", "FR-099-AC-2", "FR-099-AC-3", "FR-099-AC-6")]
 fn the_report_says_what_is_left_before_a_release_and_why() {
     let mut desk = planned();
     let mut document = milestone(json!([]));
@@ -807,7 +807,7 @@ fn the_report_says_what_is_left_before_a_release_and_why() {
 }
 
 #[test]
-#[trace("FR-096-AC-10", "FR-096-CON-2")]
+#[trace("FR-097-AC-10", "FR-097-CON-2")]
 fn a_plan_that_is_not_software_follows_the_same_rules() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -876,10 +876,9 @@ fn a_plan_that_is_not_software_follows_the_same_rules() {
 }
 
 #[test]
-#[trace("FR-096-AC-8")]
+#[trace("FR-097-AC-8")]
 fn a_cancelled_ticket_stays_cancelled_however_its_records_are_given() {
     let mut desk = planned();
-    desk.rules = cancelling();
     desk.need("EX-4", "guide", Level::InPlace).unwrap();
     desk.settled(|e| e.move_item("EX-3", "drop", None)).unwrap();
     // The same records again: the entry is as it was, and so is the hold.
@@ -914,7 +913,7 @@ fn a_cancelled_ticket_stays_cancelled_however_its_records_are_given() {
 }
 
 #[test]
-#[trace("FR-096-AC-3")]
+#[trace("FR-097-AC-3")]
 fn agreement_or_proof_of_one_part_is_not_that_of_the_whole() {
     let mut desk = planned();
     desk.give(&json!({"delivers":[
@@ -939,7 +938,7 @@ fn agreement_or_proof_of_one_part_is_not_that_of_the_whole() {
 }
 
 #[test]
-#[trace("FR-097-AC-2")]
+#[trace("FR-098-AC-2")]
 fn a_ticket_waits_for_the_agreement_on_its_own_work() {
     let mut desk = planned();
     desk.need("EX-3", "guide", Level::Agreed).unwrap();
@@ -955,7 +954,7 @@ fn a_ticket_waits_for_the_agreement_on_its_own_work() {
 }
 
 #[test]
-#[trace("FR-096-AC-4")]
+#[trace("FR-097-AC-4")]
 fn new_open_work_on_one_part_leaves_the_proof_of_another() {
     let mut desk = planned();
     desk.end("EX-1");
@@ -970,7 +969,7 @@ fn new_open_work_on_one_part_leaves_the_proof_of_another() {
 }
 
 #[test]
-#[trace("FR-096-AC-7")]
+#[trace("FR-097-AC-7")]
 fn work_that_is_over_and_withdrawn_evidence_make_no_chain() {
     let mut desk = planned();
     let depends = |ticket: &str| RadiusEdit {
@@ -1007,7 +1006,7 @@ fn work_that_is_over_and_withdrawn_evidence_make_no_chain() {
 }
 
 #[test]
-#[trace("FR-096-AC-6")]
+#[trace("FR-097-AC-6")]
 fn no_command_takes_away_what_the_records_name() {
     let mut desk = planned();
     let wave = json!({"id":"w2", "order":2, "name":"w2", "purpose":"work", "milestone":"external", "members":["EX-4"]});
@@ -1027,7 +1026,7 @@ fn no_command_takes_away_what_the_records_name() {
 }
 
 #[test]
-#[trace("FR-098-AC-2")]
+#[trace("FR-099-AC-2")]
 fn only_started_work_is_blocked() {
     let mut desk = planned();
     desk.need("EX-3", "import", Level::InPlace).unwrap();
@@ -1054,10 +1053,9 @@ fn only_started_work_is_blocked() {
 }
 
 #[test]
-#[trace("FR-098-AC-5")]
+#[trace("FR-099-AC-5")]
 fn every_dropped_entry_is_a_gap() {
     let mut desk = planned();
-    desk.rules = cancelling();
     desk.give(&json!({"delivers":[{"ticket":"EX-4", "deliverable":"guide", "level":"agreed"}]}))
         .unwrap();
     desk.end("EX-3");
@@ -1073,7 +1071,7 @@ fn every_dropped_entry_is_a_gap() {
 }
 
 #[test]
-#[trace("FR-097-AC-7")]
+#[trace("FR-098-AC-7")]
 fn a_finished_member_puts_no_batch_in_a_later_wave() {
     let mut desk = planned();
     desk.done("batch create", |e| e.batch_create("A", &tickets([1]), None));
@@ -1088,12 +1086,12 @@ fn a_finished_member_puts_no_batch_in_a_later_wave() {
 
 #[test]
 #[trace(
-    "FR-096-AC-1",
-    "FR-096-AC-6",
-    "FR-096-AC-7",
-    "FR-096-AC-8",
-    "FR-096-AC-9",
-    "FR-097-AC-3"
+    "FR-097-AC-1",
+    "FR-097-AC-6",
+    "FR-097-AC-7",
+    "FR-097-AC-8",
+    "FR-097-AC-9",
+    "FR-098-AC-3"
 )]
 fn the_command_line_settles_and_its_log_replays_every_record() {
     use crate::factory::{
@@ -1215,10 +1213,10 @@ fn the_command_line_settles_and_its_log_replays_every_record() {
 }
 
 #[test]
-#[trace("FR-096-AC-9")]
+#[trace("FR-097-AC-9")]
 fn an_event_of_a_host_whose_clock_is_behind_follows_the_one_before() {
     let mut store = store();
-    let rules = rules();
+    let rules = cancelling();
     let dir = tempfile::tempdir().unwrap();
     write_plan(&mut store, &rules, &with_events("add", None), |e| {
         e.plan.handoffs.operation_model = true;
@@ -1248,4 +1246,86 @@ fn an_event_of_a_host_whose_clock_is_behind_follows_the_one_before() {
         .collect();
     assert_eq!(times.len(), 2);
     assert!(times[0] < times[1], "{times:?}");
+}
+
+#[test]
+#[trace("FR-097-AC-8")]
+fn a_pack_that_cannot_tell_cancelled_from_done_records_no_delivery() {
+    let mut desk = planned();
+    let entry = json!({"delivers":[{"ticket":"EX-4", "deliverable":"guide"}]});
+    desk.rules = rules();
+    let error = desk.give(&entry).unwrap_err();
+    assert!(error.message.contains("cancels"), "{error}");
+
+    // A ticket that ended under another lifecycle keeps what was known of it.
+    desk.rules = cancelling();
+    desk.give(&entry).unwrap();
+    desk.settled(|e| e.move_item("EX-4", "drop", None)).unwrap();
+    desk.end("EX-5");
+    for ticket in ["EX-4", "EX-5"] {
+        desk.plan.status_mut(ticket).unwrap().lifecycle = "EARLIER".into();
+    }
+    desk.need("EX-6", "guide", Level::InPlace).unwrap();
+    assert!(
+        desk.plan
+            .delivery
+            .delivers
+            .iter()
+            .any(|d| d.ticket == "EX-4" && d.dropped)
+    );
+    let error = desk
+        .give(&json!({"delivers":[{"ticket":"EX-5", "deliverable":"guide"}]}))
+        .unwrap_err();
+    assert!(error.message.contains("EX-5"), "{error}");
+}
+
+#[test]
+#[trace("FR-097-AC-7")]
+fn an_output_that_comes_before_its_ticket_ends_makes_no_chain() {
+    let mut desk = planned();
+    let step = |change: &str, from: &str, operation: &str, to: &str| json!({"change":change, "from":from, "operation":operation, "to":to});
+    let output = |provider: &str, produced_at: Value| {
+        json!({"revision":1, "output":{
+            "id":{"provider":provider, "output":"o"}, "produced_at":produced_at,
+            "owner":"host:demo:owner", "issuer":"host:demo:owner",
+            "scope":{"kind":"agreed_interface", "contract":"c"}
+        }})
+    };
+    let (begin, present) = (
+        step("EX-1", "Taken", "begin", "Making"),
+        step("EX-1", "Making", "present", "Checking"),
+    );
+    let finish = step("EX-4", "Checking", "finish", "Done");
+    desk.plan.handoffs = serde_json::from_value(json!({
+        "paths":[
+            {"change":"EX-1", "operations":[begin, present]},
+            {"change":"EX-4", "operations":[finish]}
+        ],
+        "outputs":[output("EX-1", begin), output("EX-4", finish)],
+        "uses":[{"input":{"provider":"EX-4", "output":"o"}, "operation":present}],
+        "observations":[]
+    }))
+    .unwrap();
+    // EX-1 brings its output early, EX-4 needs it, and EX-1 then waits for what EX-4 makes.
+    desk.give(&json!({
+        "delivers":[{"ticket":"EX-1", "deliverable":"import", "part":"reader",
+            "output":{"provider":"EX-1", "output":"o"}}],
+        "needs":[{"ticket":"EX-4", "deliverable":"import", "part":"reader", "reason":"it reads the file"}]
+    }))
+    .unwrap();
+    // Without the output EX-4 waits for the end of EX-1, and that is a chain.
+    let error = desk
+        .give(&json!({"delivers":[{"ticket":"EX-1", "deliverable":"import", "part":"reader"}]}))
+        .unwrap_err();
+    assert!(error.message.contains("wait on itself"), "{error}");
+}
+
+#[test]
+#[trace("FR-097-AC-4")]
+fn a_proof_counts_when_the_work_was_finished_on_a_faster_clock() {
+    let mut desk = planned();
+    desk.end("EX-3");
+    desk.plan.status_mut("EX-3").unwrap().since_ms += 60_000;
+    desk.mark("guide", Level::Proven).unwrap();
+    assert_eq!(desk.reached("guide"), Some(Level::Proven));
 }

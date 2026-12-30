@@ -176,7 +176,7 @@ A write names who made it: the caller's verified lane address, else the local us
 ### Deliverables, needs, milestones and targets
 
 The plan also keeps what each ticket delivers and needs, the milestones and the targets, in its field
-`delivery` ([FR-096](./FR-096-deliverables-needs-milestones-targets.md)).
+`delivery` ([FR-097](./FR-097-deliverables-needs-milestones-targets.md)).
 
 ### Named handoffs
 

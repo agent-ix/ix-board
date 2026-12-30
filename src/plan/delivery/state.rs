@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Which deliverables have reached which level, and what still holds each ticket (FR-096, FR-097).
+//! Which deliverables have reached which level, and what still holds each ticket (FR-097, FR-098).
 
 use std::collections::BTreeSet;
 
@@ -102,8 +102,17 @@ pub(crate) struct Unmet {
     pub(crate) tickets: BTreeSet<String>,
     /// What no open ticket will bring.
     pub(crate) missing: BTreeSet<Gap>,
-    /// Those of the tickets without which it cannot be reached.
-    pub(crate) certain: BTreeSet<String>,
+    /// What it cannot be reached without: the ticket, or the output that shows its work.
+    pub(crate) certain: BTreeSet<First>,
+}
+
+/// What comes before a ticket that waits.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum First {
+    /// The end of a ticket.
+    Ticket(String),
+    /// An output, which its ticket may bring long before it ends.
+    Output(OutputId),
 }
 
 impl Unmet {
@@ -218,7 +227,7 @@ impl<'a> State<'a> {
     }
 
     /// When a ticket brought what it delivers; `None` while it has not.
-    #[implements("FR-096-AC-5", "FR-096-AC-8")]
+    #[implements("FR-097-AC-5", "FR-097-AC-8")]
     pub(crate) fn done_at(&self, entry: &Delivers) -> Option<i64> {
         if entry.dropped {
             return None;
@@ -239,6 +248,14 @@ impl<'a> State<'a> {
                 entry.level == level && piece.takes(&entry.deliverable, entry.part.as_ref())
             })
             .collect()
+    }
+
+    /// When the last of the work that puts the piece in place was done.
+    pub(crate) fn last_done(&self, piece: Piece<'_>) -> Option<i64> {
+        self.entries(piece, Level::InPlace)
+            .into_iter()
+            .filter_map(|entry| self.done_at(entry))
+            .max()
     }
 
     /// Whether at least one ticket brings the piece to the level, and all that do have. A ticket
@@ -280,7 +297,7 @@ impl<'a> State<'a> {
     }
 
     /// A mark counts while nothing it covers was finished after it.
-    #[implements("FR-096-AC-4")]
+    #[implements("FR-097-AC-4")]
     fn marked(&self, piece: Piece<'_>, level: Level) -> bool {
         let current = |mark: &&Mark| {
             mark.level == level
@@ -308,7 +325,7 @@ impl<'a> State<'a> {
     }
 
     /// Whether the piece has reached the level.
-    #[implements("FR-096-AC-2", "FR-096-AC-3")]
+    #[implements("FR-097-AC-2", "FR-097-AC-3")]
     pub(crate) fn reached(&self, piece: Piece<'_>, level: Level) -> bool {
         let in_place = self.brought(piece, Level::InPlace);
         match level {
@@ -372,7 +389,10 @@ impl<'a> State<'a> {
                 } else {
                     unmet.tickets.insert(entry.ticket.clone());
                     if certain {
-                        unmet.certain.insert(entry.ticket.clone());
+                        unmet.certain.insert(match &entry.output {
+                            Some(output) => First::Output(output.clone()),
+                            None => First::Ticket(entry.ticket.clone()),
+                        });
                     }
                 }
             }
@@ -468,7 +488,7 @@ impl<'a> State<'a> {
     }
 
     /// Whether the ticket says itself what it needs, and so follows that and no milestone.
-    #[implements("FR-097-AC-4")]
+    #[implements("FR-098-AC-4")]
     pub(crate) fn names_needs(&self, ticket: &str) -> bool {
         self.plan
             .delivery
@@ -483,7 +503,7 @@ impl<'a> State<'a> {
                 .any(|usage| usage.operation.change == ticket)
     }
 
-    fn need(&self, need: &Need) -> Option<(OpenNeed, BTreeSet<String>)> {
+    fn need(&self, need: &Need) -> Option<(OpenNeed, BTreeSet<First>)> {
         let piece = Piece::new(&need.deliverable, need.part.as_ref());
         let unmet = self.unmet(piece, need.level, Some(&need.ticket))?;
         Some((
@@ -500,7 +520,7 @@ impl<'a> State<'a> {
         ))
     }
 
-    fn held(&self, ticket: &str) -> Vec<(Held, BTreeSet<String>)> {
+    fn held(&self, ticket: &str) -> Vec<(Held, BTreeSet<First>)> {
         let delivery = &self.plan.delivery;
         let mut held: Vec<_> = delivery
             .needs
@@ -544,7 +564,7 @@ impl<'a> State<'a> {
     }
 
     /// Every need of an open ticket that is not met, or the milestones that still hold it.
-    #[implements("FR-097-AC-1", "FR-097-AC-3", "FR-097-AC-5", "FR-097-AC-6")]
+    #[implements("FR-098-AC-1", "FR-098-AC-3", "FR-098-AC-5", "FR-098-AC-6")]
     pub(crate) fn holds(&self, ticket: &str) -> Vec<Held> {
         self.held(ticket)
             .into_iter()
@@ -552,8 +572,8 @@ impl<'a> State<'a> {
             .collect()
     }
 
-    /// The open tickets that certainly come before this one.
-    pub(crate) fn before(&self, ticket: &str) -> BTreeSet<String> {
+    /// What certainly comes before this ticket.
+    pub(crate) fn before(&self, ticket: &str) -> BTreeSet<First> {
         self.held(ticket)
             .into_iter()
             .flat_map(|(_, certain)| certain)
