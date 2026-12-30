@@ -17,7 +17,7 @@ pub(crate) struct BuildProvider {
 #[serde(deny_unknown_fields)]
 struct Attempt {
     version: u8,
-    id: String,
+    submission_attempt_id: String,
     case_id: String,
     case_revision: u64,
     program: String,
@@ -36,6 +36,14 @@ struct Attempt {
 pub(crate) struct BuildStartBinding {
     attempt: Attempt,
     request_id: String,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BuildStartCommit {
+    pub(crate) binding: BuildStartBinding,
+    pub(crate) observation: RequestObservation,
 }
 
 impl Attempt {
@@ -80,10 +88,13 @@ mod live {
     const CONFLICT: &str = "build_start_request_conflict";
     const INELIGIBLE: &str = "build_start_request_ineligible";
 
-    pub(crate) struct BuildStartSources<A, S, R, F> {
+    pub(crate) struct BuildStartSources<A, G, P, S, R, H, F> {
         pub(crate) check_authority: A,
+        pub(crate) check_handoff: G,
+        pub(crate) read_provider: P,
         pub(crate) submit: S,
         pub(crate) read_request: R,
+        pub(crate) read_commit: H,
         pub(crate) commit_fence: F,
     }
 
@@ -93,13 +104,15 @@ mod live {
             &mut self,
             policy: &Policy,
             case: &CaseRecord,
-            provider: BuildProvider,
             command_sha256: String,
             mut source: BuildStartSources<
                 impl FnMut() -> Result<(), String>,
+                impl FnMut() -> Result<(), String>,
+                impl FnOnce() -> Result<BuildProvider, String>,
                 impl FnOnce() -> Result<String, String>,
                 impl FnOnce(&str) -> Result<RequestObservation, String>,
-                impl FnOnce(&BuildStartBinding) -> Result<(), String>,
+                impl FnOnce(&BuildStartBinding) -> Result<Option<BuildStartCommit>, String>,
+                impl FnOnce(&BuildStartCommit) -> Result<(), String>,
             >,
         ) -> Result<CaseRecord, String> {
             if !policy.has_managed_build_start() {
@@ -111,7 +124,6 @@ mod live {
                     || case.transition.operation != "start_build"
                     || binding.attempt.case_revision.checked_add(1) != Some(case.revision)
                     || !binding.attempt.matches_case(case)
-                    || provider != binding.attempt.provider
                     || command_sha256 != binding.attempt.command_sha256
                 {
                     return Err(CONFLICT.into());
@@ -126,14 +138,16 @@ mod live {
             }
             let (attempt, sent_already) = self.reserve_build_attempt(
                 case,
-                provider,
+                source.read_provider,
                 command_sha256,
                 &mut source.check_authority,
+                &mut source.check_handoff,
             )?;
             let binding = if sent_already {
                 self.read_build_receipt(&attempt)?.ok_or(UNKNOWN)?
             } else {
                 (source.check_authority)()?;
+                (source.check_handoff)()?;
                 let request_id = (source.submit)()?;
                 let binding = BuildStartBinding {
                     attempt,
@@ -142,16 +156,27 @@ mod live {
                 self.record_build_receipt(&binding)?;
                 binding
             };
-            let request = (source.read_request)(&binding.request_id)?;
-            if !binding.matches_request(case, &request) {
+            let published = (source.read_commit)(&binding)?;
+            let recovering = published.is_some();
+            let commit = match published {
+                Some(commit) => commit,
+                None => BuildStartCommit {
+                    observation: (source.read_request)(&binding.request_id)?,
+                    binding: binding.clone(),
+                },
+            };
+            if commit.binding != binding || !binding.matches_request(case, &commit.observation) {
                 return Err(CONFLICT.into());
             }
-            if matches!(request.phase, RequestPhase::Terminal { .. }) {
+            if matches!(commit.observation.phase, RequestPhase::Terminal { .. }) {
                 return Err(INELIGIBLE.into());
             }
             let next = self.append_case_revision(case, || {
                 (source.check_authority)()?;
-                (source.commit_fence)(&binding)?;
+                if !recovering {
+                    (source.check_handoff)()?;
+                }
+                (source.commit_fence)(&commit)?;
                 let mut next = case.clone();
                 next.state = "Building".into();
                 next.transition = CaseTransition {
@@ -166,7 +191,7 @@ mod live {
                         .cloned()
                         .chain([format!("ix-build:{}", binding.request_id)])
                         .collect(),
-                    at_ms: request.observed_at_ms,
+                    at_ms: commit.observation.observed_at_ms,
                 };
                 next.build_start = Some(binding);
                 Ok(next)
@@ -180,9 +205,10 @@ mod live {
         fn reserve_build_attempt(
             &mut self,
             case: &CaseRecord,
-            provider: BuildProvider,
+            read_provider: impl FnOnce() -> Result<BuildProvider, String>,
             command_sha256: String,
             check_authority: impl FnOnce() -> Result<(), String>,
+            check_handoff: impl FnOnce() -> Result<(), String>,
         ) -> Result<(Attempt, bool), String> {
             let tx = self
                 .connection
@@ -209,16 +235,16 @@ mod live {
                 let attempt: Attempt = serde_json::from_str(&previous).map_err(|_| UNKNOWN)?;
                 if !attempt.matches_case(case)
                     || attempt.case_revision != case.revision
-                    || attempt.provider != provider
                     || attempt.command_sha256 != command_sha256
                 {
                     return Err(CONFLICT.into());
                 }
                 return Ok((attempt, true));
             }
+            check_handoff()?;
             let attempt = Attempt {
                 version: 1,
-                id: format!("start_build:{}:{}", case.case_id, case.revision),
+                submission_attempt_id: format!("start_build:{}:{}", case.case_id, case.revision),
                 case_id: case.case_id.clone(),
                 case_revision: case.revision,
                 program: case.program.clone(),
@@ -227,7 +253,7 @@ mod live {
                 binding: case.binding.clone(),
                 scope_revision: case.scope_revision.clone(),
                 assignment_epoch_ms: case.assignment_epoch_ms,
-                provider,
+                provider: read_provider()?,
                 command_sha256,
                 reserved_at_ms: crate::work_scope::now_ms(),
             };
@@ -376,10 +402,11 @@ mod tests {
                 .start_managed_build(
                     policy,
                     &case,
-                    provider(),
                     "checkout-and-command".into(),
                     BuildStartSources {
                         check_authority: || Ok(()),
+                        check_handoff: || Ok(()),
+                        read_provider: || Ok(provider()),
                         submit: || Ok(ID.into()),
                         read_request: |request: &str| {
                             assert_eq!(request, ID);
@@ -393,8 +420,9 @@ mod tests {
                             provider_observation.set(Some(observed.clone()));
                             Ok(observed)
                         },
-                        commit_fence: |binding: &BuildStartBinding| {
-                            assert_eq!(binding.request_id(), ID);
+                        read_commit: |_: &BuildStartBinding| Ok(None),
+                        commit_fence: |commit: &BuildStartCommit| {
+                            assert_eq!(commit.binding.request_id(), ID);
                             Ok(())
                         },
                     },
@@ -440,13 +468,17 @@ mod tests {
                 .start_managed_build(
                     policy,
                     &building,
-                    provider(),
                     "checkout-and-command".into(),
                     BuildStartSources {
                         check_authority: || Ok(()),
+                        check_handoff: || panic!("historical replay rechecked handoff"),
+                        read_provider: || panic!("historical replay read provider identity"),
                         submit: || panic!("replay submitted again"),
                         read_request: |_: &str| panic!("historical replay sampled provider"),
-                        commit_fence: |_: &BuildStartBinding| {
+                        read_commit: |_: &BuildStartBinding| {
+                            panic!("projected replay read publication again")
+                        },
+                        commit_fence: |_: &BuildStartCommit| {
                             panic!("historical replay committed again")
                         },
                     },
@@ -475,10 +507,11 @@ mod tests {
                 let result = store.start_managed_build(
                     policy,
                     &case,
-                    provider(),
                     "same-checkout".into(),
                     BuildStartSources {
                         check_authority: || Ok(()),
+                        check_handoff: || Ok(()),
+                        read_provider: || Ok(provider()),
                         submit: || {
                             attempts.set(attempts.get() + 1);
                             sent.then(|| ID.into())
@@ -499,7 +532,8 @@ mod tests {
                             };
                             Ok(row(phase))
                         },
-                        commit_fence: |_: &BuildStartBinding| {
+                        read_commit: |_: &BuildStartBinding| Ok(None),
+                        commit_fence: |_: &BuildStartCommit| {
                             Err("build_start_request_conflict".into())
                         },
                     },
@@ -510,5 +544,90 @@ mod tests {
             let tx = store.connection.transaction().unwrap();
             read_current_revision(&tx, &case, 1).unwrap();
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-28")]
+    fn lost_local_projection_recovers_the_published_observation_after_terminal() {
+        let policy = declared_policy::embedded().unwrap();
+        if !policy.has_managed_build_start() {
+            return;
+        }
+        let (_directory, mut store, case) = assigned(policy);
+        let publication = std::cell::RefCell::new(None);
+        let first = store.start_managed_build(
+            policy,
+            &case,
+            "checkout".into(),
+            BuildStartSources {
+                check_authority: || Ok(()),
+                check_handoff: || Ok(()),
+                read_provider: || Ok(provider()),
+                submit: || Ok(ID.into()),
+                read_request: |_: &str| Ok(row(RequestPhase::Queued)),
+                read_commit: |_: &BuildStartBinding| Ok(None),
+                commit_fence: |commit: &BuildStartCommit| {
+                    publication.replace(Some(commit.clone()));
+                    Err("publication reply lost".into())
+                },
+            },
+        );
+        assert_eq!(first.unwrap_err(), "publication reply lost");
+        {
+            let tx = store.connection.transaction().unwrap();
+            read_current_revision(&tx, &case, 1).unwrap();
+        }
+        let observation = row(RequestPhase::Terminal {
+            state: "succeeded".into(),
+            finished_at_ms: crate::work_scope::now_ms(),
+            event_sequence: Some(3),
+        });
+        let read_live = Cell::new(0);
+        let scope_matches = Cell::new(false);
+        let replay = |store: &mut CaseStore| {
+            store.start_managed_build(
+                policy,
+                &case,
+                "checkout".into(),
+                BuildStartSources {
+                    check_authority: || {
+                        scope_matches
+                            .get()
+                            .then_some(())
+                            .ok_or("build_start_request_conflict".into())
+                    },
+                    check_handoff: || panic!("already published move checked expired handoff"),
+                    read_provider: || panic!("already published move looked up provider identity"),
+                    submit: || panic!("already published move was submitted twice"),
+                    read_request: |_: &str| {
+                        read_live.set(read_live.get() + 1);
+                        Ok(observation.clone())
+                    },
+                    read_commit: |_: &BuildStartBinding| Ok(publication.borrow().clone()),
+                    commit_fence: |commit: &BuildStartCommit| {
+                        assert_eq!(publication.borrow().as_ref(), Some(commit));
+                        Ok(())
+                    },
+                },
+            )
+        };
+        assert_eq!(
+            replay(&mut store).unwrap_err(),
+            "build_start_request_conflict"
+        );
+        scope_matches.set(true);
+        let built = replay(&mut store).unwrap();
+        assert_eq!((built.revision, &*built.state), (2, "Building"));
+        assert_eq!(built.build_start.as_ref().unwrap().request_id(), ID);
+        assert_eq!(
+            built.transition.at_ms,
+            publication
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .observation
+                .observed_at_ms
+        );
+        assert_eq!(read_live.get(), 0);
     }
 }

@@ -7,7 +7,7 @@ mod build_start;
 mod merge;
 pub(crate) use build_start::BuildStartBinding;
 #[cfg(target_os = "linux")]
-pub(crate) use build_start::{BuildProvider, BuildStartSources};
+pub(crate) use build_start::{BuildProvider, BuildStartCommit, BuildStartSources};
 pub(crate) use merge::{VerifiedMerge, verified_merge_for_case};
 
 mod close;

@@ -6,6 +6,8 @@
 mod provider;
 
 use std::{
+    fs,
+    os::unix::fs::MetadataExt,
     path::PathBuf,
     process::ExitCode,
     time::{Duration, Instant},
@@ -22,7 +24,7 @@ use crate::{
         FleetConfig, WhenRelayUnreachable,
         ledger::declared_cases::{
             CaseRecord, CaseStore,
-            adopt::{BuildStartBinding, BuildStartSources},
+            adopt::{BuildStartBinding, BuildStartCommit, BuildStartSources},
         },
         live,
     },
@@ -113,6 +115,14 @@ fn start(args: StartArgs) -> Result<Value, String> {
         .iter()
         .find(|case| case.case_id == args.case_id && case.ticket == args.ticket)
         .ok_or(CONFLICT)?;
+    let checkout = std::env::current_dir()
+        .map_err(|_| UNKNOWN)?
+        .canonicalize()
+        .map_err(|_| UNKNOWN)?;
+    let metadata = fs::metadata(&checkout).map_err(|_| UNKNOWN)?;
+    if !metadata.is_dir() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(CONFLICT.into());
+    }
     let check_authority = || -> Result<(), String> {
         caller.check_current().map_err(|_| CONFLICT)?;
         let current =
@@ -128,29 +138,55 @@ fn start(args: StartArgs) -> Result<Value, String> {
         if current.revision() != program.revision() {
             return Err(CONFLICT.into());
         }
-        verify_handoff(&current, case)
+        let now = relay.relay_now_ms().map_err(|_| UNKNOWN)?;
+        let registrations = relay.agents().map_err(|_| UNKNOWN)?;
+        if !super::declared_execution::native_registration_matches(
+            &registrations.registrations,
+            &work.binding,
+            now,
+        ) {
+            return Err(CONFLICT.into());
+        }
+        let registration = crate::relay_identity::verified_registration(
+            &registrations.registrations,
+            &work.binding.address,
+            now,
+        )
+        .ok_or(UNKNOWN)?;
+        let worktree = match registration.cwd.as_deref() {
+            Some(directory) => PathBuf::from(directory),
+            None => caller.working_directory().map_err(|_| UNKNOWN)?,
+        };
+        let directory = fs::metadata(&checkout).map_err(|_| UNKNOWN)?;
+        if !worktree.is_absolute()
+            || worktree.canonicalize().map_err(|_| UNKNOWN)? != checkout
+            || (directory.dev(), directory.ino()) != (metadata.dev(), metadata.ino())
+        {
+            return Err(format!(
+                "{CONFLICT}: native managed worktree changed or differs from the checkout"
+            ));
+        }
+        Ok(())
     };
     check_authority()?;
-    let tool = BuildTool::configured(settings.as_ref())?;
-    let provider = tool.provider(&work.binding.machine)?;
-    let checkout = std::env::current_dir()
-        .map_err(|_| UNKNOWN)?
-        .canonicalize()
-        .map_err(|_| UNKNOWN)?;
+    let tool = BuildTool::configured(settings.as_ref());
+    let tool = || tool.as_ref().map_err(Clone::clone);
     let command =
         serde_json::to_vec(&(&checkout, &args.class, &args.command)).map_err(|_| UNKNOWN)?;
     let command_sha256 = format!("{:x}", Sha256::digest(command));
     let next = store.start_managed_build(
         policy,
         case,
-        provider,
         command_sha256,
         BuildStartSources {
             check_authority: &check_authority,
-            submit: || tool.submit(&checkout, &args),
-            read_request: |request_id: &str| tool.request(request_id),
-            commit_fence: |binding: &BuildStartBinding| {
-                commit_fence(&program, case, &assignment, binding, &check_authority)
+            check_handoff: || verify_handoff(&program, case),
+            read_provider: || tool()?.provider(&work.binding.machine),
+            submit: || tool()?.submit(&checkout, &args),
+            read_request: |request_id: &str| tool()?.request(request_id),
+            read_commit: |binding: &BuildStartBinding| read_commit(case, binding),
+            commit_fence: |commit: &BuildStartCommit| {
+                commit_fence(&program, case, &assignment, commit, &check_authority)
             },
         },
     )?;
@@ -168,22 +204,29 @@ fn verify_handoff(program: &ProgramDefinition, case: &CaseRecord) -> Result<(), 
         rules::{Fsl, PackDirs, Rules},
     };
     let plan = &program.scope().plan;
-    let operations = plan
+    let exact_start = |operation: &handoff::Operation| {
+        operation.subject.is_change()
+            && operation.change == case.ticket
+            && operation.operation == "start_build"
+    };
+    let mut operations = plan
         .handoffs
-        .uses
-        .iter()
-        .filter(|usage| {
-            usage.operation.subject.is_change()
-                && usage.operation.change == case.ticket
-                && usage.operation.operation == "start_build"
-        })
-        .map(|usage| &usage.operation)
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut operations = operations.into_iter();
+        .path(&case.ticket)
+        .into_iter()
+        .flat_map(handoff::ForwardPath::all_operations)
+        .filter(|operation| exact_start(operation));
     let Some(operation) = operations.next() else {
+        if plan
+            .handoffs
+            .uses
+            .iter()
+            .any(|usage| exact_start(&usage.operation))
+        {
+            return Err(CONFLICT.into());
+        }
         return Ok(());
     };
-    if operations.next().is_some() || plan.handoffs.path(&case.ticket).is_none() {
+    if operations.next().is_some() || operation.from != "Assigned" || operation.to != "Building" {
         return Err(CONFLICT.into());
     }
     let dirs = PackDirs {
@@ -197,20 +240,44 @@ fn verify_handoff(program: &ProgramDefinition, case: &CaseRecord) -> Result<(), 
         .map_err(|hold| format!("{CONFLICT}: {hold}"))
 }
 
+fn commit_key(prefix: &str, case: &CaseRecord) -> String {
+    format!(
+        "{prefix}board:build-start:v1:{}:{}",
+        case.case_id, case.revision
+    )
+}
+
+fn read_commit(
+    case: &CaseRecord,
+    binding: &BuildStartBinding,
+) -> Result<Option<BuildStartCommit>, String> {
+    let (prefix, mut connection) = crate::halt::connect().map_err(|_| UNKNOWN)?;
+    let encoded: Option<String> = redis::cmd("GET")
+        .arg(commit_key(&prefix, case))
+        .query(&mut connection)
+        .map_err(|_| UNKNOWN)?;
+    encoded
+        .map(|encoded| {
+            let commit: BuildStartCommit = serde_json::from_str(&encoded).map_err(|_| UNKNOWN)?;
+            if &commit.binding != binding {
+                return Err(CONFLICT.into());
+            }
+            Ok(commit)
+        })
+        .transpose()
+}
+
 fn commit_fence(
     program: &ProgramDefinition,
     case: &CaseRecord,
     assignment: &epochs::AssignmentRevision,
-    binding: &BuildStartBinding,
+    commit: &BuildStartCommit,
     check_authority: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let (prefix, mut connection) = crate::halt::connect().map_err(|_| UNKNOWN)?;
     let scope_versions = epochs::scope_versions_key(&prefix);
     let program_key = format!("{prefix}program:{}", program.name());
-    let key = format!(
-        "{prefix}board:build-start:v1:{}:{}",
-        case.case_id, case.revision
-    );
+    let key = commit_key(&prefix, case);
     redis::cmd("WATCH")
         .arg(&[
             format!("{prefix}lane:scope"),
@@ -234,7 +301,7 @@ fn commit_fence(
     {
         return Err(CONFLICT.into());
     }
-    let payload = serde_json::to_string(binding).map_err(|_| UNKNOWN)?;
+    let payload = serde_json::to_string(commit).map_err(|_| UNKNOWN)?;
     let prior: Option<String> = redis::cmd("GET")
         .arg(&key)
         .query(&mut connection)
@@ -245,13 +312,15 @@ fn commit_fence(
     // The exact case revision is locked in the caller's SQLite transaction.
     // The assignment-fenced publication is replayable if the local projection
     // has not committed yet.
-    let committed: Option<()> = redis::pipe()
-        .atomic()
-        .cmd("SET")
-        .arg(&key)
-        .arg(payload)
-        .ignore()
-        .query(&mut connection)
-        .map_err(|_| UNKNOWN)?;
-    committed.ok_or_else(|| CONFLICT.into())
+    let mut transaction = redis::pipe();
+    transaction.atomic();
+    if prior.is_some() {
+        transaction.cmd("GET").arg(&key).ignore();
+    } else {
+        transaction.cmd("SET").arg(&key).arg(payload).ignore();
+    }
+    transaction
+        .query::<Option<()>>(&mut connection)
+        .map_err(|_| UNKNOWN)?
+        .ok_or_else(|| CONFLICT.into())
 }
