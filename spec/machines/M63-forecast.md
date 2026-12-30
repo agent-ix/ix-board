@@ -4,8 +4,1110 @@ title: "Forecast"
 type: state_machine
 object: state_machine
 relationships:
-  - target: ix://agent-ix/ix-board/E240
-    type: raises
+  - type: consumes
+    target: ix://agent-ix/ix-board/E240
+  - type: consumes
+    target: ix://agent-ix/ix-board/E228
+  - type: consumes
+    target: ix://agent-ix/ix-board/E241
+  - type: consumes
+    target: ix://agent-ix/ix-board/E257
+  - type: consumes
+    target: ix://agent-ix/ix-board/E258
+  - type: consumes
+    target: ix://agent-ix/ix-board/E259
+  - type: consumes
+    target: ix://agent-ix/ix-board/E480
+  - type: consumes
+    target: ix://agent-ix/ix-board/E481
+  - type: consumes
+    target: ix://agent-ix/ix-board/M63-internal
+  - type: raises
+    target: ix://agent-ix/dev-team/E003
+  - type: raises
+    target: ix://agent-ix/dev-team/E211
+operating_contract: {
+  "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+  "subject": "ix://agent-ix/ix-board/M63-subject",
+  "common_contract": "ix://agent-ix/dev-team/FR-020",
+  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "initial_state": "Issued",
+  "terminal_states": [
+    "Matured",
+    "Voided"
+  ],
+  "actors": [
+    {
+      "id": "actor_1",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_2",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_3",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_4",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_5",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_6",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "M63_T01_E257_actor_1_0",
+      "operation": "M63_T01_E257_actor_1_0",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E257",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T02_E257_actor_1_1",
+      "operation": "M63_T02_E257_actor_1_1",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E257",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T03_E480_actor_2_2",
+      "operation": "M63_T03_E480_actor_2_2",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T04_E480_actor_2_3",
+      "operation": "M63_T04_E480_actor_2_3",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T05_E258_actor_2_4",
+      "operation": "M63_T05_E258_actor_2_4",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T06_E258_actor_2_5",
+      "operation": "M63_T06_E258_actor_2_5",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T07_E259_actor_1_6",
+      "operation": "M63_T07_E259_actor_1_6",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E259",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T08_E259_actor_1_7",
+      "operation": "M63_T08_E259_actor_1_7",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E259",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T09_E480_actor_2_8",
+      "operation": "M63_T09_E480_actor_2_8",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T09_E480_actor_2_9",
+      "operation": "M63_T09_E480_actor_2_9",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T09_E258_actor_2_10",
+      "operation": "M63_T09_E258_actor_2_10",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T09_E258_actor_2_11",
+      "operation": "M63_T09_E258_actor_2_11",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T10_E480_actor_2_12",
+      "operation": "M63_T10_E480_actor_2_12",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T10_E480_actor_2_13",
+      "operation": "M63_T10_E480_actor_2_13",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T10_E258_actor_2_14",
+      "operation": "M63_T10_E258_actor_2_14",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T10_E258_actor_2_15",
+      "operation": "M63_T10_E258_actor_2_15",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T11_E259_actor_1_16",
+      "operation": "M63_T11_E259_actor_1_16",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E259",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T11_E259_actor_1_17",
+      "operation": "M63_T11_E259_actor_1_17",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E259",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T12_E481_actor_3_18",
+      "operation": "M63_T12_E481_actor_3_18",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E481",
+      "actor": "actor_3",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T12_E481_actor_3_19",
+      "operation": "M63_T12_E481_actor_3_19",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E481",
+      "actor": "actor_3",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T13_E257_actor_1_20",
+      "operation": "M63_T13_E257_actor_1_20",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E257",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T13_E257_actor_1_21",
+      "operation": "M63_T13_E257_actor_1_21",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E257",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T14_M63_internal_actor_4_22",
+      "operation": "M63_T14_M63_internal_actor_4_22",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M63-internal",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T14_M63_internal_actor_4_23",
+      "operation": "M63_T14_M63_internal_actor_4_23",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M63-internal",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T14_M63_internal_actor_4_24",
+      "operation": "M63_T14_M63_internal_actor_4_24",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M63-internal",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T14_M63_internal_actor_4_25",
+      "operation": "M63_T14_M63_internal_actor_4_25",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M63-internal",
+      "actor": "actor_4",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E480_actor_4_26",
+      "operation": "M63_T15_E480_actor_4_26",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E480_actor_4_27",
+      "operation": "M63_T15_E480_actor_4_27",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E258_actor_4_28",
+      "operation": "M63_T15_E258_actor_4_28",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E258_actor_4_29",
+      "operation": "M63_T15_E258_actor_4_29",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E258",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E259_actor_4_30",
+      "operation": "M63_T15_E259_actor_4_30",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E259",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E259_actor_4_31",
+      "operation": "M63_T15_E259_actor_4_31",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E259",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E481_actor_4_32",
+      "operation": "M63_T15_E481_actor_4_32",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E481",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T15_E481_actor_4_33",
+      "operation": "M63_T15_E481_actor_4_33",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E481",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T16_E241_actor_5_34",
+      "operation": "M63_T16_E241_actor_5_34",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E241",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E211"
+      ]
+    },
+    {
+      "id": "M63_T16_E241_actor_5_35",
+      "operation": "M63_T16_E241_actor_5_35",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E241",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E211"
+      ]
+    },
+    {
+      "id": "M63_T16_E241_actor_5_36",
+      "operation": "M63_T16_E241_actor_5_36",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E241",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E211"
+      ]
+    },
+    {
+      "id": "M63_T16_E241_actor_5_37",
+      "operation": "M63_T16_E241_actor_5_37",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E241",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E211"
+      ]
+    },
+    {
+      "id": "M63_T17_E480_actor_2_38",
+      "operation": "M63_T17_E480_actor_2_38",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T17_E480_actor_2_39",
+      "operation": "M63_T17_E480_actor_2_39",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T18_E228_actor_6_40",
+      "operation": "M63_T18_E228_actor_6_40",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E228",
+      "actor": "actor_6",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T18_E228_actor_6_41",
+      "operation": "M63_T18_E228_actor_6_41",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E228",
+      "actor": "actor_6",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T19_E480_actor_2_42",
+      "operation": "M63_T19_E480_actor_2_42",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T19_E480_actor_2_43",
+      "operation": "M63_T19_E480_actor_2_43",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M63_T20_E480_actor_2_44",
+      "operation": "M63_T20_E480_actor_2_44",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M63_T20_E480_actor_2_45",
+      "operation": "M63_T20_E480_actor_2_45",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E480",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M63-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    }
+  ],
+  "guards": [
+    {
+      "clause": "Qualified_M63_T01_E257_actor_1_0",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T02_E257_actor_1_1",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T03_E480_actor_2_2",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T04_E480_actor_2_3",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T05_E258_actor_2_4",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T06_E258_actor_2_5",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T07_E259_actor_1_6",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T08_E259_actor_1_7",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T09_E480_actor_2_8",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T09_E480_actor_2_9",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T09_E258_actor_2_10",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T09_E258_actor_2_11",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T10_E480_actor_2_12",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T10_E480_actor_2_13",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T10_E258_actor_2_14",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T10_E258_actor_2_15",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T11_E259_actor_1_16",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T11_E259_actor_1_17",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T12_E481_actor_3_18",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T12_E481_actor_3_19",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T13_E257_actor_1_20",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T13_E257_actor_1_21",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T14_M63_internal_actor_4_22",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T14_M63_internal_actor_4_23",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T14_M63_internal_actor_4_24",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T14_M63_internal_actor_4_25",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E480_actor_4_26",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E480_actor_4_27",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E258_actor_4_28",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E258_actor_4_29",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E259_actor_4_30",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E259_actor_4_31",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E481_actor_4_32",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T15_E481_actor_4_33",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T16_E241_actor_5_34",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T16_E241_actor_5_35",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T16_E241_actor_5_36",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T16_E241_actor_5_37",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T17_E480_actor_2_38",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T17_E480_actor_2_39",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T18_E228_actor_6_40",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T18_E228_actor_6_41",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T19_E480_actor_2_42",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T19_E480_actor_2_43",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T20_E480_actor_2_44",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M63_T20_E480_actor_2_45",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M63-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    }
+  ],
+  "clocks": [
+    {
+      "id": "horizon",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+      "starts_on": "ix://agent-ix/ix-board/E257",
+      "expires_as": "ix://agent-ix/ix-board/E481",
+      "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
+      "cancel_on": [
+        "ix://agent-ix/ix-board/E258",
+        "ix://agent-ix/ix-board/E259"
+      ]
+    }
+  ]
+}
 ---
 # M63. Forecast
 
@@ -38,14 +1140,14 @@ stateDiagram-v2
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
 |---|---|---|---|---|---|---|---|
-| M63-T01 | (none) | E257 `forecast.issued` | Board forecast controller | G63-1, G63-2, G63-3 | Issued | Write the forecast record with its population, ranges, baseline and pinned plan revision | E240 |
+| M63-T01 | (none) | E257 `forecast.issued` | Board forecast controller | G63-1, G63-2, G63-3 | Issued | Write the forecast record with its population, ranges, baseline and pinned plan revision; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T02 | (none) | E257 | Board forecast controller | G63-1 or G63-2 or G63-3 false | (none) | Refuse; record the refusal and the false guard | none |
-| M63-T03 | Issued | E480 `forecast.item_ended` | Board outcome observer | G63-4, G63-5, not G63-6 | PartlyMatured | Raise `items_ended`; store the item's actual finish | E240 |
-| M63-T04 | PartlyMatured | E480 | Board outcome observer | G63-4, G63-5, not G63-6 | PartlyMatured | Raise `items_ended`; store the actual finish | E240 |
-| M63-T05 | Issued | E258 `forecast.matured` | Board outcome observer | G63-4, G63-6, G63-7 | Matured | Store actual outcomes; mark the forecast ready for scoring | E240 |
-| M63-T06 | PartlyMatured | E258 | Board outcome observer | G63-4, G63-6, G63-7 | Matured | Same | E240 |
-| M63-T07 | Issued | E259 `forecast.voided` | Board forecast controller | G63-8 | Voided | Store the voiding evidence; exclude the forecast from scoring | E240 |
-| M63-T08 | PartlyMatured | E259 | Board forecast controller | G63-8 | Voided | Same; the items that already ended keep their recorded actuals | E240 |
+| M63-T03 | Issued | E480 `forecast.item_ended` | Board outcome observer | G63-4, G63-5, G63-9 (unique qualified item outcome) | PartlyMatured | Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T04 | PartlyMatured | E480 | Board outcome observer | G63-4, G63-5, G63-9 (unique qualified item outcome) | PartlyMatured | Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T05 | Issued | E258 `forecast.matured` | Board outcome observer | G63-4, G63-6, G63-7 | Matured | Store actual outcomes; mark the forecast ready for scoring; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T06 | PartlyMatured | E258 | Board outcome observer | G63-4, G63-6, G63-7 | Matured | Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T07 | Issued | E259 `forecast.voided` | Board forecast controller | G63-8 | Voided | Store the voiding evidence; exclude the forecast from scoring; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M63-T08 | PartlyMatured | E259 | Board forecast controller | G63-8 | Voided | Same; the items that already ended keep their recorded actuals; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T09 | Issued, PartlyMatured | E480 or E258 | Board outcome observer | G63-4 false (item not in the population) | same | Refuse; record a conflict | E003 |
 | M63-T10 | Issued, PartlyMatured | E480 or E258 | Board outcome observer | G63-5 or G63-7 unknown (final state not verified, journal gap) | same | No move; record the missing fact and its owner | none |
 | M63-T11 | Issued, PartlyMatured | E259 | Board forecast controller | G63-8 false or unknown | same | Refuse; record why | none |
@@ -55,7 +1157,7 @@ stateDiagram-v2
 | M63-T15 | Matured, Voided | E480, E258, E259, E481 | any | none | same | Refuse the move; keep the event as late evidence | none |
 | M63-T16 | any | E241 `journal.replay_completed` | Board factory journal | replayed state equals stored state | same | None. If it differs, open a divergence (M32) and keep the stored state until reconciled | E211 on difference |
 
-| M63-T17 | Issued, PartlyMatured | E480 cancelled item | Board outcome observer | item in population; committed cancellation; others remain | PartlyMatured | Record ended/cancelled once; exclude cancelled item from score; preserve other ranges | E240 |
+| M63-T17 | Issued, PartlyMatured | E480 cancelled item | Board outcome observer | G63-4, G63-5, G63-9; committed cancellation for this exact item | PartlyMatured | Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M63-T18 | Issued, PartlyMatured | E228 interrupted observer | Forecast recovery | observer run ended | same | Keep immutable issue and committed item outcomes; resume from last journal cut; no invented finish | none |
 
 ## Guards
@@ -67,11 +1169,13 @@ stateDiagram-v2
 | G63-3 baseline present | The history the range was computed from is referenced | Factory journal interval | Refuse issue |
 | G63-4 item belongs | The item is in the forecast's population | Forecast record | No move, conflict |
 | G63-5 final state verified | The item's Change or Batch is in a terminal state by a committed process move | M06 or M43 record in the journal | No move |
-| G63-6 all ended | `items_ended` after the move equals `items` | Forecast record | No move |
+| G63-6 all ended | outcome_set keys equal the entire immutable population, each with one verified terminal receipt; items_ended is the set cardinality, not an incremented event count | Frozen population plus outcome_set and owning M06/M43 receipts | No maturity/scoring |
 | G63-7 outcome coverage | An actual finish is stored for every item that ended by delivery | Journal | No move |
 | G63-8 voiding condition | Every item was cancelled, or the pinned plan revision was superseded in a way the forecast declares as voiding | M04 and M06 records | Refuse |
 
 Normative guard on every move: `items_ended <= items`.
+
+| G63-9 unique item outcome | This population item has no terminal receipt yet, or exact same receipt is already recorded and therefore inert; a different receipt for an occupied item key is conflict | Issuer-qualified item and terminal process-move identity | No insertion, count or maturity |
 
 ## Clocks
 
@@ -124,6 +1228,8 @@ Every selected row evaluates against one immutable evidence cut, verifies its ac
 
 Cancellation follows the named row and releases only proven unspent reservations. Dispatched work remains uncertain until reconciled. Restart reconstructs from committed journal, claims and receipts and uses the interruption rows; it cannot recreate an irreversible effect from a lost acknowledgement. No compensation deletes history.
 
+Clock instance/domain/start/replacement/recovery bindings are normative in [EVIDENCE-CLOCKS](../contracts/EVIDENCE-CLOCKS.md); unknown binding blocks expiry and affected authority. Typed common_contract now binds ix://agent-ix/dev-team/FR-020 through the published operating_contract; its approved revision is still required before readiness.
+
 Clock values are the sourced values above and in [EVIDENCE-OPERATIONS](../contracts/EVIDENCE-OPERATIONS.md). An unresolved parameter is not armed and blocks the row requiring it. Expiry produces only its named event and proves no unrelated external fact. Pending OWNER recommendations are not approved defaults.
 
 ## Neighboring contracts and process
@@ -161,6 +1267,27 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | cancelled_items | JsonObject | 0..1 |  |
 | items | Integer | 0..1 | min: 0 |
 | items_ended | Integer | 0..1 | min: 0 |
+| eligible_M63_T01 | Boolean | 1..1 | |
+| eligible_M63_T02 | Boolean | 1..1 | |
+| eligible_M63_T03 | Boolean | 1..1 | |
+| eligible_M63_T04 | Boolean | 1..1 | |
+| eligible_M63_T05 | Boolean | 1..1 | |
+| eligible_M63_T06 | Boolean | 1..1 | |
+| eligible_M63_T07 | Boolean | 1..1 | |
+| eligible_M63_T08 | Boolean | 1..1 | |
+| eligible_M63_T09 | Boolean | 1..1 | |
+| eligible_M63_T10 | Boolean | 1..1 | |
+| eligible_M63_T11 | Boolean | 1..1 | |
+| eligible_M63_T12 | Boolean | 1..1 | |
+| eligible_M63_T13 | Boolean | 1..1 | |
+| eligible_M63_T14 | Boolean | 1..1 | |
+| eligible_M63_T15 | Boolean | 1..1 | |
+| eligible_M63_T16 | Boolean | 1..1 | |
+| eligible_M63_T17 | Boolean | 1..1 | |
+| eligible_M63_T18 | Boolean | 1..1 | |
+| eligible_M63_T19 | Boolean | 1..1 | |
+| eligible_M63_T20 | Boolean | 1..1 | |
+| resolved_target | String | 1..1 | |
 
 ## Context requirements
 
@@ -168,123 +1295,651 @@ These optional storage fields become mandatory exactly on the rows that read the
 
 ## Invariants
 
-### RevisionMatches
+### Qualified_M63_T01_E257_actor_1_0
 
-Persistence checks this clause atomically; operational guards in each row remain mandatory in addition to this clause.
+Binding M63_T01_E257_actor_1_0 additionally requires the exact authenticated actor/event and source row M63_T01. eligible_M63_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
-```ocl
-self.expected_revision = self.subject_revision
+```filament
+self.eligible_M63_T01 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T02_E257_actor_1_1
+
+Binding M63_T02_E257_actor_1_1 additionally requires the exact authenticated actor/event and source row M63_T02. eligible_M63_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T02 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T03_E480_actor_2_2
+
+Binding M63_T03_E480_actor_2_2 additionally requires the exact authenticated actor/event and source row M63_T03. eligible_M63_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T03 = true and self.current_state = "Issued" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T04_E480_actor_2_3
+
+Binding M63_T04_E480_actor_2_3 additionally requires the exact authenticated actor/event and source row M63_T04. eligible_M63_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T04 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T05_E258_actor_2_4
+
+Binding M63_T05_E258_actor_2_4 additionally requires the exact authenticated actor/event and source row M63_T05. eligible_M63_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T05 = true and self.current_state = "Issued" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T06_E258_actor_2_5
+
+Binding M63_T06_E258_actor_2_5 additionally requires the exact authenticated actor/event and source row M63_T06. eligible_M63_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T06 = true and self.current_state = "PartlyMatured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T07_E259_actor_1_6
+
+Binding M63_T07_E259_actor_1_6 additionally requires the exact authenticated actor/event and source row M63_T07. eligible_M63_T07 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T07 = true and self.current_state = "Issued" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T08_E259_actor_1_7
+
+Binding M63_T08_E259_actor_1_7 additionally requires the exact authenticated actor/event and source row M63_T08. eligible_M63_T08 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T08 = true and self.current_state = "PartlyMatured" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T09_E480_actor_2_8
+
+Binding M63_T09_E480_actor_2_8 additionally requires the exact authenticated actor/event and source row M63_T09. eligible_M63_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T09 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T09_E480_actor_2_9
+
+Binding M63_T09_E480_actor_2_9 additionally requires the exact authenticated actor/event and source row M63_T09. eligible_M63_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T09 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T09_E258_actor_2_10
+
+Binding M63_T09_E258_actor_2_10 additionally requires the exact authenticated actor/event and source row M63_T09. eligible_M63_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T09 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T09_E258_actor_2_11
+
+Binding M63_T09_E258_actor_2_11 additionally requires the exact authenticated actor/event and source row M63_T09. eligible_M63_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T09 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T10_E480_actor_2_12
+
+Binding M63_T10_E480_actor_2_12 additionally requires the exact authenticated actor/event and source row M63_T10. eligible_M63_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T10 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T10_E480_actor_2_13
+
+Binding M63_T10_E480_actor_2_13 additionally requires the exact authenticated actor/event and source row M63_T10. eligible_M63_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T10 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T10_E258_actor_2_14
+
+Binding M63_T10_E258_actor_2_14 additionally requires the exact authenticated actor/event and source row M63_T10. eligible_M63_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T10 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T10_E258_actor_2_15
+
+Binding M63_T10_E258_actor_2_15 additionally requires the exact authenticated actor/event and source row M63_T10. eligible_M63_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T10 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T11_E259_actor_1_16
+
+Binding M63_T11_E259_actor_1_16 additionally requires the exact authenticated actor/event and source row M63_T11. eligible_M63_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T11 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T11_E259_actor_1_17
+
+Binding M63_T11_E259_actor_1_17 additionally requires the exact authenticated actor/event and source row M63_T11. eligible_M63_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T11 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T12_E481_actor_3_18
+
+Binding M63_T12_E481_actor_3_18 additionally requires the exact authenticated actor/event and source row M63_T12. eligible_M63_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T12 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T12_E481_actor_3_19
+
+Binding M63_T12_E481_actor_3_19 additionally requires the exact authenticated actor/event and source row M63_T12. eligible_M63_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T12 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T13_E257_actor_1_20
+
+Binding M63_T13_E257_actor_1_20 additionally requires the exact authenticated actor/event and source row M63_T13. eligible_M63_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T13 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T13_E257_actor_1_21
+
+Binding M63_T13_E257_actor_1_21 additionally requires the exact authenticated actor/event and source row M63_T13. eligible_M63_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T13 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T14_M63_internal_actor_4_22
+
+Binding M63_T14_M63_internal_actor_4_22 additionally requires the exact authenticated actor/event and source row M63_T14. eligible_M63_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T14 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T14_M63_internal_actor_4_23
+
+Binding M63_T14_M63_internal_actor_4_23 additionally requires the exact authenticated actor/event and source row M63_T14. eligible_M63_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T14 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T14_M63_internal_actor_4_24
+
+Binding M63_T14_M63_internal_actor_4_24 additionally requires the exact authenticated actor/event and source row M63_T14. eligible_M63_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T14 = true and self.current_state = "Matured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T14_M63_internal_actor_4_25
+
+Binding M63_T14_M63_internal_actor_4_25 additionally requires the exact authenticated actor/event and source row M63_T14. eligible_M63_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T14 = true and self.current_state = "Voided" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E480_actor_4_26
+
+Binding M63_T15_E480_actor_4_26 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Matured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E480_actor_4_27
+
+Binding M63_T15_E480_actor_4_27 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Voided" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E258_actor_4_28
+
+Binding M63_T15_E258_actor_4_28 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Matured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E258_actor_4_29
+
+Binding M63_T15_E258_actor_4_29 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Voided" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E259_actor_4_30
+
+Binding M63_T15_E259_actor_4_30 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Matured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E259_actor_4_31
+
+Binding M63_T15_E259_actor_4_31 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Voided" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E481_actor_4_32
+
+Binding M63_T15_E481_actor_4_32 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Matured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T15_E481_actor_4_33
+
+Binding M63_T15_E481_actor_4_33 additionally requires the exact authenticated actor/event and source row M63_T15. eligible_M63_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T15 = true and self.current_state = "Voided" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T16_E241_actor_5_34
+
+Binding M63_T16_E241_actor_5_34 additionally requires the exact authenticated actor/event and source row M63_T16. eligible_M63_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T16 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T16_E241_actor_5_35
+
+Binding M63_T16_E241_actor_5_35 additionally requires the exact authenticated actor/event and source row M63_T16. eligible_M63_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T16 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T16_E241_actor_5_36
+
+Binding M63_T16_E241_actor_5_36 additionally requires the exact authenticated actor/event and source row M63_T16. eligible_M63_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T16 = true and self.current_state = "Matured" and self.resolved_target = "Matured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T16_E241_actor_5_37
+
+Binding M63_T16_E241_actor_5_37 additionally requires the exact authenticated actor/event and source row M63_T16. eligible_M63_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T16 = true and self.current_state = "Voided" and self.resolved_target = "Voided" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T17_E480_actor_2_38
+
+Binding M63_T17_E480_actor_2_38 additionally requires the exact authenticated actor/event and source row M63_T17. eligible_M63_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T17 = true and self.current_state = "Issued" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T17_E480_actor_2_39
+
+Binding M63_T17_E480_actor_2_39 additionally requires the exact authenticated actor/event and source row M63_T17. eligible_M63_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T17 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T18_E228_actor_6_40
+
+Binding M63_T18_E228_actor_6_40 additionally requires the exact authenticated actor/event and source row M63_T18. eligible_M63_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T18 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T18_E228_actor_6_41
+
+Binding M63_T18_E228_actor_6_41 additionally requires the exact authenticated actor/event and source row M63_T18. eligible_M63_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T18 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T19_E480_actor_2_42
+
+Binding M63_T19_E480_actor_2_42 additionally requires the exact authenticated actor/event and source row M63_T19. eligible_M63_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T19 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T19_E480_actor_2_43
+
+Binding M63_T19_E480_actor_2_43 additionally requires the exact authenticated actor/event and source row M63_T19. eligible_M63_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T19 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T20_E480_actor_2_44
+
+Binding M63_T20_E480_actor_2_44 additionally requires the exact authenticated actor/event and source row M63_T20. eligible_M63_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T20 = true and self.current_state = "Issued" and self.resolved_target = "Issued" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M63_T20_E480_actor_2_45
+
+Binding M63_T20_E480_actor_2_45 additionally requires the exact authenticated actor/event and source row M63_T20. eligible_M63_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M63_T20 = true and self.current_state = "PartlyMatured" and self.resolved_target = "PartlyMatured" and self.expected_revision = self.subject_revision
 ```
 
 ## Operations
 
-### M63_T01
+### M63_T01_E257_actor_1_0
 
-Event: E257 `forecast.issued`. Actor: Board forecast controller. Guard: G63-1, G63-2, G63-3; exact evidence and authority are in Guards and Authority dispositions. Effects: Write the forecast record with its population, ranges, baseline and pinned plan revision. Emitted: E240.
+Source row M63-T01; event E257; actor Board forecast controller. Full guard: G63-1, G63-2, G63-3. Effects: Write the forecast record with its population, ranges, baseline and pinned plan revision; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T01_E257_actor_1_0
 
-### M63_T02
+### M63_T02_E257_actor_1_1
 
-Event: E257. Actor: Board forecast controller. Guard: G63-1 or G63-2 or G63-3 false; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse; record the refusal and the false guard. Emitted: none.
+Source row M63-T02; event E257; actor Board forecast controller. Full guard: G63-1 or G63-2 or G63-3 false. Effects: Refuse; record the refusal and the false guard. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T02_E257_actor_1_1
 
-### M63_T03
+### M63_T03_E480_actor_2_2
 
-Event: E480 `forecast.item_ended`. Actor: Board outcome observer. Guard: G63-4, G63-5, not G63-6; exact evidence and authority are in Guards and Authority dispositions. Effects: Raise `items_ended`; store the item's actual finish. Emitted: E240.
+Source row M63-T03; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9 (unique qualified item outcome). Effects: Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T03_E480_actor_2_2
 
-### M63_T04
+### M63_T04_E480_actor_2_3
 
-Event: E480. Actor: Board outcome observer. Guard: G63-4, G63-5, not G63-6; exact evidence and authority are in Guards and Authority dispositions. Effects: Raise `items_ended`; store the actual finish. Emitted: E240.
+Source row M63-T04; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9 (unique qualified item outcome). Effects: Insert the issuer-qualified item terminal receipt into immutable outcome_set; derive items_ended from distinct population keys, never increment a counter; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T04_E480_actor_2_3
 
-### M63_T05
+### M63_T05_E258_actor_2_4
 
-Event: E258 `forecast.matured`. Actor: Board outcome observer. Guard: G63-4, G63-6, G63-7; exact evidence and authority are in Guards and Authority dispositions. Effects: Store actual outcomes; mark the forecast ready for scoring. Emitted: E240.
+Source row M63-T05; event E258; actor Board outcome observer. Full guard: G63-4, G63-6, G63-7. Effects: Store actual outcomes; mark the forecast ready for scoring; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T05_E258_actor_2_4
 
-### M63_T06
+### M63_T06_E258_actor_2_5
 
-Event: E258. Actor: Board outcome observer. Guard: G63-4, G63-6, G63-7; exact evidence and authority are in Guards and Authority dispositions. Effects: Same. Emitted: E240.
+Source row M63-T06; event E258; actor Board outcome observer. Full guard: G63-4, G63-6, G63-7. Effects: Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T06_E258_actor_2_5
 
-### M63_T07
+### M63_T07_E259_actor_1_6
 
-Event: E259 `forecast.voided`. Actor: Board forecast controller. Guard: G63-8; exact evidence and authority are in Guards and Authority dispositions. Effects: Store the voiding evidence; exclude the forecast from scoring. Emitted: E240.
+Source row M63-T07; event E259; actor Board forecast controller. Full guard: G63-8. Effects: Store the voiding evidence; exclude the forecast from scoring; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T07_E259_actor_1_6
 
-### M63_T08
+### M63_T08_E259_actor_1_7
 
-Event: E259. Actor: Board forecast controller. Guard: G63-8; exact evidence and authority are in Guards and Authority dispositions. Effects: Same; the items that already ended keep their recorded actuals. Emitted: E240.
+Source row M63-T08; event E259; actor Board forecast controller. Full guard: G63-8. Effects: Same; the items that already ended keep their recorded actuals; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T08_E259_actor_1_7
 
-### M63_T09
+### M63_T09_E480_actor_2_8
 
-Event: E480 or E258. Actor: Board outcome observer. Guard: G63-4 false (item not in the population); exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse; record a conflict. Emitted: E003.
+Source row M63-T09; event E480; actor Board outcome observer. Full guard: G63-4 false (item not in the population). Effects: Refuse; record a conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T09_E480_actor_2_8
 
-### M63_T10
+### M63_T09_E480_actor_2_9
 
-Event: E480 or E258. Actor: Board outcome observer. Guard: G63-5 or G63-7 unknown (final state not verified, journal gap); exact evidence and authority are in Guards and Authority dispositions. Effects: No move; record the missing fact and its owner. Emitted: none.
+Source row M63-T09; event E480; actor Board outcome observer. Full guard: G63-4 false (item not in the population). Effects: Refuse; record a conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T09_E480_actor_2_9
 
-### M63_T11
+### M63_T09_E258_actor_2_10
 
-Event: E259. Actor: Board forecast controller. Guard: G63-8 false or unknown; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse; record why. Emitted: none.
+Source row M63-T09; event E258; actor Board outcome observer. Full guard: G63-4 false (item not in the population). Effects: Refuse; record a conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T09_E258_actor_2_10
 
-### M63_T12
+### M63_T09_E258_actor_2_11
 
-Event: E481 `forecast.horizon_elapsed`. Actor: Board forecast clock. Guard: none; exact evidence and authority are in Guards and Authority dispositions. Effects: No move. The miss is a measurement input for M64 and M66; it does not mature or void the forecast. Emitted: none.
+Source row M63-T09; event E258; actor Board outcome observer. Full guard: G63-4 false (item not in the population). Effects: Refuse; record a conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T09_E258_actor_2_11
 
-### M63_T13
+### M63_T10_E480_actor_2_12
 
-Event: E257 with the same `forecast_id` and different content. Actor: Board forecast controller. Guard: none; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse. An issued forecast is never changed; a re-plan issues a new forecast. Emitted: E003.
+Source row M63-T10; event E480; actor Board outcome observer. Full guard: G63-5 or G63-7 unknown (final state not verified, journal gap). Effects: No move; record the missing fact and its owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T10_E480_actor_2_12
 
-### M63_T14
+### M63_T10_E480_actor_2_13
 
-Event: any event already processed. Actor: any. Guard: duplicate `event_id`; exact evidence and authority are in Guards and Authority dispositions. Effects: None. Emitted: none.
+Source row M63-T10; event E480; actor Board outcome observer. Full guard: G63-5 or G63-7 unknown (final state not verified, journal gap). Effects: No move; record the missing fact and its owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T10_E480_actor_2_13
 
-### M63_T15
+### M63_T10_E258_actor_2_14
 
-Event: E480, E258, E259, E481. Actor: any. Guard: none; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse the move; keep the event as late evidence. Emitted: none.
+Source row M63-T10; event E258; actor Board outcome observer. Full guard: G63-5 or G63-7 unknown (final state not verified, journal gap). Effects: No move; record the missing fact and its owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T10_E258_actor_2_14
 
-### M63_T16
+### M63_T10_E258_actor_2_15
 
-Event: E241 `journal.replay_completed`. Actor: Board factory journal. Guard: replayed state equals stored state; exact evidence and authority are in Guards and Authority dispositions. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emitted: E211 on difference.
+Source row M63-T10; event E258; actor Board outcome observer. Full guard: G63-5 or G63-7 unknown (final state not verified, journal gap). Effects: No move; record the missing fact and its owner. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T10_E258_actor_2_15
 
-### M63_T17
+### M63_T11_E259_actor_1_16
 
-Event: E480 cancelled item. Actor: Board outcome observer. Guard: item in population; committed cancellation; others remain; exact evidence and authority are in Guards and Authority dispositions. Effects: Record ended/cancelled once; exclude cancelled item from score; preserve other ranges. Emitted: E240.
+Source row M63-T11; event E259; actor Board forecast controller. Full guard: G63-8 false or unknown. Effects: Refuse; record why. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T11_E259_actor_1_16
 
-### M63_T18
+### M63_T11_E259_actor_1_17
 
-Event: E228 interrupted observer. Actor: Forecast recovery. Guard: observer run ended; exact evidence and authority are in Guards and Authority dispositions. Effects: Keep immutable issue and committed item outcomes; resume from last journal cut; no invented finish. Emitted: none.
+Source row M63-T11; event E259; actor Board forecast controller. Full guard: G63-8 false or unknown. Effects: Refuse; record why. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M63_T11_E259_actor_1_17
+
+### M63_T12_E481_actor_3_18
+
+Source row M63-T12; event E481; actor Board forecast clock. Full guard: none. Effects: No move. The miss is a measurement input for M64 and M66; it does not mature or void the forecast. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T12_E481_actor_3_18
+
+### M63_T12_E481_actor_3_19
+
+Source row M63-T12; event E481; actor Board forecast clock. Full guard: none. Effects: No move. The miss is a measurement input for M64 and M66; it does not mature or void the forecast. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T12_E481_actor_3_19
+
+### M63_T13_E257_actor_1_20
+
+Source row M63-T13; event E257; actor Board forecast controller. Full guard: none. Effects: Refuse. An issued forecast is never changed; a re-plan issues a new forecast. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T13_E257_actor_1_20
+
+### M63_T13_E257_actor_1_21
+
+Source row M63-T13; event E257; actor Board forecast controller. Full guard: none. Effects: Refuse. An issued forecast is never changed; a re-plan issues a new forecast. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T13_E257_actor_1_21
+
+### M63_T14_M63_internal_actor_4_22
+
+Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T14_M63_internal_actor_4_22
+
+### M63_T14_M63_internal_actor_4_23
+
+Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T14_M63_internal_actor_4_23
+
+### M63_T14_M63_internal_actor_4_24
+
+Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T14_M63_internal_actor_4_24
+
+### M63_T14_M63_internal_actor_4_25
+
+Source row M63-T14; event M63-internal; actor any. Full guard: duplicate `event_id`. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T14_M63_internal_actor_4_25
+
+### M63_T15_E480_actor_4_26
+
+Source row M63-T15; event E480; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E480_actor_4_26
+
+### M63_T15_E480_actor_4_27
+
+Source row M63-T15; event E480; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E480_actor_4_27
+
+### M63_T15_E258_actor_4_28
+
+Source row M63-T15; event E258; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E258_actor_4_28
+
+### M63_T15_E258_actor_4_29
+
+Source row M63-T15; event E258; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E258_actor_4_29
+
+### M63_T15_E259_actor_4_30
+
+Source row M63-T15; event E259; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E259_actor_4_30
+
+### M63_T15_E259_actor_4_31
+
+Source row M63-T15; event E259; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E259_actor_4_31
+
+### M63_T15_E481_actor_4_32
+
+Source row M63-T15; event E481; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E481_actor_4_32
+
+### M63_T15_E481_actor_4_33
+
+Source row M63-T15; event E481; actor any. Full guard: none. Effects: Refuse the move; keep the event as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T15_E481_actor_4_33
+
+### M63_T16_E241_actor_5_34
+
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T16_E241_actor_5_34
+
+### M63_T16_E241_actor_5_35
+
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T16_E241_actor_5_35
+
+### M63_T16_E241_actor_5_36
+
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T16_E241_actor_5_36
+
+### M63_T16_E241_actor_5_37
+
+Source row M63-T16; event E241; actor Board factory journal. Full guard: replayed state equals stored state. Effects: None. If it differs, open a divergence (M32) and keep the stored state until reconciled. Emission: E211. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T16_E241_actor_5_37
+
+### M63_T17_E480_actor_2_38
+
+Source row M63-T17; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; committed cancellation for this exact item. Effects: Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T17_E480_actor_2_38
+
+### M63_T17_E480_actor_2_39
+
+Source row M63-T17; event E480; actor Board outcome observer. Full guard: G63-4, G63-5, G63-9; committed cancellation for this exact item. Effects: Insert cancelled outcome under the same per-item key; derive ended count from set; exclude cancelled item from scoring; no duplicate increment; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T17_E480_actor_2_39
+
+### M63_T18_E228_actor_6_40
+
+Source row M63-T18; event E228; actor Forecast recovery. Full guard: observer run ended. Effects: Keep immutable issue and committed item outcomes; resume from last journal cut; no invented finish. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T18_E228_actor_6_40
+
+### M63_T18_E228_actor_6_41
+
+Source row M63-T18; event E228; actor Forecast recovery. Full guard: observer run ended. Effects: Keep immutable issue and committed item outcomes; resume from last journal cut; no invented finish. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T18_E228_actor_6_41
+
+### M63_T19_E480_actor_2_42
+
+Source row M63-T19; event E480; actor Board outcome observer. Full guard: same issuer-qualified item and same terminal receipt already in outcome_set. Effects: Inert receipt; do not increment count, replace actuals or trigger maturity. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T19_E480_actor_2_42
+
+### M63_T19_E480_actor_2_43
+
+Source row M63-T19; event E480; actor Board outcome observer. Full guard: same issuer-qualified item and same terminal receipt already in outcome_set. Effects: Inert receipt; do not increment count, replace actuals or trigger maturity. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T19_E480_actor_2_43
+
+### M63_T20_E480_actor_2_44
+
+Source row M63-T20; event E480; actor Board outcome observer. Full guard: item key occupied by a different terminal receipt or outcome. Effects: Preserve first receipt, block maturity and open M32 conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T20_E480_actor_2_44
+
+### M63_T20_E480_actor_2_45
+
+Source row M63-T20; event E480; actor Board outcome observer. Full guard: item key occupied by a different terminal receipt or outcome. Effects: Preserve first receipt, block maturity and open M32 conflict. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M63_T20_E480_actor_2_45
 
 ## States
 
@@ -299,48 +1954,87 @@ Pre: RevisionMatches
 
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
-| Issued | Issued | M63_T01 | RevisionMatches | |
-| Issued | PartlyMatured | M63_T03 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T04 | RevisionMatches | |
-| Issued | Matured | M63_T05 | RevisionMatches | |
-| PartlyMatured | Matured | M63_T06 | RevisionMatches | |
-| Issued | Voided | M63_T07 | RevisionMatches | |
-| PartlyMatured | Voided | M63_T08 | RevisionMatches | |
-| Issued | Issued | M63_T09 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T09 | RevisionMatches | |
-| Issued | Issued | M63_T10 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T10 | RevisionMatches | |
-| Issued | Issued | M63_T11 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T11 | RevisionMatches | |
-| Issued | Issued | M63_T12 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T12 | RevisionMatches | |
-| Issued | Issued | M63_T13 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T13 | RevisionMatches | |
-| Issued | Issued | M63_T14 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T14 | RevisionMatches | |
-| Matured | Matured | M63_T14 | RevisionMatches | |
-| Voided | Voided | M63_T14 | RevisionMatches | |
-| Matured | Matured | M63_T15 | RevisionMatches | |
-| Voided | Voided | M63_T15 | RevisionMatches | |
-| Issued | Issued | M63_T16 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T16 | RevisionMatches | |
-| Matured | Matured | M63_T16 | RevisionMatches | |
-| Voided | Voided | M63_T16 | RevisionMatches | |
-| Issued | PartlyMatured | M63_T17 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T17 | RevisionMatches | |
-| Issued | Issued | M63_T18 | RevisionMatches | |
-| PartlyMatured | PartlyMatured | M63_T18 | RevisionMatches | |
+| Issued | Issued | M63_T01_E257_actor_1_0 | Qualified_M63_T01_E257_actor_1_0 | |
+| Issued | Issued | M63_T02_E257_actor_1_1 | Qualified_M63_T02_E257_actor_1_1 | |
+| Issued | PartlyMatured | M63_T03_E480_actor_2_2 | Qualified_M63_T03_E480_actor_2_2 | |
+| PartlyMatured | PartlyMatured | M63_T04_E480_actor_2_3 | Qualified_M63_T04_E480_actor_2_3 | |
+| Issued | Matured | M63_T05_E258_actor_2_4 | Qualified_M63_T05_E258_actor_2_4 | |
+| PartlyMatured | Matured | M63_T06_E258_actor_2_5 | Qualified_M63_T06_E258_actor_2_5 | |
+| Issued | Voided | M63_T07_E259_actor_1_6 | Qualified_M63_T07_E259_actor_1_6 | |
+| PartlyMatured | Voided | M63_T08_E259_actor_1_7 | Qualified_M63_T08_E259_actor_1_7 | |
+| Issued | Issued | M63_T09_E480_actor_2_8 | Qualified_M63_T09_E480_actor_2_8 | |
+| PartlyMatured | PartlyMatured | M63_T09_E480_actor_2_9 | Qualified_M63_T09_E480_actor_2_9 | |
+| Issued | Issued | M63_T09_E258_actor_2_10 | Qualified_M63_T09_E258_actor_2_10 | |
+| PartlyMatured | PartlyMatured | M63_T09_E258_actor_2_11 | Qualified_M63_T09_E258_actor_2_11 | |
+| Issued | Issued | M63_T10_E480_actor_2_12 | Qualified_M63_T10_E480_actor_2_12 | |
+| PartlyMatured | PartlyMatured | M63_T10_E480_actor_2_13 | Qualified_M63_T10_E480_actor_2_13 | |
+| Issued | Issued | M63_T10_E258_actor_2_14 | Qualified_M63_T10_E258_actor_2_14 | |
+| PartlyMatured | PartlyMatured | M63_T10_E258_actor_2_15 | Qualified_M63_T10_E258_actor_2_15 | |
+| Issued | Issued | M63_T11_E259_actor_1_16 | Qualified_M63_T11_E259_actor_1_16 | |
+| PartlyMatured | PartlyMatured | M63_T11_E259_actor_1_17 | Qualified_M63_T11_E259_actor_1_17 | |
+| Issued | Issued | M63_T12_E481_actor_3_18 | Qualified_M63_T12_E481_actor_3_18 | |
+| PartlyMatured | PartlyMatured | M63_T12_E481_actor_3_19 | Qualified_M63_T12_E481_actor_3_19 | |
+| Issued | Issued | M63_T13_E257_actor_1_20 | Qualified_M63_T13_E257_actor_1_20 | |
+| PartlyMatured | PartlyMatured | M63_T13_E257_actor_1_21 | Qualified_M63_T13_E257_actor_1_21 | |
+| Issued | Issued | M63_T14_M63_internal_actor_4_22 | Qualified_M63_T14_M63_internal_actor_4_22 | |
+| PartlyMatured | PartlyMatured | M63_T14_M63_internal_actor_4_23 | Qualified_M63_T14_M63_internal_actor_4_23 | |
+| Matured | Matured | M63_T14_M63_internal_actor_4_24 | Qualified_M63_T14_M63_internal_actor_4_24 | |
+| Voided | Voided | M63_T14_M63_internal_actor_4_25 | Qualified_M63_T14_M63_internal_actor_4_25 | |
+| Matured | Matured | M63_T15_E480_actor_4_26 | Qualified_M63_T15_E480_actor_4_26 | |
+| Voided | Voided | M63_T15_E480_actor_4_27 | Qualified_M63_T15_E480_actor_4_27 | |
+| Matured | Matured | M63_T15_E258_actor_4_28 | Qualified_M63_T15_E258_actor_4_28 | |
+| Voided | Voided | M63_T15_E258_actor_4_29 | Qualified_M63_T15_E258_actor_4_29 | |
+| Matured | Matured | M63_T15_E259_actor_4_30 | Qualified_M63_T15_E259_actor_4_30 | |
+| Voided | Voided | M63_T15_E259_actor_4_31 | Qualified_M63_T15_E259_actor_4_31 | |
+| Matured | Matured | M63_T15_E481_actor_4_32 | Qualified_M63_T15_E481_actor_4_32 | |
+| Voided | Voided | M63_T15_E481_actor_4_33 | Qualified_M63_T15_E481_actor_4_33 | |
+| Issued | Issued | M63_T16_E241_actor_5_34 | Qualified_M63_T16_E241_actor_5_34 | |
+| PartlyMatured | PartlyMatured | M63_T16_E241_actor_5_35 | Qualified_M63_T16_E241_actor_5_35 | |
+| Matured | Matured | M63_T16_E241_actor_5_36 | Qualified_M63_T16_E241_actor_5_36 | |
+| Voided | Voided | M63_T16_E241_actor_5_37 | Qualified_M63_T16_E241_actor_5_37 | |
+| Issued | PartlyMatured | M63_T17_E480_actor_2_38 | Qualified_M63_T17_E480_actor_2_38 | |
+| PartlyMatured | PartlyMatured | M63_T17_E480_actor_2_39 | Qualified_M63_T17_E480_actor_2_39 | |
+| Issued | Issued | M63_T18_E228_actor_6_40 | Qualified_M63_T18_E228_actor_6_40 | |
+| PartlyMatured | PartlyMatured | M63_T18_E228_actor_6_41 | Qualified_M63_T18_E228_actor_6_41 | |
+| Issued | Issued | M63_T19_E480_actor_2_42 | Qualified_M63_T19_E480_actor_2_42 | |
+| PartlyMatured | PartlyMatured | M63_T19_E480_actor_2_43 | Qualified_M63_T19_E480_actor_2_43 | |
+| Issued | Issued | M63_T20_E480_actor_2_44 | Qualified_M63_T20_E480_actor_2_44 | |
+| PartlyMatured | PartlyMatured | M63_T20_E480_actor_2_45 | Qualified_M63_T20_E480_actor_2_45 | |
 
 ## Representation and assessment limits
 
-Installed state_machine is the interim artifact type; no unpublished machine schema is invented. Each operation preserves a source row and its exact guard/actor/event/effects. Typed rows expand its alternative states. Convert these stable IDs when the reviewed machine extension is published. Structural validation is not semantic guard completeness. Installed StateMachine permits at most one emitted declaration per typed edge; its Emits projection is intentionally empty, with complete outgoing emissions preserved on each operation and detailed decision row until conversion. M57's schedule and run remain distinct records even though its source diagram projects their phases.
-
-[EVIDENCE-CHECKS](../contracts/EVIDENCE-CHECKS.md) records actual structural/FSL results and limitations. Independent review is root-owned and pending; this document authorizes no implementation or live run.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
-Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and machine-type conversion named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. T1's grouped operation inventory must be expanded to exact enabled variants during implementation, with no undeclared external operations admitted.
+Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and approved shared-reference resolution named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. The exact parsed variant/port/caller/scope/ceiling join is authored in EVIDENCE-OPERATIONS; undeclared joins refuse admission.
 
 ## Did I fully develop this?
 
-Authored 18 decision rows, 4 states and 31 typed edges. Existing-contract design is complete enough for review; unresolved authority/source points above, machine-type conversion and independent assessment remain shortfalls. No approval or implementation is claimed.
+Authored 20 source decision rows, 4 states and 46 exact event/actor operating rows. Existing-contract design is complete enough for review; unresolved authority/source points above, approved shared references and independent fix verification remain shortfalls. No approval or implementation is claimed.
+
+## Per-item outcome identity
+
+outcome_set is keyed by (forecast_id, issuer-qualified population item). Value includes terminal process-move receipt, outcome, actual finish when evidenced, and original observation cut. Re-reporting the same terminal receipt under a different event_id is inert. A different terminal receipt for an occupied item key opens E003/M32 and cannot replace, add to counts or mature the forecast. E480 records the last item in PartlyMatured too; E258 is accepted only after the stored set covers every population item. Cancellation uses this exact key/rule. A single-item forecast may pass Issued → PartlyMatured → Matured; scoring requires complete delivery receipt/finish evidence and excludes cancelled entries.
+
+## Item receipt refusal rows
+
+| Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
+|---|---|---|---|---|---|---|---|
+| M63-T19 | Issued, PartlyMatured | E480 repeated terminal outcome under a new event ID | Board outcome observer | same issuer-qualified item and same terminal receipt already in outcome_set | same | Inert receipt; do not increment count, replace actuals or trigger maturity | none |
+| M63-T20 | Issued, PartlyMatured | E480 conflicting item outcome | Board outcome observer | item key occupied by a different terminal receipt or outcome | same | Preserve first receipt, block maturity and open M32 conflict | E003 |
+
+## Journal receipt ownership
+
+E240 is consumed by the exact pending append continuation (not recursively appended or independently replayed as a new process move); it confirms the original fact/sequence and original proposed row before its expected-revision commit.
+
+Rows request append as a local effect using the original domain fact identity. The subject stays at its prior committed revision while append outcome is unresolved; exact M55 receipt permits an idempotent expected-revision commit. Only M55 stage A issues E240, binding original fact and sequence. This machine neither raises E240 nor recursively appends it. Unknown/conflicting receipt requires reconciliation, never a completed transition.
+
+## Actor names and authority resolution
+
+- actor_1: Board forecast controller; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_2: Board outcome observer; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_3: Board forecast clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_4: any; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_5: Board factory journal; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_6: Forecast recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.

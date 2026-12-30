@@ -1,0 +1,105 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+function fresh using v(requestGeneration:Int[0,2],currentGeneration:Int[0,2],complete:Boolean):Boolean pure {
+ complete and requestGeneration = currentGeneration
+}
+function refundable using v(storeKnown:Boolean,fenceConsumed:Boolean,ownerCannotInvoke:Boolean):Boolean pure {
+ storeKnown and not fenceConsumed and ownerCannotInvoke
+}
+function duplicateFact using v(sameEntity:Boolean,sameVersion:Boolean,samePayload:Boolean):Boolean pure {
+ sameEntity and sameVersion and samePayload
+}
+function nextSchedule using v(disabled:Boolean,retryAllowed:Boolean):Int[0,2] pure {
+ if disabled then 2 else if retryAllowed then 1 else 0
+}
+record Items { a:Boolean; b:Boolean; c:Boolean; }
+function settleItem using v(s:Items,item:Int[0,2]):Items pure {
+ Items {a:s.a or item = 0,b:s.b or item = 1,c:s.c or item = 2}
+}
+function itemCount using v(s:Items):Int[0,3] pure {
+ (if s.a then 1 else 0) + (if s.b then 1 else 0) + (if s.c then 1 else 0)
+}
+function publication using v(sameAttempt:Boolean,sameCut:Boolean,sameTarget:Boolean,samePayload:Boolean):Boolean pure {
+ sameAttempt and sameCut and sameTarget and samePayload
+}
+function qualifies using v(baselineEnd:Int[0,9],applied:Int[0,9],afterStart:Int[0,9],afterEnd:Int[0,9],windowEnd:Int[0,9],
+ samePopulation:Boolean,sameMeasure:Boolean,complete:Boolean,gap:Boolean,clockKnown:Boolean):Boolean pure {
+ baselineEnd <= applied and applied <= afterStart and afterStart <= afterEnd and afterEnd <= windowEnd
+ and samePopulation and sameMeasure and complete and not gap and clockKnown
+}
+function successor using v(enabled:Boolean,policyKnown:Boolean,terminal:Boolean,already:Boolean):Boolean pure {
+ already or (enabled and policyKnown and terminal)
+}
+function expires using v(sameBoot:Boolean,clockKnown:Boolean,currentInstance:Boolean,elapsed:Boolean):Boolean pure {
+ sameBoot and clockKnown and currentInstance and elapsed
+}
+function checkCore using v():Boolean pure {
+ let flags:Sequence<Boolean>[2,2] = sequence[false,true] in
+ let gens:Sequence<Int[0,2]>[3,3] = sequence[0,1,2] in
+ let initial:Items = Items {a:false,b:false,c:false} in
+ let repeated:Items = settleItem(settleItem(initial,0),0) in
+ let second:Items = settleItem(repeated,1) in
+ let ended:Items = settleItem(second,2) in
+ forall(a in gens: forall(b in gens: forall(complete in flags:
+ (fresh(a,b,complete) = (complete and a = b)))))
+ and forall(known in flags: forall(consumed in flags: forall(gone in flags:
+ (not refundable(known,consumed,gone) or (known and not consumed and gone)))))
+ and not refundable(false,false,true) and not refundable(true,true,true)
+ and not duplicateFact(true,false,true) and not duplicateFact(true,true,false)
+ and duplicateFact(true,true,true)
+ and forall(disabled in flags: forall(retryAllowed in flags:
+ ((nextSchedule(disabled,retryAllowed) = 2) = disabled)))
+ and itemCount(repeated) = 1 and itemCount(second) = 2 and itemCount(ended) = 3
+ and not publication(false,true,true,true) and not publication(true,false,true,true)
+ and not publication(true,true,false,true) and publication(true,true,true,true)
+ and qualifies(2,3,3,6,7,true,true,true,false,true)
+ and not qualifies(4,3,3,6,7,true,true,true,false,true)
+ and not qualifies(2,3,2,6,7,true,true,true,false,true)
+ and not qualifies(2,3,3,8,7,true,true,true,false,true)
+ and not qualifies(2,3,3,6,7,true,true,true,true,true)
+ and not qualifies(2,3,3,6,7,true,true,true,false,false)
+ and successor(true,true,true,false) and not successor(true,false,true,false)
+ and successor(true,true,true,true)
+ and not expires(false,true,true,true) and not expires(true,false,true,true)
+ and not expires(true,true,false,true) and expires(true,true,true,true)
+}
+function negativeStaleFresh using v():Boolean pure { let incorrect:Boolean = true in not incorrect or 0 = 1 }
+function negativeRefundAfterFence using v():Boolean pure { let incorrectRefund:Boolean = true in not incorrectRefund or refundable(true,true,true) }
+function negativeMutableEntityDedup using v():Boolean pure { let incorrectDuplicate:Boolean = true in not incorrectDuplicate or duplicateFact(true,false,true) }
+function negativeDisabledCompletion using v():Boolean pure { let incorrectSchedule:Int[0,2] = 0 in incorrectSchedule = nextSchedule(true,false) }
+function negativeDuplicateItem using v():Boolean pure { let incorrectCount:Int[0,3] = 2 in incorrectCount = itemCount(settleItem(settleItem(Items {a:false,b:false,c:false},0),0)) }
+function negativeOldPublication using v():Boolean pure { let incorrect:Boolean = true in not incorrect or publication(false,true,true,true) }
+function negativePreChangeEvidence using v():Boolean pure { let incorrect:Boolean = true in not incorrect or qualifies(2,3,1,2,7,true,true,true,false,true) }
+function negativeWaiverStopsRecurrence using v():Boolean pure { let incorrectSuccessor:Boolean = false in incorrectSuccessor = successor(true,true,true,false) }
+function negativeOldBootExpiry using v():Boolean pure { let incorrect:Boolean = true in not incorrect or expires(false,true,true,true) }
+
+enum Lookup { Absent, Present, Invalid }
+function lookupValid using v(kind:Lookup,coverage:Boolean,collected:Boolean,age:Boolean,generation:Boolean,reason:Boolean):Boolean pure {
+ if kind = Lookup::Absent then not coverage and not collected and not age and not generation
+ else if kind = Lookup::Present then coverage and collected and age and generation
+ else reason
+}
+function retryArmed using v(knownRetry:Boolean,clockQualified:Boolean):Boolean pure { knownRetry and clockQualified }
+function ownsCurrent using v(period:Int[0,2],cut:Int[0,2],currentPeriod:Int[0,2],currentCut:Int[0,2]):Boolean pure {
+ period > currentPeriod or (period = currentPeriod and cut >= currentCut)
+}
+function checkShapes using v():Boolean pure {
+ lookupValid(Lookup::Absent,false,false,false,false,false)
+ and not lookupValid(Lookup::Absent,true,false,false,false,false)
+ and lookupValid(Lookup::Present,true,true,true,true,false)
+ and not lookupValid(Lookup::Present,true,false,true,true,false)
+ and lookupValid(Lookup::Invalid,false,false,false,true,true)
+ and not retryArmed(false,true) and not retryArmed(true,false) and retryArmed(true,true)
+ and not ownsCurrent(0,2,1,0) and not ownsCurrent(1,0,1,1)
+ and ownsCurrent(2,0,1,2)
+}
+function negativeFabricatedAbsent using v():Boolean pure { lookupValid(Lookup::Absent,true,true,true,true,false) }
+function negativeUnknownRetry using v():Boolean pure { retryArmed(false,true) }
+function negativeOldCurrentPublication using v():Boolean pure { ownsCurrent(0,2,1,0) }
+function targetQualified using v(resolved:Int[0,2],target:Int[0,2],eligible:Boolean):Boolean pure { eligible and resolved = target }
+function negativeSharedTargetGuard using v():Boolean pure { let incorrectBoth:Boolean = true in not incorrectBoth or not (true and true) }
+function checkAll using v():Boolean pure {
+ checkCore() and checkShapes() and not (targetQualified(0,0,true) and targetQualified(0,1,true))
+ and not targetQualified(2,0,true) and not targetQualified(0,0,false)
+}

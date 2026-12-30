@@ -1,12 +1,12 @@
 ---
 id: EVIDENCE-CHECKS
-title: "Evidence and measurement design checks"
+title: "Evidence design fix and qualification record"
 type: value_object
 object: value_object
 ---
-# Evidence and measurement design checks
+# Evidence design fix and qualification record
 
-New SPEC only, 30 December 2026. Worktree factory-evidence-spec. Authored machine IDs M50–M57, M63, M64, M66, M68; tickets SWM-1560–1566, SWM-1616, SWM-1619, SWM-1618, SWM-1621, SWM-1623. No old ticket, PR, fixture, implementation source, build or install was changed. Root owns approved publication, tracker records and independent review.
+Author fix round for the17 findings in independent reviews SR-001–SR-006 (reviewed draft97146a7d, PR439). Review source documents under reviews/ are unchanged. Root owns independent fix verification, tracker dispositions, integration and approval.
 
 ## Properties
 
@@ -17,89 +17,135 @@ New SPEC only, 30 December 2026. Worktree factory-evidence-spec. Authored machin
 | scope | String | 1..1 | |
 | assumptions | String | 1..1 | |
 
-## Actual checks
+## Finding dispositions
 
-| Check | Actual result | Boundary |
+These are author dispositions awaiting independent fix-diff verification, not self-approval.
+
+| Finding | Authored disposition | Exact owning material/check |
 |---|---|---|
-| quire validate --scope . spec/machines/M*.md | All 12 pass; carried-unchecked OCL warning for RevisionMatches | Structure, vocabulary/operation references and normalized model shape; operational guard truth is not proved |
-| quire validate --scope . spec/contracts/EVIDENCE-OPERATIONS.md | Pass | Value-object structure |
-| quire validate --scope . spec/contracts/EVIDENCE-EVENTS.md spec/contracts/events/E*.md | Exit 3; all 66 event declarations fail the installed event record schema | Proper Timestamp occurrence retained; installed extractor emits KernelScalar target object while OccurrenceTypeRef expects bare Timestamp. Shared publication/tool compatibility issue, not weakened locally |
-| quoin validate --repo . --json | findings: [] | Deterministic repository QA gate assessment only; this is not independent design review |
-| fsl check spec/formal/M52-protected-capacity.fsl --format json | success S4, no diagnostics | Native model admission |
-| fsl check spec/formal/M55-replay-identity.fsl --format json | success S4, no diagnostics | Native model admission |
-| fsl check spec/formal/Evidence-structural-graphs.fsl --format json | success S4, no diagnostics | Native model admission |
-| fsl run spec/formal/M52-protected-capacity.run.json --engine interpreter --format json | completed boolean true | Protected-capacity predicate comparison within stated finite bounds |
-| fsl run spec/formal/M52-protected-capacity.negative.json --engine interpreter --format json | completed boolean false | Deliberately omitting protected reserve admits a background request at the operator floor; expected counterexample detected |
-| fsl run spec/formal/M55-replay-identity.run.json --engine interpreter --format json | completed boolean true | Original event identity, original eligibility cut, duplicate/conflict preservation and interrupted projection recovery |
-| fsl run spec/formal/M55-replay-identity.negative.json --engine interpreter --format json | completed boolean false | Deliberately applying one event's move twice violates at-most-one accepted move |
-| fsl run spec/formal/Evidence-structural-graphs.run.json --engine interpreter --format json | completed boolean true | All declared states have finite path witnesses and every nonterminal has a non-self exit |
-| fsl run spec/formal/Evidence-structural-graphs.negative.json --engine interpreter --format json | completed boolean false | A Requested-to-Fresh shortcut is absent; expected negative witness detected |
+| SR-001/FND-001 | Removed repository-file digest catalogue entirely | This document; no replacement tracking ledger |
+| SR-001/FND-002 | Local clock domain/instance/start/retirement/restart bindings authored; typed clocks reference exact rules | EVIDENCE-CLOCKS; all12 operating_contract.clocks; old-boot negative |
+| SR-002/FND-001 | One staged journal protocol: atomic append A, atomic case/disposition B, contiguous cursor C; original evidence cut durable | M55 T08/T09/T11/T12/T13/T14/T24; revised replay model and pre-checkpoint negative |
+| SR-002/FND-002 | Success/failure/loss preserve latest Disabled schedule control | M57 T14/T15/T17/T18/T26/T30/T31; disabled completion countercase |
+| SR-002/FND-003 | Outcome counts derive from immutable per-item receipt set; exact repeats inert, conflicting item receipt blocks | M63 T03/T04/T17/T19/T20/G63-6/G63-9; three-item duplicate countercase |
+| SR-002/FND-004 | Attempt readback pins series/period/sealed revision/cut/target/original age; current slot ordered, historical never refreshes | M64 G64-8/T12–16; E261/E483; old-attempt/current-slot negatives |
+| SR-003/FND-001 | Exact163 parsed leaves plus mode/alias/native/cadence join and closed port/cost/scope/ceiling profiles replace deferred enumeration | EVIDENCE-OPERATIONS; source base1d2a687c; private source note not a runtime dependency |
+| SR-003/FND-002 | Published typed common_contract now binds FR-020; approved revision remains explicitly pending | All12 operating_contract.common_contract/common_revision; no unsupported depends_on edge |
+| SR-004/FND-001 | Generation conflict rejects authoritative requester use; only permitted dated display may survive | M50 T30→Incomplete, M51 T08; stale-generation negative |
+| SR-004/FND-002 | Reservation consumed by durable before-send fence; crash/unknown fence stays charged, proven unconsumed only may refund | M53 T06/T07/T15/T16; consumed-fence refund negative |
+| SR-004/FND-003 | Entity identity separated from immutable fact/version identity; changed revision is new fact, conflicts quarantine | M54 T02/T18/invariant4; changed-version duplicate negative |
+| SR-004/FND-004 | Before/after periods bind application time, exact measure/population, unique samples and complete gap-free eligible windows | M66 T03/T07/T08/G66-5/G66-7; pre-change/gap/time-domain cases |
+| SR-004/FND-005 | Recurring declaration ensures unique successor independently of close/lapse/waiver; D110 cannot be bypassed | M68 T18/T22/T23/recurrence contract; waiver/policy countercases |
+| SR-005/FND-001 | Only M55 stage A raises E240; other machines request append and consume exact pending receipt before commit | M55 T09/T27; M63/M64/M66 emission/effect/inventory fixes; no recursive receipt append |
+| SR-006/FND-001 | Absent/invalid/present cache lookup variants distinguish receipt time from observation metadata | E223 individual/registry/schema; fabricated-absence negative |
+| SR-006/FND-002 | Unknown retry omitted and unarmed rather than fabricated | E460 individual/registry/schema; unknown-retry negative |
+| SR-006/FND-003 | All65 per-kind events plus12 local controller input events use published uses_envelope edge and same occurrence projection | Published0.12 shape validation; shared actual envelope corpus reference |
 
-Native binary used directly, without compile/build/install: /Users/peter/.ix/ix-build/targets/petertitanfilament-driver-e95f099711af2426-160f72160c7129ae/release/fsl. Each result JSON is beside its declarative request under spec/formal/. The CLI returns exit 0 for a completed Boolean computation even when its value is false; the Boolean, not exit 0, is the stated oracle.
+## Published type consumption and change evidence
 
-Checked formal source SHA-256 values:
+Old consumed business module: installed spec-objects-business0.11.0; its released source tag resolves to8818fadbf6001dd1950cc2aa5703c874a90c3f16. New consumed module: spec-objects-business0.12.0 at published Git e8dc67c2fc852e5a40e6972e90e30474cb48d043 (SWM-1545/PR95), read only at /Users/peter/dev/worktrees/i53-published-machine-types/spec_objects_business. No shared installation/schema change occurred.
 
-| Source | SHA-256 |
-|---|---|
-| Evidence-structural-graphs.fsl | 099fa9ea76a38b22d8b2d8507629cc5ddafbb91d3f39b23be1160ad9a3e55ed6 |
-| M52-protected-capacity.fsl | 76c3268e3f3af59a21e1f4ae24416dd10f9baa97ae649b4818bf17f336b9146c |
-| M55-replay-identity.fsl | dab1bd812955f799f5d2d69628a9bfd0d75b2d618ac55e25971b65cb20db4441 |
+Read-only git diff --name-status v0.11.0 e8dc67c2 over the module schemas/manifest/README identified the consumed changes: new MachineOperatingContract, MachineActorBinding, MachineTransitionBinding, MachineGuardBinding, MachineGuardEvidence, MachineClockBinding, StateMachineFrontmatter, MachineGuardMode, MachineRowId and MachineUnknownDisposition; modified StateMachine, Transition, Event, OccurrenceTypeRef, ValueObject, OperationExpression and normalized field/clauses. The release also changes aggregate/domain/entity/graph/population/process/repository/variant types and adds schedule/recurrence/compensation/time types; those new object types are not authored here.
 
-## Formal assumptions and bounds
+Consumer search: all12 spec/machines/M*.md now use operating_contract plus consumes/raises, unique per-event/actor/source/target operations, named derived-evidence clauses, authorities and clock bindings. All65 original per-kind event artifacts and12 local internal controller inputs use uses_envelope. Subject/effect/authority value objects qualify every binding without granting runtime permission. No implementation code consumes the new schema in this change; no Rust test/build is required or run for these declarative-only edits.
 
-M52 enumerates remaining 0–4, outstanding reservations 0–2, common/protected reserves 0–1, request cost 1–2, and all operator/known/backoff/approved Booleans: 1,920 combinations. The model checks post-reservation common headroom, protected background headroom, fail-closed policy/evidence/backoff and non-vacuous grants, plus a two-dimension conjunction with one failing dimension. Units are abstract and do not approve 250/500/60 s or prove cross-host atomic store behavior. It assumes the caller class and provider/reset evidence were authenticated and reservation counts are exact. Serialization/CAS implementation equivalence remains future evidence.
+Private source-grounding resolved the local registry authoring gap from unchanged implementation base1d2a687c:163 exact parsed leaves, modes, aliases, native providers, Board job templates, actual source ceilings/ages and quota formulas are now normative registry entries. Existing source values are distinguished from T1 targets and pending owner approval.
 
-M55 enumerates two payload observations from 0–2, both eligibility values and both interruption choices: 36 combinations. One identity slot stands for one immutable producer event/move key; identity separation is an assumption, not an unbounded journal proof. A first append captures eligibility at its original cut; conflicting content cannot replace that first payload; exact replay cannot change eligibility or accept a second move; interrupted append-before-projection resumes the missing move rather than advancing a duplicate-only cursor. Native pure interpretation produces no live effects. The model does not prove the real decoder, route computation, arbitrary event reordering, multi-host transaction implementation or live reducer equivalence.
+## Reproducible structural and extraction checks
 
-Graph witnesses are generated from the exact typed From/To projection of the authored rows, with each operation retaining its detailed guard/event/actor/effects. They check structural reachability and a non-self continuation under enabling-guard assumptions, not guarded liveness or successful external service behavior. They cover 112 states; longest path is bounded by the finite declared graph. A pending owner approval may make a structurally reachable state unavailable at runtime. M57 uses explicit same-commit schedule projections for success/failure, preserving distinct schedule/run records.
+Use private published native Quire0.62.1 / engine0.75.0 and **five explicit readonly module roots**, as recorded in /Users/peter/dev/task-notes/i53-build-evidence/VALIDATION-STACK.md: business0.12.0, ISO0.30.0, process0.42.0, enterprise0.9.3, governance0.2.4. No ambient installed module is selected.
 
-## State witnesses
+Command:
+```text
+/Users/peter/dev/task-notes/i53-build-evidence/tools/quire-0.62.1/quire validate --strict --module /Users/peter/dev/worktrees/i53-published-machine-types/spec_objects_business --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_artifacts_iso --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_artifacts_process --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_objects_enterprise --module /Users/peter/dev/task-notes/i53-build-evidence/tools/published-modules/spec_objects_governance 'spec/machines/M*.md' 'spec/contracts/*.md' 'spec/contracts/events/*.md'
+```
 
-| Machine | States | Decision rows | Typed edges | Paths from initial (state sequence) | Nonterminal exit check |
-|---|---|---|---|---|---|
-| M50 | 17 | 34 | 54 | Requested; Requested → Failed; Requested → CacheLookup; Requested → Deferred; Requested → CacheLookup → FreshHit; Requested → CacheLookup → Miss; Requested → CacheLookup → Expired; Requested → CacheLookup → Invalidated; Requested → CacheLookup → Miss → Admission; Requested → CacheLookup → Miss → Admission → Admitted; Requested → CacheLookup → Miss → Admission → Held; Requested → CacheLookup → Miss → Admission → Admitted → Fetching; Requested → CacheLookup → Miss → Admission → Admitted → TimedOut; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Validating; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Incomplete; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Validating → Publishing; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Validating → Publishing → Fresh | Every nonterminal has a declared non-self edge; interpreter true |
-| M51 | 10 | 24 | 67 | Absent; Absent → RefreshClaimed; Absent → RefreshClaimed → Refreshing; Absent → RefreshClaimed → Expired; Absent → RefreshClaimed → Refreshing → Published; Absent → RefreshClaimed → Refreshing → Superseded; Absent → RefreshClaimed → Refreshing → Unavailable; Absent → RefreshClaimed → Refreshing → Published → Fresh; Absent → RefreshClaimed → Dirty; Absent → RefreshClaimed → Dirty → Verifying | Every nonterminal has a declared non-self edge; interpreter true |
-| M52 | 8 | 19 | 61 | NoEvidence; NoEvidence → FallbackActive; NoEvidence → FreshServerEvidence; NoEvidence → FallbackActive → EvidenceInvalid; NoEvidence → FreshServerEvidence → BackgroundHeld; NoEvidence → FreshServerEvidence → ServerReserveHeld; NoEvidence → FreshServerEvidence → ExpiredEvidence; NoEvidence → ServerBackoff | Every nonterminal has a declared non-self edge; interpreter true |
-| M53 | 9 | 18 | 22 | Proposed; Proposed → Reserved; Proposed → Refused; Proposed → Deferred; Proposed → Reserved → Dispatched; Proposed → Reserved → Expired; Proposed → Reserved → Dispatched → Answered; Proposed → Reserved → Dispatched → Uncertain; Proposed → Reserved → Dispatched → Answered → Settled | Every nonterminal has a declared non-self edge; interpreter true |
-| M54 | 9 | 21 | 45 | Uninitialized; Uninitialized → Bootstrapping; Uninitialized → Bootstrapping → Validating; Uninitialized → Bootstrapping → Partial; Uninitialized → Bootstrapping → Interrupted; Uninitialized → Bootstrapping → Partial → Reading; Uninitialized → Bootstrapping → Validating → Committed; Uninitialized → Bootstrapping → Validating → Repairing; Uninitialized → Bootstrapping → Partial → Invalidated | Every nonterminal has a declared non-self edge; interpreter true |
-| M55 | 12 | 26 | 46 | Open; Open → Reading; Open → Reading → Validating; Open → Reading → Gap; Open → Reading → Validating → Deduplicating; Open → Reading → Validating → Conflict; Open → Reading → Validating → Deduplicating → Appending; Open → Reading → Validating → Deduplicating → Current; Open → Reading → Validating → Deduplicating → Appending → Folding; Open → Reading → Gap → Resuming; Open → Replaying; Open → Replaying → Stopped | Every nonterminal has a declared non-self edge; interpreter true |
-| M56 | 8 | 16 | 29 | Open; Open → Collecting; Open → Collecting → Sealed; Open → Collecting → Sealed → Evaluated; Open → Collecting → Sealed → Evaluated → Returned; Open → Collecting → Sealed → Evaluated → Returned → Published; Open → Collecting → Sealed → Evaluated → Returned → OlderThanCurrent; Open → Failed | Every nonterminal has a declared non-self edge; interpreter true |
-| M57 | 10 | 31 | 74 | Scheduled; Scheduled → Due; Scheduled → Due → Claimed; Scheduled → Due → Deferred; Scheduled → Due → Overdue; Scheduled → Due → Claimed → Running; Scheduled → Due → Claimed → Running → Failed; Scheduled → Disabled; Scheduled → Due → Claimed → Running → Succeeded; Scheduled → Due → Claimed → Running → Succeeded → NotDue | Every nonterminal has a declared non-self edge; interpreter true |
-| M63 | 4 | 18 | 31 | Issued; Issued → PartlyMatured; Issued → Matured; Issued → Voided | Every nonterminal has a declared non-self edge; interpreter true |
-| M64 | 8 | 26 | 54 | Scheduled; Scheduled → Collecting; Scheduled → Collecting → Complete; Scheduled → Collecting → Partial; Scheduled → Collecting → Failed; Scheduled → Collecting → Complete → Publishing; Scheduled → Collecting → Complete → Publishing → Published; Scheduled → Collecting → Complete → Publishing → Published → Expired | Every nonterminal has a declared non-self edge; interpreter true |
-| M66 | 7 | 23 | 38 | Proposed; Proposed → Applied; Proposed → Withdrawn; Proposed → Applied → Measuring; Proposed → Applied → Measuring → Helped; Proposed → Applied → Measuring → DidNotHelp; Proposed → Applied → Measuring → Inconclusive | Every nonterminal has a declared non-self edge; interpreter true |
-| M68 | 10 | 33 | 75 | Scheduled; Scheduled → Due; Scheduled → Due → Assigned; Scheduled → Due → Assigned → InProgress; Scheduled → Due → Assigned → InProgress → Waiting; Scheduled → Due → Assigned → InProgress → Submitted; Scheduled → Due → Assigned → InProgress → Submitted → Accepted; Scheduled → Due → Assigned → InProgress → Submitted → Accepted → Closed; Scheduled → Due → Overdue; Scheduled → Waived | Every nonterminal has a declared non-self edge; interpreter true |
+Observed strict validation: exit0. The old event Timestamp OccurrenceTypeRef shape failure is cleared with this published module/binary stack. Shared registry diagnostics about unresolved legacy roles/edge types still print; they are retained as module-registry limits and are not suppressed or described as a complete registry. No document finding was returned.
 
-## Source dispositions and closures
+Semantic extraction command shape:
+```text
+quire extract <same five --module roots> --semantic --repo agent-ix/ix-board=/Users/peter/dev/worktrees/i53-ix-board-evidence-spec --repo agent-ix/dev-team=/Users/peter/dev/worktrees/i53-common-contract-corpus --repo agent-ix/ix-build=/Users/peter/dev/worktrees/i53-ix-build-spec <machine-file>
+```
 
-The machine Existing code sections preserve T3 §9.3 and the source-audit keep/change/remove mapping for each owned family. The audit identifies no implemented transition list for these evidence/measurement parts, so this report does not invent row-level implementation coverage. Each new operation preserves its Mnn-Tnn identifier for later generated conformance checks. No deletion-by-filename is authorized; T3's roughly 150 old Board files are outside this new-SPEC batch.
+All12 extracts returned exit0 with operating_contract retained and document semantic diagnostics empty. Each binding operation and its target-qualified clause occur in exactly one typed transition row; a uniquely derived resolved_target prevents conditional destinations sharing one guard from both firing. Results at inspection:
 
-D079 remains source-limited: FR-088's typed before/after handoff is not evidence of adoption, so unqualified semantics stay E001. D080 resolves batch/lane/stage dispatch to E217, with no child reservation inference. D081 resolves identified measured improvement evidence to E269, with ordinary round evidence otherwise inert and no M07 authority. D085 uses M32; D086 keeps protected effects at M31. D087 latest-only and D088 observatory removal/D089 Board declarations are applied. D099 automatic forecast issue/D100 partial cancellation, D101 decision-series records, D106 design-first proposals, D109 pass-backed wake and D111 fixed offset are applied.
+| Machine | States | Operating bindings = transition rows | Guard bindings | Clock bindings |
+|---|---|---|---|---|
+| M68 | 10 | 89 | 89 | 2 |
+| M53 | 9 | 23 | 23 | 1 |
+| M54 | 9 | 50 | 50 | 0 |
+| M55 | 12 | 80 | 80 | 2 |
+| M50 | 17 | 54 | 54 | 3 |
+| M52 | 8 | 67 | 67 | 3 |
+| M66 | 7 | 57 | 57 | 1 |
+| M64 | 8 | 146 | 146 | 2 |
+| M56 | 8 | 44 | 44 | 1 |
+| M51 | 10 | 88 | 88 | 2 |
+| M63 | 4 | 46 | 46 | 1 |
+| M57 | 10 | 81 | 81 | 5 |
 
-## Remaining blockers and review handoff
+Actual cross-slice build events E163–183/E212–215/E249–256/E403–419/E463–474 now reference ix://agent-ix/ix-build/E### and are sourced from the authored build corpus. Local65 E### remain ix-board. Truly undeclared shared/neighbor event artifacts still use explicitly provisional dev-team/E### references pending SWM-1546 namespace/declarations. Individual extraction is **not** a claim of a complete producer/consumer corpus or an approved common revision. The common source corpus is actual reviewed dev-team2e72f7cbee97e5135a7c0db2da60fccd33b204ea; review pin is not owner approval.
 
-| Dependency | Affected rows | Safe behavior and recommendation |
+## Focused native formal checks
+
+Existing native binary, interpreter only:
+/Users/peter/.ix/ix-build/targets/petertitanfilament-driver-e95f099711af2426-160f72160c7129ae/release/fsl
+
+Only modified models/checks were run for this fix. No compile/build/install/new executable harness was introduced. Native-run JSON requests and results are retained beside the FSL source.
+
+| Model/check | Observed result | Meaning and limits |
 |---|---|---|
-| Approved FR-020 publication/revision | Any row authorizing a live effect | Keep blocked until exact approved contract revision is bound; reviewed draft is not approval |
-| Shared event-catalogue codec agreement, SWM-1546 | All 65 per-kind event declarations | Exact producer/consumer/subject/coordinates and logical field aliases are recorded per artifact; expanded local payload fields must receive an approved owner codec/version binding before live use |
-| Published machine extension, SWM-1545 | All interim state_machine artifacts | Preserve row IDs and detailed semantics for conversion; existing type allows one emitted declaration only, so typed Emits is empty and complete emission lists stay on operations |
-| OWNER D082/D083 | M52 admission; M53 shared-credential reservation | No policy guesses, no local operator bypass; obtain approved credential scope/reserves/horizon and atomic custody authority |
-| Provider adapter qualification D084 | M54 authoritative interval/absence | Keep gaps visible; require targeted positive read or qualified deletion/filter-exit semantics |
-| OWNER/series owner D102 | M64 current decision-readable series | Require explicit freshness policy; historical display cannot become current |
-| OWNER/measure owner D105 | M66 application, window and verdict | Require explicit minimum coverage and window; otherwise no application or helped/did-not-help claim |
-| OWNER D110 | M68 wake/triage missed policy/lapse | Pending policy is not an approved lapse default; no automatic lapse/carry instantiation |
-| Exact operation variants and service job bounds | M50 G50.1, M57 declaration | T1's ~60 grouped source families/command ceilings are authored; exact alias/cadence-child expansion and absent job bound values require owner declarations before enabling |
-| Event Timestamp schema compatibility | EVIDENCE-EVENTS Quire validation | Retain correct event payload declaration and error evidence; shared module fix/publication is root-coordinated |
-| Independent design review | Entire batch | Root will dispatch a reviewer and record findings/dispositions on Linear; no self-approval claimed |
+| M55-replay-identity checkAll |completed Boolean true |36 bounded payload/eligibility/interruption cases with staged append A, atomic move/disposition B, cursor C; original eligibility retained and move accepted once |
+| M55 negativeDuplicateMove |false |A mutated duplicate acceptance violates at-most-one move |
+| M55 negativeCursorBeforeCheckpoint |false |A mutated early cursor commit violates stage-B checkpoint prerequisite |
+| Evidence-review-safety checkAll |true |Bounded generation/authority/fence/version/control/item/attempt/time/population/gap/recurrence/clock/lookup/retry predicates and explicit adverse cases |
+| negativeStaleFresh |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeRefundAfterFence |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeMutableEntityDedup |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeDisabledCompletion |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeDuplicateItem |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeOldPublication |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativePreChangeEvidence |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeWaiverStopsRecurrence |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeOldBootExpiry |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeFabricatedAbsent |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeUnknownRetry |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| negativeOldCurrentPublication |false |Deliberate adverse/mutated result is rejected by the corresponding boundary predicate |
+| Evidence-structural-graphs checkAll |true |All112 states have explicit finite path witnesses and every nonterminal has a non-self exit in the converted typed projection |
+| Graph forbidden Requested→Fresh shortcut |false |No undeclared direct success ingress |
+| negativeSharedTargetGuard |false |A mutated shared guard cannot authorize both conditional targets; target-qualified guards are mutually exclusive |
 
-## Findings resolved during authoring
+The native CLI exits0 for a completed Boolean even when false; the value is the oracle. Models establish the stated finite predicates only, not arbitrary runtime transaction correctness, provider clock conversion, producer authenticity or implementation equivalence. M55 uses one immutable event/subject slot, payloads0..2, both original eligibility values and both interruption choices. Safety model generations/items0..2, temporal instants0..9 and finite Boolean evidence represent exact boundary cases; they do not choose pending numeric policies. Publication ordering is checked with bounded period/cut0..2. Unknown and stale evidence cannot grant authority.
 
-1. A duplicate-only M55 batch could skip a missing projection after interruption. T24 now requires accepted-move/projection receipts before cursor advancement.
-2. M53's source draft would let operator requests bypass an undecided shared-credential reservation. T05/T17 now defer all affected callers pending D082.
-3. M52's draft described 60 s as a starting horizon. It is now explicitly approval-gated alongside reserves.
-4. M57's combined run/schedule targets omitted Succeeded from the first typed projection. T30/T31 now name the same-commit schedule projection explicitly, and the exact corrected graph passes all witnesses.
-5. KB business definitions/duty lists were normative in the inputs. Normative ownership now resides in these repo artifacts, and the Board register excludes other service-owner declarations and ix-observatory.
+M52-protected-capacity model/source/request/results are unchanged by the fix; its previous true result and missing-reserve false result are retained without rerunning. It covered1,920 combinations of remaining0..4, outstanding0..2, common/protected reserves0..1, cost1..2 and four Booleans, plus a failing-dimension conjunction. It does not approve250/500/60s or prove cross-host store implementation.
+
+## Structural path scope
+
+The FSL graph projection is derived from the exact converted From/To rows, with event/actor alternatives retained as unique operating rows. It establishes structural reachability under enabling-guard assumptions, not guarded liveness. Pending approvals may make a structurally reachable state unavailable. There are112 states and825 operating bindings; source decision identities remain292 rows. Creation/refusal rows describe the documented initial/virtual creation boundary and cannot allocate a durable subject on refusal.
+
+- M68: Scheduled; Scheduled → Due; Scheduled → Due → Assigned; Scheduled → Due → Assigned → InProgress; Scheduled → Due → Assigned → InProgress → Waiting; Scheduled → Due → Assigned → InProgress → Submitted; Scheduled → Due → Assigned → InProgress → Submitted → Accepted; Scheduled → Due → Assigned → InProgress → Submitted → Accepted → Closed; Scheduled → Due → Overdue; Scheduled → Waived.
+- M53: Proposed; Proposed → Reserved; Proposed → Refused; Proposed → Deferred; Proposed → Reserved → Dispatched; Proposed → Reserved → Expired; Proposed → Reserved → Dispatched → Answered; Proposed → Reserved → Dispatched → Uncertain; Proposed → Reserved → Dispatched → Answered → Settled.
+- M54: Uninitialized; Uninitialized → Bootstrapping; Uninitialized → Bootstrapping → Validating; Uninitialized → Bootstrapping → Partial; Uninitialized → Bootstrapping → Interrupted; Uninitialized → Bootstrapping → Partial → Reading; Uninitialized → Bootstrapping → Validating → Committed; Uninitialized → Bootstrapping → Validating → Repairing; Uninitialized → Bootstrapping → Partial → Invalidated.
+- M55: Open; Open → Reading; Open → Reading → Validating; Open → Reading → Gap; Open → Reading → Validating → Deduplicating; Open → Reading → Validating → Conflict; Open → Reading → Validating → Deduplicating → Appending; Open → Reading → Validating → Deduplicating → Current; Open → Reading → Validating → Deduplicating → Appending → Folding; Open → Reading → Gap → Resuming; Open → Replaying; Open → Replaying → Stopped.
+- M50: Requested; Requested → Failed; Requested → CacheLookup; Requested → Deferred; Requested → CacheLookup → FreshHit; Requested → CacheLookup → Miss; Requested → CacheLookup → Expired; Requested → CacheLookup → Invalidated; Requested → CacheLookup → Miss → Admission; Requested → CacheLookup → Miss → Admission → Admitted; Requested → CacheLookup → Miss → Admission → Held; Requested → CacheLookup → Miss → Admission → Admitted → Fetching; Requested → CacheLookup → Miss → Admission → Admitted → TimedOut; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Validating; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Incomplete; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Validating → Publishing; Requested → CacheLookup → Miss → Admission → Admitted → Fetching → Validating → Publishing → Fresh.
+- M52: NoEvidence; NoEvidence → FallbackActive; NoEvidence → FreshServerEvidence; NoEvidence → FallbackActive → EvidenceInvalid; NoEvidence → FreshServerEvidence → BackgroundHeld; NoEvidence → FreshServerEvidence → ServerReserveHeld; NoEvidence → FreshServerEvidence → ExpiredEvidence; NoEvidence → ServerBackoff.
+- M66: Proposed; Proposed → Applied; Proposed → Withdrawn; Proposed → Applied → Measuring; Proposed → Applied → Measuring → Helped; Proposed → Applied → Measuring → DidNotHelp; Proposed → Applied → Measuring → Inconclusive.
+- M64: Scheduled; Scheduled → Collecting; Scheduled → Collecting → Complete; Scheduled → Collecting → Partial; Scheduled → Collecting → Failed; Scheduled → Collecting → Complete → Publishing; Scheduled → Collecting → Complete → Publishing → Published; Scheduled → Collecting → Complete → Publishing → Published → Expired.
+- M56: Open; Open → Collecting; Open → Collecting → Sealed; Open → Collecting → Sealed → Evaluated; Open → Collecting → Sealed → Evaluated → Returned; Open → Collecting → Sealed → Evaluated → Returned → Published; Open → Collecting → Sealed → Evaluated → Returned → OlderThanCurrent; Open → Failed.
+- M51: Absent; Absent → RefreshClaimed; Absent → RefreshClaimed → Refreshing; Absent → RefreshClaimed → Expired; Absent → RefreshClaimed → Refreshing → Published; Absent → RefreshClaimed → Refreshing → Superseded; Absent → RefreshClaimed → Refreshing → Unavailable; Absent → RefreshClaimed → Refreshing → Published → Fresh; Absent → RefreshClaimed → Dirty; Absent → RefreshClaimed → Dirty → Verifying.
+- M63: Issued; Issued → PartlyMatured; Issued → Matured; Issued → Voided.
+- M57: Scheduled; Scheduled → Due; Scheduled → Due → Claimed; Scheduled → Due → Deferred; Scheduled → Due → Overdue; Scheduled → Due → Claimed → Running; Scheduled → Due → Claimed → Disabled; Scheduled → Due → Claimed → Running → Succeeded; Scheduled → Due → Claimed → Running → Failed; Scheduled → Due → Claimed → Running → Succeeded → NotDue.
+
+## Remaining prerequisites, precisely scoped
+
+- Approved FR-020/model revision: typed common_contract is present, common_revision explicitly marks reviewed draft/pending approval. Presence is not permission to act.
+- Shared catalogue codec agreement and actually missing neighbor event declarations: per-kind logical aliases/local expanded fields and provisional namespaces require real owner publication. No stub artifacts were invented.
+- D082/D083: actual shared-credential scope/custody and new policy/horizon approval, distinct from source-readable existing reserve formulas and local SQLite behavior.
+- D084: provider deletion/edit/filter-exit qualification remains unproved; conservative coverage/absence blocks remain.
+- D102/D105/D110: bind approved per-series/measure/missed-instance policy where required; source-readable producer-specific ages and legacy sample rules are already recorded and are not blanket unknowns.
+- New M57 claim/start/execution/retry/receipt-kind fields: schema/bindings are authored; numerical owner values absent from current Job schema cannot be guessed from timer intervals.
+- Independent fix-diff/model verification is root-owned. No implementation, service activation, installation, old fixture changes, source-code changes, commits, pushes or tracker writes were made by this author.
 
 ## Did I fully develop this?
 
-The 12 assigned machine drafts, 65 individual typed event targets plus payload/operation registry contracts, and three bounded native models are authored and checked to the installed tools' supported extent. The explicit publication, policy, provider and independent-review dependencies above prevent an approval/implementation-ready claim. No build, installation, source implementation, tracker mutation, commit or push was performed.
+The17 review findings have explicit local author dispositions, and all12 machines have published operating bindings with individual event/envelope contracts. Focused boundary predicates and structural paths pass to their stated extent; the published strict document check passes. The remaining approvals, genuine external corpus/codec/provider qualification and independent fix verification above are not claimed complete.

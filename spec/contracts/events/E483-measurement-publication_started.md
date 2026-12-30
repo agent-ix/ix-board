@@ -3,6 +3,9 @@ id: E483
 title: "measurement.publication_started"
 type: event
 object: event
+relationships:
+  - type: uses_envelope
+    target: ix://agent-ix/dev-team/factory-event-envelope
 ---
 # E483. measurement.publication_started
 
@@ -10,14 +13,21 @@ Individual catalogue target for measurement.publication_started. Producer: Publi
 
 ## Properties
 
+The occurred_at occurrence projects exactly the common envelope's same wire value.
+
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
-| occurred_at | Timestamp | 1..1 | |
+| occurred_at | Timestamp | 1..1 |  |
 | series | String | 1..1 |  |
 | period | String | 1..1 |  |
 | target | String | 1..1 |  |
 | publication_attempt | String | 1..1 |  |
 | sealed_revision | Integer | 1..1 | min: 0 |
+| sealed_cut | Timestamp | 1..1 |  |
+| sample_set_reference | String | 1..1 |  |
+| collected_at | Timestamp | 1..1 |  |
+| expires_at | Timestamp | 1..1 |  |
+| target_revision | String | 1..1 |  |
 
 ## Invariants
 
@@ -29,8 +39,6 @@ Derived human-facing payload schema; the Properties table and per-kind normative
 
 ```json
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "measurement.publication_started",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -39,7 +47,12 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "period",
     "target",
     "publication_attempt",
-    "sealed_revision"
+    "sealed_revision",
+    "sealed_cut",
+    "sample_set_reference",
+    "collected_at",
+    "expires_at",
+    "target_revision"
   ],
   "properties": {
     "occurred_at": {
@@ -65,17 +78,39 @@ Derived human-facing payload schema; the Properties table and per-kind normative
     "sealed_revision": {
       "type": "integer",
       "minimum": 0
+    },
+    "sealed_cut": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sample_set_reference": {
+      "type": "string",
+      "minLength": 1
+    },
+    "collected_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "target_revision": {
+      "type": "string",
+      "minLength": 1
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "measurement.publication_started"
 }
 ```
 
 ## Qualification
 
-This is an individual typed event target for consumes/raises conversion when SWM-1545 is published. The installed event extractor/schema Timestamp incompatibility applies to this declaration too; no payload field is weakened to bypass it. Source authority and binding: T3 event catalogue or reserved-range machine proposal as named above. No implementation or provider conformance is claimed.
+This individual typed event target uses the published spec-objects-business0.12.0 consumes/raises/envelope vocabulary via explicit readonly module validation; its Timestamp occurrence projects the exact same common-envelope occurred_at wire value. Source authority and binding: T3 event catalogue or reserved-range machine proposal as named above. No implementation or provider conformance is claimed.
 
 ## Shared catalogue codec agreement
 
 Shared FR-1546 draft logical fields: `series:SeriesRef`, `period:TimeWindow`, `target:PublicationTarget`, `attempt:AttemptRef`.
 
-The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The catalogue owner must bind the logical references above to these exact versioned producer-owned records, settle renamed/expanded fields and conditional presence, and publish the matching version before either side supplies a live guard. Until then, unresolved mappings are rejected. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. This explicit publication dependency applies even after the installed Timestamp schema compatibility issue is fixed.
+The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The catalogue owner must bind the logical references above to these exact versioned producer-owned records, settle renamed/expanded fields and conditional presence, and publish the matching version before either side supplies a live guard. Until then, unresolved mappings are rejected. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. The shared codec agreement remains separate from successful module shape validation.

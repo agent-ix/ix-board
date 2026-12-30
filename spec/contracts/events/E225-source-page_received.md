@@ -3,6 +3,9 @@ id: E225
 title: "source.page_received"
 type: event
 object: event
+relationships:
+  - type: uses_envelope
+    target: ix://agent-ix/dev-team/factory-event-envelope
 ---
 # E225. source.page_received
 
@@ -10,9 +13,11 @@ Individual catalogue target for source.page_received. Producer: Provider adapter
 
 ## Properties
 
+The occurred_at occurrence projects exactly the common envelope's same wire value.
+
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
-| occurred_at | Timestamp | 1..1 | |
+| occurred_at | Timestamp | 1..1 |  |
 | source_run | String | 1..1 |  |
 | reservation | String | 1..1 |  |
 | page_key | String | 1..1 |  |
@@ -30,8 +35,6 @@ Derived human-facing payload schema; the Properties table and per-kind normative
 
 ```json
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "source.page_received",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -71,16 +74,18 @@ Derived human-facing payload schema; the Properties table and per-kind normative
       "type": "string",
       "minLength": 1
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "source.page_received"
 }
 ```
 
 ## Qualification
 
-This is an individual typed event target for consumes/raises conversion when SWM-1545 is published. The installed event extractor/schema Timestamp incompatibility applies to this declaration too; no payload field is weakened to bypass it. Source authority and binding: T3 event catalogue or reserved-range machine proposal as named above. No implementation or provider conformance is claimed.
+This individual typed event target uses the published spec-objects-business0.12.0 consumes/raises/envelope vocabulary via explicit readonly module validation; its Timestamp occurrence projects the exact same common-envelope occurred_at wire value. Source authority and binding: T3 event catalogue or reserved-range machine proposal as named above. No implementation or provider conformance is claimed.
 
 ## Shared catalogue codec agreement
 
 Shared FR-1546 draft logical fields: `page_identity:PageRef`, `revision:Revision`, `cost:QuotaQuantity`, `continuation:CursorValue?`.
 
-The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The catalogue owner must bind the logical references above to these exact versioned producer-owned records, settle renamed/expanded fields and conditional presence, and publish the matching version before either side supplies a live guard. Until then, unresolved mappings are rejected. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. This explicit publication dependency applies even after the installed Timestamp schema compatibility issue is fixed.
+The local Properties table expands operational evidence needed by this batch. It is not an assertion that these expanded field names are already the catalogue's wire encoding. The catalogue owner must bind the logical references above to these exact versioned producer-owned records, settle renamed/expanded fields and conditional presence, and publish the matching version before either side supplies a live guard. Until then, unresolved mappings are rejected. The common envelope carries subject identity and conditional coordinates; payload references must agree with those exact issuer-qualified values. The shared codec agreement remains separate from successful module shape validation.

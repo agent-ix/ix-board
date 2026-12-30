@@ -3,6 +3,9 @@ id: EVIDENCE-EVENTS
 title: "Evidence and measurement event payloads"
 type: event
 object: event
+relationships:
+  - type: uses_envelope
+    target: ix://agent-ix/dev-team/factory-event-envelope
 ---
 # Evidence and measurement event payloads
 
@@ -42,6 +45,8 @@ Binding: local proposed event in its reserved source range; producer and consume
 | source_budget | Integer | 1..1 | min: 0 |
 | purpose | String | 1..1 |  |
 
+| deadline_instance | JsonObject | 1..1 |  |
+
 ### E223
 
 Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
@@ -49,11 +54,15 @@ Binding: local proposed event in its reserved source range; producer and consume
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
 | cache_key | String | 1..1 |  |
-| coverage | JsonObject | 1..1 |  |
-| collected_at | Timestamp | 1..1 |  |
-| freshness_seconds | Integer | 1..1 | min: 0 |
-| generation | Integer | 1..1 | min: 0 |
+| coverage | JsonObject | 0..1 |  |
+| collected_at | Timestamp | 0..1 |  |
+| freshness_seconds | Integer | 0..1 | min: 0 |
+| generation | Integer | 0..1 | min: 0 |
 | lookup_outcome | String | 1..1 |  |
+
+| invalid_reason | String | 0..1 | |
+
+absent forbids observation metadata; fresh/expired/dirty require actual metadata; invalid requires invalid_reason and cannot imply current evidence. occurred_at is lookup receipt time, not collected_at.
 
 ### E224
 
@@ -418,6 +427,13 @@ Binding: local proposed event in its reserved source range; producer and consume
 | collected_at | Timestamp | 1..1 |  |
 | coverage | JsonObject | 1..1 |  |
 
+| target | String | 1..1 |  |
+| sealed_revision | Integer | 1..1 | min: 0 |
+| sealed_cut | Timestamp | 1..1 |  |
+| sample_set_reference | String | 1..1 |  |
+| expires_at | Timestamp | 1..1 |  |
+| current | Boolean | 1..1 |  |
+
 ### E262
 
 Binding: local proposed event in its reserved source range; producer and consumers are the owning machine's transition rows.
@@ -469,6 +485,12 @@ Binding: local proposed event in its reserved source range; producer and consume
 | after_evidence | String | 1..1 |  |
 | sample_coverage | JsonObject | 1..1 |  |
 | measurement_round | String | 1..1 |  |
+
+| baseline_interval | JsonObject | 1..1 |  |
+| after_interval | JsonObject | 1..1 |  |
+| sample_keys | String | 0..* |  |
+| applied_at | Timestamp | 1..1 |  |
+| policy_revision | String | 1..1 |  |
 
 ### E270
 
@@ -646,7 +668,7 @@ Catalogue binding:  ·  [5.8-resource-and-host-operation](machines/5.8-resource-
 | job | String | 1..1 |  |
 | period | String | 1..1 |  |
 | reason | String | 1..1 |  |
-| retry_at | Timestamp | 1..1 |  |
+| retry_at | Timestamp | 0..1 |  |
 | schedule_revision | Integer | 1..1 | min: 0 |
 
 ### E461
@@ -717,6 +739,12 @@ Binding: local proposed event in its reserved source range; producer and consume
 | target | String | 1..1 |  |
 | publication_attempt | String | 1..1 |  |
 | sealed_revision | Integer | 1..1 | min: 0 |
+
+| sealed_cut | Timestamp | 1..1 |  |
+| sample_set_reference | String | 1..1 |  |
+| collected_at | Timestamp | 1..1 |  |
+| expires_at | Timestamp | 1..1 |  |
+| target_revision | String | 1..1 |  |
 
 ### E484
 
@@ -812,7 +840,8 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "caller_class",
         "absolute_deadline",
         "source_budget",
-        "purpose"
+        "purpose",
+        "deadline_instance"
       ],
       "properties": {
         "source_run": {
@@ -842,6 +871,9 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "purpose": {
           "type": "string",
           "minLength": 1
+        },
+        "deadline_instance": {
+          "type": "object"
         }
       }
     },
@@ -850,10 +882,6 @@ The variant map below is a derived JSON Schema payload library. The Properties t
       "additionalProperties": false,
       "required": [
         "cache_key",
-        "coverage",
-        "collected_at",
-        "freshness_seconds",
-        "generation",
         "lookup_outcome"
       ],
       "properties": {
@@ -879,8 +907,76 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "lookup_outcome": {
           "type": "string",
           "minLength": 1
+        },
+        "invalid_reason": {
+          "type": "string",
+          "minLength": 1
         }
-      }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "lookup_outcome": {
+                  "const": "absent"
+                }
+              },
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "coverage"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "collected_at"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "freshness_seconds"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "generation"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "properties": {
+                "lookup_outcome": {
+                  "enum": [
+                    "fresh",
+                    "expired",
+                    "dirty"
+                  ]
+                }
+              },
+              "required": [
+                "coverage",
+                "collected_at",
+                "freshness_seconds",
+                "generation"
+              ]
+            },
+            {
+              "properties": {
+                "lookup_outcome": {
+                  "const": "invalid"
+                }
+              },
+              "required": [
+                "invalid_reason"
+              ]
+            }
+          ]
+        }
+      ]
     },
     "E224": {
       "type": "object",
@@ -1849,7 +1945,13 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "publication_attempt",
         "publication_receipt",
         "collected_at",
-        "coverage"
+        "coverage",
+        "target",
+        "sealed_revision",
+        "sealed_cut",
+        "sample_set_reference",
+        "expires_at",
+        "current"
       ],
       "properties": {
         "series": {
@@ -1874,6 +1976,29 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         },
         "coverage": {
           "type": "object"
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sealed_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sealed_cut": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sample_set_reference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "current": {
+          "type": "boolean"
         }
       }
     },
@@ -2004,7 +2129,12 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "before_evidence",
         "after_evidence",
         "sample_coverage",
-        "measurement_round"
+        "measurement_round",
+        "baseline_interval",
+        "after_interval",
+        "sample_keys",
+        "applied_at",
+        "policy_revision"
       ],
       "properties": {
         "intervention": {
@@ -2023,6 +2153,27 @@ The variant map below is a derived JSON Schema payload library. The Properties t
           "type": "object"
         },
         "measurement_round": {
+          "type": "string",
+          "minLength": 1
+        },
+        "baseline_interval": {
+          "type": "object"
+        },
+        "after_interval": {
+          "type": "object"
+        },
+        "sample_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "applied_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "policy_revision": {
           "type": "string",
           "minLength": 1
         }
@@ -2474,7 +2625,6 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "job",
         "period",
         "reason",
-        "retry_at",
         "schedule_revision"
       ],
       "properties": {
@@ -2656,7 +2806,12 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "period",
         "target",
         "publication_attempt",
-        "sealed_revision"
+        "sealed_revision",
+        "sealed_cut",
+        "sample_set_reference",
+        "collected_at",
+        "expires_at",
+        "target_revision"
       ],
       "properties": {
         "series": {
@@ -2678,6 +2833,26 @@ The variant map below is a derived JSON Schema payload library. The Properties t
         "sealed_revision": {
           "type": "integer",
           "minimum": 0
+        },
+        "sealed_cut": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sample_set_reference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "collected_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "target_revision": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -4314,4 +4489,10 @@ E222–E262/E267–E276 retain the T3 event names; this file supplies concrete f
 
 ## Shared-catalogue publication dependency
 
-The 65 individual targets preserve exact shared-draft producer/consumer/subject/coordinate declarations and list its logical field names beside each local expanded payload. Logical reference aliases and local expanded fields require an explicit owner codec agreement; no approved wire compatibility is claimed. A missing or incompatible binding rejects the event for dependent moves. Registry prose and individual declarations must be converted together when SWM-1545/1546 are published.
+The 65 individual targets preserve exact shared-draft producer/consumer/subject/coordinate declarations and list its logical field names beside each local expanded payload. Logical reference aliases and local expanded fields require an explicit owner codec agreement; no approved wire compatibility is claimed. A missing or incompatible binding rejects the event for dependent moves. Registry and individual declarations now use published SWM-1545 operating/envelope bindings; exact SWM-1546 codec agreement remains pending.
+
+## Post-review variant bindings
+
+E223 uses explicit absent/invalid/present variants; no lookup fabricates observation metadata. E460 unknown retry is absent and unarmed. E222 carries the original deadline_instance from EVIDENCE-CLOCKS. E261/E483 bind exact sealed revision/cut/sample-set/target/attempt and original collection/expiry; a later readback never refreshes collection age. E269 names baseline/after intervals, unique qualified sample keys, exact application time and policy revision; M66 excludes gaps, duplicates and pre-change/out-of-window samples.
+
+For a Dirty cache key with no prior observation, use lookup_outcome invalid with invalid_reason dirty_without_observation and only independently known generation metadata; never fabricate collected_at/coverage to serialize the present-dirty branch. E240 is issued solely by journal stage A and is a receipt for the original appended fact/sequence, never recursively appended.

@@ -4,10 +4,1345 @@ title: "Improvement intervention"
 type: state_machine
 object: state_machine
 relationships:
-  - target: ix://agent-ix/ix-board/E240
-    type: raises
-  - target: ix://agent-ix/ix-board/E274
-    type: raises
+  - type: consumes
+    target: ix://agent-ix/ix-board/E240
+  - type: consumes
+    target: ix://agent-ix/ix-board/E228
+  - type: consumes
+    target: ix://agent-ix/ix-board/E267
+  - type: consumes
+    target: ix://agent-ix/ix-board/E268
+  - type: consumes
+    target: ix://agent-ix/ix-board/E269
+  - type: consumes
+    target: ix://agent-ix/ix-board/E270
+  - type: consumes
+    target: ix://agent-ix/ix-board/E488
+  - type: consumes
+    target: ix://agent-ix/ix-board/M66-internal
+  - type: raises
+    target: ix://agent-ix/dev-team/E003
+  - type: raises
+    target: ix://agent-ix/ix-board/E274
+operating_contract: {
+  "owner": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+  "subject": "ix://agent-ix/ix-board/M66-subject",
+  "common_contract": "ix://agent-ix/dev-team/FR-020",
+  "common_revision": "pending-approved-revision; reviewed-draft:2e72f7cbee97e5135a7c0db2da60fccd33b204ea",
+  "initial_state": "Proposed",
+  "terminal_states": [
+    "Helped",
+    "DidNotHelp",
+    "Inconclusive",
+    "Withdrawn"
+  ],
+  "actors": [
+    {
+      "id": "actor_1",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_2",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_3",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_4",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_5",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_6",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_7",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_8",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_9",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    },
+    {
+      "id": "actor_10",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "M66_T01_E267_actor_1_0",
+      "operation": "M66_T01_E267_actor_1_0",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E267",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T01_E267_actor_2_1",
+      "operation": "M66_T01_E267_actor_2_1",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E267",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T02_E267_actor_1_2",
+      "operation": "M66_T02_E267_actor_1_2",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E267",
+      "actor": "actor_1",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T02_E267_actor_2_3",
+      "operation": "M66_T02_E267_actor_2_3",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E267",
+      "actor": "actor_2",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T03_E268_actor_3_4",
+      "operation": "M66_T03_E268_actor_3_4",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_3",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T03_E268_actor_4_5",
+      "operation": "M66_T03_E268_actor_4_5",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T04_E268_actor_3_6",
+      "operation": "M66_T04_E268_actor_3_6",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_3",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T04_E268_actor_4_7",
+      "operation": "M66_T04_E268_actor_4_7",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T05_E268_actor_3_8",
+      "operation": "M66_T05_E268_actor_3_8",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_3",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T05_E268_actor_4_9",
+      "operation": "M66_T05_E268_actor_4_9",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_4",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T06_E270_actor_5_10",
+      "operation": "M66_T06_E270_actor_5_10",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T07_E269_actor_6_11",
+      "operation": "M66_T07_E269_actor_6_11",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_6",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T08_E269_actor_6_12",
+      "operation": "M66_T08_E269_actor_6_12",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_6",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T09_E269_actor_6_13",
+      "operation": "M66_T09_E269_actor_6_13",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_6",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M66_T09_E269_actor_6_14",
+      "operation": "M66_T09_E269_actor_6_14",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_6",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/dev-team/E003"
+      ]
+    },
+    {
+      "id": "M66_T10_E270_actor_5_15",
+      "operation": "M66_T10_E270_actor_5_15",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T11_E270_actor_5_16",
+      "operation": "M66_T11_E270_actor_5_16",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T12_E270_actor_5_17",
+      "operation": "M66_T12_E270_actor_5_17",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T13_E270_actor_5_18",
+      "operation": "M66_T13_E270_actor_5_18",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T14_E270_actor_5_19",
+      "operation": "M66_T14_E270_actor_5_19",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T15_E270_actor_5_20",
+      "operation": "M66_T15_E270_actor_5_20",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T15_E270_actor_5_21",
+      "operation": "M66_T15_E270_actor_5_21",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T16_E270_actor_5_22",
+      "operation": "M66_T16_E270_actor_5_22",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T16_E270_actor_5_23",
+      "operation": "M66_T16_E270_actor_5_23",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T17_E488_actor_7_24",
+      "operation": "M66_T17_E488_actor_7_24",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_7",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/ix-board/E274"
+      ]
+    },
+    {
+      "id": "M66_T17_E488_actor_7_25",
+      "operation": "M66_T17_E488_actor_7_25",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_7",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": [
+        "ix://agent-ix/ix-board/E274"
+      ]
+    },
+    {
+      "id": "M66_T18_E488_actor_8_26",
+      "operation": "M66_T18_E488_actor_8_26",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T18_E269_actor_8_27",
+      "operation": "M66_T18_E269_actor_8_27",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_28",
+      "operation": "M66_T19_M66_internal_actor_8_28",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_29",
+      "operation": "M66_T19_M66_internal_actor_8_29",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_30",
+      "operation": "M66_T19_M66_internal_actor_8_30",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_31",
+      "operation": "M66_T19_M66_internal_actor_8_31",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_32",
+      "operation": "M66_T19_M66_internal_actor_8_32",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_33",
+      "operation": "M66_T19_M66_internal_actor_8_33",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T19_M66_internal_actor_8_34",
+      "operation": "M66_T19_M66_internal_actor_8_34",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/M66-internal",
+      "actor": "actor_8",
+      "permitted_effects": [],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E268_actor_8_35",
+      "operation": "M66_T20_E268_actor_8_35",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E268_actor_8_36",
+      "operation": "M66_T20_E268_actor_8_36",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E268_actor_8_37",
+      "operation": "M66_T20_E268_actor_8_37",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E268_actor_8_38",
+      "operation": "M66_T20_E268_actor_8_38",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E269_actor_8_39",
+      "operation": "M66_T20_E269_actor_8_39",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E269_actor_8_40",
+      "operation": "M66_T20_E269_actor_8_40",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E269_actor_8_41",
+      "operation": "M66_T20_E269_actor_8_41",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E269_actor_8_42",
+      "operation": "M66_T20_E269_actor_8_42",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E269",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E270_actor_8_43",
+      "operation": "M66_T20_E270_actor_8_43",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E270_actor_8_44",
+      "operation": "M66_T20_E270_actor_8_44",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E270_actor_8_45",
+      "operation": "M66_T20_E270_actor_8_45",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E270_actor_8_46",
+      "operation": "M66_T20_E270_actor_8_46",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E488_actor_8_47",
+      "operation": "M66_T20_E488_actor_8_47",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E488_actor_8_48",
+      "operation": "M66_T20_E488_actor_8_48",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E488_actor_8_49",
+      "operation": "M66_T20_E488_actor_8_49",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T20_E488_actor_8_50",
+      "operation": "M66_T20_E488_actor_8_50",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E488",
+      "actor": "actor_8",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T21_E268_actor_9_51",
+      "operation": "M66_T21_E268_actor_9_51",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_9",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T21_E268_actor_9_52",
+      "operation": "M66_T21_E268_actor_9_52",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E268",
+      "actor": "actor_9",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T22_E270_actor_5_53",
+      "operation": "M66_T22_E270_actor_5_53",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E270",
+      "actor": "actor_5",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T23_E228_actor_10_54",
+      "operation": "M66_T23_E228_actor_10_54",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E228",
+      "actor": "actor_10",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T23_E228_actor_10_55",
+      "operation": "M66_T23_E228_actor_10_55",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E228",
+      "actor": "actor_10",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    },
+    {
+      "id": "M66_T23_E228_actor_10_56",
+      "operation": "M66_T23_E228_actor_10_56",
+      "guard_mode": "clause",
+      "event": "ix://agent-ix/ix-board/E228",
+      "actor": "actor_10",
+      "permitted_effects": [
+        "ix://agent-ix/ix-board/M66-effects"
+      ],
+      "emitted_events": []
+    }
+  ],
+  "guards": [
+    {
+      "clause": "Qualified_M66_T01_E267_actor_1_0",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T01_E267_actor_2_1",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T02_E267_actor_1_2",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T02_E267_actor_2_3",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T03_E268_actor_3_4",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T03_E268_actor_4_5",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T04_E268_actor_3_6",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T04_E268_actor_4_7",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T05_E268_actor_3_8",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T05_E268_actor_4_9",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T06_E270_actor_5_10",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T07_E269_actor_6_11",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T08_E269_actor_6_12",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T09_E269_actor_6_13",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T09_E269_actor_6_14",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T10_E270_actor_5_15",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T11_E270_actor_5_16",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T12_E270_actor_5_17",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T13_E270_actor_5_18",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T14_E270_actor_5_19",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T15_E270_actor_5_20",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T15_E270_actor_5_21",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T16_E270_actor_5_22",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T16_E270_actor_5_23",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T17_E488_actor_7_24",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T17_E488_actor_7_25",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T18_E488_actor_8_26",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T18_E269_actor_8_27",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_28",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_29",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_30",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_31",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_32",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_33",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T19_M66_internal_actor_8_34",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E268_actor_8_35",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E268_actor_8_36",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E268_actor_8_37",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E268_actor_8_38",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E269_actor_8_39",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E269_actor_8_40",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E269_actor_8_41",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E269_actor_8_42",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E270_actor_8_43",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E270_actor_8_44",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E270_actor_8_45",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E270_actor_8_46",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E488_actor_8_47",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E488_actor_8_48",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E488_actor_8_49",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T20_E488_actor_8_50",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T21_E268_actor_9_51",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T21_E268_actor_9_52",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T22_E270_actor_5_53",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T23_E228_actor_10_54",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T23_E228_actor_10_55",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    },
+    {
+      "clause": "Qualified_M66_T23_E228_actor_10_56",
+      "evidence": [
+        {
+          "fact": "ix://agent-ix/ix-board/M66-subject",
+          "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+          "freshness_rule": "ix://agent-ix/ix-board/EVIDENCE-OPERATIONS"
+        }
+      ],
+      "on_unknown": "refuse"
+    }
+  ],
+  "clocks": [
+    {
+      "id": "window",
+      "authority": "ix://agent-ix/ix-board/EVIDENCE-AUTHORITY",
+      "starts_on": "ix://agent-ix/ix-board/E268",
+      "expires_as": "ix://agent-ix/ix-board/E488",
+      "duration_rule": "ix://agent-ix/ix-board/EVIDENCE-CLOCKS",
+      "cancel_on": [
+        "ix://agent-ix/ix-board/E270"
+      ]
+    }
+  ]
+}
 ---
 # M66. Improvement intervention
 
@@ -46,22 +1381,22 @@ stateDiagram-v2
 
 | Row | From | Event | Actor | Guard | To | Permitted effects | Emitted events |
 |---|---|---|---|---|---|---|---|
-| M66-T01 | (none) | E267 `improvement.proposed` | Coordinator or assessment owner | G66-1, G66-2 | Proposed | Record hypothesis, measure, scope and expected change | E240 |
+| M66-T01 | (none) | E267 `improvement.proposed` | Coordinator or assessment owner | G66-1, G66-2 | Proposed | Record hypothesis, measure, scope and expected change; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M66-T02 | (none) | E267 | same | G66-1 or G66-2 false | (none) | Refuse | none |
-| M66-T03 | Proposed | E268 `improvement.applied` | Authorized owner of the changed rule or arrangement | G66-3, G66-4 | Applied | Record the application time, the baseline (measure, window, sample count) and the measurement window | E240 |
+| M66-T03 | Proposed | E268 `improvement.applied` | Authorized owner of the changed rule or arrangement | G66-3, G66-4, approved D105 policy; sealed baseline ends at/before applied_at | Applied | Capture immutable baseline sample set, exact population/measure, application instant and approved post-application window/minimum policy; do not relabel pre-change data; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M66-T04 | Proposed | E268 | same | G66-3 false (no baseline) | Proposed | Refuse (kb `ApplyNeedsBaseline`) | none |
 | M66-T05 | Proposed | E268 | same | G66-4 false or unknown | Proposed | Refuse; name the missing authority | none |
-| M66-T06 | Proposed | E270 `improvement.ended`, withdrawn | Assessment owner | G66-8 | Withdrawn | Record the reason | E240 |
-| M66-T07 | Applied | E269 `improvement.measured` | Board analysis | G66-5 | Measuring | Store the before-and-after evidence and its coverage | none |
-| M66-T08 | Measuring | E269 | Board analysis | G66-5 | Measuring | Add the evidence | none |
+| M66-T06 | Proposed | E270 `improvement.ended`, withdrawn | Assessment owner | G66-8 | Withdrawn | Record the reason; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M66-T07 | Applied | E269 `improvement.measured` | Board analysis | G66-5 qualified temporal/population/unique/gap-safe evidence | Measuring | Set-union uniquely keyed qualified after samples only; preserve original collection periods, revisions and coverage; exact repeats add no count | none |
+| M66-T08 | Measuring | E269 | Board analysis | G66-5 qualified temporal/population/unique/gap-safe evidence | Measuring | Set-union uniquely keyed qualified after samples only; preserve original collection periods, revisions and coverage; exact repeats add no count | none |
 | M66-T09 | Applied, Measuring | E269 | Board analysis | G66-5 false (different population or measure) | same | Refuse the measurement | E003 |
-| M66-T10 | Measuring | E270, helped | Assessment owner | G66-6, G66-7, and the measure moved as expected | Helped | Record the judgement and its figures | E240 |
-| M66-T11 | Measuring | E270, did not help | Assessment owner | G66-6, G66-7 | DidNotHelp | Same | E240 |
-| M66-T12 | Measuring | E270, inconclusive | Assessment owner | G66-6, G66-7 false | Inconclusive | Record the coverage that was reached | E240 |
-| M66-T13 | Applied | E270, inconclusive | Assessment owner | G66-6 (window closed, no measurement) | Inconclusive | Same | E240 |
+| M66-T10 | Measuring | E270, helped | Assessment owner | G66-6, G66-7, and the measure moved as expected | Helped | Record the judgement and its figures; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M66-T11 | Measuring | E270, did not help | Assessment owner | G66-6, G66-7 | DidNotHelp | Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M66-T12 | Measuring | E270, inconclusive | Assessment owner | G66-6, G66-7 false | Inconclusive | Record the coverage that was reached; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
+| M66-T13 | Applied | E270, inconclusive | Assessment owner | G66-6 (window closed, no measurement) | Inconclusive | Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M66-T14 | Measuring | E270, helped or did not help | Assessment owner | G66-7 false or unknown | Measuring | Refuse: a verdict needs the minimum coverage. Inconclusive is the legal exit | none |
 | M66-T15 | Applied, Measuring | E270, any verdict | Assessment owner | G66-6 false (window still open) | same | Refuse, except withdrawn | none |
-| M66-T16 | Applied, Measuring | E270, withdrawn | Assessment owner | G66-8 | Withdrawn | Record the reason (change reverted, superseded, baseline invalid) | E240 |
+| M66-T16 | Applied, Measuring | E270, withdrawn | Assessment owner | G66-8 | Withdrawn | Record the reason (change reverted, superseded, baseline invalid); local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240 | none |
 | M66-T17 | Applied, Measuring | E488 `improvement.window_elapsed` | Board analysis clock | none | same | No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue) | E274 |
 | M66-T18 | Proposed | E488 or E269 | any | none | Proposed | Refuse; nothing is applied | none |
 | M66-T19 | any | any event already processed | any | duplicate | same | None | none |
@@ -79,9 +1414,9 @@ stateDiagram-v2
 | G66-2 proposer authorized | The proposer is the program's coordinator or an assessment owner (M67) | Program record M03 | Refuse |
 | G66-3 baseline recorded | The measure, baseline window and sample count before the change are stored | M64 published periods | Refuse |
 | G66-4 applier authorized | The actor owns the rule or arrangement being changed, or holds the owner's decision (M23) | Owner record; decision receipt | Refuse |
-| G66-5 comparable population | The measurement uses the declared measure and a population comparable to the baseline | Board analysis, journal interval | Refuse |
+| G66-5 comparable population | Exact frozen measure/population match; baseline.end <= applied_at <= after.start <= after.end <= declared window.end; same qualified clock domain; every counted sample unique and complete/gap-free for all required sources | Immutable M64 sealed period/sample IDs, original intervals, coverage and journal gap boundaries at captured cut | Refuse samples and causal verdict |
 | G66-6 window closed | The declared measurement window has ended | E488 seen | Refuse |
-| G66-7 minimum coverage | The after-sample count meets the declared minimum | M64 coverage | Treated as false |
+| G66-7 minimum coverage | Cardinality of unique qualified after-sample keys meets approved minimum; gap-overlapping durations and baseline/pre-change/out-of-window samples count zero | Qualified immutable after-set and exact policy revision, not producer-reported raw count | False; no helped/did-not-help verdict |
 | G66-8 withdrawal reason | A reason is given and the actor is the assessment owner or the applier | Payload | Refuse |
 
 ## Clocks
@@ -136,6 +1471,8 @@ Every selected row evaluates against one immutable evidence cut, verifies its ac
 
 Cancellation follows the named row and releases only proven unspent reservations. Dispatched work remains uncertain until reconciled. Restart reconstructs from committed journal, claims and receipts and uses the interruption rows; it cannot recreate an irreversible effect from a lost acknowledgement. No compensation deletes history.
 
+Clock instance/domain/start/replacement/recovery bindings are normative in [EVIDENCE-CLOCKS](../contracts/EVIDENCE-CLOCKS.md); unknown binding blocks expiry and affected authority. Typed common_contract now binds ix://agent-ix/dev-team/FR-020 through the published operating_contract; its approved revision is still required before readiness.
+
 Clock values are the sourced values above and in [EVIDENCE-OPERATIONS](../contracts/EVIDENCE-OPERATIONS.md). An unresolved parameter is not armed and blocks the row requiring it. Expiry produces only its named event and proves no unrelated external fact. Pending OWNER recommendations are not approved defaults.
 
 ## Neighboring contracts and process
@@ -172,6 +1509,30 @@ M50 transports source work; M51 owns cache generations; M52/M53 own admission/ac
 | minimum_samples | Integer | 0..1 | min: 0 |
 | after_coverage | JsonObject | 0..1 |  |
 | judgement_owner | String | 0..1 |  |
+| eligible_M66_T01 | Boolean | 1..1 | |
+| eligible_M66_T02 | Boolean | 1..1 | |
+| eligible_M66_T03 | Boolean | 1..1 | |
+| eligible_M66_T04 | Boolean | 1..1 | |
+| eligible_M66_T05 | Boolean | 1..1 | |
+| eligible_M66_T06 | Boolean | 1..1 | |
+| eligible_M66_T07 | Boolean | 1..1 | |
+| eligible_M66_T08 | Boolean | 1..1 | |
+| eligible_M66_T09 | Boolean | 1..1 | |
+| eligible_M66_T10 | Boolean | 1..1 | |
+| eligible_M66_T11 | Boolean | 1..1 | |
+| eligible_M66_T12 | Boolean | 1..1 | |
+| eligible_M66_T13 | Boolean | 1..1 | |
+| eligible_M66_T14 | Boolean | 1..1 | |
+| eligible_M66_T15 | Boolean | 1..1 | |
+| eligible_M66_T16 | Boolean | 1..1 | |
+| eligible_M66_T17 | Boolean | 1..1 | |
+| eligible_M66_T18 | Boolean | 1..1 | |
+| eligible_M66_T19 | Boolean | 1..1 | |
+| eligible_M66_T20 | Boolean | 1..1 | |
+| eligible_M66_T21 | Boolean | 1..1 | |
+| eligible_M66_T22 | Boolean | 1..1 | |
+| eligible_M66_T23 | Boolean | 1..1 | |
+| resolved_target | String | 1..1 | |
 
 ## Context requirements
 
@@ -179,153 +1540,805 @@ These optional storage fields become mandatory exactly on the rows that read the
 
 ## Invariants
 
-### RevisionMatches
+### Qualified_M66_T01_E267_actor_1_0
 
-Persistence checks this clause atomically; operational guards in each row remain mandatory in addition to this clause.
+Binding M66_T01_E267_actor_1_0 additionally requires the exact authenticated actor/event and source row M66_T01. eligible_M66_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
 
-```ocl
-self.expected_revision = self.subject_revision
+```filament
+self.eligible_M66_T01 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T01_E267_actor_2_1
+
+Binding M66_T01_E267_actor_2_1 additionally requires the exact authenticated actor/event and source row M66_T01. eligible_M66_T01 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T01 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T02_E267_actor_1_2
+
+Binding M66_T02_E267_actor_1_2 additionally requires the exact authenticated actor/event and source row M66_T02. eligible_M66_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T02 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T02_E267_actor_2_3
+
+Binding M66_T02_E267_actor_2_3 additionally requires the exact authenticated actor/event and source row M66_T02. eligible_M66_T02 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T02 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T03_E268_actor_3_4
+
+Binding M66_T03_E268_actor_3_4 additionally requires the exact authenticated actor/event and source row M66_T03. eligible_M66_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T03 = true and self.current_state = "Proposed" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T03_E268_actor_4_5
+
+Binding M66_T03_E268_actor_4_5 additionally requires the exact authenticated actor/event and source row M66_T03. eligible_M66_T03 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T03 = true and self.current_state = "Proposed" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T04_E268_actor_3_6
+
+Binding M66_T04_E268_actor_3_6 additionally requires the exact authenticated actor/event and source row M66_T04. eligible_M66_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T04 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T04_E268_actor_4_7
+
+Binding M66_T04_E268_actor_4_7 additionally requires the exact authenticated actor/event and source row M66_T04. eligible_M66_T04 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T04 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T05_E268_actor_3_8
+
+Binding M66_T05_E268_actor_3_8 additionally requires the exact authenticated actor/event and source row M66_T05. eligible_M66_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T05 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T05_E268_actor_4_9
+
+Binding M66_T05_E268_actor_4_9 additionally requires the exact authenticated actor/event and source row M66_T05. eligible_M66_T05 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T05 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T06_E270_actor_5_10
+
+Binding M66_T06_E270_actor_5_10 additionally requires the exact authenticated actor/event and source row M66_T06. eligible_M66_T06 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T06 = true and self.current_state = "Proposed" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T07_E269_actor_6_11
+
+Binding M66_T07_E269_actor_6_11 additionally requires the exact authenticated actor/event and source row M66_T07. eligible_M66_T07 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T07 = true and self.current_state = "Applied" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T08_E269_actor_6_12
+
+Binding M66_T08_E269_actor_6_12 additionally requires the exact authenticated actor/event and source row M66_T08. eligible_M66_T08 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T08 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T09_E269_actor_6_13
+
+Binding M66_T09_E269_actor_6_13 additionally requires the exact authenticated actor/event and source row M66_T09. eligible_M66_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T09 = true and self.current_state = "Applied" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T09_E269_actor_6_14
+
+Binding M66_T09_E269_actor_6_14 additionally requires the exact authenticated actor/event and source row M66_T09. eligible_M66_T09 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T09 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T10_E270_actor_5_15
+
+Binding M66_T10_E270_actor_5_15 additionally requires the exact authenticated actor/event and source row M66_T10. eligible_M66_T10 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T10 = true and self.current_state = "Measuring" and self.resolved_target = "Helped" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T11_E270_actor_5_16
+
+Binding M66_T11_E270_actor_5_16 additionally requires the exact authenticated actor/event and source row M66_T11. eligible_M66_T11 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T11 = true and self.current_state = "Measuring" and self.resolved_target = "DidNotHelp" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T12_E270_actor_5_17
+
+Binding M66_T12_E270_actor_5_17 additionally requires the exact authenticated actor/event and source row M66_T12. eligible_M66_T12 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T12 = true and self.current_state = "Measuring" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T13_E270_actor_5_18
+
+Binding M66_T13_E270_actor_5_18 additionally requires the exact authenticated actor/event and source row M66_T13. eligible_M66_T13 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T13 = true and self.current_state = "Applied" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T14_E270_actor_5_19
+
+Binding M66_T14_E270_actor_5_19 additionally requires the exact authenticated actor/event and source row M66_T14. eligible_M66_T14 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T14 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T15_E270_actor_5_20
+
+Binding M66_T15_E270_actor_5_20 additionally requires the exact authenticated actor/event and source row M66_T15. eligible_M66_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T15 = true and self.current_state = "Applied" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T15_E270_actor_5_21
+
+Binding M66_T15_E270_actor_5_21 additionally requires the exact authenticated actor/event and source row M66_T15. eligible_M66_T15 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T15 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T16_E270_actor_5_22
+
+Binding M66_T16_E270_actor_5_22 additionally requires the exact authenticated actor/event and source row M66_T16. eligible_M66_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T16 = true and self.current_state = "Applied" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T16_E270_actor_5_23
+
+Binding M66_T16_E270_actor_5_23 additionally requires the exact authenticated actor/event and source row M66_T16. eligible_M66_T16 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T16 = true and self.current_state = "Measuring" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T17_E488_actor_7_24
+
+Binding M66_T17_E488_actor_7_24 additionally requires the exact authenticated actor/event and source row M66_T17. eligible_M66_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T17 = true and self.current_state = "Applied" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T17_E488_actor_7_25
+
+Binding M66_T17_E488_actor_7_25 additionally requires the exact authenticated actor/event and source row M66_T17. eligible_M66_T17 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T17 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T18_E488_actor_8_26
+
+Binding M66_T18_E488_actor_8_26 additionally requires the exact authenticated actor/event and source row M66_T18. eligible_M66_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T18 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T18_E269_actor_8_27
+
+Binding M66_T18_E269_actor_8_27 additionally requires the exact authenticated actor/event and source row M66_T18. eligible_M66_T18 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T18 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_28
+
+Binding M66_T19_M66_internal_actor_8_28 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_29
+
+Binding M66_T19_M66_internal_actor_8_29 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "Applied" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_30
+
+Binding M66_T19_M66_internal_actor_8_30 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "Withdrawn" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_31
+
+Binding M66_T19_M66_internal_actor_8_31 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_32
+
+Binding M66_T19_M66_internal_actor_8_32 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "Helped" and self.resolved_target = "Helped" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_33
+
+Binding M66_T19_M66_internal_actor_8_33 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "DidNotHelp" and self.resolved_target = "DidNotHelp" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T19_M66_internal_actor_8_34
+
+Binding M66_T19_M66_internal_actor_8_34 additionally requires the exact authenticated actor/event and source row M66_T19. eligible_M66_T19 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T19 = true and self.current_state = "Inconclusive" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E268_actor_8_35
+
+Binding M66_T20_E268_actor_8_35 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Withdrawn" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E268_actor_8_36
+
+Binding M66_T20_E268_actor_8_36 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Helped" and self.resolved_target = "Helped" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E268_actor_8_37
+
+Binding M66_T20_E268_actor_8_37 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "DidNotHelp" and self.resolved_target = "DidNotHelp" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E268_actor_8_38
+
+Binding M66_T20_E268_actor_8_38 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Inconclusive" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E269_actor_8_39
+
+Binding M66_T20_E269_actor_8_39 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Withdrawn" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E269_actor_8_40
+
+Binding M66_T20_E269_actor_8_40 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Helped" and self.resolved_target = "Helped" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E269_actor_8_41
+
+Binding M66_T20_E269_actor_8_41 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "DidNotHelp" and self.resolved_target = "DidNotHelp" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E269_actor_8_42
+
+Binding M66_T20_E269_actor_8_42 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Inconclusive" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E270_actor_8_43
+
+Binding M66_T20_E270_actor_8_43 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Withdrawn" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E270_actor_8_44
+
+Binding M66_T20_E270_actor_8_44 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Helped" and self.resolved_target = "Helped" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E270_actor_8_45
+
+Binding M66_T20_E270_actor_8_45 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "DidNotHelp" and self.resolved_target = "DidNotHelp" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E270_actor_8_46
+
+Binding M66_T20_E270_actor_8_46 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Inconclusive" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E488_actor_8_47
+
+Binding M66_T20_E488_actor_8_47 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Withdrawn" and self.resolved_target = "Withdrawn" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E488_actor_8_48
+
+Binding M66_T20_E488_actor_8_48 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Helped" and self.resolved_target = "Helped" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E488_actor_8_49
+
+Binding M66_T20_E488_actor_8_49 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "DidNotHelp" and self.resolved_target = "DidNotHelp" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T20_E488_actor_8_50
+
+Binding M66_T20_E488_actor_8_50 additionally requires the exact authenticated actor/event and source row M66_T20. eligible_M66_T20 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T20 = true and self.current_state = "Inconclusive" and self.resolved_target = "Inconclusive" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T21_E268_actor_9_51
+
+Binding M66_T21_E268_actor_9_51 additionally requires the exact authenticated actor/event and source row M66_T21. eligible_M66_T21 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T21 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T21_E268_actor_9_52
+
+Binding M66_T21_E268_actor_9_52 additionally requires the exact authenticated actor/event and source row M66_T21. eligible_M66_T21 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T21 = true and self.current_state = "Proposed" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T22_E270_actor_5_53
+
+Binding M66_T22_E270_actor_5_53 additionally requires the exact authenticated actor/event and source row M66_T22. eligible_M66_T22 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T22 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T23_E228_actor_10_54
+
+Binding M66_T23_E228_actor_10_54 additionally requires the exact authenticated actor/event and source row M66_T23. eligible_M66_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T23 = true and self.current_state = "Proposed" and self.resolved_target = "Proposed" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T23_E228_actor_10_55
+
+Binding M66_T23_E228_actor_10_55 additionally requires the exact authenticated actor/event and source row M66_T23. eligible_M66_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T23 = true and self.current_state = "Applied" and self.resolved_target = "Applied" and self.expected_revision = self.subject_revision
+```
+
+### Qualified_M66_T23_E228_actor_10_56
+
+Binding M66_T23_E228_actor_10_56 additionally requires the exact authenticated actor/event and source row M66_T23. eligible_M66_T23 is derived only from its complete original-cut guard/authority/evidence; resolved_target is the unique target derived from the row's conditional evidence before transition selection, never a caller-chosen permission. Unknown/ambiguous target has no qualified value and cannot fire either alternative.
+
+```filament
+self.eligible_M66_T23 = true and self.current_state = "Measuring" and self.resolved_target = "Measuring" and self.expected_revision = self.subject_revision
 ```
 
 ## Operations
 
-### M66_T01
+### M66_T01_E267_actor_1_0
 
-Event: E267 `improvement.proposed`. Actor: Coordinator or assessment owner. Guard: G66-1, G66-2; exact evidence and authority are in Guards and Authority dispositions. Effects: Record hypothesis, measure, scope and expected change. Emitted: E240.
+Source row M66-T01; event E267; actor Coordinator. Full guard: G66-1, G66-2. Effects: Record hypothesis, measure, scope and expected change; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T01_E267_actor_1_0
 
-### M66_T02
+### M66_T01_E267_actor_2_1
 
-Event: E267. Actor: same. Guard: G66-1 or G66-2 false; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse. Emitted: none.
+Source row M66-T01; event E267; actor assessment owner. Full guard: G66-1, G66-2. Effects: Record hypothesis, measure, scope and expected change; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T01_E267_actor_2_1
 
-### M66_T03
+### M66_T02_E267_actor_1_2
 
-Event: E268 `improvement.applied`. Actor: Authorized owner of the changed rule or arrangement. Guard: G66-3, G66-4; exact evidence and authority are in Guards and Authority dispositions. Effects: Record the application time, the baseline (measure, window, sample count) and the measurement window. Emitted: E240.
+Source row M66-T02; event E267; actor Coordinator. Full guard: G66-1 or G66-2 false. Effects: Refuse. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T02_E267_actor_1_2
 
-### M66_T04
+### M66_T02_E267_actor_2_3
 
-Event: E268. Actor: same. Guard: G66-3 false (no baseline); exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse (kb `ApplyNeedsBaseline`). Emitted: none.
+Source row M66-T02; event E267; actor assessment owner. Full guard: G66-1 or G66-2 false. Effects: Refuse. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T02_E267_actor_2_3
 
-### M66_T05
+### M66_T03_E268_actor_3_4
 
-Event: E268. Actor: same. Guard: G66-4 false or unknown; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse; name the missing authority. Emitted: none.
+Source row M66-T03; event E268; actor Authorized owner of the changed rule. Full guard: G66-3, G66-4, approved D105 policy; sealed baseline ends at/before applied_at. Effects: Capture immutable baseline sample set, exact population/measure, application instant and approved post-application window/minimum policy; do not relabel pre-change data; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T03_E268_actor_3_4
 
-### M66_T06
+### M66_T03_E268_actor_4_5
 
-Event: E270 `improvement.ended`, withdrawn. Actor: Assessment owner. Guard: G66-8; exact evidence and authority are in Guards and Authority dispositions. Effects: Record the reason. Emitted: E240.
+Source row M66-T03; event E268; actor arrangement. Full guard: G66-3, G66-4, approved D105 policy; sealed baseline ends at/before applied_at. Effects: Capture immutable baseline sample set, exact population/measure, application instant and approved post-application window/minimum policy; do not relabel pre-change data; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T03_E268_actor_4_5
 
-### M66_T07
+### M66_T04_E268_actor_3_6
 
-Event: E269 `improvement.measured`. Actor: Board analysis. Guard: G66-5; exact evidence and authority are in Guards and Authority dispositions. Effects: Store the before-and-after evidence and its coverage. Emitted: none.
+Source row M66-T04; event E268; actor Authorized owner of the changed rule. Full guard: G66-3 false (no baseline). Effects: Refuse (kb `ApplyNeedsBaseline`). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T04_E268_actor_3_6
 
-### M66_T08
+### M66_T04_E268_actor_4_7
 
-Event: E269. Actor: Board analysis. Guard: G66-5; exact evidence and authority are in Guards and Authority dispositions. Effects: Add the evidence. Emitted: none.
+Source row M66-T04; event E268; actor arrangement. Full guard: G66-3 false (no baseline). Effects: Refuse (kb `ApplyNeedsBaseline`). Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T04_E268_actor_4_7
 
-### M66_T09
+### M66_T05_E268_actor_3_8
 
-Event: E269. Actor: Board analysis. Guard: G66-5 false (different population or measure); exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse the measurement. Emitted: E003.
+Source row M66-T05; event E268; actor Authorized owner of the changed rule. Full guard: G66-4 false or unknown. Effects: Refuse; name the missing authority. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T05_E268_actor_3_8
 
-### M66_T10
+### M66_T05_E268_actor_4_9
 
-Event: E270, helped. Actor: Assessment owner. Guard: G66-6, G66-7, and the measure moved as expected; exact evidence and authority are in Guards and Authority dispositions. Effects: Record the judgement and its figures. Emitted: E240.
+Source row M66-T05; event E268; actor arrangement. Full guard: G66-4 false or unknown. Effects: Refuse; name the missing authority. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T05_E268_actor_4_9
 
-### M66_T11
+### M66_T06_E270_actor_5_10
 
-Event: E270, did not help. Actor: Assessment owner. Guard: G66-6, G66-7; exact evidence and authority are in Guards and Authority dispositions. Effects: Same. Emitted: E240.
+Source row M66-T06; event E270; actor Assessment owner. Full guard: G66-8. Effects: Record the reason; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T06_E270_actor_5_10
 
-### M66_T12
+### M66_T07_E269_actor_6_11
 
-Event: E270, inconclusive. Actor: Assessment owner. Guard: G66-6, G66-7 false; exact evidence and authority are in Guards and Authority dispositions. Effects: Record the coverage that was reached. Emitted: E240.
+Source row M66-T07; event E269; actor Board analysis. Full guard: G66-5 qualified temporal/population/unique/gap-safe evidence. Effects: Set-union uniquely keyed qualified after samples only; preserve original collection periods, revisions and coverage; exact repeats add no count. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T07_E269_actor_6_11
 
-### M66_T13
+### M66_T08_E269_actor_6_12
 
-Event: E270, inconclusive. Actor: Assessment owner. Guard: G66-6 (window closed, no measurement); exact evidence and authority are in Guards and Authority dispositions. Effects: Same. Emitted: E240.
+Source row M66-T08; event E269; actor Board analysis. Full guard: G66-5 qualified temporal/population/unique/gap-safe evidence. Effects: Set-union uniquely keyed qualified after samples only; preserve original collection periods, revisions and coverage; exact repeats add no count. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T08_E269_actor_6_12
 
-### M66_T14
+### M66_T09_E269_actor_6_13
 
-Event: E270, helped or did not help. Actor: Assessment owner. Guard: G66-7 false or unknown; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse: a verdict needs the minimum coverage. Inconclusive is the legal exit. Emitted: none.
+Source row M66-T09; event E269; actor Board analysis. Full guard: G66-5 false (different population or measure). Effects: Refuse the measurement. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T09_E269_actor_6_13
 
-### M66_T15
+### M66_T09_E269_actor_6_14
 
-Event: E270, any verdict. Actor: Assessment owner. Guard: G66-6 false (window still open); exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse, except withdrawn. Emitted: none.
+Source row M66-T09; event E269; actor Board analysis. Full guard: G66-5 false (different population or measure). Effects: Refuse the measurement. Emission: E003. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T09_E269_actor_6_14
 
-### M66_T16
+### M66_T10_E270_actor_5_15
 
-Event: E270, withdrawn. Actor: Assessment owner. Guard: G66-8; exact evidence and authority are in Guards and Authority dispositions. Effects: Record the reason (change reverted, superseded, baseline invalid). Emitted: E240.
+Source row M66-T10; event E270; actor Assessment owner. Full guard: G66-6, G66-7, and the measure moved as expected. Effects: Record the judgement and its figures; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T10_E270_actor_5_15
 
-### M66_T17
+### M66_T11_E270_actor_5_16
 
-Event: E488 `improvement.window_elapsed`. Actor: Board analysis clock. Guard: none; exact evidence and authority are in Guards and Authority dispositions. Effects: No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue). Emitted: E274.
+Source row M66-T11; event E270; actor Assessment owner. Full guard: G66-6, G66-7. Effects: Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T11_E270_actor_5_16
 
-### M66_T18
+### M66_T12_E270_actor_5_17
 
-Event: E488 or E269. Actor: any. Guard: none; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse; nothing is applied. Emitted: none.
+Source row M66-T12; event E270; actor Assessment owner. Full guard: G66-6, G66-7 false. Effects: Record the coverage that was reached; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T12_E270_actor_5_17
 
-### M66_T19
+### M66_T13_E270_actor_5_18
 
-Event: any event already processed. Actor: any. Guard: duplicate; exact evidence and authority are in Guards and Authority dispositions. Effects: None. Emitted: none.
+Source row M66-T13; event E270; actor Assessment owner. Full guard: G66-6 (window closed, no measurement). Effects: Same; local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T13_E270_actor_5_18
 
-### M66_T20
+### M66_T14_E270_actor_5_19
 
-Event: E268, E269, E270, E488. Actor: any. Guard: none; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse the move; keep E269 as late evidence. Emitted: none.
+Source row M66-T14; event E270; actor Assessment owner. Full guard: G66-7 false or unknown. Effects: Refuse: a verdict needs the minimum coverage. Inconclusive is the legal exit. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T14_E270_actor_5_19
 
-### M66_T21
+### M66_T15_E270_actor_5_20
 
-Event: E268 twice from two actors at once. Actor: Authorized owner. Guard: record revision does not match; exact evidence and authority are in Guards and Authority dispositions. Effects: The first commit wins; the second is refused as stale. Emitted: none.
+Source row M66-T15; event E270; actor Assessment owner. Full guard: G66-6 false (window still open). Effects: Refuse, except withdrawn. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T15_E270_actor_5_20
 
-### M66_T22
+### M66_T15_E270_actor_5_21
 
-Event: E270 helped or did_not_help. Actor: Assessment owner. Guard: expected direction and size not established or unknown; exact evidence and authority are in Guards and Authority dispositions. Effects: Refuse verdict; require comparable evidence or choose Inconclusive after window close. Emitted: none.
+Source row M66-T15; event E270; actor Assessment owner. Full guard: G66-6 false (window still open). Effects: Refuse, except withdrawn. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T15_E270_actor_5_21
 
-### M66_T23
+### M66_T16_E270_actor_5_22
 
-Event: E228 interrupted. Actor: Assessment recovery. Guard: worker interrupted; exact evidence and authority are in Guards and Authority dispositions. Effects: Recover immutable baseline, policy revision and accepted samples; retain judgement duty. Emitted: none.
+Source row M66-T16; event E270; actor Assessment owner. Full guard: G66-8. Effects: Record the reason (change reverted, superseded, baseline invalid); local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
 
-Pre: RevisionMatches
+Pre: Qualified_M66_T16_E270_actor_5_22
+
+### M66_T16_E270_actor_5_23
+
+Source row M66-T16; event E270; actor Assessment owner. Full guard: G66-8. Effects: Record the reason (change reverted, superseded, baseline invalid); local effect: request M55 append of original domain fact and await exact journal receipt before committing; this actor issues no E240. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T16_E270_actor_5_23
+
+### M66_T17_E488_actor_7_24
+
+Source row M66-T17; event E488; actor Board analysis clock. Full guard: none. Effects: No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue). Emission: E274. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T17_E488_actor_7_24
+
+### M66_T17_E488_actor_7_25
+
+Source row M66-T17; event E488; actor Board analysis clock. Full guard: none. Effects: No move. Opens the duty to judge on the assessment owner (M68 instance; M14 if it goes overdue). Emission: E274. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T17_E488_actor_7_25
+
+### M66_T18_E488_actor_8_26
+
+Source row M66-T18; event E488; actor any. Full guard: none. Effects: Refuse; nothing is applied. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T18_E488_actor_8_26
+
+### M66_T18_E269_actor_8_27
+
+Source row M66-T18; event E269; actor any. Full guard: none. Effects: Refuse; nothing is applied. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T18_E269_actor_8_27
+
+### M66_T19_M66_internal_actor_8_28
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_28
+
+### M66_T19_M66_internal_actor_8_29
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_29
+
+### M66_T19_M66_internal_actor_8_30
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_30
+
+### M66_T19_M66_internal_actor_8_31
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_31
+
+### M66_T19_M66_internal_actor_8_32
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_32
+
+### M66_T19_M66_internal_actor_8_33
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_33
+
+### M66_T19_M66_internal_actor_8_34
+
+Source row M66-T19; event M66-internal; actor any. Full guard: duplicate. Effects: None. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T19_M66_internal_actor_8_34
+
+### M66_T20_E268_actor_8_35
+
+Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E268_actor_8_35
+
+### M66_T20_E268_actor_8_36
+
+Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E268_actor_8_36
+
+### M66_T20_E268_actor_8_37
+
+Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E268_actor_8_37
+
+### M66_T20_E268_actor_8_38
+
+Source row M66-T20; event E268; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E268_actor_8_38
+
+### M66_T20_E269_actor_8_39
+
+Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E269_actor_8_39
+
+### M66_T20_E269_actor_8_40
+
+Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E269_actor_8_40
+
+### M66_T20_E269_actor_8_41
+
+Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E269_actor_8_41
+
+### M66_T20_E269_actor_8_42
+
+Source row M66-T20; event E269; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E269_actor_8_42
+
+### M66_T20_E270_actor_8_43
+
+Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E270_actor_8_43
+
+### M66_T20_E270_actor_8_44
+
+Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E270_actor_8_44
+
+### M66_T20_E270_actor_8_45
+
+Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E270_actor_8_45
+
+### M66_T20_E270_actor_8_46
+
+Source row M66-T20; event E270; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E270_actor_8_46
+
+### M66_T20_E488_actor_8_47
+
+Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E488_actor_8_47
+
+### M66_T20_E488_actor_8_48
+
+Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E488_actor_8_48
+
+### M66_T20_E488_actor_8_49
+
+Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E488_actor_8_49
+
+### M66_T20_E488_actor_8_50
+
+Source row M66-T20; event E488; actor any. Full guard: none. Effects: Refuse the move; keep E269 as late evidence. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T20_E488_actor_8_50
+
+### M66_T21_E268_actor_9_51
+
+Source row M66-T21; event E268; actor Authorized owner. Full guard: record revision does not match. Effects: The first commit wins; the second is refused as stale. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T21_E268_actor_9_51
+
+### M66_T21_E268_actor_9_52
+
+Source row M66-T21; event E268; actor Authorized owner. Full guard: record revision does not match. Effects: The first commit wins; the second is refused as stale. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T21_E268_actor_9_52
+
+### M66_T22_E270_actor_5_53
+
+Source row M66-T22; event E270; actor Assessment owner. Full guard: comparison of actual figures with the declared direction and size absent or unknown. Effects: Refuse verdict; require comparable evidence or choose Inconclusive after window close. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T22_E270_actor_5_53
+
+### M66_T23_E228_actor_10_54
+
+Source row M66-T23; event E228; actor Assessment recovery. Full guard: worker interrupted. Effects: Recover immutable baseline, policy revision and accepted samples; retain judgement duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T23_E228_actor_10_54
+
+### M66_T23_E228_actor_10_55
+
+Source row M66-T23; event E228; actor Assessment recovery. Full guard: worker interrupted. Effects: Recover immutable baseline, policy revision and accepted samples; retain judgement duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T23_E228_actor_10_55
+
+### M66_T23_E228_actor_10_56
+
+Source row M66-T23; event E228; actor Assessment recovery. Full guard: worker interrupted. Effects: Recover immutable baseline, policy revision and accepted samples; retain judgement duty. Emission: none. Unknown evidence refuses and records its supplying authority; this binding never weakens the original row.
+
+Pre: Qualified_M66_T23_E228_actor_10_56
 
 ## States
 
@@ -343,55 +2356,95 @@ Pre: RevisionMatches
 
 | From | To | Trigger | Guard | Emits |
 |---|---|---|---|---|
-| Proposed | Proposed | M66_T01 | RevisionMatches | |
-| Proposed | Applied | M66_T03 | RevisionMatches | |
-| Proposed | Proposed | M66_T04 | RevisionMatches | |
-| Proposed | Proposed | M66_T05 | RevisionMatches | |
-| Proposed | Withdrawn | M66_T06 | RevisionMatches | |
-| Applied | Measuring | M66_T07 | RevisionMatches | |
-| Measuring | Measuring | M66_T08 | RevisionMatches | |
-| Applied | Applied | M66_T09 | RevisionMatches | |
-| Measuring | Measuring | M66_T09 | RevisionMatches | |
-| Measuring | Helped | M66_T10 | RevisionMatches | |
-| Measuring | DidNotHelp | M66_T11 | RevisionMatches | |
-| Measuring | Inconclusive | M66_T12 | RevisionMatches | |
-| Applied | Inconclusive | M66_T13 | RevisionMatches | |
-| Measuring | Measuring | M66_T14 | RevisionMatches | |
-| Applied | Applied | M66_T15 | RevisionMatches | |
-| Measuring | Measuring | M66_T15 | RevisionMatches | |
-| Applied | Withdrawn | M66_T16 | RevisionMatches | |
-| Measuring | Withdrawn | M66_T16 | RevisionMatches | |
-| Applied | Applied | M66_T17 | RevisionMatches | |
-| Measuring | Measuring | M66_T17 | RevisionMatches | |
-| Proposed | Proposed | M66_T18 | RevisionMatches | |
-| Proposed | Proposed | M66_T19 | RevisionMatches | |
-| Applied | Applied | M66_T19 | RevisionMatches | |
-| Withdrawn | Withdrawn | M66_T19 | RevisionMatches | |
-| Measuring | Measuring | M66_T19 | RevisionMatches | |
-| Helped | Helped | M66_T19 | RevisionMatches | |
-| DidNotHelp | DidNotHelp | M66_T19 | RevisionMatches | |
-| Inconclusive | Inconclusive | M66_T19 | RevisionMatches | |
-| Withdrawn | Withdrawn | M66_T20 | RevisionMatches | |
-| Helped | Helped | M66_T20 | RevisionMatches | |
-| DidNotHelp | DidNotHelp | M66_T20 | RevisionMatches | |
-| Inconclusive | Inconclusive | M66_T20 | RevisionMatches | |
-| Proposed | Proposed | M66_T21 | RevisionMatches | |
-| Proposed | Applied | M66_T21 | RevisionMatches | |
-| Measuring | Measuring | M66_T22 | RevisionMatches | |
-| Proposed | Proposed | M66_T23 | RevisionMatches | |
-| Applied | Applied | M66_T23 | RevisionMatches | |
-| Measuring | Measuring | M66_T23 | RevisionMatches | |
+| Proposed | Proposed | M66_T01_E267_actor_1_0 | Qualified_M66_T01_E267_actor_1_0 | |
+| Proposed | Proposed | M66_T01_E267_actor_2_1 | Qualified_M66_T01_E267_actor_2_1 | |
+| Proposed | Proposed | M66_T02_E267_actor_1_2 | Qualified_M66_T02_E267_actor_1_2 | |
+| Proposed | Proposed | M66_T02_E267_actor_2_3 | Qualified_M66_T02_E267_actor_2_3 | |
+| Proposed | Applied | M66_T03_E268_actor_3_4 | Qualified_M66_T03_E268_actor_3_4 | |
+| Proposed | Applied | M66_T03_E268_actor_4_5 | Qualified_M66_T03_E268_actor_4_5 | |
+| Proposed | Proposed | M66_T04_E268_actor_3_6 | Qualified_M66_T04_E268_actor_3_6 | |
+| Proposed | Proposed | M66_T04_E268_actor_4_7 | Qualified_M66_T04_E268_actor_4_7 | |
+| Proposed | Proposed | M66_T05_E268_actor_3_8 | Qualified_M66_T05_E268_actor_3_8 | |
+| Proposed | Proposed | M66_T05_E268_actor_4_9 | Qualified_M66_T05_E268_actor_4_9 | |
+| Proposed | Withdrawn | M66_T06_E270_actor_5_10 | Qualified_M66_T06_E270_actor_5_10 | |
+| Applied | Measuring | M66_T07_E269_actor_6_11 | Qualified_M66_T07_E269_actor_6_11 | |
+| Measuring | Measuring | M66_T08_E269_actor_6_12 | Qualified_M66_T08_E269_actor_6_12 | |
+| Applied | Applied | M66_T09_E269_actor_6_13 | Qualified_M66_T09_E269_actor_6_13 | |
+| Measuring | Measuring | M66_T09_E269_actor_6_14 | Qualified_M66_T09_E269_actor_6_14 | |
+| Measuring | Helped | M66_T10_E270_actor_5_15 | Qualified_M66_T10_E270_actor_5_15 | |
+| Measuring | DidNotHelp | M66_T11_E270_actor_5_16 | Qualified_M66_T11_E270_actor_5_16 | |
+| Measuring | Inconclusive | M66_T12_E270_actor_5_17 | Qualified_M66_T12_E270_actor_5_17 | |
+| Applied | Inconclusive | M66_T13_E270_actor_5_18 | Qualified_M66_T13_E270_actor_5_18 | |
+| Measuring | Measuring | M66_T14_E270_actor_5_19 | Qualified_M66_T14_E270_actor_5_19 | |
+| Applied | Applied | M66_T15_E270_actor_5_20 | Qualified_M66_T15_E270_actor_5_20 | |
+| Measuring | Measuring | M66_T15_E270_actor_5_21 | Qualified_M66_T15_E270_actor_5_21 | |
+| Applied | Withdrawn | M66_T16_E270_actor_5_22 | Qualified_M66_T16_E270_actor_5_22 | |
+| Measuring | Withdrawn | M66_T16_E270_actor_5_23 | Qualified_M66_T16_E270_actor_5_23 | |
+| Applied | Applied | M66_T17_E488_actor_7_24 | Qualified_M66_T17_E488_actor_7_24 | |
+| Measuring | Measuring | M66_T17_E488_actor_7_25 | Qualified_M66_T17_E488_actor_7_25 | |
+| Proposed | Proposed | M66_T18_E488_actor_8_26 | Qualified_M66_T18_E488_actor_8_26 | |
+| Proposed | Proposed | M66_T18_E269_actor_8_27 | Qualified_M66_T18_E269_actor_8_27 | |
+| Proposed | Proposed | M66_T19_M66_internal_actor_8_28 | Qualified_M66_T19_M66_internal_actor_8_28 | |
+| Applied | Applied | M66_T19_M66_internal_actor_8_29 | Qualified_M66_T19_M66_internal_actor_8_29 | |
+| Withdrawn | Withdrawn | M66_T19_M66_internal_actor_8_30 | Qualified_M66_T19_M66_internal_actor_8_30 | |
+| Measuring | Measuring | M66_T19_M66_internal_actor_8_31 | Qualified_M66_T19_M66_internal_actor_8_31 | |
+| Helped | Helped | M66_T19_M66_internal_actor_8_32 | Qualified_M66_T19_M66_internal_actor_8_32 | |
+| DidNotHelp | DidNotHelp | M66_T19_M66_internal_actor_8_33 | Qualified_M66_T19_M66_internal_actor_8_33 | |
+| Inconclusive | Inconclusive | M66_T19_M66_internal_actor_8_34 | Qualified_M66_T19_M66_internal_actor_8_34 | |
+| Withdrawn | Withdrawn | M66_T20_E268_actor_8_35 | Qualified_M66_T20_E268_actor_8_35 | |
+| Helped | Helped | M66_T20_E268_actor_8_36 | Qualified_M66_T20_E268_actor_8_36 | |
+| DidNotHelp | DidNotHelp | M66_T20_E268_actor_8_37 | Qualified_M66_T20_E268_actor_8_37 | |
+| Inconclusive | Inconclusive | M66_T20_E268_actor_8_38 | Qualified_M66_T20_E268_actor_8_38 | |
+| Withdrawn | Withdrawn | M66_T20_E269_actor_8_39 | Qualified_M66_T20_E269_actor_8_39 | |
+| Helped | Helped | M66_T20_E269_actor_8_40 | Qualified_M66_T20_E269_actor_8_40 | |
+| DidNotHelp | DidNotHelp | M66_T20_E269_actor_8_41 | Qualified_M66_T20_E269_actor_8_41 | |
+| Inconclusive | Inconclusive | M66_T20_E269_actor_8_42 | Qualified_M66_T20_E269_actor_8_42 | |
+| Withdrawn | Withdrawn | M66_T20_E270_actor_8_43 | Qualified_M66_T20_E270_actor_8_43 | |
+| Helped | Helped | M66_T20_E270_actor_8_44 | Qualified_M66_T20_E270_actor_8_44 | |
+| DidNotHelp | DidNotHelp | M66_T20_E270_actor_8_45 | Qualified_M66_T20_E270_actor_8_45 | |
+| Inconclusive | Inconclusive | M66_T20_E270_actor_8_46 | Qualified_M66_T20_E270_actor_8_46 | |
+| Withdrawn | Withdrawn | M66_T20_E488_actor_8_47 | Qualified_M66_T20_E488_actor_8_47 | |
+| Helped | Helped | M66_T20_E488_actor_8_48 | Qualified_M66_T20_E488_actor_8_48 | |
+| DidNotHelp | DidNotHelp | M66_T20_E488_actor_8_49 | Qualified_M66_T20_E488_actor_8_49 | |
+| Inconclusive | Inconclusive | M66_T20_E488_actor_8_50 | Qualified_M66_T20_E488_actor_8_50 | |
+| Proposed | Proposed | M66_T21_E268_actor_9_51 | Qualified_M66_T21_E268_actor_9_51 | |
+| Proposed | Applied | M66_T21_E268_actor_9_52 | Qualified_M66_T21_E268_actor_9_52 | |
+| Measuring | Measuring | M66_T22_E270_actor_5_53 | Qualified_M66_T22_E270_actor_5_53 | |
+| Proposed | Proposed | M66_T23_E228_actor_10_54 | Qualified_M66_T23_E228_actor_10_54 | |
+| Applied | Applied | M66_T23_E228_actor_10_55 | Qualified_M66_T23_E228_actor_10_55 | |
+| Measuring | Measuring | M66_T23_E228_actor_10_56 | Qualified_M66_T23_E228_actor_10_56 | |
 
 ## Representation and assessment limits
 
-Installed state_machine is the interim artifact type; no unpublished machine schema is invented. Each operation preserves a source row and its exact guard/actor/event/effects. Typed rows expand its alternative states. Convert these stable IDs when the reviewed machine extension is published. Structural validation is not semantic guard completeness. Installed StateMachine permits at most one emitted declaration per typed edge; its Emits projection is intentionally empty, with complete outgoing emissions preserved on each operation and detailed decision row until conversion. M57's schedule and run remain distinct records even though its source diagram projects their phases.
-
-[EVIDENCE-CHECKS](../contracts/EVIDENCE-CHECKS.md) records actual structural/FSL results and limitations. Independent review is root-owned and pending; this document authorizes no implementation or live run.
+Published spec-objects-business0.12.0 operating_contract binds every per-event/actor/source/target alternative to a unique operation. consumes/raises and emitted_events are explicit, while detailed row IDs preserve exact guarded semantics. Common revision remains pending approval; actual ix-build E### references resolve to authored build contracts; only undeclared provisional dev-team/E### neighbor references remain unqualified pending catalogue publication. Shape validation is not runtime authority or guarded liveness.
 
 ## Open points
 
-Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and machine-type conversion named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. T1's grouped operation inventory must be expanded to exact enabled variants during implementation, with no undeclared external operations admitted.
+Unresolved OWNER policy, approved common-contract publication, provider semantic qualification and approved shared-reference resolution named above remain explicit blockers of the affected rows. Obtain evidence from the named authority; retain safe refusal meanwhile. The exact parsed variant/port/caller/scope/ceiling join is authored in EVIDENCE-OPERATIONS; undeclared joins refuse admission.
 
 ## Did I fully develop this?
 
-Authored 23 decision rows, 7 states and 38 typed edges. Existing-contract design is complete enough for review; unresolved authority/source points above, machine-type conversion and independent assessment remain shortfalls. No approval or implementation is claimed.
+Authored 23 source decision rows, 7 states and 57 exact event/actor operating rows. Existing-contract design is complete enough for review; unresolved authority/source points above, approved shared references and independent fix verification remain shortfalls. No approval or implementation is claimed.
+
+## Temporal and sample qualification
+
+Baseline is sealed before application, with interval end no later than applied_at. An after sample is keyed by (issuer, series, original period, sealed revision, sample key), independently of re-publication attempt or event ID. Only exact declared population/measure and qualified common-clock intervals inside [applied_at, window_end] enter the after-set. A duration overlapping any required-source gap, incomplete coverage or unknown occurrence is excluded and names the gap. Duplicate publication/measurement events cannot increase sample count. A conflicting revision/key is quarantined until M32; replacement is new evidence and never rewrites the original judgement cut. G66-6 requires the bound E488 clock instance, and G66-7 reads the unique qualified set. These rules choose no D105 numeric default.
+
+## Journal receipt ownership
+
+E240 is consumed by the exact pending append continuation (not recursively appended or independently replayed as a new process move); it confirms the original fact/sequence and original proposed row before its expected-revision commit.
+
+Rows request append as a local effect using the original domain fact identity. The subject stays at its prior committed revision while append outcome is unresolved; exact M55 receipt permits an idempotent expected-revision commit. Only M55 stage A issues E240, binding original fact and sequence. This machine neither raises E240 nor recursively appends it. Unknown/conflicting receipt requires reconciliation, never a completed transition.
+
+## Actor names and authority resolution
+
+- actor_1: Coordinator; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_2: assessment owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_3: Authorized owner of the changed rule; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_4: arrangement; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_5: Assessment owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_6: Board analysis; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_7: Board analysis clock; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_8: any; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_9: Authorized owner; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
+- actor_10: Assessment recovery; scope and source authority come from the original decision row and captured EVIDENCE-AUTHORITY record.
