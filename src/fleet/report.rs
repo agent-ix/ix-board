@@ -982,15 +982,19 @@ impl Defect {
             return self.source == "relay.input";
         }
         match self.source.as_str() {
-            "prometheus.host_busy"
-            | "prometheus.probes"
-            | "prometheus.compile_seconds"
-            | "prometheus.sample_age" => true,
-            "prometheus" => self.kind == DefectKind::StaleSource,
+            "prometheus.host_busy" | "prometheus.compile_seconds" => true,
             source => source
                 .strip_prefix("probe:")
                 .is_some_and(|probe| CAPACITY_PROBES.contains(&probe)),
         }
+    }
+
+    /// Whether only the orchestrator can repair what failed, although one lane lost the
+    /// evidence: the lane cannot rewrite its own relay scope record.
+    #[must_use]
+    #[implements("FR-034-AC-54")]
+    pub(crate) fn repaired_by_orchestrator(&self) -> bool {
+        self.lane.is_some() && self.source == "relay.lane_scope"
     }
 
     /// What this defect leaves without evidence. First match wins: a report-level kind or a

@@ -343,6 +343,24 @@ pub struct ReadyWork {
     pub lanes: BTreeSet<String>,
 }
 
+/// The assignment lists of one read of the lane scopes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssignmentRead {
+    /// Each lane's reserved tickets, keyed by lower-case lane address.
+    pub lists: BTreeMap<String, Vec<String>>,
+    /// Lanes whose scope this read could not decode, with why. Their queue is unknown.
+    pub unread: BTreeMap<String, String>,
+}
+
+impl From<BTreeMap<String, Vec<String>>> for AssignmentRead {
+    fn from(lists: BTreeMap<String, Vec<String>>) -> Self {
+        Self {
+            lists,
+            unread: BTreeMap::new(),
+        }
+    }
+}
+
 /// The sources the tick reads besides `fleet status`.
 pub trait TickSources {
     /// Per lane (lower case), the original tickets of its FR-072 list in order.
@@ -350,7 +368,7 @@ pub trait TickSources {
     /// # Errors
     ///
     /// Why the lists could not be read.
-    fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread>;
+    fn assignments(&self) -> Result<AssignmentRead, Unread>;
     /// Per host (lower case), the busy ratio from the watcher series.
     ///
     /// # Errors
@@ -474,6 +492,21 @@ impl TickFacts {
         }
     }
 
+    /// Keeps one read's lists, and every lane it could not read as a lane with an unknown
+    /// queue.
+    #[implements("FR-034-AC-54", "FR-038-AC-20")]
+    pub(crate) fn take_assignments(&mut self, read: AssignmentRead) {
+        for (lane, reason) in read.unread {
+            self.unavailable.push(Unavailable {
+                source: "relay.lane_scope".to_owned(),
+                reason: format!("lane={lane}: {reason}"),
+                unwired: false,
+            });
+            self.assignment_unread.insert(lane);
+        }
+        self.assignments = Some(read.lists);
+    }
+
     /// Reads every source once; a failure is recorded, never silently an empty value.
     #[implements("FR-038-AC-24")]
     #[implements("FR-041-AC-24")]
@@ -540,7 +573,9 @@ impl TickFacts {
                 None
             }
         };
-        facts.assignments = a;
+        if let Some(read) = a {
+            facts.take_assignments(read);
+        }
         facts.host_busy = b;
         facts.prs = p;
         facts.ready = r;

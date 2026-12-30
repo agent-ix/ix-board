@@ -3,11 +3,17 @@
 
 //! Stored relay evidence is classified without rewriting historical registrations.
 
+use ix_board::fleet::lane_scope::ScopeStore;
 use ix_board::fleet::live::read_relay_on;
+use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_trace_rs::trace;
 use redis::Commands;
 use relay_core::Relay;
 use std::time::Duration;
+
+#[path = "support/relay.rs"]
+mod relay_support;
+use relay_support::TestRelay;
 
 #[test]
 #[trace("FR-039-AC-13")]
@@ -34,10 +40,8 @@ fn current_codex_queue_receipts_remain_readable_without_implying_recipient_actio
 #[test]
 #[trace("FR-034-AC-17", "FR-034-AC-19")]
 fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
-    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
-        return;
-    };
-    let prefix = format!("test:{}:fleet-relay-evidence:", std::process::id());
+    let server = TestRelay::isolated([]);
+    let (url, prefix) = (server.url.clone(), server.prefix.clone());
     let mut raw = redis::Client::open(url.as_str())
         .unwrap()
         .get_connection()
@@ -52,8 +56,9 @@ fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let _: () = raw.lpush(&heartbeat_key, "wrong-type").unwrap();
     let mut relay = Relay::connect(&url, Duration::from_secs(2))
         .unwrap()
-        .with_prefix(prefix);
-    let snapshot = read_relay_on(&mut relay, Duration::from_secs(2)).unwrap();
+        .with_prefix(prefix.clone());
+    let store = ScopeStore::new(url, prefix);
+    let snapshot = read_relay_on(&mut relay, &store, Duration::from_secs(2)).unwrap();
     assert!(snapshot.registrations.is_empty());
     assert_eq!(snapshot.stale_registrations.len(), 1);
     assert!(snapshot.stale_registrations[0].contains("historical"));
@@ -73,14 +78,13 @@ fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let _: () = raw.del(heartbeat_key).unwrap();
 }
 
-/// One scope record that does not decode costs its own lane's scope, not the other ten.
+/// One scope record that does not decode costs its own lane's scope, not the others, whether
+/// or not the lane it is held for is listed or registered.
 #[test]
 #[trace("FR-034-AC-54")]
 fn a_corrupt_lane_scope_leaves_the_other_lanes_scopes_read() {
-    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
-        return;
-    };
-    let prefix = format!("test:{}:corrupt-lane-scope:", std::process::id());
+    let server = TestRelay::isolated([]);
+    let (url, prefix) = (server.url.clone(), server.prefix.clone());
     let mut raw = redis::Client::open(url.as_str())
         .unwrap()
         .get_connection()
@@ -92,19 +96,39 @@ fn a_corrupt_lane_scope_leaves_the_other_lanes_scopes_read() {
     relay
         .publish_lane_list(&"test-host".parse().unwrap(), &lanes)
         .unwrap();
-    let scope = ix_board::work_scope::Scope::default();
-    for lane in lanes.iter().filter(|lane| *lane != "test-host:w:3") {
-        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope, 0).unwrap();
+    // Each ticket is reserved to one lane, so every lane names its own.
+    let scope = |ticket: usize| {
+        Scope::new(
+            vec![ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id: format!("SWM-{ticket}"),
+                label: None,
+            }],
+            None,
+            "test",
+        )
+    };
+    let unlisted = "test-host:retired:1".to_owned();
+    for (ticket, lane) in lanes.iter().chain([&unlisted]).enumerate() {
+        if lane != "test-host:w:3" {
+            ix_board::fleet::lane_scope::write(&mut relay, lane, &scope(ticket + 1), 0).unwrap();
+        }
     }
     let key = format!("{prefix}lane:scope");
-    let _: () = raw.hset(&key, "test-host:w:3", "{broken-json").unwrap();
-    let snapshot = read_relay_on(&mut relay, Duration::from_secs(2)).unwrap();
-    assert_eq!(snapshot.lane_scopes.len(), 10, "{:?}", snapshot.lane_errors);
-    let lost: Vec<&(String, String)> = snapshot.lane_errors.keys().collect();
-    assert_eq!(
-        lost,
-        [&("test-host:w:3".to_owned(), "relay.lane_scope".to_owned())]
-    );
+    for lane in ["test-host:w:3", "test-host:retired:2"] {
+        let _: () = raw.hset(&key, lane, "{broken-json").unwrap();
+    }
+    let store = ScopeStore::new(url, prefix.clone());
+    let snapshot = read_relay_on(&mut relay, &store, Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.lane_scopes.len(), 11, "{:?}", snapshot.lane_errors);
+    assert!(snapshot.lane_scopes.contains_key(&unlisted));
+    let lost: Vec<&str> = snapshot
+        .lane_errors
+        .keys()
+        .map(|(lane, _)| lane.as_str())
+        .collect();
+    assert_eq!(lost, ["test-host:retired:2", "test-host:w:3"]);
+    assert!(!snapshot.source_errors.contains_key("relay.lane_scope"));
     let keys: Vec<String> = raw.keys(format!("{prefix}*")).unwrap();
     let _: () = raw.del(keys).unwrap();
 }

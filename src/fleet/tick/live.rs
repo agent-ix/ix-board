@@ -129,17 +129,29 @@ impl live::PromQuery for DeadlinePrometheus {
     fn query_at(&self, expr: &str, timestamp_ms: i64) -> Result<String, SourceError> {
         self.client()?.query_at(expr, timestamp_ms)
     }
+
+    fn budget(&self) -> Option<Duration> {
+        Some(self.deadline.saturating_duration_since(Instant::now()))
+    }
+
+    fn query_within(&self, expr: &str, limit: Duration) -> Result<String, SourceError> {
+        self.client()?.query_within(expr, limit)
+    }
 }
 
 impl TickSources for LiveSources {
     #[implements("FR-038-AC-35")]
-    fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
+    fn assignments(&self) -> Result<super::AssignmentRead, Unread> {
         let failed = |e: String| Unread::Failed(SourceError(e));
         let mut relay = connect(self.timeout).map_err(failed)?;
-        let read = crate::fleet::lane_scope::read_isolated(&mut relay).map_err(failed)?;
+        let store = crate::fleet::lane_scope::ScopeStore::configured().map_err(failed)?;
+        let read = crate::fleet::lane_scope::read_isolated(&mut relay, &store, self.timeout)
+            .map_err(failed)?;
         let mut lists = crate::fleet::lane_scope::ticket_lists(&read.scopes);
         lists.retain(|lane, _| self.config.on_roster(lane));
-        Ok(lists)
+        let mut unread = read.unread;
+        unread.retain(|lane, _| self.config.on_roster(lane));
+        Ok(super::AssignmentRead { lists, unread })
     }
 
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
@@ -709,13 +721,15 @@ fn reconcile_assignments(
     states: Result<BTreeMap<String, AssignmentState>, String>,
 ) {
     // A lane whose scope record did not decode is absent from the list read; it is unknown.
-    facts.assignment_unread = report
-        .defects
-        .iter()
-        .filter(|defect| defect.source == "relay.lane_scope")
-        .filter_map(|defect| defect.lane.as_ref())
-        .map(|lane| lane.to_lowercase())
-        .collect();
+    // The report's own scope read may name a lane the assignment read did not.
+    facts.assignment_unread.extend(
+        report
+            .defects
+            .iter()
+            .filter(|defect| defect.source == "relay.lane_scope")
+            .filter_map(|defect| defect.lane.as_ref())
+            .map(|lane| lane.to_lowercase()),
+    );
     let Some(assignments) = &facts.assignments else {
         return;
     };

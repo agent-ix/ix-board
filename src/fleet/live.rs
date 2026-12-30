@@ -5,6 +5,7 @@
 //! receipt reader.
 
 use super::SourceError;
+use super::lane_scope::ScopeStore;
 use super::ledger::{Ledger, resolve_path};
 use super::report::{
     HostSeries, ProbeReading, RegInfo, RelayConfig, RelaySnapshot, SeriesSource, parse_event,
@@ -17,7 +18,7 @@ use relay_core::receipts::{
     RECEIPT_EVENT_CAP, RECEIPT_PAGE_CAP, ReceiptCoverageReason, ReceiptEvent, ReceiptExport,
 };
 use relay_core::{ACTIVITY_MAX_EVENTS, Address, Relay};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Maximum number of relay activity stream entries consumed by one session-turn ledger pass.
 pub const SESSION_TURN_PAGE_SIZE: usize = 500;
@@ -172,23 +173,24 @@ pub(super) fn read_selected(
     timeout: Duration,
     selected: Option<&[String]>,
 ) -> Result<RelaySnapshot, SourceError> {
-    let connected = load_core(CoreFlags::default())
-        .map_err(|e| SourceError(e.to_string()))
-        .and_then(|settings| {
-            Ok(Relay::connect(&settings.url.value, timeout)
-                .map_err(|e| SourceError(format!("relay connect: {e}")))?
-                .with_prefix(settings.prefix.value.clone()))
-        });
-    let mut relay = connected?;
-    let mut snapshot = read_snapshot(&mut relay, timeout, selected)?;
+    let settings = load_core(CoreFlags::default()).map_err(|e| SourceError(e.to_string()))?;
+    let store = ScopeStore::new(settings.url.value.clone(), settings.prefix.value.clone());
+    let mut relay = Relay::connect(&settings.url.value, timeout)
+        .map_err(|e| SourceError(format!("relay connect: {e}")))?
+        .with_prefix(settings.prefix.value.clone());
+    let mut snapshot = read_snapshot(&mut relay, &store, timeout, selected)?;
     read_metrics_health(&mut relay, timeout, &mut snapshot);
     Ok(snapshot)
 }
 
-/// [`read_relay`] over a connection the caller made.
+/// [`read_relay`] over a connection the caller made to the relay `store` names.
 #[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
-pub fn read_relay_on(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
-    let mut snapshot = read_snapshot(relay, timeout, None)?;
+pub fn read_relay_on(
+    relay: &mut Relay,
+    store: &ScopeStore,
+    timeout: Duration,
+) -> Result<RelaySnapshot, SourceError> {
+    let mut snapshot = read_snapshot(relay, store, timeout, None)?;
     read_metrics_health(relay, timeout, &mut snapshot);
     Ok(snapshot)
 }
@@ -196,7 +198,12 @@ pub fn read_relay_on(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapsh
 /// Reads the operator pauses in force at relay time and the lane scopes (FR-055). A failed read is a named source error, never an empty map
 /// treated as known. Returns whether a timeout made the connection unsafe to reuse.
 #[implements("FR-034-AC-45", "FR-037-AC-9", "FR-055-AC-6")]
-fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
+fn read_lane_records(
+    relay: &mut Relay,
+    store: &ScopeStore,
+    timeout: Duration,
+    snapshot: &mut RelaySnapshot,
+) -> bool {
     match relay.lane_pauses(snapshot.now_ms) {
         Ok(pauses) => {
             snapshot.lane_pauses = pauses
@@ -220,7 +227,7 @@ fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
             }
         }
     }
-    match super::lane_scope::read_isolated(relay) {
+    match super::lane_scope::read_isolated(relay, store, timeout) {
         Ok(read) => {
             snapshot.lane_scopes = read.scopes;
             for (lane, error) in read.unread {
@@ -248,6 +255,7 @@ fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
 )]
 fn read_snapshot(
     relay: &mut Relay,
+    store: &ScopeStore,
     timeout: Duration,
     selected: Option<&[String]>,
 ) -> Result<RelaySnapshot, SourceError> {
@@ -333,7 +341,7 @@ fn read_snapshot(
     };
     snapshot.registrations = registrations;
     if !connection_untrusted {
-        connection_untrusted = read_lane_records(relay, &mut snapshot);
+        connection_untrusted = read_lane_records(relay, store, timeout, &mut snapshot);
     }
     let activity_len = if connection_untrusted {
         snapshot.source_errors.insert(
@@ -522,6 +530,22 @@ fn retry_heartbeat_scan(
             reconnect()
         }
         result => result,
+    }
+}
+
+#[cfg(test)]
+mod event_lane_tests {
+    use super::event_lane;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-54")]
+    fn an_event_that_does_not_decode_still_names_its_lane() {
+        assert_eq!(
+            event_lane(r#"{"addr":"h:w:3","kind":7}"#).as_deref(),
+            Some("h:w:3")
+        );
+        assert_eq!(event_lane("{broken"), None);
     }
 }
 
@@ -761,6 +785,20 @@ pub trait PromQuery: Send + Sync {
     /// The transport or HTTP failure.
     fn query(&self, expr: &str) -> Result<String, SourceError>;
 
+    /// The longest one request may take, when the implementation bounds its requests.
+    fn budget(&self) -> Option<Duration> {
+        None
+    }
+
+    /// [`Self::query`] that also gives up after `limit`, when the implementation can.
+    ///
+    /// # Errors
+    ///
+    /// The transport or HTTP failure.
+    fn query_within(&self, expr: &str, _limit: Duration) -> Result<String, SourceError> {
+        self.query(expr)
+    }
+
     /// Evaluates `expr` at the requested Unix timestamp in milliseconds.
     ///
     /// Implementations that cannot preserve historical evaluation refuse the request instead
@@ -832,6 +870,19 @@ impl PromHttp {
 impl PromQuery for PromHttp {
     fn query(&self, expr: &str) -> Result<String, SourceError> {
         self.get(&[("query", expr)])
+    }
+
+    fn budget(&self) -> Option<Duration> {
+        Some(self.timeout)
+    }
+
+    #[implements("FR-034-AC-54")]
+    fn query_within(&self, expr: &str, limit: Duration) -> Result<String, SourceError> {
+        Self {
+            base: self.base.clone(),
+            timeout: self.timeout.min(limit),
+        }
+        .query(expr)
     }
 
     #[implements("FR-041-AC-10")]
@@ -931,8 +982,22 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
     #[implements("FR-034-AC-6", "FR-034-AC-9")]
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError> {
         let host = escape(host);
+        // The host read as a whole has one request's budget. The queries share three quarters
+        // of it and no query takes more than a quarter, so a stalled one costs its own fact
+        // and leaves time to return the others.
+        let budget = self.query.budget();
+        let started = Instant::now();
         let read = |expr: String| -> Result<Vec<Sample>, SourceError> {
-            samples(&self.query.query(&expr)?)
+            let Some(budget) = budget else {
+                return samples(&self.query.query(&expr)?);
+            };
+            let left = (budget * 3 / 4).saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(SourceError(
+                    "prometheus: host read deadline reached".to_owned(),
+                ));
+            }
+            samples(&self.query.query_within(&expr, left.min(budget / 4))?)
         };
         let mut series = HostSeries::default();
         let mut first_error = None;

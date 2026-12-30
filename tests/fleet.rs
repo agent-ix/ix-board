@@ -768,7 +768,7 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
 /// series were old. No lane row is read from their age, so no row or host loses evidence.
 #[trace("FR-034-AC-51", "FR-038-AC-36")]
 #[test]
-fn a_stale_host_series_is_named_without_voiding_the_hosts_lanes() {
+fn a_stale_host_series_is_named_and_leaves_the_hosts_lanes_incomplete() {
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::PostTool, 5)]);
     let reading = world.series.hosts.get_mut("h").unwrap().as_mut().unwrap();
     reading.sample_age = Some(Duration::from_secs(180));
@@ -776,9 +776,8 @@ fn a_stale_host_series_is_named_without_voiding_the_hosts_lanes() {
 
     let report = world.run_final();
 
-    assert!(report.rows[0].evidence_complete, "{:?}", report.defects);
-    assert!(report.hosts[0].evidence_complete);
-    assert!(!report.evidence_complete);
+    assert!(!report.rows[0].evidence_complete, "{:?}", report.defects);
+    assert!(!report.hosts[0].evidence_complete);
     let lost = ix_board::fleet::tick::LostSource::from_defects(&report.defects, &[], NOW);
     let named: Vec<_> = lost
         .iter()
@@ -793,7 +792,7 @@ fn a_stale_host_series_is_named_without_voiding_the_hosts_lanes() {
     assert_eq!(
         named,
         [
-            ("prometheus", Some("h"), "none"),
+            ("prometheus", Some("h"), "host:h"),
             ("prometheus.host_busy", Some("h"), "none")
         ]
     );
@@ -857,12 +856,46 @@ fn each_lost_fact_voids_only_the_lanes_that_read_it() {
             failure: None,
         });
     }
+    fn lose_source(world: &mut World, source: &str) {
+        world
+            .relay
+            .source_errors
+            .insert(source.to_owned(), "timed out".into());
+    }
     let complete = eleven_lanes().run_final();
     assert_eq!(complete.rows.len(), 11);
     assert!(complete.evidence_complete, "{:?}", complete.defects);
     let all: Vec<String> = complete.rows.iter().map(|row| row.lane.clone()).collect();
     let only_third = vec!["h:w:3".to_owned()];
-    let faults: [(&str, Fault, Vec<String>); 10] = [
+    let faults: [(&str, Fault, Vec<String>); 15] = [
+        (
+            "series age unread",
+            |world| {
+                series_of(world).sample_age = None;
+                lose(world, "prometheus.sample_age");
+            },
+            all.clone(),
+        ),
+        (
+            "series stale",
+            |world| series_of(world).sample_age = Some(Duration::from_secs(180)),
+            all.clone(),
+        ),
+        (
+            "all scopes unread",
+            |world| lose_source(world, "relay.lane_scope"),
+            all.clone(),
+        ),
+        (
+            "activity unread",
+            |world| lose_source(world, "relay.activity"),
+            all.clone(),
+        ),
+        (
+            "registrations unread",
+            |world| lose_source(world, "relay.registrations"),
+            all.clone(),
+        ),
         (
             "host busy omitted",
             |world| series_of(world).busy_ratio = None,
@@ -876,7 +909,7 @@ fn each_lost_fact_voids_only_the_lanes_that_read_it() {
         (
             "probe query failed",
             |world| lose(world, "prometheus.probes"),
-            Vec::new(),
+            all.clone(),
         ),
         (
             "capacity probe failed",
@@ -940,7 +973,10 @@ fn each_lost_fact_voids_only_the_lanes_that_read_it() {
         let mut world = eleven_lanes();
         fault(&mut world);
         let report = world.run_final();
-        assert_eq!(classes(&report), classes(&complete), "{name}");
+        // With no hook evidence at all a lane has no class to keep; only completeness applies.
+        if name != "activity unread" {
+            assert_eq!(classes(&report), classes(&complete), "{name}");
+        }
         assert_eq!(
             incomplete(&report),
             expected,
@@ -971,6 +1007,43 @@ fn a_failed_prometheus_query_keeps_the_hosts_other_series() {
     assert_eq!(read.probes.len(), 1);
     assert!(read.busy_ratio_error.is_some());
     assert!(read.lost.contains_key("prometheus.compile_seconds"));
+}
+
+/// A query that hangs costs its own fact: it gets a share of the host's budget, not all of it.
+#[trace("FR-034-AC-54")]
+#[test]
+fn a_stalled_prometheus_query_keeps_the_hosts_other_series() {
+    struct Stalled(CannedProm, Duration);
+    impl PromQuery for Stalled {
+        fn query(&self, expr: &str) -> Result<String, SourceError> {
+            self.0.query(expr)
+        }
+        fn budget(&self) -> Option<Duration> {
+            Some(self.1)
+        }
+        fn query_within(&self, expr: &str, limit: Duration) -> Result<String, SourceError> {
+            if expr.starts_with("ix_fleet_probe_ok") {
+                std::thread::sleep(limit);
+                return Err(SourceError("timed out".into()));
+            }
+            self.query(expr)
+        }
+    }
+    let budget = Duration::from_secs(2);
+    let source = PrometheusSeries {
+        query: Stalled(
+            CannedProm(BTreeMap::from([(
+                "ix_fleet_config",
+                vector(r#"{"metric":{"name":"working_window"},"value":[1,"300"]}"#),
+            )])),
+            budget,
+        ),
+    };
+    let started = std::time::Instant::now();
+    let read = source.host_series("h").unwrap();
+    assert!(started.elapsed() < budget, "{:?}", started.elapsed());
+    assert!(read.lost.contains_key("prometheus.probes"));
+    assert_eq!(read.config.working_window, Some(Duration::from_secs(300)));
 }
 
 /// A lost action-send read says nothing about any lane.

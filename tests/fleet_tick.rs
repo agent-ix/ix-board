@@ -923,9 +923,9 @@ struct Recording {
 }
 
 impl TickSources for Recording {
-    fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
+    fn assignments(&self) -> Result<ix_board::fleet::tick::AssignmentRead, Unread> {
         self.calls.set(self.calls.get() + 1);
-        Ok(BTreeMap::new())
+        Ok(Default::default())
     }
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
         self.calls.set(self.calls.get() + 1);
@@ -1309,7 +1309,7 @@ fn investigate_lane_never_goes_to_a_blocked_lane_but_to_its_lead() {
 struct FailingAssignments;
 
 impl TickSources for FailingAssignments {
-    fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
+    fn assignments(&self) -> Result<ix_board::fleet::tick::AssignmentRead, Unread> {
         Err(Unread::Failed(SourceError("redis down".to_owned())))
     }
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
