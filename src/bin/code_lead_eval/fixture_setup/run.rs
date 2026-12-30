@@ -2076,53 +2076,72 @@ impl NativeRun {
     ) -> Result<fleet::Settlement> {
         let mut transport = Value::Null;
         let mut protected = Value::Null;
+        let mut last_pending = None;
         let outcome = evidence::poll_at(
             "protected native Fleet receipt settlement",
             Duration::from_secs(65),
             Duration::from_millis(500),
             || {
+                last_pending = None;
                 let until = ix_board::work_scope::now_ms();
-                let mut export = |since: i64| -> Result<Value> {
-                    let output = self
-                        .command(&self.relay)
-                        .args([
-                            "log",
-                            "--receipts",
-                            "--json",
-                            "--since-ms",
-                            &since.to_string(),
-                            "--until-ms",
-                            &until.to_string(),
-                            "--max",
-                            "32",
-                        ])
-                        .output()?;
-                    transport = json!({"original_id":original.original,"exit":output.status.code(),
+                let export =
+                    |since: i64,
+                     retained: &mut Value|
+                     -> Result<(Value, relay_core::receipts::ReceiptExport)> {
+                        let output = self
+                            .command(&self.relay)
+                            .args([
+                                "log",
+                                "--receipts",
+                                "--json",
+                                "--since-ms",
+                                &since.to_string(),
+                                "--until-ms",
+                                &until.to_string(),
+                                "--max",
+                                "32",
+                            ])
+                            .output()?;
+                        *retained = json!({"original_id":original.original,"exit":output.status.code(),
                         "stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)});
-                    Ok(serde_json::from_str(&evidence::stdout(
-                        "read original Fleet receipt stream",
-                        output,
-                    )?)?)
-                };
-                let mut stream = export(original.assigned_at_ms)?;
-                if stream["complete"] != true
-                    && stream["reasons"] == json!(["before_instrumentation"])
-                    && let Some(start) = stream["instrumentation_start_ms"]
-                        .as_i64()
-                        .filter(|start| (original.assigned_at_ms..=until).contains(start))
-                {
-                    stream = export(start)?;
+                        let stream: Value = serde_json::from_str(&evidence::stdout(
+                            "read original Fleet receipt stream",
+                            output,
+                        )?)?;
+                        let page = serde_json::from_value(stream.clone())?;
+                        Ok((stream, page))
+                    };
+                let (mut stream, mut page) = export(original.assigned_at_ms, &mut transport)?;
+                let mut coverage = fleet::receipt_coverage(
+                    &page,
+                    original.assigned_at_ms..=until,
+                    original,
+                    &self.coordinator,
+                )?;
+                if let fleet::ReceiptCoverage::TrimStartup(start) = coverage {
+                    fleet::delivery_chain(&stream, original, &self.coordinator)?;
+                    let initial = transport.clone();
+                    let clipped = export(start, &mut transport);
+                    transport["untrimmed"] = initial;
+                    (stream, page) = clipped?;
+                    coverage =
+                        fleet::receipt_coverage(&page, start..=until, original, &self.coordinator)?;
+                    if page.instrumentation_start_ms != Some(start)
+                        || matches!(coverage, fleet::ReceiptCoverage::TrimStartup(_))
+                    {
+                        return Err("Fleet receipt instrumentation boundary changed while reading the clipped interval".into());
+                    }
                 }
-                if stream["complete"] != true
-                    || stream["has_more"] != false
-                    || !stream["next_cursor"].is_null()
-                {
-                    return Err(
-                        "Fleet receipt export does not cover the complete private interval".into(),
-                    );
+                let chain = fleet::delivery_chain(&stream, original, &self.coordinator)?;
+                if coverage == fleet::ReceiptCoverage::Pending {
+                    last_pending = Some(format!(
+                        "last Fleet receipt coverage reasons={}, pending_observations={}",
+                        json!(page.reasons),
+                        page.pending_observations,
+                    ));
+                    return Ok(None);
                 }
-                let Some(chain) = fleet::delivery_chain(&stream, original, &self.coordinator)?
-                else {
+                let Some(chain) = chain else {
                     return Ok(None);
                 };
                 let output = self
@@ -2149,7 +2168,10 @@ impl NativeRun {
         );
         evidence::write_json(&self.root.join("fleet-delivery-receipts.json"), &transport)?;
         evidence::write_json(&self.root.join("fleet-protected-receipt.json"), &protected)?;
-        outcome
+        match (outcome, last_pending) {
+            (Err(error), Some(pending)) => Err(format!("{error}; {pending}").into()),
+            (outcome, _) => outcome,
+        }
     }
 
     fn verify_fleet_board_read(

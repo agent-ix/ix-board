@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use std::path::Path;
+use std::{ops::RangeInclusive, path::Path};
 
+use relay_core::receipts::{ReceiptCoverageReason, ReceiptExport, ReceiptOutcome};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{Result, evidence};
@@ -19,6 +20,98 @@ pub(super) struct OriginalProof {
     rendered_body_sha256: String,
     sent_at_ms: i64,
     pub(super) assigned_at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReceiptCoverage {
+    Complete,
+    Pending,
+    TrimStartup(i64),
+}
+
+pub(super) fn receipt_coverage(
+    report: &ReceiptExport,
+    requested: RangeInclusive<i64>,
+    original: &OriginalProof,
+    coordinator: &str,
+) -> Result<ReceiptCoverage> {
+    use ReceiptCoverageReason::{BeforeInstrumentation, ObservationPending};
+
+    let (since, until) = requested.into_inner();
+    let unavailable = || {
+        format!(
+            "Fleet receipt export does not cover the complete private interval: reasons={}, pending_observations={}, requested={}..{}, covered={:?}..{:?}",
+            json!(report.reasons),
+            report.pending_observations,
+            report.requested_since_ms,
+            report.requested_until_ms,
+            report.covered_since_ms,
+            report.covered_until_ms,
+        )
+    };
+    let (startup, pending) = match report.reasons.as_slice() {
+        [] => (false, false),
+        [BeforeInstrumentation] => (true, false),
+        [ObservationPending] => (false, true),
+        [BeforeInstrumentation, ObservationPending]
+        | [ObservationPending, BeforeInstrumentation] => (true, true),
+        _ => return Err(unavailable().into()),
+    };
+    let start = report
+        .instrumentation_start_ms
+        .filter(|start| *start > 0 && *start <= until)
+        .ok_or_else(unavailable)?;
+    if report.requested_since_ms != since
+        || report.requested_until_ms != until
+        || report.has_more
+        || report.next_cursor.is_some()
+        || report.retention_boundary_ms > since
+        || report.recording_gap_start_ms.is_some()
+        || report.recording_gap_end_ms.is_some()
+        || (report.pending_observations > 0) != pending
+        || report.complete != report.reasons.is_empty()
+        || (start > since) != startup
+        || report.covered_since_ms != Some(since.max(start))
+        || report.covered_until_ms != Some(until)
+    {
+        return Err(unavailable().into());
+    }
+    if startup {
+        let enqueued_at = original
+            .original
+            .split_once('-')
+            .and_then(|(millis, _)| millis.parse::<i64>().ok());
+        let queue = report.events.iter().map(|row| &row.event).find(|event| {
+            event.original_id == original.original || event.target == original.recipient
+        });
+        // The missing prefix must be entirely before the authenticated enqueue.
+        // An older retained event, retention, or an interrupted write cannot anchor it.
+        if since != original.assigned_at_ms
+            || enqueued_at.is_none_or(|at| !(start..=until).contains(&at))
+            || !queue.is_some_and(|event| {
+                event.original_id == original.original
+                    && event.event_id == format!("{}/enqueue/queued", original.original)
+                    && event.target == original.recipient
+                    && event.sender == coordinator
+                    && event.outcome == ReceiptOutcome::Queued
+                    && event.attempt_id.is_none()
+                    && (start..=until).contains(&event.observed_at_ms)
+                    && event.event_time_ms == Some(event.observed_at_ms)
+            })
+        {
+            return Err(format!(
+                "{}; instrumentation trim lacks the exact Fleet enqueue",
+                unavailable()
+            )
+            .into());
+        }
+        return Ok(ReceiptCoverage::TrimStartup(start));
+    }
+    if pending {
+        Ok(ReceiptCoverage::Pending)
+    } else {
+        Ok(ReceiptCoverage::Complete)
+    }
 }
 
 pub(super) struct Chain<'a> {
@@ -274,7 +367,175 @@ pub(super) fn verify_original(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn pending_export(
+        sent: i64,
+        assigned: i64,
+        queued: i64,
+        started: i64,
+        until: i64,
+        sender: &str,
+    ) -> (OriginalProof, Value) {
+        let original = OriginalProof {
+            original: format!("{queued}-0/1"),
+            recipient: "session/test/fleet".into(),
+            claim_digest: "1a".repeat(32),
+            rendered_body_sha256: "2b".repeat(32),
+            sent_at_ms: sent,
+            assigned_at_ms: assigned,
+        };
+        let reasons = if queued > assigned {
+            json!(["before_instrumentation", "observation_pending"])
+        } else {
+            json!(["observation_pending"])
+        };
+        let report = json!({
+            "requested_since_ms":assigned,"requested_until_ms":until,
+            "covered_since_ms":queued,"covered_until_ms":until,
+            "instrumentation_start_ms":queued,"retention_boundary_ms":assigned-604_800_000,
+            "recording_gap_start_ms":null,"recording_gap_end_ms":null,
+            "pending_observations":1,"complete":false,"reasons":reasons,
+            "next_cursor":null,"has_more":false,
+            "events":[
+                {"cursor":format!("{queued}-0"),"event":{
+                    "event_id":format!("{}/enqueue/queued", original.original),
+                    "original_id":original.original,"attempt_id":null,
+                    "outcome":"queued","sender":sender,"target":original.recipient,
+                    "event_time_ms":queued,"observed_at_ms":queued,"evidence":null,"reason":null,
+                }},
+                {"cursor":format!("{started}-0"),"event":{
+                    "event_id":format!("{}/claim/session/test/fleet/1/attempt_started", original.original),
+                    "original_id":original.original,"attempt_id":"claim/session/test/fleet/1",
+                    "outcome":"attempt_started","sender":sender,"target":original.recipient,
+                    "event_time_ms":started,"observed_at_ms":started,"evidence":null,"reason":null,
+                }}
+            ],
+        });
+        (original, report)
+    }
+
+    #[test]
+    fn fleet_startup_and_pending_exports_follow_the_observed_b4_and_c_sequence() {
+        let session = "01a2c757-1c71-7612-b668-91d4732061c6";
+        let turn = "01a2c758-1111-7111-8111-123456789abc";
+        let client = "01a2c758-2222-7222-8222-123456789abc";
+        for (sent, assigned, queued, started, until, sender) in [
+            (
+                1_798_648_127_188,
+                1_798_648_127_188,
+                1_798_648_127_189,
+                1_798_648_130_351,
+                1_798_648_130_823,
+                "titan:bd-b4-shared:coordinator",
+            ),
+            (
+                1_798_648_120_808,
+                1_798_648_120_809,
+                1_798_648_120_809,
+                1_798_648_123_011,
+                1_798_648_123_479,
+                "titan:swm1500-shared-c-dry:coordinator",
+            ),
+        ] {
+            let (original, mut report) =
+                pending_export(sent, assigned, queued, started, until, sender);
+            let classify = |value: &Value, since, end| {
+                receipt_coverage(
+                    &serde_json::from_value(value.clone()).unwrap(),
+                    since..=end,
+                    &original,
+                    sender,
+                )
+            };
+            if assigned < queued {
+                assert_eq!(
+                    classify(&report, assigned, until).unwrap(),
+                    ReceiptCoverage::TrimStartup(queued)
+                );
+                report["requested_since_ms"] = json!(queued);
+                report["reasons"] = json!(["observation_pending"]);
+            }
+            assert_eq!(
+                classify(&report, queued, until).unwrap(),
+                ReceiptCoverage::Pending
+            );
+            let waiting = delivery_chain(&report, &original, sender).unwrap().unwrap();
+            let ack = until + 20;
+            let receipt = json!({
+                "schema":1,"recipient":original.recipient,"session":session,"batch":1,
+                "claim":{"original_id":original.original,"attempt_id":waiting.attempt},"acceptance":null,
+                "consumed":{"session":session,"turn":turn,"client_message":client,"first_observed_at_ms":ack-1},
+            });
+            assert!(
+                settlement(&receipt, &original, session, &waiting)
+                    .unwrap()
+                    .is_none()
+            );
+            report["requested_until_ms"] = json!(ack + 1);
+            report["covered_until_ms"] = json!(ack + 1);
+            report["complete"] = json!(true);
+            report["pending_observations"] = json!(0);
+            report["reasons"] = json!([]);
+            report["events"].as_array_mut().unwrap().push(json!({
+                "cursor":format!("{ack}-0"),"event":{
+                    "event_id":format!("{}/claim/session/test/fleet/1/acknowledged", original.original),
+                    "original_id":original.original,"attempt_id":"claim/session/test/fleet/1",
+                    "outcome":"acknowledged","sender":sender,"target":original.recipient,
+                    "event_time_ms":ack,"observed_at_ms":ack,"evidence":null,"reason":null,
+                },
+            }));
+            assert_eq!(
+                classify(&report, queued, ack + 1).unwrap(),
+                ReceiptCoverage::Complete
+            );
+            let settled = delivery_chain(&report, &original, sender).unwrap().unwrap();
+            let proof = settlement(&receipt, &original, session, &settled)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (proof.turn.as_str(), proof.client_message.as_str()),
+                (turn, client)
+            );
+        }
+    }
+
+    #[test]
+    fn fleet_export_rejects_unanchored_trim_unknown_coverage_and_partial_pages() {
+        let (original, mut report) = pending_export(20, 20, 21, 25, 30, "coordinator");
+        let classify = |value: &Value| {
+            let page = serde_json::from_value(value.clone())?;
+            receipt_coverage(&page, 20..=30, &original, "coordinator")
+        };
+        let mut missing = report.clone();
+        missing["events"][0]["event"]["sender"] = json!("other-sender");
+        assert!(
+            classify(&missing)
+                .unwrap_err()
+                .to_string()
+                .contains("exact Fleet enqueue")
+        );
+        missing = report.clone();
+        missing["instrumentation_start_ms"] = json!(22);
+        missing["covered_since_ms"] = json!(22);
+        assert!(classify(&missing).is_err());
+        for reason in [
+            "recording_gap",
+            "retention",
+            "source_unavailable",
+            "cursor_evicted",
+            "unknown",
+        ] {
+            let mut broken = report.clone();
+            broken["reasons"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(reason));
+            assert!(classify(&broken).unwrap_err().to_string().contains(reason));
+        }
+        report["has_more"] = json!(true);
+        report["next_cursor"] = json!("25-0");
+        assert!(classify(&report).is_err());
+    }
 
     #[test]
     fn protected_consumption_without_queue_acceptance_requires_an_exact_ack() {
