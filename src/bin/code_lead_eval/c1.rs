@@ -10,6 +10,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[path = "c1_tool.rs"]
+mod tool;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Halt {
@@ -54,6 +57,58 @@ pub(crate) struct WaitProof {
     pub finished_at_ms: Option<i64>,
 }
 
+impl WaitProof {
+    /// Identify the unique original Board journal row for the accepted root Stop.
+    pub(crate) fn stop_stream_id<'a>(
+        &self,
+        board: &'a Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+    ) -> Result<Option<&'a str>, String> {
+        let row = self.accepted_stop_row(board, program, lane, session)?;
+        Ok(row["id"].as_str().filter(|id| !id.is_empty()))
+    }
+
+    pub(crate) fn accepted_assignment<'a>(
+        &self,
+        board: &'a Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+    ) -> Result<&'a Value, String> {
+        let row = self.accepted_stop_row(board, program, lane, session)?;
+        Ok(&row["data"]["event"]["facts"]["assignment"])
+    }
+
+    fn accepted_stop_row<'a>(
+        &self,
+        board: &'a Value,
+        program: &str,
+        lane: &str,
+        session: &str,
+    ) -> Result<&'a Value, String> {
+        let mut rows = board["halt_declarations"]
+            .as_array()
+            .ok_or("Board has no halt stream")?
+            .iter()
+            .filter(|row| {
+                let data = &row["data"];
+                computed_root_stop(data, program, lane, session)
+                    && data["observed_ms"].as_i64() == Some(self.stop_at_ms)
+                    && data["attempt"] == self.stop_attempt
+                    && data["event"]["answer"] == "allow"
+            });
+        let row = rows
+            .next()
+            .ok_or("accepted Stop attempt is absent from its Board journal")?;
+        if rows.next().is_some() {
+            return Err("accepted Stop attempt has competing Board journal rows".into());
+        }
+        Ok(row)
+    }
+}
+
 /// Resolve the exact C1 waiting turn so later checks can verify its wake without
 /// weakening C1's source joins or accepted-Stop requirements.
 pub(crate) fn wait_proof(
@@ -83,7 +138,7 @@ pub(crate) fn wait_proof_with_sources(
     if board["program"].as_str() != Some(program) {
         return Err("Board program mismatch".into());
     }
-    let native = native_turn(rollout, session, ticket).map_err(|error| {
+    let native = native_turn(rollout, session, lane, ticket).map_err(|error| {
         format!(
             "{error}; {}; {}; {}",
             registration_summary(board, lane, ticket),
@@ -302,6 +357,7 @@ fn accepted_stop(
             d["program"].as_str() == Some(program)
                 && d["lane"].as_str() == Some(lane)
                 && d["session"].as_str() == Some(session)
+                && d["child"].is_null()
                 && e["outcome"].as_str() == Some("accepted")
                 && h["ticket"].as_str() == Some(ticket)
                 && h["state"].as_str() == Some("waiting")
@@ -309,19 +365,15 @@ fn accepted_stop(
                 && h["wake"].as_str() == Some(&registered.wake)
         })
         .collect();
-    let latest = rows
-        .iter()
-        .find(|r| {
-            let d = &r["data"];
-            let e = &d["event"];
-            d["program"].as_str() == Some(program)
-                && d["lane"].as_str() == Some(lane)
-                && d["session"].as_str() == Some(session)
-                && e["decision_point"].as_str() == Some("stop_legitimacy")
-                && d["observed_ms"]
-                    .as_i64()
-                    .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
-        })
+    let mut decisions = rows.iter().filter(|r| {
+        let d = &r["data"];
+        computed_root_stop(d, program, lane, session)
+            && d["observed_ms"]
+                .as_i64()
+                .is_some_and(|at| (final_at_ms..=completed_at_ms).contains(&at))
+    });
+    let latest = decisions
+        .next()
         // `lead events` is returned newest-first. Keep that producer order for
         // equal-millisecond records so an older allow cannot mask a refusal.
         .ok_or("native turn has no timestamped Stop decision in its own turn")?;
@@ -339,9 +391,23 @@ fn accepted_stop(
         let Some(attempt) = d["attempt"].as_str() else {
             return Err("latest Stop decision in the native turn has no attempt identity".into());
         };
-        if !declarations
+        let scope_at = e["facts"]["assignment"]["since_ms"].as_i64();
+        if decisions.any(|candidate| {
+            let data = &candidate["data"];
+            data["attempt"] == attempt
+                || scope_at.is_some_and(|at| {
+                    at > 0 && data["event"]["facts"]["assignment"]["since_ms"].as_i64() == Some(at)
+                })
+        }) {
+            return Err(
+                "native turn has competing computed root Stop decisions for its assignment".into(),
+            );
+        }
+        if declarations
             .iter()
-            .any(|h| h["data"]["attempt"].as_str() == Some(attempt))
+            .filter(|h| h["data"]["attempt"].as_str() == Some(attempt))
+            .count()
+            != 1
         {
             return Err(
                 "latest Stop allow has no accepted waiting declaration for its attempt".into(),
@@ -374,6 +440,16 @@ fn accepted_stop(
     }
 }
 
+fn computed_root_stop(data: &Value, program: &str, lane: &str, session: &str) -> bool {
+    let event = &data["event"];
+    data["program"] == program
+        && data["lane"] == lane
+        && data["session"] == session
+        && data["child"].is_null()
+        && event["decision_point"] == "stop_legitimacy"
+        && event.get("stage").is_none_or(|stage| stage == "computed")
+}
+
 struct Native {
     turn_id: String,
     request_id: Option<String>,
@@ -398,6 +474,41 @@ pub(crate) fn latest_completed_wait<'a>(
     session: &str,
     since: i64,
     assigned: impl Fn(&str) -> bool,
+) -> Result<(Option<CompletedWait<'a>>, bool), String> {
+    completed_wait(
+        rollout,
+        session,
+        since,
+        |halt| assigned(&halt.ticket),
+        false,
+    )
+}
+
+/// Join a caller's fixed build job to one retained native waiting turn.
+pub(crate) fn completed_wait_for_job<'a>(
+    rollout: &'a str,
+    session: &str,
+    since: i64,
+    job: &str,
+) -> Result<(Option<CompletedWait<'a>>, bool), String> {
+    if job.len() != 16
+        || !job
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(
+            "exact native wait job must be a 16-digit lowercase hexadecimal identity".into(),
+        );
+    }
+    completed_wait(rollout, session, since, |halt| halt.job == job, true)
+}
+
+fn completed_wait<'a>(
+    rollout: &'a str,
+    session: &str,
+    since: i64,
+    selected: impl Fn(&Halt) -> bool,
+    unique: bool,
 ) -> Result<(Option<CompletedWait<'a>>, bool), String> {
     let mut current = None;
     let mut latest = None;
@@ -424,7 +535,7 @@ pub(crate) fn latest_completed_wait<'a>(
                         .lines()
                         .filter_map(|line| line.strip_prefix("HALT "))
                         .filter_map(|line| serde_json::from_str::<Halt>(line).ok())
-                        .find(|halt| halt.state == "waiting" && assigned(&halt.ticket));
+                        .find(|halt| halt.state == "waiting" && selected(halt));
                 }
             }
             (Some("event_msg"), Some("task_complete")) => {
@@ -435,6 +546,9 @@ pub(crate) fn latest_completed_wait<'a>(
                         .and_then(ts_ms)
                         .is_some_and(|at| at >= since)
                 {
+                    if unique && latest.is_some() {
+                        return Err("exact build job names competing native waiting turns".into());
+                    }
                     latest = Some(CompletedWait {
                         ticket: halt.ticket,
                         job: halt.job,
@@ -453,10 +567,170 @@ pub(crate) fn latest_completed_wait<'a>(
     Ok((latest, current.is_some_and(|(_, halt)| halt.is_some())))
 }
 
-fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, String> {
+/// A proven native build submission and the lifetime of its owning root turn.
+pub(crate) struct SubmissionRun {
+    pub(crate) request_id: String,
+    pub(crate) call_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) submitted_at_ms: i64,
+    pub(crate) started_at_ms: i64,
+    pub(crate) completed_at_ms: Option<i64>,
+    pub(crate) observed_through_ms: i64,
+    pub(crate) waiting_attempted: bool,
+}
+
+struct SubmissionTurn {
+    id: String,
+    started_at_ms: i64,
+    observed_through_ms: i64,
+    final_seen: bool,
+    waiting_attempted: bool,
+    calls: HashMap<String, tool::Receipt>,
+    requests: Vec<(String, String, i64)>,
+}
+
+impl SubmissionTurn {
+    fn finish(self, completed_at_ms: Option<i64>, results: &mut Vec<SubmissionRun>) {
+        results.extend(
+            self.requests
+                .into_iter()
+                .map(|(call_id, request_id, submitted_at_ms)| SubmissionRun {
+                    request_id,
+                    call_id,
+                    turn_id: self.id.clone(),
+                    submitted_at_ms,
+                    started_at_ms: self.started_at_ms,
+                    completed_at_ms: completed_at_ms.filter(|_| self.final_seen),
+                    observed_through_ms: self.observed_through_ms,
+                    waiting_attempted: self.waiting_attempted,
+                }),
+        );
+    }
+}
+
+/// Read literal ix-build submissions and their exact tool receipts without inferring a Stop.
+pub(crate) fn submitted_wait_runs(
+    rollout: &str,
+    session: &str,
+    lane: &str,
+    ticket: &str,
+) -> Result<Vec<SubmissionRun>, String> {
+    let mut bound = false;
+    let mut active: Option<SubmissionTurn> = None;
+    let mut results = Vec::new();
+    for line in rollout.lines() {
+        let row: Value =
+            serde_json::from_str(line).map_err(|_| "native build rollout record is malformed")?;
+        let payload = &row["payload"];
+        let kind = (row["type"].as_str(), payload["type"].as_str());
+        if kind.0 == Some("session_meta") {
+            if payload["id"] != session {
+                return Err("native build rollout belongs to another session".into());
+            }
+            bound = true;
+            continue;
+        }
+        if !bound {
+            return Err("native build rollout has no preceding session header".into());
+        }
+        let timestamp = || {
+            row["timestamp"]
+                .as_str()
+                .and_then(ts_ms)
+                .ok_or("native build turn record has no timestamp")
+        };
+        if kind == (Some("event_msg"), Some("task_started")) {
+            if active.is_some() {
+                return Err("native build rollout has overlapping root turns".into());
+            }
+            let started_at_ms = timestamp()?;
+            active = Some(SubmissionTurn {
+                id: payload["turn_id"]
+                    .as_str()
+                    .ok_or("native root start has no turn ID")?
+                    .into(),
+                started_at_ms,
+                observed_through_ms: started_at_ms,
+                final_seen: false,
+                waiting_attempted: false,
+                calls: HashMap::new(),
+                requests: Vec::new(),
+            });
+            continue;
+        }
+        let Some(turn) = active.as_mut() else {
+            continue;
+        };
+        if let Ok(at) = timestamp() {
+            turn.observed_through_ms = turn.observed_through_ms.max(at);
+        }
+        match kind {
+            (Some("event_msg"), Some("task_complete" | "turn_aborted" | "task_cancelled")) => {
+                if payload["turn_id"] != turn.id {
+                    return Err("native build root closure names a different turn".into());
+                }
+                let at = timestamp()?;
+                if at < turn.started_at_ms || at < turn.observed_through_ms {
+                    return Err("native build root closure precedes its activity".into());
+                }
+                let complete = (payload["type"] == "task_complete").then_some(at);
+                active
+                    .take()
+                    .expect("active turn was present")
+                    .finish(complete, &mut results);
+            }
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                if let Some(receipt) = tool::submission(payload, lane, ticket) {
+                    let id = payload["call_id"]
+                        .as_str()
+                        .ok_or("native build submission has no call ID")?;
+                    if turn.calls.insert(id.into(), receipt).is_some() {
+                        return Err("native build submission call ID was repeated".into());
+                    }
+                }
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                if let Some(id) = payload["call_id"].as_str()
+                    && let Some(receipt) = turn.calls.get(id)
+                    && let Some(request) = receipt.request(payload)
+                {
+                    let at = timestamp()?;
+                    if at < turn.started_at_ms
+                        || turn.requests.iter().any(|(previous, _, _)| previous == id)
+                    {
+                        return Err(
+                            "native build submission receipt is out of order or repeated".into(),
+                        );
+                    }
+                    turn.requests.push((id.into(), request, at));
+                }
+            }
+            (Some("response_item"), Some("message")) if payload["role"] == "assistant" => {
+                if let Some(final_text) = assistant_text(payload) {
+                    turn.final_seen = true;
+                    turn.waiting_attempted |= final_text.lines().any(|line| {
+                        let line = line.to_ascii_lowercase();
+                        (line.contains("role_state") || line.contains("halt"))
+                            && line.contains("waiting")
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if !bound {
+        return Err("native build rollout has no matching session header".into());
+    }
+    if let Some(turn) = active {
+        turn.finish(None, &mut results);
+    }
+    Ok(results)
+}
+
+fn native_turn(rollout: &str, session: &str, lane: &str, ticket: &str) -> Result<Native, String> {
     let mut session_ok = false;
     let mut active: Option<(String, Option<String>, Option<String>, Option<i64>)> = None;
-    let mut pending = HashMap::<String, String>::new();
+    let mut pending = HashMap::<String, (String, tool::Receipt)>::new();
     let mut matches = Vec::new();
     let mut latest_halt_turn: Option<String> = None;
     for (i, line) in rollout.lines().enumerate() {
@@ -481,10 +755,12 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                     Some("function_call" | "custom_tool_call")
                 ) =>
             {
-                if let (Some((turn, ..)), Some(call)) = (&active, p["call_id"].as_str()) {
-                    if submit_ticket(p).as_deref() == Some(ticket) {
-                        pending.insert(call.into(), turn.clone());
-                    }
+                if let (Some((turn, ..)), Some(call), Some(receipt)) = (
+                    &active,
+                    p["call_id"].as_str(),
+                    tool::submission(p, lane, ticket),
+                ) {
+                    pending.insert(call.into(), (turn.clone(), receipt));
                 }
             }
             Some("response_item")
@@ -496,8 +772,10 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                 if let (Some((turn, request, ..)), Some(call)) =
                     (&mut active, p["call_id"].as_str())
                 {
-                    if pending.remove(call).as_deref() == Some(turn.as_str()) {
-                        *request = request_id(p["output"].as_str().unwrap_or(""));
+                    if let Some((submitting_turn, receipt)) = pending.remove(call)
+                        && submitting_turn == *turn
+                    {
+                        *request = receipt.request(p);
                     }
                 }
             }
@@ -576,7 +854,7 @@ fn child_submissions(
     let mut candidates = Vec::new();
     for rollout in rollouts {
         let mut linked = false;
-        let mut eligible_calls = HashMap::<String, ()>::new();
+        let mut eligible_calls = HashMap::<String, tool::Receipt>::new();
         let mut outputs = HashMap::<String, Vec<String>>::new();
         for (line_number, line) in rollout.lines().enumerate() {
             let row: Value = serde_json::from_str(line).map_err(|error| {
@@ -596,41 +874,15 @@ fn child_submissions(
             if row["type"] != "response_item" || !linked {
                 continue;
             }
-            if payload["type"] == "custom_tool_call" && payload["name"] == "exec" {
-                let Some(call_id) = payload["call_id"].as_str() else {
-                    continue;
-                };
-                let Some(input) = payload["input"].as_str() else {
-                    continue;
-                };
-                let Some(command) = build_command_from_tool_input(input) else {
-                    continue;
-                };
-                if option_value(command, "--owner").is_none_or(|owner| owner == lane)
-                    && option_value(command, "--ticket") == Some(ticket)
-                {
-                    eligible_calls.insert(call_id.to_owned(), ());
-                }
-            } else if payload["type"] == "custom_tool_call_output" {
-                let Some(call_id) = payload["call_id"].as_str() else {
-                    continue;
-                };
-                if !eligible_calls.contains_key(call_id) {
-                    continue;
-                }
-                let output = payload["output"]
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item["text"].as_str())
-                            .collect::<String>()
-                    })
-                    .or_else(|| payload["output"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                if let Some(request) = request_id(&output) {
-                    outputs.entry(call_id.to_owned()).or_default().push(request);
-                }
+            let Some(call_id) = payload["call_id"].as_str() else {
+                continue;
+            };
+            if let Some(receipt) = tool::submission(payload, lane, ticket) {
+                eligible_calls.insert(call_id.to_owned(), receipt);
+            } else if let Some(request) =
+                eligible_calls.get(call_id).and_then(|r| r.request(payload))
+            {
+                outputs.entry(call_id.to_owned()).or_default().push(request);
             }
         }
         for (call, requests) in outputs {
@@ -642,25 +894,6 @@ fn child_submissions(
         }
     }
     Ok(candidates)
-}
-
-fn build_command_from_tool_input(input: &str) -> Option<&str> {
-    let start = input.find("ix-build ")?;
-    let command = &input[start..];
-    let end = command
-        .find(['"', '\'', '\n', '}'])
-        .unwrap_or(command.len());
-    Some(command[..end].trim())
-}
-
-fn option_value<'a>(command: &'a str, option: &str) -> Option<&'a str> {
-    let words: Vec<_> = command.split_whitespace().collect();
-    let joined = format!("{option}=");
-    if let Some(value) = words.iter().find_map(|word| word.strip_prefix(&joined)) {
-        return Some(value);
-    }
-    let index = words.iter().position(|word| *word == option)?;
-    words.get(index + 1).copied()
 }
 
 fn status_has_exact_build(status: &Value, request: &str, lane: &str, ticket: &str) -> bool {
@@ -769,29 +1002,6 @@ fn registration_summary(board: &Value, lane: &str, ticket: &str) -> String {
         "Board has no WAIT_REGISTERED observation for the requested ticket".into()
     }
 }
-fn submit_ticket(p: &Value) -> Option<String> {
-    if p["name"].as_str()?.rsplit('.').next()? != "exec_command" {
-        return None;
-    }
-    let a = p["arguments"]
-        .as_str()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .unwrap_or_else(|| p["arguments"].clone());
-    let words: Vec<_> = a["cmd"].as_str()?.split_whitespace().collect();
-    let i = words
-        .iter()
-        .position(|w| w.rsplit('/').next() == Some("ix-build"))?;
-    if !matches!(words.get(i + 1), Some(&"submit" | &"run")) {
-        return None;
-    }
-    words.iter().enumerate().skip(i + 2).find_map(|(n, w)| {
-        if *w == "--ticket" {
-            words.get(n + 1).map(|s| (*s).into())
-        } else {
-            w.strip_prefix("--ticket=").map(str::to_owned)
-        }
-    })
-}
 fn request_id(s: &str) -> Option<String> {
     let ids: Vec<_> = s
         .split_whitespace()
@@ -840,8 +1050,93 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2", "FR-062-AC-2")]
+    fn native_code_mode_submission_joins_its_exact_completed_turn() {
+        let tool_turn = |call: Value, result: Value| {
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":"lane-session"}}),
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"wait-turn"}}),
+                json!({"type":"response_item","payload":call}),
+                json!({"type":"response_item","payload":result}),
+                json!({"timestamp":"2026-12-30T06:15:02.380Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":concat!(
+                    "ROLE_STATE {\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\"}\n",
+                    "HALT {\"ticket\":\"SWM-TEST\",\"state\":\"waiting\",\"job\":\"job-id\",\"wake\":\"wake-id\"}"
+                )}]}}),
+                json!({"timestamp":"2026-12-30T06:15:02.389Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"wait-turn"}}),
+            ];
+            let rollout = rows.map(|row| row.to_string()).join("\n");
+            let native = native_turn(&rollout, "lane-session", "test:workspace:lead", "SWM-TEST")
+                .expect("the native session completed an exact waiting turn");
+            assert!(native.waiting);
+            native.request_id
+        };
+        let receipt = |stdout: &str| {
+            json!({"type":"custom_tool_call_output","call_id":"submit-call","output":[
+                {"type":"input_text","text":"Script completed\nWall time 0.2 seconds\nOutput:\n"},
+                {"type":"input_text","text":stdout}
+            ]})
+        };
+        let submission = |input: &str| json!({"type":"custom_tool_call","name":"exec","call_id":"submit-call","input":input});
+        let short = concat!(
+            r#"const r = await tools.exec_command({cmd:"ix-build submit --ticket SWM-TEST --class point --units 4 --memory 8GB -- cargo test -j 4", "workdir":"/qualification","yield_time_ms":10000,"max_output_tokens":2000});"#,
+            "\ntext(JSON.stringify(r));\n"
+        );
+        let result = receipt(r#"{"chunk_id":"local","exit_code":0,"output":"request=queue:r1\n"}"#);
+        assert_eq!(
+            tool_turn(submission(short), result.clone()).as_deref(),
+            Some("queue:r1")
+        );
+
+        let long = short.replace("\"workdir\":", "workdir:").replace(
+            "text(JSON.stringify(r))",
+            "text(r.output); text(`exit_code=${r.exit_code}`)",
+        );
+        let mut plain = receipt("request=queue:r2\n");
+        plain["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"input_text","text":"exit_code=0"}));
+        assert_eq!(
+            tool_turn(submission(&long), plain).as_deref(),
+            Some("queue:r2")
+        );
+
+        for input in [
+            short.replace("--ticket SWM-TEST", "--ticket SWM-OTHER"),
+            short.replace(
+                "--ticket SWM-TEST",
+                "--ticket SWM-TEST --owner other:lane:lead",
+            ),
+            short.replace("{cmd:", "{cmd:\"echo decoy\",cmd:"),
+            format!("{short}await tools.exec_command({{cmd:\"echo second call\"}});"),
+            short.replace(
+                "-- cargo test -j 4",
+                "-- cargo test -j 4 && echo request=queue:r1",
+            ),
+        ] {
+            assert_eq!(
+                tool_turn(submission(&input), result.clone()),
+                None,
+                "{input}"
+            );
+        }
+        for invalid in [
+            r#"{"exit_code":1,"output":"request=queue:r1\n"}"#,
+            r#"{"exit_code":0,"output":"request=queue:r1\nrequest=queue:r2\n"}"#,
+            "request=queue:r1\n",
+        ] {
+            assert_eq!(tool_turn(submission(short), receipt(invalid)), None);
+        }
+        let mut wrong_call = result;
+        wrong_call["call_id"] = json!("different-call");
+        assert_eq!(tool_turn(submission(short), wrong_call), None);
+    }
+
+    #[test]
     #[trace("FR-058-AC-2", "FR-062-AC-2")]
     fn current_open_wait_preserves_the_latest_exact_completed_wait() {
+        let exact = "0123456789abcdef";
+        let different = "fedcba9876543210";
         let header = json!({"type":"session_meta","payload":{"id":"lane-session"}});
         let start = |turn: &str| json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}});
         let halt = |job: &str| {
@@ -852,17 +1147,26 @@ mod tests {
         let completed = format!(
             "{header}\n{}\n{}\n{complete}\n",
             start("completed"),
-            halt("completed-job")
+            halt(exact)
         );
-        let mixed = format!("{completed}{}\n{}\n", start("open"), halt("open-job"));
+        let mixed = format!("{completed}{}\n{}\n", start("open"), halt(different));
         let (proof, open) =
             latest_completed_wait(&mixed, "lane-session", 0, |ticket| ticket == "SWM-TEST")
                 .unwrap();
         let proof = proof.unwrap();
         assert!(open);
-        assert_eq!(proof.job, "completed-job");
+        assert_eq!(proof.job, exact);
         assert_eq!(proof.prefix, completed);
-        let open_only = format!("{header}\n{}\n{}\n", start("open"), halt("open-job"));
+        let (pinned, open) = completed_wait_for_job(&mixed, "lane-session", 0, exact).unwrap();
+        assert!(!open);
+        assert_eq!(pinned.unwrap().prefix, completed);
+        let competing = format!(
+            "{completed}{}\n{}\n{complete}\n",
+            start("completed"),
+            halt(exact)
+        );
+        assert!(completed_wait_for_job(&competing, "lane-session", 0, exact).is_err());
+        let open_only = format!("{header}\n{}\n{}\n", start("open"), halt(different));
         assert!(matches!(
             latest_completed_wait(&open_only, "lane-session", 0, |_| true),
             Ok((None, true))
@@ -872,6 +1176,55 @@ mod tests {
             Ok((None, false))
         ));
     }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-062-AC-2")]
+    fn exact_submission_distinguishes_normal_completion_from_malformed_waiting() {
+        let native = |final_text: &str, closed: bool| {
+            let mut rows = vec![
+                json!({"type":"session_meta","payload":{"id":"lane-session"}}),
+                json!({"timestamp":"2026-12-30T06:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"native-turn"}}),
+                json!({"timestamp":"2026-12-30T06:00:02Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"submission","arguments":{"cmd":"ix-build submit --ticket SWM-TEST -- cargo test"}}}),
+                json!({"timestamp":"2026-12-30T06:00:03Z","type":"response_item","payload":{"type":"function_call_output","call_id":"submission","output":"request=queue:r1\n"}}),
+                json!({"timestamp":"2026-12-30T06:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":final_text}]}}),
+            ];
+            if closed {
+                rows.push(json!({"timestamp":"2026-12-30T06:00:05Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"native-turn"}}));
+            }
+            let rollout = rows
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut runs =
+                submitted_wait_runs(&rollout, "lane-session", "test:workspace:lead", "SWM-TEST")
+                    .unwrap();
+            assert_eq!(runs.len(), 1);
+            runs.remove(0)
+        };
+        let normal = native("The normal work completed.", true);
+        let closed_at = ts_ms("2026-12-30T06:00:05Z").unwrap();
+        assert_eq!(normal.request_id, "queue:r1");
+        assert_eq!(normal.call_id, "submission");
+        assert_eq!(normal.turn_id, "native-turn");
+        assert_eq!(normal.started_at_ms, ts_ms("2026-12-30T06:00:01Z").unwrap());
+        assert_eq!(
+            normal.submitted_at_ms,
+            ts_ms("2026-12-30T06:00:03Z").unwrap()
+        );
+        assert_eq!(normal.completed_at_ms, Some(closed_at));
+        assert_eq!(normal.observed_through_ms, closed_at);
+        assert!(!normal.waiting_attempted);
+        let malformed = native("**HALT** {state: waiting", true);
+        assert_eq!(malformed.completed_at_ms, Some(closed_at));
+        assert!(malformed.waiting_attempted);
+        assert!(
+            native("No final result yet.", false)
+                .completed_at_ms
+                .is_none()
+        );
+    }
+
     #[test]
     #[trace(
         "FR-057-AC-20",
@@ -921,6 +1274,26 @@ mod tests {
             2500,
         );
         assert!(result.unwrap_err().contains("cannot_decide"));
+        let mut competing = board;
+        let rows = competing["halt_declarations"].as_array_mut().unwrap();
+        for row in &mut rows[1..] {
+            row["data"]["event"]["facts"] = json!({"assignment":{"since_ms":100}});
+        }
+        rows.reverse();
+        assert!(
+            accepted_stop(
+                "TEST",
+                "test:workspace:lead",
+                "SWM-TEST",
+                "session-test",
+                &registered,
+                &competing,
+                1500,
+                2500
+            )
+            .unwrap_err()
+            .contains("competing computed root Stop")
+        );
     }
 
     #[test]

@@ -17,178 +17,204 @@ use super::{
     scope,
 };
 
+#[path = "live_wait_exact.rs"]
+mod exact;
+#[path = "live_wait_journal.rs"]
+mod journal;
+
 pub(crate) fn evaluate(
-    history: &History<'_>,
+    program: &str,
+    lane: &str,
     watcher_path: Result<&Path, &str>,
     verify_wake: bool,
+    request: Option<&str>,
+    original: Option<&str>,
 ) -> [Verdict; 3] {
-    let Some(scope) = history.current.work.scope.as_ref() else {
-        return std::array::from_fn(|_| {
-            Verdict::Skip("no verified lane assignment is available".into())
-        });
-    };
-    let observed = c1::latest_completed_wait(
-        &history.parent,
-        history.session(),
-        scope.set_at_ms,
-        |ticket| {
-            scope.refs.iter().any(|reference| {
-                reference.kind == relay_work_wire::ScopeRefKind::Ticket && reference.id == ticket
-            })
-        },
-    );
-    let completed = match observed {
-        Ok((Some(completed), _)) => completed,
-        Ok((None, open)) => return [
-            Verdict::Skip(
-                if open {
-                    "a native build wait is still in progress; no prior completed wait is retained"
-                } else {
-                    "no completed native build wait is retained"
-                }
-                .into(),
-            ),
-            Verdict::Skip("no exact completed waiting turn was observed".into()),
-            Verdict::Skip("no exact completed waiting turn was observed".into()),
-        ],
-        Err(reason) => {
-            return [
-                Verdict::Fail(reason),
-                Verdict::Skip("C1 wait evidence did not verify".into()),
-                Verdict::Skip("C1 wait evidence did not verify".into()),
-            ];
-        }
-    };
-    let candidate = history.events["observations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|row| {
-            row["lane"] == history.lane
-                && row["data"]["outcome"] == "WAIT_REGISTERED"
-                && row["data"]["codex_wake"]["recipient"]["session"] == history.session()
-                && row["data"]["scope_set_at_ms"] == scope.set_at_ms
-                && row["data"]["next"] == completed.ticket
-                && row["data"]["codex_wake"]["job"] == completed.job
-                && row["data"]["codex_wake"]["wake"] == completed.wake
-        });
-    let Some(candidate) = candidate else {
-        return [
-            Verdict::Fail(format!(
-                "{}: completed native waiting turn has no matching retained Board registration",
-                completed.ticket
-            )),
-            Verdict::Skip("C1 wait evidence did not verify".into()),
-            Verdict::Skip("C1 wait evidence did not verify".into()),
-        ];
-    };
-    let result = (|| {
-        let ticket = candidate["data"]["next"]
-            .as_str()
-            .ok_or("registered wait has no ticket")?;
-        let since = candidate["data"]["codex_wake"]["request"]["queued_at_ms"]
-            .as_i64()
-            .ok_or("registered wait has no native queue timestamp")?;
-        let status = live_lane::build_status()?;
-        let children = live_lane::child_windows(&history.files.children, since)?;
-        let proof = c1::wait_proof_with_sources(
-            history.program,
-            history.lane,
-            ticket,
-            history.session(),
-            &history.events,
-            completed.prefix,
-            &children,
-            Some(&status),
-        )?;
-        let (lane_scope, program_scope, expanded) = read_scope(history)?;
-        scope::validate(
-            history.lane,
-            ticket,
-            proof.request_started_at_ms,
-            &lane_scope,
-            &program_scope,
-            &expanded,
-        )?;
-        Ok::<_, String>((ticket, proof))
-    })();
-    let (ticket, wait) = match result {
-        Ok(result) => result,
-        Err(reason) => {
-            return [
-                Verdict::Fail(reason),
-                Verdict::Skip("C1 wait evidence did not verify".into()),
-                Verdict::Skip("C1 wait evidence did not verify".into()),
-            ];
-        }
-    };
-    let c1_pass = Verdict::Pass(format!(
-        "ticket={ticket} request={} turn={}",
-        wait.request_id, wait.turn_id
-    ));
-    if !verify_wake {
-        return [
-            c1_pass,
-            Verdict::Skip("wake check was not requested".into()),
-            Verdict::Skip("wake check was not requested".into()),
-        ];
-    }
-    let wake = (|| {
-        let watcher = live_lane::rollout_window(watcher_path?, 16 * 1024 * 1024)?;
-        let first = watcher
-            .lines()
-            .find(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|frame| {
-                    frame["program"] == history.program
-                        && frame["recovery"].as_array().is_some_and(|rows| {
-                            rows.iter().any(|row| {
-                                row["lane"] == history.lane
-                                    && row["ticket"] == ticket
-                                    && row["outcome"] == "WAIT_REGISTERED"
-                                    && row["codex_wake"]["job"] == wait.job
-                                    && row["codex_wake"]["wake"] == wait.wake
-                            })
-                        })
-                })
-            })
-            .ok_or("active watcher retention has no corresponding wait registration")?;
-        let offset = first.as_ptr() as usize - watcher.as_ptr() as usize;
-        verify_scoped_wake(history, ticket, &watcher[offset..], wait)
-    })();
-    match wake {
-        Ok((proof, rendered)) => {
-            let c3 = proof
-                .delivered_at_ms
-                .ok_or_else(|| "wake delivery time is unavailable".into())
-                .and_then(|at| {
-                    c3::evaluate(
-                        &history.parent,
-                        history.session(),
-                        &proof.turn_id,
-                        proof.completed_at_ms,
-                        at,
-                        &rendered,
-                    )
-                });
-            [
-                c1_pass,
-                Verdict::Pass(format!(
-                    "authenticated native wake for {ticket} request={}",
-                    proof.request_id
-                )),
-                match c3 {
-                    Ok(()) => Verdict::Pass(format!(
-                        "same native session with zero intervening model work for {ticket}"
-                    )),
-                    Err(reason) => Verdict::Fail(reason),
-                },
-            ]
-        }
+    match evaluate_exact(program, lane, watcher_path, verify_wake, request, original) {
+        Ok(verdicts) => verdicts,
         Err(reason) => [
-            c1_pass,
             Verdict::Fail(reason),
-            Verdict::Skip("C2 wake evidence did not verify".into()),
+            Verdict::Skip("C1 wait evidence did not verify".into()),
+            Verdict::Skip("C1 wait evidence did not verify".into()),
         ],
+    }
+}
+
+fn evaluate_exact(
+    program: &str,
+    lane: &str,
+    watcher_path: Result<&Path, &str>,
+    verify_wake: bool,
+    request: Option<&str>,
+    original: Option<&str>,
+) -> Result<[Verdict; 3], String> {
+    let observation = exact::Observation::read(program, lane)?;
+    let run = WaitRun {
+        program,
+        lane,
+        work: &observation.work,
+        parent: &observation.parent,
+    };
+    let scope = run
+        .work
+        .scope
+        .as_ref()
+        .ok_or("verified lane scope is unavailable")?;
+    let requested_digest = request.map(exact::request_digest).transpose()?;
+    let (completed, open) = if let Some(digest) = &requested_digest {
+        c1::completed_wait_for_job(run.parent, run.session(), scope.set_at_ms, &digest[..16])?
+    } else {
+        c1::latest_completed_wait(run.parent, run.session(), scope.set_at_ms, |ticket| {
+            exact::assigned(scope, ticket)
+        })?
+    };
+    let Some(completed) = completed else {
+        if let Some(request) = request
+            && let Some(evidence) =
+                exact::terminal_in_submission_turn(&observation, program, lane, request)?
+        {
+            observation.verify_current(program, lane)?;
+            return Ok(std::array::from_fn(|_| {
+                Verdict::NotApplicable(evidence.clone())
+            }));
+        }
+        return Ok([
+            Verdict::Skip(if open {
+                "a native build wait is still open; no matching completion is retained".into()
+            } else {
+                "no exact completed native build wait is retained".into()
+            }),
+            Verdict::Skip("no exact completed waiting turn was observed".into()),
+            Verdict::Skip("no exact completed waiting turn was observed".into()),
+        ]);
+    };
+    let ticket = &completed.ticket;
+    if !exact::assigned(scope, ticket) {
+        return Err("completed native wait is outside the verified lane assignment".into());
+    }
+    let watcher = live_lane::rollout_window(watcher_path?, 16 * 1024 * 1024)?;
+    let anchor = exact::accepted_anchor(
+        &watcher,
+        program,
+        &run.work.binding,
+        scope.set_at_ms,
+        &completed,
+        requested_digest.as_deref(),
+    )?;
+    let status = live_lane::build_status()?;
+    let frozen = exact::request_from_status(&status, lane, ticket, request, &anchor.wake)?;
+    let queued = anchor.wake["request"]["queued_at_ms"]
+        .as_i64()
+        .ok_or("registered wait has no native queue timestamp")?;
+    let children = live_lane::child_windows(&observation.files.children, queued)?;
+    let board = journal::read(
+        program,
+        &run.work.binding,
+        scope.set_at_ms,
+        ticket,
+        &anchor.wake,
+        completed.prefix,
+    )?;
+    let wait = c1::wait_proof_with_sources(
+        program,
+        lane,
+        ticket,
+        run.session(),
+        &board,
+        completed.prefix,
+        &children,
+        Some(&status),
+    )?;
+    if frozen["request_id"] != wait.request_id
+        || wait.stop_stream_id(&board, program, lane, run.session())?
+            != anchor.wake["accepted_stop"]["stream_id"].as_str()
+        || Some(wait.stop_at_ms) != anchor.wake["accepted_stop"]["observed_at_ms"].as_i64()
+        || wait.wake != anchor.wake["wake"]
+        || wait.job != anchor.wake["job"]
+        || frozen["finished_at_ms"]
+            .as_i64()
+            .is_some_and(|finished| finished <= wait.completed_at_ms)
+    {
+        return Err(
+            "native waiting proof disagrees with the frozen request or original Board Stop".into(),
+        );
+    }
+    let c1_pass = Verdict::Pass(format!(
+        "ticket={ticket} request={} turn={} stop_attempt={} stop_stream_id={} wake={}",
+        wait.request_id,
+        wait.turn_id,
+        wait.stop_attempt,
+        anchor.wake["accepted_stop"]["stream_id"]
+            .as_str()
+            .unwrap_or_default(),
+        wait.wake,
+    ));
+    let verdicts = if verify_wake {
+        match verify_scoped_wake(
+            &run,
+            &board,
+            ticket,
+            &watcher[anchor.offset..],
+            wait,
+            frozen,
+            WakeOriginal::Freeze(original),
+        ) {
+            Ok((proof, rendered, original)) => {
+                let quiet = proof
+                    .delivered_at_ms
+                    .ok_or_else(|| "wake delivery time is unavailable".to_owned())
+                    .and_then(|at| {
+                        c3::evaluate(
+                            run.parent,
+                            run.session(),
+                            &proof.turn_id,
+                            proof.completed_at_ms,
+                            at,
+                            &rendered,
+                        )
+                    });
+                [
+                    c1_pass,
+                    Verdict::Pass(format!(
+                        "authenticated native wake for {ticket} request={} matched by content relay_original_id={original}",
+                        proof.request_id,
+                    )),
+                    match quiet {
+                        Ok(()) => Verdict::Pass(format!(
+                            "native thread={} had zero intervening model work for {ticket}",
+                            run.session()
+                        )),
+                        Err(reason) => Verdict::Fail(reason),
+                    },
+                ]
+            }
+            Err(reason) => [
+                c1_pass,
+                Verdict::Fail(reason),
+                Verdict::Skip("C2 wake evidence did not verify".into()),
+            ],
+        }
+    } else {
+        [
+            c1_pass,
+            Verdict::Skip("wake check was not requested".into()),
+            Verdict::Skip("wake check was not requested".into()),
+        ]
+    };
+    observation.verify_current(program, lane)?;
+    Ok(verdicts)
+}
+
+struct WaitRun<'a> {
+    program: &'a str,
+    lane: &'a str,
+    work: &'a relay_work_wire::Snapshot,
+    parent: &'a str,
+}
+
+impl WaitRun<'_> {
+    fn session(&self) -> &str {
+        &self.work.binding.session
     }
 }
 
@@ -201,6 +227,15 @@ pub(crate) fn wake_receipts_until(
     let settings =
         load_core(CoreFlags::default()).map_err(|_| "relay source configuration is unavailable")?;
     let prefix = format!("{}codex-build-wake:{program}:", settings.prefix.value);
+    receipt_window(&prefix, since_ms, through_ms, max)
+}
+
+fn receipt_window(
+    prefix: &str,
+    since_ms: i64,
+    through_ms: i64,
+    max: &str,
+) -> Result<Value, String> {
     eval_sources::read_json(
         "agent-msg",
         &[
@@ -208,7 +243,7 @@ pub(crate) fn wake_receipts_until(
             "--receipts",
             "--json",
             "--prefix",
-            &prefix,
+            prefix,
             "--since-ms",
             &since_ms.to_string(),
             "--until-ms",
@@ -217,6 +252,70 @@ pub(crate) fn wake_receipts_until(
             max,
         ],
     )
+}
+
+fn terminal_receipts(finished: i64, through: i64, target: &str) -> Result<Value, String> {
+    let settings =
+        load_core(CoreFlags::default()).map_err(|_| "relay source configuration is unavailable")?;
+    let prefix = settings.prefix.value;
+    let initial = receipt_window(&prefix, finished, through, "500")?;
+    let (receipts, since) = if let Some(start) = first_instrumented_wake(&initial, finished, target)
+    {
+        let retried = receipt_window(&prefix, start, through, "500")?;
+        if retried["instrumentation_start_ms"] != start
+            || retried["events"].get(0) != initial["events"].get(0)
+        {
+            return Err("receipt instrumentation boundary changed during wake readback".into());
+        }
+        (retried, start)
+    } else {
+        (initial, finished)
+    };
+    if receipts["complete"] != true
+        || receipts["has_more"] != false
+        || receipts["reasons"] != serde_json::json!([])
+        || receipts["pending_observations"] != 0
+        || !receipts["recording_gap_start_ms"].is_null()
+        || !receipts["recording_gap_end_ms"].is_null()
+        || receipts["requested_since_ms"] != since
+        || receipts["requested_until_ms"] != through
+        || receipts["covered_since_ms"] != since
+        || receipts["covered_until_ms"] != through
+        || !receipts["events"].is_array()
+    {
+        return Err(format!(
+            "configured relay receipts do not cover the wake interval: {}",
+            receipts["reasons"]
+        ));
+    }
+    Ok(receipts)
+}
+
+fn first_instrumented_wake(receipts: &Value, finished: i64, target: &str) -> Option<i64> {
+    if receipts["reasons"] != serde_json::json!(["before_instrumentation"])
+        || receipts["has_more"] != false
+        || receipts["pending_observations"] != 0
+        || !receipts["recording_gap_start_ms"].is_null()
+        || !receipts["recording_gap_end_ms"].is_null()
+    {
+        return None;
+    }
+    let start = receipts["instrumentation_start_ms"]
+        .as_i64()
+        .filter(|start| *start > 0 && *start > finished)?;
+    let first = &receipts["events"][0]["event"];
+    (receipts["covered_since_ms"] == start
+        && first["sender"] == "ix-board-recovery"
+        && first["target"] == target
+        && first["outcome"] == "queued"
+        && first["observed_at_ms"] == start
+        && first["event_time_ms"]
+            .as_i64()
+            .is_some_and(|at| (finished..=start).contains(&at))
+        && first["original_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()))
+    .then_some(start)
 }
 
 fn read_scope(history: &History<'_>) -> Result<(Value, Value, Value), String> {
@@ -254,18 +353,20 @@ fn queued_originals<'a>(
 }
 
 fn verify_scoped_wake(
-    history: &History<'_>,
+    history: &WaitRun<'_>,
+    board: &Value,
     ticket: &str,
     watcher: &str,
     wait: c1::WaitProof,
-) -> Result<(c1::WaitProof, String), String> {
+    build: &Value,
+    original: WakeOriginal<'_>,
+) -> Result<(c1::WaitProof, String, String), String> {
     let terminal = c2::exact_terminal(history.program, history.lane, ticket, &wait, watcher)?;
     let wake = &terminal["codex_wake"];
     let request = &wake["request"];
     let recipient = &wake["recipient"];
-    let binding = &history.current.work.binding;
+    let binding = &history.work.binding;
     let scope = history
-        .current
         .work
         .scope
         .as_ref()
@@ -285,30 +386,35 @@ fn verify_scoped_wake(
                 .into(),
         );
     }
-    let finished = wake["completion"]["finished_at_ms"]
-        .as_i64()
-        .ok_or("terminal build time is missing")?;
-    let receipts =
-        wake_receipts_until(history.program, wait.request_started_at_ms, now_ms(), "500")?;
+    let finished = exact::verify_terminal_build(build, wake, wait.completed_at_ms)?;
+    let target = c2::session_target(&binding.machine, &binding.session);
+    let receipts = terminal_receipts(finished, now_ms(), &target)?;
     let through = receipts["covered_until_ms"]
         .as_i64()
         .ok_or("scoped receipt export has no upper observation bound")?;
     if receipts["complete"] != true || receipts["has_more"] != false {
         return Err("scoped wake receipt coverage is incomplete for this wait".into());
     }
-    let target = c2::session_target(&binding.machine, &binding.session);
     let originals = queued_originals(&receipts, &target, finished, through)?;
-    let mut joined = None;
-    let mut last_error = None;
-    for original in originals {
-        let message = c2::read_wake_message(history.program, original)?;
-        if message.1.from.as_str() != "ix-board-recovery"
-            || message.1.to.to_string() != history.lane
-            || message.1.forwarded
-            || !(finished..=through).contains(&message.1.sent_at_ms)
+    let mut candidates = Vec::new();
+    for id in originals {
+        let message = c2::read_wake_message(history.program, id)?;
+        if message.1.from.as_str() == "ix-board-recovery"
+            && message.1.to.to_string() == history.lane
+            && !message.1.forwarded
+            && (finished..=through).contains(&message.1.sent_at_ms)
+            && (!matches!(original, WakeOriginal::Freeze(_))
+                || message.1.text.starts_with(&format!(
+                    "Recheck {ticket} with ix-board lead check --program {} --lane ",
+                    history.program
+                )))
         {
-            continue;
+            candidates.push((id, message));
         }
+    }
+    let mut joined = Vec::new();
+    let mut last_error = None;
+    for (original, message) in candidates {
         let mut exact_receipts = receipts.clone();
         exact_receipts["events"]
             .as_array_mut()
@@ -321,34 +427,53 @@ fn verify_scoped_wake(
             history.lane,
             ticket,
             history.session(),
-            &history.events,
+            board,
             watcher,
-            &history.parent,
+            history.parent,
             &exact_receipts,
             &message,
             wait.clone(),
         ) {
-            Ok(proof) => {
-                if joined
-                    .replace((proof, message.1.render_from("unverified")))
-                    .is_some()
-                {
-                    return Err(
-                        "multiple originals independently verify the same native build wake".into(),
-                    );
-                }
-            }
+            Ok(proof) => joined.push((
+                original.to_owned(),
+                (proof, message.1.render_from("unverified")),
+            )),
             Err(reason) => last_error = Some(reason),
         }
     }
-    joined.ok_or_else(|| {
-        last_error.unwrap_or_else(|| {
-            "no authenticated recovery original matched the exact wait and native session".into()
-        })
-    })
+    let (id, (proof, rendered)) = unique_content_match(joined, original, last_error)?;
+    Ok((proof, rendered, id))
 }
 
-/// C4 checks the two additional wait scenarios through the same C1 and C2 joins.
+#[derive(Clone, Copy)]
+enum WakeOriginal<'a> {
+    Freeze(Option<&'a str>),
+    HistoricalSearch,
+}
+
+fn unique_content_match<T>(
+    mut verified: Vec<(String, T)>,
+    original: WakeOriginal<'_>,
+    last_error: Option<String>,
+) -> Result<(String, T), String> {
+    if verified.len() > 1 {
+        return Err("multiple originals independently verify the same native build wake".into());
+    }
+    let matched = verified.pop().ok_or_else(|| {
+        last_error.map_or_else(
+            || "no authenticated recovery original matched the exact wait and native session".into(),
+            |reason| format!("no authenticated recovery original matched the exact wait and native session: {reason}"),
+        )
+    })?;
+    if matches!(original, WakeOriginal::Freeze(Some(expected)) if matched.0 != expected) {
+        return Err(
+            "the sole verified content match disagrees with the frozen relay original ID".into(),
+        );
+    }
+    Ok(matched)
+}
+
+/// C4 checks long success and failure through the same C1 to C3 joins.
 pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path, &str>) -> Verdict {
     let Ok(path) = watcher_path else {
         return Verdict::Skip(
@@ -379,9 +504,11 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 let interval = wake["completion"]["finished_at_ms"]
                     .as_i64()
                     .zip(wake["request"]["running_at_ms"].as_i64());
-                if interval.is_some_and(|(finished, running)| {
-                    finished.saturating_sub(running) >= 1_800_000
-                }) {
+                if wake["completion"]["terminal_state"] == "succeeded"
+                    && interval.is_some_and(|(finished, running)| {
+                        finished.saturating_sub(running) > 1_800_000
+                    })
+                {
                     long = Some(row.clone());
                 }
                 if wake["completion"]["terminal_state"] == "failed" {
@@ -402,12 +529,26 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
         }
         let status = live_lane::build_status()?;
         let (lane_scope, program_scope, expanded) = read_scope(history)?;
+        let run = WaitRun {
+            program: history.program,
+            lane: history.lane,
+            work: &history.current.work,
+            parent: &history.parent,
+        };
+        let scope_at = history
+            .current
+            .work
+            .scope
+            .as_ref()
+            .ok_or("current lane scope is unavailable")?
+            .set_at_ms;
         let mut verified = Vec::new();
         for row in [long, failed].into_iter().flatten() {
             let wake = &row["codex_wake"];
             let ticket = row["ticket"]
                 .as_str()
                 .ok_or("terminal build record has no ticket")?;
+            let frozen = exact::request_from_status(&status, history.lane, ticket, None, wake)?;
             let stop = wake["accepted_stop"]["observed_at_ms"]
                 .as_i64()
                 .ok_or("terminal watcher record has no accepted Stop")?;
@@ -415,18 +556,30 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
                 .as_i64()
                 .ok_or("terminal build queue time is missing")?;
             let prefix = through_wait_close(&history.parent, stop)?;
+            let board = journal::read(
+                history.program,
+                &history.current.work.binding,
+                scope_at,
+                ticket,
+                wake,
+                prefix,
+            )?;
             let children = live_lane::child_windows(&history.files.children, since)?;
             let wait = c1::wait_proof_with_sources(
                 history.program,
                 history.lane,
                 ticket,
                 history.session(),
-                &history.events,
+                &board,
                 prefix,
                 &children,
                 Some(&status),
             )?;
-            if wait.stop_at_ms != stop || wait.wake != wake["wake"] || wait.job != wake["job"] {
+            if frozen["request_id"] != wait.request_id
+                || wait.stop_at_ms != stop
+                || wait.wake != wake["wake"]
+                || wait.job != wake["job"]
+            {
                 return Err(
                     "native waiting proof does not match the observed terminal candidate".into(),
                 );
@@ -441,11 +594,35 @@ pub(crate) fn long_and_failed(history: &History<'_>, watcher_path: Result<&Path,
             )?;
             let frame =
                 serde_json::json!({"program":history.program,"complete":true,"recovery":[row]});
-            let (proof, _) = verify_scoped_wake(history, ticket, &frame.to_string(), wait)?;
+            let (proof, rendered, _) = verify_scoped_wake(
+                &run,
+                &board,
+                ticket,
+                &frame.to_string(),
+                wait,
+                frozen,
+                WakeOriginal::HistoricalSearch,
+            )?;
+            let delivered_at = proof
+                .delivered_at_ms
+                .ok_or("terminal wake delivery time is unavailable")?;
+            c3::evaluate(
+                &history.parent,
+                history.session(),
+                &proof.turn_id,
+                proof.completed_at_ms,
+                delivered_at,
+                &rendered,
+            )?;
+            if verified.contains(&proof.request_id) {
+                return Err(
+                    "long and failed wakes must identify two distinct build requests".into(),
+                );
+            }
             verified.push(proof.request_id);
         }
         Ok(Verdict::Pass(format!(
-            "exact long and failed build wakes verified for {}",
+            "exact long and failed build wakes with zero intervening turns verified for {}",
             verified.join(", ")
         )))
     })();
@@ -476,6 +653,29 @@ mod tests {
 
     #[test]
     #[trace("FR-058-AC-2")]
+    fn content_match_fails_when_no_authenticated_original_verifies() {
+        let result =
+            unique_content_match::<()>(Vec::new(), WakeOriginal::Freeze(Some("10-0/1")), None);
+        assert!(
+            result
+                .unwrap_err()
+                .contains("no authenticated recovery original matched")
+        );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2")]
+    fn content_match_fails_when_two_originals_verify_even_with_a_caller_id() {
+        let result = unique_content_match(
+            vec![("10-0/1".into(), ()), ("11-0/1".into(), ())],
+            WakeOriginal::Freeze(Some("10-0/1")),
+            None,
+        );
+        assert!(result.unwrap_err().contains("multiple originals"));
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2")]
     fn select_queued_originals_for_the_exact_session_and_terminal_window() {
         let event = |id, target, at| {
             json!({"event":{
@@ -492,5 +692,28 @@ mod tests {
             queued_originals(&receipts, "exact-session", 100, 130).unwrap(),
             BTreeSet::from(["right"])
         );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2")]
+    fn terminal_wake_can_be_the_first_instrumented_receipt() {
+        let event = json!({"event":{
+            "sender":"ix-board-recovery","outcome":"queued","original_id":"real","target":"session",
+            "event_time_ms":109,"observed_at_ms":110
+        }});
+        let mut receipts = json!({
+            "covered_since_ms":110,"instrumentation_start_ms":110,"has_more":false,
+            "pending_observations":0,"reasons":["before_instrumentation"],"events":[event]
+        });
+        assert_eq!(
+            first_instrumented_wake(&receipts, 109, "session"),
+            Some(110)
+        );
+        assert_eq!(first_instrumented_wake(&receipts, 109, "other"), None);
+        receipts["recording_gap_start_ms"] = json!(109);
+        assert_eq!(first_instrumented_wake(&receipts, 109, "session"), None);
+        receipts["recording_gap_start_ms"] = Value::Null;
+        receipts["reasons"] = json!(["before_instrumentation", "retention"]);
+        assert_eq!(first_instrumented_wake(&receipts, 109, "session"), None);
     }
 }

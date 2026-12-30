@@ -26,8 +26,17 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Observe a disposable native Herdr code lead with three named-lane tables.
+    /// Drive a named scenario on a disposable configured Herdr code lead.
     Live(code_lead_eval::live::LiveArgs),
+    #[command(hide = true)]
+    FixtureWait {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        lane: String,
+        #[arg(long)]
+        request: String,
+    },
     /// Generate private Board conformance checks from an explicit KB policy file.
     GenerateGuardrailChecks {
         /// Exact lifecycle-lead-stop/1 JSON export.
@@ -51,6 +60,12 @@ enum Command {
         /// Use this existing watcher log instead of finding the lane's local watcher.
         #[arg(long)]
         watcher_log: Option<PathBuf>,
+        /// Freeze C1–C3 to this exact ix-build request.
+        #[arg(long)]
+        wait_request: Option<String>,
+        /// Freeze C2–C3 to this captured relay original ID.
+        #[arg(long)]
+        wake_original: Option<String>,
         /// Number of fresh C6 samples to collect (1–59).
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=59))]
         samples: u64,
@@ -93,7 +108,7 @@ enum Command {
         /// Independent full `ix-build status --json` snapshot.
         #[arg(long)]
         build_status_capture: Option<PathBuf>,
-        /// Point-in-time lane/program membership snapshot for C1-C3.
+        /// Saved lane and program scope evidence for archived C1–C3.
         #[arg(long)]
         scope_capture: Option<PathBuf>,
         /// Exact watcher JSONL for C2/C3.
@@ -524,6 +539,22 @@ fn run(cli: Cli) -> ExitCode {
                 }
             };
         }
+        Command::FixtureWait {
+            program,
+            lane,
+            request,
+        } => {
+            return match code_lead_eval::live::fixture_wait(&program, &lane, &request) {
+                Ok(candidate) => {
+                    println!("{candidate}");
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Command::GenerateGuardrailChecks { policy, output } => {
             return match ix_board::lead::eval_sources::guardrail_checks::write_checks(
                 &policy, &output,
@@ -565,6 +596,8 @@ fn run(cli: Cli) -> ExitCode {
             program,
             only,
             watcher_log,
+            wait_request,
+            wake_original,
             samples,
             interval_ms,
             timeout_ms,
@@ -585,6 +618,8 @@ fn run(cli: Cli) -> ExitCode {
                 samples: usize::try_from(samples).unwrap_or(1),
                 interval_ms,
                 timeout_ms,
+                wait_request: wait_request.as_deref(),
+                wake_original: wake_original.as_deref(),
             },
         );
     };
@@ -699,78 +734,19 @@ fn run(cli: Cli) -> ExitCode {
             (Err(error), _) => Err(format!("ix-build status capture read failed: {error}")),
             (_, Err(error)) => Err(format!("child rollout read failed: {error}")),
         };
-        if let Some(scope_path) = scope_capture.as_ref() {
-            let scope: Value = match fs::read(scope_path)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| {
-                    serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
-                }) {
-                Ok(scope) => scope,
-                Err(error) => {
-                    println!(
-                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason=scope capture read failed: {error:?}"
-                    );
-                    return ExitCode::FAILURE;
-                }
-            };
-            let Some(submitted_at) = scope["submitted_at_ms"].as_i64() else {
-                println!(
-                    "FAIL C1 program={program} lane={lane} ticket={ticket} reason=scope capture has no submitted_at_ms"
-                );
-                return ExitCode::FAILURE;
-            };
-            if let Err(reason) = code_lead_eval::scope::validate(
+        let proof = proof.and_then(|proof| {
+            validate_archived_wait_scope(
+                &program,
                 &lane,
                 &ticket,
-                submitted_at,
-                &scope["lane_scope"],
-                &scope["program_scope"],
-                &scope["expanded_program"],
-            ) {
-                println!("FAIL C1 program={program} lane={lane} ticket={ticket} reason={reason:?}");
-                return ExitCode::FAILURE;
-            }
-        }
+                &session,
+                &board,
+                &proof,
+                scope_capture.as_deref(),
+            )
+        });
         match proof {
-            Ok(proof) => {
-                let Some(scope_path) = scope_capture else {
-                    println!(
-                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason=positive C1 evidence requires --scope-capture"
-                    );
-                    return ExitCode::FAILURE;
-                };
-                let scope: Value = match fs::read(&scope_path)
-                    .map_err(std::io::Error::other)
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
-                    }) {
-                    Ok(scope) => scope,
-                    Err(error) => {
-                        println!(
-                            "FAIL C1 program={program} lane={lane} ticket={ticket} reason=scope capture read failed: {error:?}"
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                };
-                if let Err(reason) = code_lead_eval::scope::validate(
-                    &lane,
-                    &ticket,
-                    scope["submitted_at_ms"].as_i64().unwrap_or_default(),
-                    &scope["lane_scope"],
-                    &scope["program_scope"],
-                    &scope["expanded_program"],
-                ) {
-                    println!(
-                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason={reason:?}"
-                    );
-                    return ExitCode::FAILURE;
-                }
-                if scope_capture_time(&scope_path).ok() != Some(proof.request_started_at_ms) {
-                    println!(
-                        "FAIL C1 program={program} lane={lane} ticket={ticket} reason=\"scope capture time does not match exact build submission\""
-                    );
-                    return ExitCode::FAILURE;
-                }
+            Ok(_) => {
                 println!("PASS C1 program={program} lane={lane} ticket={ticket} session={session}")
             }
             Err(reason) => {
@@ -834,9 +810,28 @@ fn run(cli: Cli) -> ExitCode {
                     .map_err(|e| format!("receipt capture read failed: {e}"))?,
             )
             .map_err(|e| format!("receipt capture JSON: {e}"))?;
+            let wait = code_lead_eval::c1::wait_proof_with_sources(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &rollout,
+                &child_rollouts,
+                Some(&status),
+            )?;
+            validate_archived_wait_scope(
+                &program,
+                &lane,
+                &ticket,
+                &session,
+                &board,
+                &wait,
+                scope_capture.as_deref(),
+            )?;
             let original_id = code_lead_eval::c2::recovery_original_id(&receipts)?;
             let wake_message = code_lead_eval::c2::read_wake_message(&program, original_id)?;
-            let proof = code_lead_eval::c2::evaluate(
+            let proof = code_lead_eval::c2::evaluate_with_wait(
                 &program,
                 &lane,
                 &ticket,
@@ -846,21 +841,7 @@ fn run(cli: Cli) -> ExitCode {
                 &rollout,
                 &receipts,
                 &wake_message,
-                &child_rollouts,
-                &status,
-            )?;
-            let scope_path = scope_capture.ok_or("C2/C3 requires --scope-capture")?;
-            let scope: Value = serde_json::from_slice(
-                &fs::read(scope_path).map_err(|e| format!("scope capture read failed: {e}"))?,
-            )
-            .map_err(|e| format!("scope capture JSON: {e}"))?;
-            code_lead_eval::scope::validate(
-                &lane,
-                &ticket,
-                proof.request_started_at_ms,
-                &scope["lane_scope"],
-                &scope["program_scope"],
-                &scope["expanded_program"],
+                wait,
             )?;
             let c3_result = if selected("C3") {
                 let rendered = wake_message.1.render_from("unverified");
@@ -1066,13 +1047,30 @@ fn run(cli: Cli) -> ExitCode {
     }
 }
 
-fn scope_capture_time(path: &Path) -> Result<i64, String> {
-    let bytes = fs::read(path).map_err(|error| format!("scope capture read failed: {error}"))?;
-    let scope: Value =
-        serde_json::from_slice(&bytes).map_err(|error| format!("scope capture JSON: {error}"))?;
-    scope["submitted_at_ms"]
-        .as_i64()
-        .ok_or_else(|| "scope capture has no submitted_at_ms".into())
+fn validate_archived_wait_scope(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    session: &str,
+    board: &Value,
+    proof: &code_lead_eval::c1::WaitProof,
+    capture: Option<&Path>,
+) -> Result<(), String> {
+    let archive = capture
+        .map(|path| {
+            let bytes =
+                fs::read(path).map_err(|error| format!("scope capture read failed: {error}"))?;
+            serde_json::from_slice(&bytes).map_err(|error| format!("scope capture JSON: {error}"))
+        })
+        .transpose()?;
+    let assignment = proof.accepted_assignment(board, program, lane, session)?;
+    code_lead_eval::scope::validate_archived(
+        lane,
+        ticket,
+        proof.request_started_at_ms,
+        assignment,
+        archive.as_ref(),
+    )
 }
 
 fn main() -> ExitCode {

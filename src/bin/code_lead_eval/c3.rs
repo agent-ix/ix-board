@@ -124,4 +124,29 @@ mod tests {
             .contains("records between wait completion and wake start are missing")
         );
     }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn later_matching_input_does_not_replace_the_first_wake_turn_input() {
+        let rollout = [
+            json!({"type":"session_meta","payload":{"id":"s"}}).to_string(),
+            row(1, "task_complete", "old", "2026-01-01T00:00:01Z"),
+            row(2, "task_started", "new", "2026-01-01T00:00:02Z"),
+            row(3, "user", "other", "2026-01-01T00:00:03Z"),
+            row(4, "user", "new", "2026-01-01T00:00:04Z"),
+        ]
+        .join("\n");
+        assert!(
+            evaluate(
+                &rollout,
+                "s",
+                "old",
+                1_767_225_601_000,
+                1_767_225_601_500,
+                "wake"
+            )
+            .unwrap_err()
+            .contains("first native continuation input belongs to a different turn")
+        );
+    }
 }

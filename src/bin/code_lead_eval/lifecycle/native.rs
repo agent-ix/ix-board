@@ -40,8 +40,16 @@ pub(super) struct Turn {
     pub(super) start: i64,
     pub(super) end: Option<i64>,
     pub(super) completed: bool,
+    root_completion: bool,
     pub(super) final_message: Option<Text>,
     pub(super) work: Vec<Work>,
+}
+
+pub(crate) struct CompletedTurn<'a> {
+    pub(crate) start_ms: i64,
+    pub(crate) final_ms: i64,
+    pub(crate) end_ms: i64,
+    pub(crate) assistant: &'a str,
 }
 
 pub(super) struct Work {
@@ -106,6 +114,30 @@ impl Native {
         self.turns
             .iter()
             .flat_map(|turn| turn.work.iter().map(|work| (work.at_ms, &work.item)))
+    }
+
+    /// Return millisecond evidence for the latest closed root turn.
+    pub(crate) fn completed_root_turn(&self, id: &str) -> Option<CompletedTurn<'_>> {
+        let turn = self.turns.last()?;
+        let end_ms = turn.end?;
+        let final_message = turn.final_message.as_ref()?;
+        if turn.id != id
+            || !turn.completed
+            || !turn.root_completion
+            || !(turn.start..=end_ms).contains(&final_message.at_ms)
+            || self
+                .uncertain_turns
+                .iter()
+                .any(|time| (turn.start..=end_ms).contains(time))
+        {
+            return None;
+        }
+        Some(CompletedTurn {
+            start_ms: turn.start,
+            final_ms: final_message.at_ms,
+            end_ms,
+            assistant: &final_message.value,
+        })
     }
 
     fn read_records(
@@ -192,6 +224,7 @@ impl Native {
                     start: at_ms,
                     end: None,
                     completed: false,
+                    root_completion: false,
                     final_message: None,
                     work: Vec::new(),
                 });
@@ -208,6 +241,7 @@ impl Native {
                         payload["type"].as_str(),
                         Some("task_complete" | "turn_complete")
                     );
+                    turn.root_completion = payload["root_turn_id"] == turn.id;
                 } else {
                     self.uncertain_turns.push(at_ms);
                 }

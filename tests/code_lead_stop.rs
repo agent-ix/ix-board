@@ -6,6 +6,7 @@ mod stop;
 
 use std::path::Path;
 
+use assert_cmd::Command;
 use chrono::{DateTime, Utc};
 use ix_board::{Issue, IssueBatch, PullRequestFact, PullRequestStatus};
 use ix_trace_rs::trace;

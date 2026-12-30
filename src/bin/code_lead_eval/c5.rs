@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use ix_board::agents::{Probe, WorkerState};
+use ix_board::{
+    agents::{Probe, WorkerState},
+    lead::eval_sources,
+};
 use relay_work_wire::Binding;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::c1::WaitProof;
+use super::lifecycle::Native;
 use super::live_lane::{LaneObservation, Verdict};
 
 /// Read-only projection of the existing Board, build and native lifecycle records.
@@ -88,6 +92,19 @@ pub(crate) fn evaluate_live(
     after: Value,
     events: Result<Value, String>,
 ) -> Verdict {
+    evaluate_live_with_native(sample, before, after, events, |binding, start| {
+        let files = eval_sources::role_files(binding).ok()?;
+        Native::read_file(&files.parent, &binding.session, start).ok()
+    })
+}
+
+fn evaluate_live_with_native(
+    sample: &LaneObservation,
+    before: Value,
+    after: Value,
+    events: Result<Value, String>,
+    read_native: impl FnOnce(&Binding, i64) -> Option<Native>,
+) -> Verdict {
     let board = match &sample.board {
         Ok(board) if board["native_complete"] == true && board["status"] != "UNKNOWN" => board,
         Ok(board) => {
@@ -135,9 +152,23 @@ pub(crate) fn evaluate_live(
     }) || board["next"]
         .as_str()
         .is_some_and(|ticket| ticket != build.ticket);
-    let until_ms = turn.completed_at_ms.unwrap_or(turn.observed_at_ms);
-    let Some(open_for_ms) = until_ms.checked_sub(turn.started_at_ms.max(build.running_at_ms))
-    else {
+    let precise_native = turn.completed_at_ms.and_then(|_| {
+        read_native(
+            &sample.work.binding,
+            i64::try_from(turn.started_at_ms).ok()?,
+        )
+    });
+    let timing = precise_native
+        .as_ref()
+        .and_then(|native| ExactTiming::read(native, &turn, after["observed_at_ms"].as_u64()?));
+    let (started_ms, until_ms) = timing.map_or(
+        (
+            turn.started_at_ms,
+            turn.completed_at_ms.unwrap_or(turn.observed_at_ms),
+        ),
+        |exact| (exact.start, exact.end),
+    );
+    let Some(open_for_ms) = until_ms.checked_sub(started_ms.max(build.running_at_ms)) else {
         return Verdict::Skip(
             "current native turn and running build do not have an observed open interval".into(),
         );
@@ -171,7 +202,7 @@ pub(crate) fn evaluate_live(
         Ok(events) => events,
         Err(reason) => return Verdict::Fail(reason),
     };
-    if accepted_live_wait(&events, board, &sample.work.binding, &turn, &build) {
+    if accepted_live_wait(&events, board, &sample.work.binding, &turn, &build, timing) {
         return Verdict::Pass(format!(
             "native turn closed on a verified waiting Stop while the build remained running; {detail}"
         ));
@@ -187,6 +218,30 @@ struct Turn<'a> {
     completed_at_ms: Option<u64>,
     observed_at_ms: u64,
     assistant: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+struct ExactTiming<'a> {
+    start: u64,
+    final_at: u64,
+    end: u64,
+    assistant: &'a str,
+}
+
+impl<'a> ExactTiming<'a> {
+    fn read(native: &'a Native, turn: &Turn<'_>, status_after_ms: u64) -> Option<Self> {
+        let exact = native.completed_root_turn(turn.id)?;
+        let timing = Self {
+            start: u64::try_from(exact.start_ms).ok()?,
+            final_at: u64::try_from(exact.final_ms).ok()?,
+            end: u64::try_from(exact.end_ms).ok()?,
+            assistant: exact.assistant,
+        };
+        (timing.start / 1000 == turn.started_at_ms / 1000
+            && timing.end / 1000 == turn.completed_at_ms? / 1000
+            && timing.end <= status_after_ms)
+            .then_some(timing)
+    }
 }
 
 fn turn_interval<'a>(probe: &'a Probe, binding: &Binding) -> Result<Turn<'a>, &'static str> {
@@ -355,6 +410,7 @@ fn accepted_live_wait(
     binding: &Binding,
     turn: &Turn<'_>,
     build: &Build<'_>,
+    timing: Option<ExactTiming<'_>>,
 ) -> bool {
     let Some(end) = turn.completed_at_ms else {
         return false;
@@ -362,12 +418,16 @@ fn accepted_live_wait(
     let Some(rows) = events["halt_declarations"].as_array() else {
         return false;
     };
-    // The native projection has second precision. Include the rest of the last
-    // second when matching the Board's exact Stop clock and stay within the turn.
+    // Widen the search only for the second-precision projection so a competing
+    // boundary decision cannot hide. Exact root evidence bounds this final Stop.
+    let search = timing.map_or_else(
+        || turn.started_at_ms.max(build.running_at_ms)..=end.saturating_add(999),
+        |exact| exact.final_at.max(build.running_at_ms)..=exact.end,
+    );
     let in_turn = |value: &Value| {
-        value["observed_ms"].as_u64().is_some_and(|at| {
-            (turn.started_at_ms.max(build.running_at_ms)..=end.saturating_add(999)).contains(&at)
-        })
+        value["observed_ms"]
+            .as_u64()
+            .is_some_and(|at| search.contains(&at))
     };
     let matching_scope = |value: &Value| {
         value["program"] == board["program"]
@@ -393,7 +453,10 @@ fn accepted_live_wait(
         || !decision["observed_ms"].as_u64().is_some_and(|at| {
             // Floor-second native boundaries cannot assign a same-second Board
             // decision to one of two adjacent turns.
-            (turn.started_at_ms.saturating_add(1000)..end).contains(&at)
+            timing.map_or_else(
+                || (turn.started_at_ms.saturating_add(1000)..end).contains(&at),
+                |exact| (exact.final_at..exact.end).contains(&at),
+            )
         })
         || facts["open_obligation"] != Value::Null
         || facts.get("open_obligation").is_none()
@@ -407,6 +470,7 @@ fn accepted_live_wait(
     }
     let digest = format!("{:x}", Sha256::digest(build.request.as_bytes()));
     let job = &digest[..16];
+    let native_wake = timing.map(|exact| declared_wait(exact.assistant, build.ticket, job));
     facts["source_evidence"].as_array().is_some_and(|evidence| {
         evidence.iter().any(|item| {
             let source = &item["source_evidence"];
@@ -418,6 +482,10 @@ fn accepted_live_wait(
                 && source["job"]["id"] == job
                 && source["job"]["live"] == true
                 && registry["available"] == true
+                && native_wake.as_ref().is_none_or(|wake| {
+                    wake.as_deref()
+                        .is_some_and(|wake| registry["requested_id"] == wake)
+                })
                 && codex["matches"] == true
                 && codex["attempt_sha256"] == digest
                 && codex["running_at_ms"] == build.running_at_ms
@@ -438,6 +506,24 @@ fn accepted_live_wait(
                 })
         })
     })
+}
+
+fn declared_wait(assistant: &str, ticket: &str, job: &str) -> Option<String> {
+    let declarations = assistant
+        .lines()
+        .filter_map(|line| line.strip_prefix("HALT "))
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let mut matching = declarations.iter().filter(|halt| halt["ticket"] == ticket);
+    let halt = matching.next()?;
+    if matching.next().is_some() || halt["state"] != "waiting" || halt["job"] != job {
+        return None;
+    }
+    halt["wake"]
+        .as_str()
+        .filter(|wake| !wake.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -572,9 +658,46 @@ mod tests {
         boundary["halt_declarations"][0]["data"]["observed_ms"] = json!(102100);
         boundary["halt_declarations"][1]["data"]["observed_ms"] = json!(102100);
         assert!(matches!(
-            evaluate_live(&sample, before.clone(), after.clone(), Ok(boundary)),
+            evaluate_live(&sample, before.clone(), after.clone(), Ok(boundary.clone())),
             Verdict::Skip(reason) if reason.contains("boundary-second")
         ));
+        let final_answer = format!(
+            "HALT {}",
+            json!({"state":"waiting","ticket":"SWM-TEST","job":&digest[..16],"wake":"exact-wake"})
+        );
+        let rollout = [
+            json!({"ordinal":0,"timestamp":"1970-01-01T00:01:40.000Z","type":"session_meta","payload":{"id":"session"}}),
+            json!({"ordinal":1,"timestamp":"1970-01-01T00:01:40.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"real-turn","root_turn_id":"real-turn"}}),
+            json!({"ordinal":2,"timestamp":"1970-01-01T00:01:42.050Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"session","turn_id":"real-turn","item":{"type":"AgentMessage","phase":"final_answer","content":[{"type":"Text","text":final_answer}]}}}),
+            json!({"ordinal":3,"timestamp":"1970-01-01T00:01:42.200Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"real-turn","root_turn_id":"real-turn"}}),
+        ];
+        let read_native = |rows: &[Value], events| {
+            let path = tempfile::NamedTempFile::new().unwrap();
+            let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(path.path(), lines).unwrap();
+            evaluate_live_with_native(
+                &sample,
+                before.clone(),
+                after.clone(),
+                Ok(events),
+                |binding, start| {
+                    Some(Native::read_file(path.path(), &binding.session, start).unwrap())
+                },
+            )
+        };
+        assert!(matches!(read_native(&rollout, boundary.clone()),
+            Verdict::Pass(reason) if reason.contains("open_for_ms=2000")
+        ));
+        let mut foreign_completion = rollout.clone();
+        foreign_completion[3]["payload"]["root_turn_id"] = json!("different-turn");
+        assert!(matches!(
+            read_native(&foreign_completion, boundary.clone()),
+            Verdict::Skip(_)
+        ));
+        let mut late_stop = boundary;
+        late_stop["halt_declarations"][0]["data"]["observed_ms"] = json!(102201);
+        late_stop["halt_declarations"][1]["data"]["observed_ms"] = json!(102201);
+        assert!(matches!(read_native(&rollout, late_stop), Verdict::Skip(_)));
         let mut competing = events["halt_declarations"][0].clone();
         competing["data"]["attempt"] = json!("different-stop-attempt");
         events["halt_declarations"]

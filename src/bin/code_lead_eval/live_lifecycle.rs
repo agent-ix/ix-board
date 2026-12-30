@@ -114,7 +114,7 @@ fn small_json(path: &Path) -> Result<Value, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_started_at(pid: u32) -> Result<i64, String> {
+pub(crate) fn process_started_at(pid: u32) -> Result<i64, String> {
     let process = fs::read_to_string(format!("/proc/{pid}/stat"))
         .map_err(|_| "current process start is unavailable")?;
     let ticks: u64 = process
@@ -143,7 +143,7 @@ fn process_started_at(pid: u32) -> Result<i64, String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn process_started_at(_: u32) -> Result<i64, String> {
+pub(crate) fn process_started_at(_: u32) -> Result<i64, String> {
     Err("native process start requires the matching Linux Herdr host".into())
 }
 
