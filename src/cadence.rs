@@ -15,6 +15,8 @@ use crate::fleet::FleetConfig;
 use crate::fleet::ledger::{CadenceRun, Ledger, LedgerError};
 
 const CHECKER_JOB_ID: &str = "cadence-checker";
+// `plan.controller` is 15 bytes and the complete caller label is limited to 160 bytes.
+const MAX_CALLER_JOB_ID_BYTES: usize = 145;
 
 /// Errors reading cadence configuration or recording/running a job.
 #[derive(Debug, Error)]
@@ -366,6 +368,12 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
                 "program, team, id and owner_role must be non-empty".to_owned(),
             ));
         }
+        if job.id.len() > MAX_CALLER_JOB_ID_BYTES || !crate::quota::safe_label(&job.id) {
+            return Err(CadenceError::Manifest(format!(
+                "job {} id must use caller-label characters and be at most {MAX_CALLER_JOB_ID_BYTES} bytes",
+                job.id
+            )));
+        }
         if job.interval_secs == 0 || i64::try_from(job.interval_secs).is_err() {
             return Err(CadenceError::Manifest(format!(
                 "job {} interval_secs must fit a positive signed timestamp interval",
@@ -593,18 +601,23 @@ fn execute(job: &Job, manifest_path: &Path) -> Result<std::process::ExitStatus, 
 
 fn attributed_command(executable: &Path, args: &[String], job_id: &str) -> Command {
     let mut command = Command::new(executable);
-    command
-        .args(args)
-        .env("IX_BOARD_REQUEST_CALLER", cadence_caller_label(job_id));
+    let caller = if crate::quota::command_label(args) == "plan.controller" {
+        let job = cadence_caller_label(job_id)
+            .strip_prefix("cadence.run.")
+            .unwrap_or("unknown")
+            .to_owned();
+        format!("plan.controller{job}")
+    } else {
+        cadence_caller_label(job_id)
+    };
+    command.args(args).env("IX_BOARD_REQUEST_CALLER", caller);
     command
 }
 
 fn cadence_caller_label(job_id: &str) -> String {
     if !job_id.is_empty()
-        && job_id.len() <= 160
-        && job_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
+        && job_id.len() <= MAX_CALLER_JOB_ID_BYTES
+        && crate::quota::safe_label(job_id)
     {
         format!("cadence.run.{job_id}")
     } else {
@@ -911,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-049-AC-7")]
+    #[trace("FR-049-AC-7", "FR-076-AC-29")]
     fn cadence_job_and_after_success_children_receive_job_attribution() {
         let executable = std::path::Path::new("ix-board-test");
         let args = vec!["retro".to_owned(), "snapshot".to_owned()];
@@ -937,6 +950,50 @@ mod tests {
                 .and_then(|(_, value)| value),
             Some(std::ffi::OsStr::new("cadence.run.weekly-audit"))
         );
+        let controller = vec![
+            "plan".to_owned(),
+            "--program".to_owned(),
+            "FPC".to_owned(),
+            "controller".to_owned(),
+        ];
+        let child = super::attributed_command(executable, &controller, "fpc-controller");
+        assert_eq!(
+            child
+                .get_envs()
+                .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("plan.controllerfpc-controller"))
+        );
+
+        let max_job_id = "j".repeat(145);
+        let child = super::attributed_command(executable, &controller, &max_job_id);
+        let label = child
+            .get_envs()
+            .find(|(key, _)| *key == "IX_BOARD_REQUEST_CALLER")
+            .and_then(|(_, value)| value)
+            .expect("cadence controller caller label");
+        let expected = format!("plan.controller{max_job_id}");
+        assert_eq!(label, std::ffi::OsStr::new(&expected));
+        assert_eq!(expected.len(), 160);
+        assert!(crate::quota::safe_label(&expected));
+        assert_ne!(label, std::ffi::OsStr::new("plan.controller"));
+    }
+
+    #[test]
+    #[trace("FR-049-AC-4", "FR-076-AC-29")]
+    fn manifest_caps_caller_job_id_at_145_bytes() {
+        let maximum = "j".repeat(super::MAX_CALLER_JOB_ID_BYTES);
+        super::validate_manifest(&Manifest {
+            jobs: vec![job(&maximum)],
+        })
+        .expect("maximum caller-safe job ID is valid");
+
+        let over_limit = format!("{maximum}j");
+        let error = super::validate_manifest(&Manifest {
+            jobs: vec![job(&over_limit)],
+        })
+        .expect_err("146-byte job ID must be rejected at manifest load");
+        assert!(error.to_string().contains("145 bytes"), "{error}");
     }
 
     #[test]

@@ -3245,7 +3245,7 @@ mod tests {
     use crate::Error;
     use crate::PullRequestStatus;
     use crate::{
-        Issue, IssueId, Project, ProjectCompletion, ProjectId, ProjectMutationSource,
+        Clock, Issue, IssueId, Project, ProjectCompletion, ProjectId, ProjectMutationSource,
         ProjectPriority, ProjectRunStatus, ProjectStatusCategory, ReadService, TeamKey,
         WorkspaceSnapshot, WorkspaceSource,
     };
@@ -3254,7 +3254,17 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
     use std::thread::JoinHandle;
+
+    #[derive(Clone)]
+    struct TestClock(Arc<std::sync::atomic::AtomicI64>);
+
+    impl Clock for TestClock {
+        fn now_epoch_seconds(&self) -> i64 {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
 
     #[test]
     #[trace("FR-047-AC-9")]
@@ -3429,6 +3439,307 @@ mod tests {
         assert_eq!(requests[0]["variables"]["first"], INITIATIVE_PAGE_SIZE);
         assert!(requests[0]["variables"]["after"].is_null());
         assert_eq!(requests[1]["variables"]["after"], "cursor-core");
+    }
+
+    #[test]
+    #[trace("FR-076-AC-29")]
+    fn full_workspace_refresh_counts_every_paginated_linear_request() {
+        let project_page = |has_next: bool, cursor: Option<String>| {
+            serde_json::json!({
+                "data": { "projects": {
+                    "nodes": [],
+                    "pageInfo": { "hasNextPage": has_next, "endCursor": cursor }
+                }}
+            })
+        };
+        let mut responses = (0..60)
+            .map(|index| project_page(true, Some(format!("project-cursor-{index}"))))
+            .collect::<Vec<_>>();
+        responses.push(project_page(false, None));
+        responses.push(serde_json::json!({
+            "data": { "issues": {
+                "nodes": [],
+                "pageInfo": { "hasNextPage": false, "endCursor": null }
+            }}
+        }));
+
+        let (endpoint, server) = mock_linear(responses);
+        let source = LinearGraphQlSource::with_endpoint("test-key", endpoint).unwrap();
+        source
+            .fetch_workspace()
+            .expect("complete paginated snapshot");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 62);
+        assert_eq!(requests[0]["variables"]["after"], Value::Null);
+        assert_eq!(requests[60]["variables"]["after"], "project-cursor-59");
+        assert!(
+            requests[61]["query"]
+                .as_str()
+                .unwrap()
+                .contains("WorkspaceIssues")
+        );
+    }
+
+    #[test]
+    #[trace("FR-076-AC-29")]
+    fn controller_request_total_drops_from_paginated_refresh_to_review_reads() {
+        let issue_page = |nodes: Value| {
+            serde_json::json!({
+                "data": { "issues": {
+                    "nodes": nodes,
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }}
+            })
+        };
+        let workspace_pages = |project_page_count: usize| {
+            let project_page = |has_next: bool, cursor: Option<String>| {
+                serde_json::json!({
+                    "data": { "projects": {
+                        "nodes": [],
+                        "pageInfo": { "hasNextPage": has_next, "endCursor": cursor }
+                    }}
+                })
+            };
+            let mut responses = (0..project_page_count)
+                .map(|index| project_page(true, Some(format!("project-cursor-{index}"))))
+                .collect::<Vec<_>>();
+            responses.push(project_page(false, None));
+            responses.push(issue_page(serde_json::json!([])));
+            responses
+        };
+        let review_response = || {
+            serde_json::json!({
+                "data": { "comments": {
+                    "nodes": [],
+                    "pageInfo": { "hasNextPage": false, "endCursor": null }
+                }}
+            })
+        };
+        let stale_by = crate::cache::ordinary_ttl().unwrap() + 1;
+        let make_source = |responses: Vec<Value>| {
+            let (endpoint, server) = mock_linear(responses);
+            (
+                LinearGraphQlSource::with_endpoint("fixture", endpoint).unwrap(),
+                server,
+            )
+        };
+
+        let pull_json = serde_json::json!({
+            "data": { "repository": { "pullRequests": {
+                "nodes": [{
+                    "number": 42,
+                    "url": "https://github.com/example-org/example-repo/pull/42",
+                    "title": "EX-1 fixture pull request",
+                    "body": "",
+                    "headRefName": "fixture",
+                    "headRefOid": "head-42",
+                    "isDraft": false,
+                    "mergeable": "MERGEABLE",
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "mergedAt": null,
+                    "updatedAt": "2026-01-01T00:00:00Z",
+                    "headRepository": { "nameWithOwner": "example-org/example-repo" },
+                    "timelineItems": { "nodes": [] }
+                }],
+                "pageInfo": { "hasNextPage": false, "endCursor": null }
+            }}}
+        })
+        .to_string();
+        let github_reads = || {
+            let (address, server) = crate::fleet::github::fixture::serve(vec![
+                pull_json.clone(),
+                pull_json.clone(),
+                "[]".to_owned(),
+            ]);
+            (
+                crate::fleet::github::PullRequestReads::new(
+                    &format!("http://{address}/graphql"),
+                    Some("fixture-token".to_owned()),
+                    std::time::Duration::from_secs(10),
+                ),
+                server,
+            )
+        };
+
+        // Seed one shared cache page set, then measure a stale-cache controller run through
+        // Live::observed. The full refresh contributes 62 actual HTTP requests plus the
+        // required review search.
+        let mut before_responses = workspace_pages(0);
+        before_responses.push(review_response());
+        before_responses.extend(workspace_pages(60));
+        let (before_source, before_server) = make_source(before_responses);
+        let before_clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_767_225_600)));
+        let before_dir = tempfile::tempdir().unwrap();
+        let before_path = before_dir.path().join("cache.sqlite3");
+        let mut seed =
+            ReadService::with_clock(before_source.clone(), &before_path, before_clock.clone())
+                .unwrap();
+        seed.workspace_snapshot().unwrap();
+        drop(seed);
+        before_clock
+            .0
+            .fetch_add(stale_by, std::sync::atomic::Ordering::Relaxed);
+        let before_request_start = before_source.metrics_start();
+        let (before_github, before_github_server) = github_reads();
+        let baseline = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            vec!["example-org/example-repo".to_owned()],
+            Some(
+                crate::flow::pack::Pack::load(std::path::Path::new(
+                    "tests/fixtures/plan-packs/change",
+                ))
+                .unwrap(),
+            ),
+            crate::plan::document::Plan::default(),
+            i64::MAX,
+        )
+        .with_linear_source(before_source.clone())
+        .with_tracker_cache_path(before_path.clone())
+        .with_github_reads(before_github);
+        let baseline_result = baseline.observed();
+        assert!(
+            baseline_result.is_ok(),
+            "baseline controller observation failed: {:?}",
+            baseline_result.as_ref().err()
+        );
+        let baseline_controller_requests = before_source
+            .metrics
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(before_request_start.0);
+        before_github_server.join().unwrap();
+        let before_requests = before_server.join().unwrap();
+        assert_eq!(baseline_controller_requests, 63);
+        assert_eq!(
+            before_requests.len(),
+            65,
+            "two cache seed requests plus 63 controller requests"
+        );
+
+        // The fixed controller reads the same stale cache without sending a refresh; its required
+        // review search remains a real, counted tracker request.
+        let mut after_responses = workspace_pages(0);
+        let stale_closed_issue = serde_json::json!({
+            "id": "issue-ex-1",
+            "identifier": "EX-1",
+            "title": "Closed fixture issue",
+            "description": null,
+            "priority": 0.0,
+            "sortOrder": 0.0,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z",
+            "state": { "name": "Done", "type": "completed" },
+            "team": { "key": "EX" },
+            "assignee": null,
+            "project": null,
+            "projectMilestone": null,
+            "parent": null,
+            "relations": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "inverseRelations": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "attachments": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "labels": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } }
+        });
+        *after_responses.last_mut().unwrap() = issue_page(serde_json::json!([stale_closed_issue]));
+        after_responses.push(review_response());
+        let (after_source, after_server) = make_source(after_responses);
+        let after_clock = TestClock(Arc::new(std::sync::atomic::AtomicI64::new(1_767_225_600)));
+        let after_dir = tempfile::tempdir().unwrap();
+        let after_path = after_dir.path().join("cache.sqlite3");
+        let mut seed =
+            ReadService::with_clock(after_source.clone(), &after_path, after_clock.clone())
+                .unwrap();
+        seed.workspace_snapshot().unwrap();
+        drop(seed);
+        after_clock
+            .0
+            .fetch_add(stale_by, std::sync::atomic::Ordering::Relaxed);
+        let after_request_start = after_source.metrics_start();
+        let (after_github, after_github_server) = github_reads();
+        let due_plan = crate::plan::document::Plan {
+            changes: vec![crate::plan::document::Change {
+                ticket: "EX-1".to_owned(),
+                repository: "example-org/example-repo".to_owned(),
+                radius: None,
+                status: crate::plan::document::Status {
+                    lifecycle: "EXAMPLE-JOB".to_owned(),
+                    state: "Checking".to_owned(),
+                    since_ms: 1_767_225_600_000,
+                    lane: None,
+                    wait: None,
+                    ended: false,
+                },
+            }],
+            ..Default::default()
+        };
+        let controller = crate::plan::observe::Live::new(
+            "FPC".to_owned(),
+            vec!["example-org/example-repo".to_owned()],
+            Some(
+                crate::flow::pack::Pack::load(std::path::Path::new(
+                    "tests/fixtures/plan-packs/change",
+                ))
+                .unwrap(),
+            ),
+            due_plan.clone(),
+            i64::MAX,
+        )
+        .for_controller()
+        .with_linear_source(after_source.clone())
+        .with_tracker_cache_path(after_path.clone())
+        .with_github_reads(after_github);
+        let mut pack =
+            crate::flow::pack::Pack::load(std::path::Path::new("tests/fixtures/plan-packs/change"))
+                .unwrap();
+        pack.operations.get_mut("finish").unwrap().when =
+            [("closed".to_owned(), true)].into_iter().collect();
+        let original_lifecycle_json =
+            std::fs::read_to_string(pack.lifecycle_file.as_ref().unwrap()).unwrap();
+        let lifecycle_json =
+            original_lifecycle_json.replace("\"guard\": \"FinishOnlyChecked\"", "\"guard\": null");
+        assert_ne!(lifecycle_json, original_lifecycle_json);
+        let unguarded_lifecycle_path = after_dir.path().join("unguarded-lifecycle.json");
+        std::fs::write(&unguarded_lifecycle_path, lifecycle_json).unwrap();
+        pack.lifecycle_file = Some(unguarded_lifecycle_path);
+        let lifecycle = crate::plan::lifecycle::Lifecycle::load(&pack).unwrap();
+        let rules = crate::plan::rules::Rules::from_kinds(
+            [(
+                crate::plan::document::Kind::Change,
+                crate::plan::rules::KindRules { pack, lifecycle },
+            )]
+            .into_iter()
+            .collect(),
+            Box::new(crate::plan::rules::Fsl(std::path::PathBuf::from("fsl"))),
+        )
+        .with_observations(Box::new(controller));
+        let mut editor = crate::plan::edit::Editor::new(due_plan, &rules, "controller", "test", 0)
+            .for_program("FPC");
+        // The seeded stale cache says EX-1 is closed, which would make this unguarded move due.
+        // The controller must reject that fact because the snapshot is stale.
+        editor.controller().unwrap();
+        assert!(editor.events().is_empty());
+        assert_eq!(editor.plan.change("EX-1").unwrap().status.state, "Checking");
+        let finish = editor
+            .skipped
+            .iter()
+            .find(|skip| skip.operation == "finish")
+            .expect("tracker-dependent finish was skipped");
+        assert!(
+            finish.reason.contains("closed") || finish.reason.contains("pull request"),
+            "{finish:?}"
+        );
+        let cached_controller_requests = after_source
+            .metrics
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(after_request_start.0);
+        after_github_server.join().unwrap();
+        let after_requests = after_server.join().unwrap();
+        assert_eq!(cached_controller_requests, 1);
+        assert_eq!(
+            after_requests.len(),
+            3,
+            "two cache seed requests plus the review search"
+        );
     }
 
     /// Trace: FR-008-AC-14, FR-008-AC-15

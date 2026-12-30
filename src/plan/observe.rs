@@ -152,6 +152,9 @@ pub struct Live {
     plan: Plan,
     factory_events: Vec<crate::factory::event::Event>,
     merged_within: i64,
+    cached_tracker_only: bool,
+    linear_source: Option<crate::LinearGraphQlSource>,
+    tracker_cache_path: Option<std::path::PathBuf>,
     github: PullRequestReads,
     observed: OnceCell<Result<ObservedChanges, String>>,
     heads: RefCell<BTreeMap<String, Result<String, String>>>,
@@ -182,6 +185,9 @@ impl Live {
             plan,
             factory_events: Vec::new(),
             merged_within,
+            cached_tracker_only: false,
+            linear_source: None,
+            tracker_cache_path: None,
             github: PullRequestReads::live(crate::fleet::github::GITHUB_SOURCE_BUDGET),
             observed: OnceCell::new(),
             heads: RefCell::new(BTreeMap::new()),
@@ -198,8 +204,27 @@ impl Live {
     }
 
     /// Capture only facts this live controller reads, never plan previews or other commands.
-    pub(super) fn for_controller(mut self) -> Self {
+    pub(crate) fn for_controller(mut self) -> Self {
         self.journal = crate::factory::ingest::controller::Journal::configured();
+        self.cached_tracker_only = true;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_linear_source(mut self, source: crate::LinearGraphQlSource) -> Self {
+        self.linear_source = Some(source);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_tracker_cache_path(mut self, path: std::path::PathBuf) -> Self {
+        self.tracker_cache_path = Some(path);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_github_reads(mut self, github: PullRequestReads) -> Self {
+        self.github = github;
         self
     }
 
@@ -212,7 +237,7 @@ impl Live {
     }
 
     #[implements("FR-076-AC-28")]
-    fn observed(&self) -> &Result<ObservedChanges, String> {
+    pub(crate) fn observed(&self) -> &Result<ObservedChanges, String> {
         self.observed.get_or_init(|| {
             let pack = self
                 .pack
@@ -225,6 +250,11 @@ impl Live {
                 &self.repositories,
                 self.merged_within,
                 &self.github,
+                crate::flow::sources::TrackerObservation {
+                    cached_only: self.cached_tracker_only,
+                    linear_source: self.linear_source.as_ref(),
+                    cache_path: self.tracker_cache_path.as_deref(),
+                },
             )
             .map_err(|error| error.message)
         })
