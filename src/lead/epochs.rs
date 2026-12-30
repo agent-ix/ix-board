@@ -5,16 +5,13 @@
 //! retained tickets. Relay writes the revision and epochs in the same transaction.
 
 use ix_trace_rs::implements;
-use relay_work_wire::{ScopeRefKind, Snapshot};
+use relay_work_wire::{AssignmentEpochs, ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Debug, Default, Clone, Deserialize)]
-pub(crate) struct Epochs {
-    revision: String,
-    set_at_ms: i64,
-    tickets: BTreeMap<String, i64>,
-}
+#[serde(transparent)]
+pub(crate) struct Epochs(AssignmentEpochs);
 
 /// Exact relay assignment generation used to fence declared child bindings.
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -27,15 +24,17 @@ pub(crate) struct AssignmentRevision {
 
 impl Epochs {
     /// Return a complete, non-fallback revision for the exact current ticket scope.
+    #[implements("FR-035-AC-26", "FR-057-AC-23")]
     pub(crate) fn assignment_revision(&self, work: &Snapshot) -> Option<AssignmentRevision> {
         let scope = work.scope.as_ref()?;
-        if self.revision.trim().is_empty()
-            || self.revision.len() > 128
-            || self.revision.chars().any(char::is_control)
-            || self.set_at_ms <= 0
-            || self.set_at_ms != scope.set_at_ms
+        let epochs = &self.0;
+        if epochs.revision.trim().is_empty()
+            || epochs.revision.len() > 128
+            || epochs.revision.chars().any(char::is_control)
+            || epochs.set_at_ms <= 0
+            || epochs.set_at_ms != scope.set_at_ms
             || scope.refs.is_empty()
-            || self.tickets.len() != scope.refs.len()
+            || epochs.tickets.len() != scope.refs.len()
         {
             return None;
         }
@@ -47,32 +46,33 @@ impl Epochs {
                 return None;
             }
             let ticket = reference.id.to_ascii_uppercase();
-            let at = *self.tickets.get(&ticket)?;
+            let at = *epochs.tickets.get(&ticket)?;
             if at <= 0 || at > scope.set_at_ms || tickets.insert(ticket, at).is_some() {
                 return None;
             }
         }
-        (tickets.len() == self.tickets.len()).then_some(AssignmentRevision {
-            revision: self.revision.clone(),
-            set_at_ms: self.set_at_ms,
+        (tickets.len() == epochs.tickets.len()).then_some(AssignmentRevision {
+            revision: epochs.revision.clone(),
+            set_at_ms: epochs.set_at_ms,
             tickets,
         })
     }
 
     #[implements("FR-057-AC-13")]
     pub(super) fn since(&self, ticket: &str, fallback: i64) -> i64 {
-        self.tickets
+        self.0
+            .tickets
             .get(&ticket.to_ascii_uppercase())
             .copied()
             .unwrap_or(fallback)
     }
 
-    #[implements("FR-057-AC-13")]
+    #[implements("FR-035-AC-26", "FR-057-AC-13")]
     fn parse(work: &Snapshot, revision: Option<String>, json: Option<String>) -> Option<Self> {
         let Some(json) = json else {
             return Some(Self::default());
         };
-        let epochs: Self = serde_json::from_str(&json).ok()?;
+        let epochs: AssignmentEpochs = serde_json::from_str(&json).ok()?;
         let scope = work.scope.as_ref()?;
         let mut previous = 0;
         if epochs.revision != revision?
@@ -92,7 +92,7 @@ impl Epochs {
         {
             return None;
         }
-        Some(epochs)
+        Some(Self(epochs))
     }
 
     #[implements("FR-057-AC-13")]
@@ -129,6 +129,7 @@ pub(super) fn read_scope_version(
 }
 
 impl AssignmentRevision {
+    #[implements("FR-035-AC-26", "FR-057-AC-23")]
     pub(super) fn matches_scope_version(
         &self,
         version: Option<&str>,
@@ -136,7 +137,7 @@ impl AssignmentRevision {
     ) -> bool {
         version == Some(self.revision.as_str())
             && record
-                .and_then(|record| serde_json::from_str::<Epochs>(record).ok())
+                .and_then(|record| serde_json::from_str::<AssignmentEpochs>(record).ok())
                 .is_some_and(|epochs| {
                     epochs.revision == self.revision
                         && epochs.set_at_ms == self.set_at_ms

@@ -9,6 +9,8 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-037"
     type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-072"
+    type: depends_on
 ---
 # FR-035: Assign an ordered ticket list to a lane through relay work data
 
@@ -68,6 +70,11 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 14. When exact text exceeds 4096 bytes, send one compact message with ordered
     reference keys and instructions to verify the stored scope and read full
     tickets before acting. Refuse unsafe text even when the message would be compact.
+16. When an explicit ticket-only scope is assigned, the relay SHALL also write the
+    exact verified assignment revision, scope commit time and per-ticket
+    assignment epochs in the same assignment transaction. Declared case adoption and
+    lead check SHALL read this stored generation without a later repair or inferred epoch.
+    Replaying the current assignment preserves its original generation.
 
 ## Acceptance Criteria
 
@@ -93,6 +100,7 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 | FR-035-AC-23 | `--program P` naming a program other than the one whose roster lists the lane exits 3 before any read of tickets or write. | Test |
 | FR-035-AC-24 | A `--block <slug>` run is refused with exit 3 before any write when a named ticket carries another `block/*` label or its label list is incomplete. | Test |
 | FR-035-AC-25 | `--block` is refused with exit 3 before any write unless the program's assignment mode is `blocks`. | Test |
+| FR-035-AC-26 | A real relay-backed fleet assignment writes its complete exact assignment epoch. The production epoch reader verifies that generation, declared case adoption records it, and the declared lead-check path joins the adopted case without `assignment_epoch` missing authority. A replay preserves the original generation. Missing, stale or partial persisted epochs remain refused; no test seeds the successful epoch or case projection. | Test |
 
 ## Dependencies
 

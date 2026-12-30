@@ -11,6 +11,8 @@ use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod assignment;
+#[cfg(all(test, feature = "declared-lead-policy", unix))]
+mod assignment_epoch_tests;
 mod cleanup;
 pub(crate) mod codex_wake;
 pub(crate) mod declared_case_cli;
