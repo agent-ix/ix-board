@@ -41,7 +41,7 @@ pub(crate) fn evaluate_with_wait(
     mut proof: WaitProof,
     phase: RegistrationPhase,
     build_status: Option<&Value>,
-) -> Result<WaitProof, String> {
+) -> Result<(WaitProof, &'static str), String> {
     let terminal = exact_terminal(program, lane, ticket, &proof, watcher_jsonl, phase)?;
     let request = &terminal["codex_wake"]["request"];
     let wake = &terminal["codex_wake"];
@@ -102,7 +102,8 @@ pub(crate) fn evaluate_with_wait(
     }
     let message = &wake_record.1;
     let original_id = recovery_original_id(receipts)?;
-    if let Some(exact) = watcher_original(&terminal)?
+    let supplied_original = watcher_original(&terminal)?;
+    if let Some(exact) = supplied_original
         && original_id != exact
     {
         return Err("terminal watcher and exact Relay original IDs disagree".into());
@@ -150,7 +151,14 @@ pub(crate) fn evaluate_with_wait(
         .map(str::to_owned);
     proof.delivered_at_ms = Some(delivered_at_ms);
     proof.finished_at_ms = wake["completion"]["finished_at_ms"].as_i64();
-    Ok(proof)
+    Ok((
+        proof,
+        if supplied_original.is_some() {
+            "watcher Relay ID"
+        } else {
+            "content"
+        },
+    ))
 }
 
 pub(super) fn watcher_original(terminal: &Value) -> Result<Option<&str>, String> {

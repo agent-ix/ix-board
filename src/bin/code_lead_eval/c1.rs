@@ -1649,6 +1649,7 @@ mod tests {
             job: "b".repeat(16),
             attempt: "b".repeat(64),
             running_at_ms: 1,
+            request_witness: None,
         };
         let board = json!({"halt_declarations":[
             {"data":{"program":"TEST","lane":"test:workspace:lead","session":"session-test","attempt":"old-stop","observed_ms":900,"event":{"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting","job":registered.job,"wake":registered.wake}}}},

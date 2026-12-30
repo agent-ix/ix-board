@@ -184,7 +184,7 @@ fn connect() -> Result<(String, redis::Connection), String> {
         .map_err(|_| "historical Board journal configuration unavailable")?;
     let client = redis::Client::open(settings.url.value.as_str())
         .map_err(|_| "historical Board journal client unavailable")?;
-    let mut connection = client
+    let connection = client
         .get_connection_with_timeout(IO_TIMEOUT)
         .map_err(|_| "historical Board journal connection unavailable")?;
     connection

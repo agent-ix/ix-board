@@ -729,24 +729,15 @@ fn verify_scoped_wake(
             phase,
             Some(status),
         ) {
-            Ok(proof) => joined.push((
+            Ok((proof, method)) => joined.push((
                 original.to_owned(),
-                (proof, message.1.render_from("unverified")),
+                (proof, message.1.render_from("unverified"), method),
             )),
             Err(reason) => last_error = Some(reason),
         }
     }
-    let (id, (proof, rendered)) = unique_content_match(joined, original, last_error)?;
-    Ok((
-        proof,
-        rendered,
-        id,
-        if exact_original.is_some() {
-            "watcher Relay ID"
-        } else {
-            "content"
-        },
-    ))
+    let (id, (proof, rendered, method)) = unique_content_match(joined, original, last_error)?;
+    Ok((proof, rendered, id, method))
 }
 
 #[derive(Clone, Copy)]
