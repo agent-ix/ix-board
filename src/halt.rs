@@ -644,6 +644,27 @@ impl Input {
                 Disposition::Waiting { wake, .. } if crate::lead::codex_wake::lease_id(&wake).is_some()))
     }
 
+    /// A build wait makes a claim about one lease. Additional or malformed
+    /// declarations must go through the regular ticket-disposition checks.
+    #[implements("FR-057-AC-18")]
+    pub(crate) fn codex_waiting_ticket(&self) -> Option<String> {
+        let mut payloads = self
+            .last_assistant_message()?
+            .lines()
+            .filter_map(|line| line.strip_prefix("HALT "));
+        let payload = payloads.next()?;
+        if payload.len() > 2048 || payloads.next().is_some() {
+            return None;
+        }
+        let declaration: Declaration = serde_json::from_str(payload).ok()?;
+        let Disposition::Waiting { wake, .. } = declaration.disposition else {
+            return None;
+        };
+        crate::lead::codex_wake::lease_id(&wake)?;
+        crate::work_scope::is_ticket_identifier(&declaration.ticket)
+            .then(|| declaration.ticket.to_ascii_uppercase())
+    }
+
     #[implements("FR-054-AC-26", "FR-057-AC-18")]
     pub(crate) fn observe(&self, context: &Context<'_>) -> Result<(), &'static str> {
         let payloads = self
@@ -1154,6 +1175,40 @@ mod tests {
                 coordinator: Some("titan:dev:coordinator".into()),
             }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-18")]
+    fn expired_cache_wait_path_requires_one_codex_lease_declaration() {
+        let wait = format!(
+            r#"HALT {{"ticket":"swm-1380","state":"waiting","job":"build","wake":"codex-wake-v2:{}"}}"#,
+            "a".repeat(64)
+        );
+        for (message, expected) in [
+            (wait.clone(), Some("SWM-1380")),
+            (format!("{wait}\nHALT invalid"), None),
+            (
+                format!(
+                    "{wait}\n{}",
+                    r#"HALT {"ticket":"SWM-1389","state":"blocked","blocker":"SWM-1380","evidence":"linear:SWM-1380"}"#
+                ),
+                None,
+            ),
+            (
+                format!(
+                    "{wait}\n{}",
+                    r#"HALT {"ticket":"SWM-1389","state":"done","evidence":"linear:SWM-1389"}"#
+                ),
+                None,
+            ),
+            (
+                r#"HALT {"ticket":"SWM-1380","state":"waiting","job":"request-id","wake":"request-id"}"#.into(),
+                None,
+            ),
+        ] {
+            let input: Input = serde_json::from_value(json!({"last_assistant_message":message})).unwrap();
+            assert_eq!(input.codex_waiting_ticket().as_deref(), expected);
         }
     }
 

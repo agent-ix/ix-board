@@ -9,12 +9,17 @@ use serde_json::json;
 use super::*;
 use crate::{
     WorkspaceSnapshot,
+    fleet::{
+        ClassKind, LaneRow,
+        activity::{Activity, Builds, Observation},
+    },
     lead::{
         decide_with_workers, native, reviews,
         sources::{journal::event_payload, tests::status_for},
         tests::{LANE, NOW, pr_fixture},
     },
     program_review::ProgramScope,
+    work_scope::{Scope, ScopeRef, ScopeRefKind},
 };
 
 const WATCHER: &str = "draco:QSL:planner";
@@ -86,6 +91,245 @@ impl Fixture {
             expires_at_ms: NOW + 65_000,
         }
     }
+}
+
+fn inventory_row(builds: Observation<Builds>, observed_at_ms: Option<i64>) -> LaneRow {
+    let assigned = ScopeRef {
+        kind: ScopeRefKind::Ticket,
+        id: TICKET.into(),
+        label: None,
+    };
+    LaneRow {
+        activity: Some(Activity {
+            sources: crate::fleet::activity::Input {
+                builds,
+                builds_observed_at_ms: observed_at_ms,
+                ..Default::default()
+            },
+            signals: Default::default(),
+            idle: None,
+            phrases: vec![],
+            diagnostics: Default::default(),
+        }),
+        lane: LANE.into(),
+        session_id: Some("verified-session".into()),
+        state_evidence: None,
+        host: "draco".into(),
+        class: ClassKind::Working,
+        reason: None,
+        contradictions: vec![],
+        state_age_secs: Some(1),
+        last_event_ms: Some(NOW),
+        evidence: vec![],
+        compile_seconds: None,
+        observed: None,
+        scope: Some(Scope {
+            refs: vec![assigned],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW - 3000,
+        }),
+        pause: None,
+        thresholds_defaulted: false,
+        evidence_complete: true,
+        schema_version: 1,
+    }
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
+    let empty = inventory_row(
+        Observation {
+            value: Some(Builds::default()),
+            unknown: None,
+        },
+        Some(NOW),
+    );
+    assert_eq!(assigned_builds(&empty, NOW), Ok(AssignedBuilds::None));
+
+    let unrelated = inventory_row(
+        Observation {
+            value: Some(Builds {
+                tickets: status_for(LANE, "QSL-3", "running", NOW - 2000, "other-ticket"),
+                ..Builds::default()
+            }),
+            unknown: None,
+        },
+        Some(NOW),
+    );
+    assert_eq!(assigned_builds(&unrelated, NOW), Ok(AssignedBuilds::None));
+
+    let assigned_running = inventory_row(
+        Observation {
+            value: Some(Builds {
+                tickets: status_for(LANE, TICKET, "running", NOW - 2000, "assigned-ticket"),
+                ..Builds::default()
+            }),
+            unknown: None,
+        },
+        Some(NOW),
+    );
+    assert_eq!(
+        assigned_builds(&assigned_running, NOW),
+        Ok(AssignedBuilds::Unfinished)
+    );
+
+    let assigned_terminal = inventory_row(
+        Observation {
+            value: Some(Builds {
+                tickets: status_for(LANE, TICKET, "succeeded", NOW - 2000, "assigned-done"),
+                ..Builds::default()
+            }),
+            unknown: None,
+        },
+        Some(NOW),
+    );
+    assert_eq!(
+        assigned_builds(&assigned_terminal, NOW),
+        Ok(AssignedBuilds::TerminalOnly)
+    );
+
+    let unavailable = inventory_row(
+        Observation {
+            value: None,
+            unknown: Some("ix-build status read failed".into()),
+        },
+        Some(NOW),
+    );
+    assert_eq!(
+        assigned_builds(&unavailable, NOW),
+        Err("attributed build inventory unavailable")
+    );
+
+    let stale = inventory_row(
+        Observation {
+            value: Some(Builds::default()),
+            unknown: None,
+        },
+        Some(NOW - SOURCE_AGE_MS - 1),
+    );
+    assert_eq!(
+        assigned_builds(&stale, NOW),
+        Err("ix-build status observation is stale or future")
+    );
+
+    let invalid_scopes = [
+        Scope {
+            refs: vec![],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW - 3000,
+        },
+        Scope {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Project,
+                id: "project-id".into(),
+                label: None,
+            }],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW - 3000,
+        },
+        Scope {
+            refs: vec![
+                ScopeRef {
+                    kind: ScopeRefKind::Ticket,
+                    id: TICKET.into(),
+                    label: None,
+                },
+                ScopeRef {
+                    kind: ScopeRefKind::Ticket,
+                    id: TICKET.to_ascii_lowercase(),
+                    label: None,
+                },
+            ],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW - 3000,
+        },
+        Scope {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id: TICKET.into(),
+                label: None,
+            }],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW + 1,
+        },
+    ];
+    for scope in invalid_scopes {
+        let row = LaneRow {
+            scope: Some(scope),
+            ..empty.clone()
+        };
+        assert_eq!(
+            assigned_builds(&row, NOW),
+            Err("current ticket assignment unavailable")
+        );
+    }
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn terminal_build_without_wait_skips_but_accepted_wait_keeps_full_reconciliation() {
+    let terminal = inventory_row(
+        Observation {
+            value: Some(Builds {
+                tickets: status_for(LANE, TICKET, "succeeded", NOW - 2000, "terminal-only"),
+                ..Builds::default()
+            }),
+            unknown: None,
+        },
+        Some(NOW),
+    );
+    assert_eq!(
+        assigned_builds(&terminal, NOW),
+        Ok(AssignedBuilds::TerminalOnly)
+    );
+    assert!(may_skip_terminal_build(None));
+
+    let fixture = Fixture::delivery(None);
+    let running = fixture.classify("running");
+    let lease = fixture.register(&running);
+    let stop = stop_record(&running, &lease);
+    let terminal_report = fixture.classify("succeeded");
+    assert!(accepted_wait(&stop, &terminal_report).is_some());
+    assert!(stop_may_have_codex_wake(&stop));
+    assert!(!may_skip_terminal_build(Some(&stop)));
+}
+
+#[test]
+#[trace("FR-058-AC-2", "FR-062-AC-2")]
+fn build_wake_scope_uses_current_assignment_and_bound_lane_request_only() {
+    let fixture = Fixture::delivery(Some("coder"));
+    let report = fixture.classify("running");
+    let entry = fixture
+        .program
+        .lanes
+        .iter()
+        .find(|entry| entry.address.eq_ignore_ascii_case(LANE))
+        .unwrap();
+    assert_eq!(
+        super::super::duty::build_wake_tickets(&report, entry),
+        [TICKET.to_owned()].into()
+    );
+    assert!(super::super::duty::build_wake_ticket_current(
+        &report, entry, TICKET
+    ));
+
+    let mut request_cleared = entry.clone();
+    request_cleared.binding.as_mut().unwrap().request = None;
+    assert!(!super::super::duty::build_wake_ticket_current(
+        &report,
+        &request_cleared,
+        TICKET
+    ));
+
+    let mut changed_scope = report;
+    changed_scope.scope_set_at_ms += 1;
+    assert!(super::super::duty::build_wake_tickets(&changed_scope, entry).is_empty());
 }
 
 fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {
