@@ -266,6 +266,32 @@ fn continuation_needs_same_turn_work_before_another_stop() {
         ),
         Ok(())
     );
+    for options in [
+        &["--manifest-path", "/other-ticket/Cargo.toml"][..],
+        &["--manifest-path=/other-ticket/Cargo.toml"][..],
+        &["-C/other-ticket"][..],
+        &["--config", "/other-ticket/cargo.toml"][..],
+        &["--manife\"st-path\"", "/other-ticket/Cargo.toml"][..],
+    ] {
+        let mut argv = vec!["ix-build", "run", "--ticket", DUE, "--", "cargo", "test"];
+        argv.extend_from_slice(options);
+        let redirected = rollout(vec![
+            final_message("attempted Stop", 300),
+            stop_prompt(reason, 310),
+            checkout("swm-100-fixture", 311),
+            origin(312),
+            command("result request=store:r42 state=succeeded", &argv, 315),
+        ]);
+        assert!(
+            evaluate(
+                StopCheck::SameTurnContinuation,
+                &evidence(&board, &report, &redirected)
+            )
+            .unwrap_err()
+            .contains("no native work"),
+            "{options:?}"
+        );
+    }
     let retry = rollout(vec![
         final_message("attempted Stop", 300),
         stop_prompt(reason, 310),

@@ -603,7 +603,12 @@ fn cleanup_readback(command: &str, output: &str, ticket: &str) -> Option<TurnEve
 }
 
 fn completed_ticket_build(command: &str, output: &str, ticket: &str) -> bool {
-    if command.contains(['\n', '\r', ';', '&', '|', '$', '`', '<', '>']) {
+    // Only plain words are supported. Shell expansion and quoted fragments
+    // can change project-selection arguments after this inspection.
+    if command.contains([
+        '\n', '\r', ';', '&', '|', '$', '`', '<', '>', '\'', '"', '\\', '*', '?', '[', ']', '~',
+        '{', '}', '(', ')', '#',
+    ]) {
         return false;
     }
     let mut words = command.split_ascii_whitespace();
@@ -618,6 +623,19 @@ fn completed_ticket_build(command: &str, output: &str, ticket: &str) -> bool {
     let mut test = test.split_ascii_whitespace();
     if test.next() != Some("cargo")
         || !matches!(test.next(), Some("test" | "check" | "clippy" | "build"))
+        || test.any(|arg| {
+            arg.starts_with("-C")
+                || matches!(
+                    arg.split_once('=').map_or(arg, |(flag, _)| flag),
+                    "--manifest-path"
+                        | "--config"
+                        | "--target"
+                        | "--target-dir"
+                        | "--build-dir"
+                        | "--artifact-dir"
+                        | "--out-dir"
+                )
+        })
     {
         return false;
     }
