@@ -1032,9 +1032,8 @@ mod tests {
     fn equal_time_shared_and_private_tracker_conflict_stays_unknown() {
         let directory = tempfile::tempdir().unwrap();
         let shared_path = directory.path().join("shared.sqlite3");
-        let fallback_dir = directory.path().join("fallback");
-        std::fs::create_dir(&fallback_dir).unwrap();
-        let fallback_path = fallback_dir.join("linear.sqlite3");
+        let fallback_directory = tempfile::tempdir_in(directory.path()).unwrap();
+        let fallback_path = fallback_directory.path().join("linear.sqlite3");
         let mut shared = SnapshotCache::open(&shared_path, "fixture-default").unwrap();
         let mut fallback = SnapshotCache::open(&fallback_path, "fixture-default").unwrap();
         let now = SystemTime::now()

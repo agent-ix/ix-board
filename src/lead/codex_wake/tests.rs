@@ -106,7 +106,10 @@ fn inventory_row(builds: Observation<Builds>, observed_at_ms: Option<i64>) -> La
                 builds_observed_at_ms: observed_at_ms,
                 ..Default::default()
             },
-            ..Default::default()
+            signals: Default::default(),
+            idle: None,
+            phrases: vec![],
+            diagnostics: Default::default(),
         }),
         lane: LANE.into(),
         session_id: Some("verified-session".into()),
@@ -205,19 +208,61 @@ fn observer_skips_only_fresh_inventory_without_an_assigned_ticket_build() {
         Err("ix-build status observation is stale or future")
     );
 
-    let no_ticket_assignment = LaneRow {
-        scope: Some(Scope {
+    let invalid_scopes = [
+        Scope {
             refs: vec![],
             description: None,
             set_by: WATCHER.into(),
             set_at_ms: NOW - 3000,
-        }),
-        ..empty
-    };
-    assert_eq!(
-        has_assigned_build(&no_ticket_assignment, NOW),
-        Err("current ticket assignment unavailable")
-    );
+        },
+        Scope {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Project,
+                id: "project-id".into(),
+                label: None,
+            }],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW - 3000,
+        },
+        Scope {
+            refs: vec![
+                ScopeRef {
+                    kind: ScopeRefKind::Ticket,
+                    id: TICKET.into(),
+                    label: None,
+                },
+                ScopeRef {
+                    kind: ScopeRefKind::Ticket,
+                    id: TICKET.to_ascii_lowercase(),
+                    label: None,
+                },
+            ],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW - 3000,
+        },
+        Scope {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id: TICKET.into(),
+                label: None,
+            }],
+            description: None,
+            set_by: WATCHER.into(),
+            set_at_ms: NOW + 1,
+        },
+    ];
+    for scope in invalid_scopes {
+        let row = LaneRow {
+            scope: Some(scope),
+            ..empty.clone()
+        };
+        assert_eq!(
+            has_assigned_build(&row, NOW),
+            Err("current ticket assignment unavailable")
+        );
+    }
 }
 
 fn stop_record(report: &Report, lease: &CodexWakeLease) -> StopRecord {

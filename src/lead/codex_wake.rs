@@ -454,13 +454,17 @@ fn has_assigned_build(row: &LaneRow, now: i64) -> Result<bool, &'static str> {
         .scope
         .as_ref()
         .ok_or("current ticket assignment unavailable")?;
-    let assigned = scope
-        .tickets()
-        .into_iter()
-        .map(|ticket| ticket.to_ascii_uppercase())
-        .collect::<std::collections::BTreeSet<_>>();
-    if assigned.is_empty() {
+    if scope.refs.is_empty() || scope.set_at_ms <= 0 || scope.set_at_ms > source_time {
         return Err("current ticket assignment unavailable");
+    }
+    let mut assigned = std::collections::BTreeSet::new();
+    for reference in &scope.refs {
+        if reference.kind != crate::work_scope::ScopeRefKind::Ticket
+            || !crate::work_scope::is_ticket_identifier(&reference.id)
+            || !assigned.insert(reference.id.to_ascii_uppercase())
+        {
+            return Err("current ticket assignment unavailable");
+        }
     }
     Ok(builds
         .tickets
