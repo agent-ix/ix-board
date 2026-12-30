@@ -121,6 +121,27 @@ mod tests {
 
     #[test]
     #[trace("FR-057-AC-20")]
+    fn swm1474_unknown_role_state_cannot_be_replaced_by_a_halt_wait() {
+        let message = concat!(
+            r#"ROLE_STATE {"role":"code_lead","state":"working","result":"unknown","next_move":null}"#,
+            "\n",
+            r#"HALT {"ticket":"SWM-1474","state":"waiting","job":"a26bba43d338111c89cfe9bfe9fe1304:r48681","wake":"a26bba43d338111c89cfe9bfe9fe1304:r48681"}"#,
+        );
+        let raw = json!({"hook_event_name":"Stop", "stop_hook_active":false,
+            "session_id":"process-session", "last_assistant_message":message})
+        .to_string();
+        let (_, event) = super::super::read_stop_event(raw.as_bytes(), true).unwrap();
+        let gate = Check::read(Role::CodeLead, Some(&event), false).unwrap();
+
+        assert_eq!(
+            gate.refusal(),
+            Some("The case state is unknown. Read the current case and its missing evidence.")
+        );
+        assert_eq!(gate.result, Some(TurnResult::Unknown));
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20")]
     fn swm1474_role_replay_early_stop_refuses_pending_move_and_missing_declaration() {
         for (name, role, message, expected) in [
             (
