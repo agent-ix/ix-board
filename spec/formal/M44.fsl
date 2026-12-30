@@ -188,6 +188,55 @@ function newGroup using v(): Boolean pure {
   and sameLedger(new, beginMerge(new, Member::First, 77, true))
 }
 
+enum CustodyRead { Quiescent, Active, Unknown }
+
+record VoluntaryDecision {
+  nextGroup: Group;
+  publishDissolveStarted: Boolean;
+}
+
+function voluntaryDissolution using v(g: Group, authorized: Boolean, exactRevision: Boolean,
+    custody: CustodyRead, replayed: Boolean): VoluntaryDecision pure {
+  let eligible: Boolean = g.phase = Phase::Forming or g.phase = Phase::Testing or
+    g.phase = Phase::Passed or g.phase = Phase::PartlyLanded in
+  let admitted: Boolean = eligible and authorized and exactRevision and not replayed
+    and custody = CustodyRead::Quiescent and g.inFlight = Slot::Empty in
+  VoluntaryDecision {
+    nextGroup: (if admitted then askDissolve(g, true) else g),
+    publishDissolveStarted: admitted
+  }
+}
+
+function checkVoluntaryProducer using v(): Boolean pure {
+  let forming: Group = opened(1, true, true) in
+  let testing: Group = requestTest(forming, true) in
+  let passed: Group = endTest(testing, true, true) in
+  let landing: Group = beginMerge(passed, Member::First, 11, true) in
+  let partly: Group = observeMerge(landing, 11, 31, Result::Applied, true) in
+  let snapshots: Sequence<Group>[5, 5] = sequence[forming, testing, passed, partly, landing] in
+  let custodyReads: Sequence<CustodyRead>[3, 3] = sequence[CustodyRead::Quiescent, CustodyRead::Active, CustodyRead::Unknown] in
+  forall(g in snapshots:
+    forall(authorized in flags():
+      forall(revisionMatches in flags():
+        forall(isReplayed in flags():
+          forall(custody in custodyReads:
+            let actual: VoluntaryDecision = voluntaryDissolution(g, authorized, revisionMatches, custody, isReplayed) in
+            let expected: Boolean = g.phase != Phase::Landing and authorized and revisionMatches and not isReplayed
+              and custody = CustodyRead::Quiescent in
+            actual.publishDissolveStarted = expected
+            and (expected implies (
+              actual.nextGroup.phase = Phase::Dissolving
+              and actual.nextGroup.firstOutcome = g.firstOutcome and actual.nextGroup.firstReceipt = g.firstReceipt
+              and not voluntaryDissolution(actual.nextGroup, true, true, CustodyRead::Quiescent, true).publishDissolveStarted
+            ))
+            and (not expected implies sameLedger(actual.nextGroup, g))
+          )
+        )
+      )
+    )
+  )
+}
+
 function partialLandingPreservesOutcomes using v(): Boolean pure {
-  formationAndTest() and orderedResults() and newGroup()
+  formationAndTest() and orderedResults() and newGroup() and checkVoluntaryProducer()
 }
