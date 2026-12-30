@@ -542,7 +542,7 @@ fn run_fixture_providers(
     }
 
     let mut build_queue = (args.wait_check == wait_driver::Check::DelayedAdmission)
-        .then(|| delayed_admission::PrivateQueue::new(root, &args.lane))
+        .then(|| delayed_admission::PrivateQueue::new(root, runtime_dir, &args.lane))
         .transpose()?;
     let mut build_env = Vec::new();
     if let Some(queue) = &build_queue {

@@ -178,13 +178,13 @@ fn wait_for_descendants(bound: Duration) -> Result<(), String> {
     loop {
         match wait(WaitOptions::NOHANG) {
             Err(Errno::CHILD) => return Ok(()),
-            Ok(Some(_)) | Err(Errno::INTR) => {}
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            Ok(None) => {
+            Ok(_) | Err(Errno::INTR) if Instant::now() >= deadline => {
                 return Err(
                     "owned fixture descendants did not exit before the retirement bound".into(),
                 );
             }
+            Ok(Some(_)) | Err(Errno::INTR) => {}
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
             Err(error) => return Err(format!("verify owned fixture descendant exit: {error}")),
         }
     }

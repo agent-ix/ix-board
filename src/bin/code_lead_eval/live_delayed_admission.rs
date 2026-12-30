@@ -47,7 +47,7 @@ pub(super) fn private_paths(run: &Path) -> (PathBuf, PathBuf) {
 }
 
 impl PrivateQueue {
-    pub(super) fn new(run: &Path, lane: &str) -> Result<Self, String> {
+    pub(super) fn new(run: &Path, runtime: &Path, lane: &str) -> Result<Self, String> {
         let parts = lane_parts(lane)?;
         let run = run
             .canonicalize()
@@ -72,7 +72,8 @@ impl PrivateQueue {
                 "memory_budget_bytes":16000000000_u64, "memory_expected_peak_percent":20,
                 "disk_path":root, "disk_reserve_bytes":100000000000_u64, "maximum_load":32.0,
                 "max_wait_ms":360000, "hold_ms":540000, "termination_grace_ms":2000,
-                "cargo_build_jobs":4, "rust_test_threads":4, "target_root":root.join("targets"),
+                "cargo_build_jobs":4, "rust_test_threads":4,
+                "target_root":runtime.join("build-targets"), "tmpdir":runtime.join("scratch"),
                 "cache":{"enabled":false}
             }))
             .map_err(|error| format!("encode private build policy: {error}"))?,
