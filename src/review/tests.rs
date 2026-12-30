@@ -25,6 +25,9 @@ use crate::program_review::ProgramScope;
 use crate::program_store::BrokenRecord;
 use crate::tracker::{GraphQl, LabelChange, LinearTracker, ReviewCommentBinding, Ticket, Tracker};
 
+#[path = "post_reads_tests.rs"]
+mod post_reads;
+
 fn head(c: char) -> String {
     c.to_string().repeat(40)
 }

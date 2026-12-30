@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use super::*;
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+#[derive(Clone)]
+struct History(Rc<RefCell<State>>);
+
+struct State {
+    comments: Vec<MarkerComment>,
+    requests: usize,
+    posts: usize,
+}
+
+impl GraphQl for History {
+    fn call(&self, query: &str, variables: Value) -> Result<Value, String> {
+        let mut state = self.0.borrow_mut();
+        state.requests += 1;
+        if query.contains("query ReviewTicket(") || query.contains("query ReviewPostTicket(") {
+            let filtered = query.contains("filter: {body: {contains: \"reviewer\"}}");
+            let comments: Vec<_> = state.comments.iter()
+                .filter(|comment| !filtered || comment.body.contains("reviewer"))
+                .collect();
+            let start = variables["after"].as_str()
+                .map(|cursor| cursor.parse::<usize>().unwrap()).unwrap_or_default();
+            let nodes: Vec<_> = comments.iter().skip(start).take(100).copied().collect();
+            let next = start + nodes.len();
+            let more = next < comments.len();
+            return Ok(json!({"issue": {
+                "id": "issue-1", "identifier": "EX-7", "team": {"id": "team-1"},
+                "labels": {"nodes": [{"name": "has-review"}]},
+                "comments": {"nodes": nodes, "pageInfo": {
+                    "hasNextPage": more, "endCursor": more.then(|| next.to_string())
+                }}
+            }}));
+        }
+        if query.contains("mutation ReviewComment(") {
+            state.posts += 1;
+            let id = format!("new-{}", state.posts);
+            let at = format!("2026-01-02T00:00:{:02}Z", state.posts);
+            state.comments.push(MarkerComment {
+                id: Some(id.clone()), created_at: Some(at),
+                body: variables["body"].as_str().unwrap().to_owned(),
+            });
+            return Ok(json!({"commentCreate": {"success": true, "comment": {"id": id}}}));
+        }
+        if query.contains("query ReviewCommentRead(") {
+            let id = variables["id"].as_str().unwrap();
+            let comment = state.comments.iter()
+                .find(|comment| comment.id.as_deref() == Some(id)).unwrap();
+            return Ok(json!({"comment": {"id": id, "body": comment.body}}));
+        }
+        panic!("unexpected review-post operation: {query}")
+    }
+}
+
+/// The original unfiltered read route measures the same workload before the change.
+struct Unfiltered<'a>(&'a LinearTracker<History>);
+
+impl Tracker for Unfiltered<'_> {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> { self.0.ticket(key) }
+    fn post_comment(&self, issue: &str, body: &str) -> Result<String, String> {
+        self.0.post_comment(issue, body)
+    }
+    fn comment_body(&self, id: &str) -> Result<String, String> { self.0.comment_body(id) }
+    fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String> {
+        self.0.ensure_label(ticket, name)
+    }
+    fn remove_label(&self, ticket: &Ticket, name: &str) -> Result<(), String> {
+        self.0.remove_label(ticket, name)
+    }
+}
+
+#[test]
+#[trace("FR-066-AC-2", "FR-066-AC-4", "FR-066-AC-5", "FR-066-AC-14")]
+fn repeated_fresh_posts_skip_operational_history_and_keep_all_review_pages() {
+    fn workload(filtered: bool) -> (usize, Vec<String>) {
+        let mut comments: Vec<_> = (0..500).map(|index| {
+            comment(&format!("operation-{index}"), 0, "lane observed a build wait")
+        }).collect();
+        comments.extend((1..=101).map(|index| comment(
+            &format!("marker-{index}"), 0, &format!("<!-- reviewer id=SR-{index:03} -->")
+        )));
+        // Even a malformed marker reserves its SR id; whitespace and '<!--reviewer' are accepted.
+        comments.push(comment("highest", 0, "\t<!--reviewer id=SR-900 -->"));
+        comments.push(comment("false-positive", 0, "the reviewer checked this build"));
+        let history = History(Rc::new(RefCell::new(State { comments, requests: 0, posts: 0 })));
+        let mut ids = Vec::new();
+        for index in 0..6 {
+            // Each command constructs a new tracker against a fresh, growing provider history.
+            let tracker = LinearTracker(history.clone());
+            let original = Unfiltered(&tracker);
+            let reads: &dyn Tracker = if filtered { &tracker } else { &original };
+            let request = review_request(&format!("method-{index}"), 'a');
+            let posted = post(&request, &clean("SR-001"), reads).unwrap();
+            assert_eq!(posted.outcome, super::super::PostOutcome::Posted);
+            ids.push(posted.sr_id);
+            let duplicate = post(&request, &clean("SR-001"), reads).unwrap_err();
+            assert_eq!(duplicate.code, Code::Duplicate);
+            assert_eq!(duplicate.comment_id.as_deref(), Some(posted.comment_id.as_str()));
+        }
+        let tracker = LinearTracker(history.clone());
+        let original = Unfiltered(&tracker);
+        let reads: &dyn Tracker = if filtered { &tracker } else { &original };
+        let round = DispositionData { dispositions: vec![], new_findings: vec![] };
+        let file = sr("SR-901", &placeholder(), &data(vec![]), &format!(
+            "\n## Dispositions (round 1)\n\n{}", yaml_block(&round)
+        ));
+        let posted = post(&round_request("method-0", 'b', 1, true), &file, reads).unwrap();
+        assert_eq!(posted.sr_id, "SR-901");
+        assert_eq!(posted.kind, super::super::Kind::ReviewerDispositions);
+        let state = history.0.borrow();
+        assert_eq!(state.posts, 7, "duplicate attempts must submit no comment");
+        (state.requests, ids)
+    }
+
+    let before = workload(false);
+    let after = workload(true);
+    assert_eq!(before.1, after.1, "allocation must retain every accepted marker");
+    assert_eq!(after.1, ["SR-901", "SR-902", "SR-903", "SR-904", "SR-905", "SR-906"]);
+    assert_eq!(before.0, 147, "fresh full-history request count before filtering");
+    assert_eq!(after.0, 52, "fresh filtered-history request count after filtering");
+}
