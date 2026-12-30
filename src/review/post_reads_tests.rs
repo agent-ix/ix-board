@@ -187,7 +187,9 @@ fn filtered_live_history_detects_concurrent_sr_collision_and_refuses_repost_dupl
     competing.pr = "example-repo#43".into();
     let race = plan(&competing, &clean("SR-001"), &[]).unwrap();
     let history = History(Rc::new(RefCell::new(State {
-        comments: vec![], requests: 0, posts: 0,
+        comments: vec![],
+        requests: 0,
+        posts: 0,
         race: Some(comment("earlier", 0, &race.body)),
     })));
     let request = review_request("code-review", 'a');
