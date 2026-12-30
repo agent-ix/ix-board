@@ -24,7 +24,7 @@ evaluate current scoped evidence. Historical events only trigger a recheck.
 | FR-058-AC-2 | Only an idle, unpaused lane with a closed turn, verified work inactivity, empty input, current session, exact ticket assignment and an actionable decision can receive one reminder. Recheck the scope and session before the request. Observation cannot spend a claim. A queued outcome does not establish delivery. | Test |
 | FR-058-AC-3 | `lead recover` reconciles an explicit program or lane. `--watch` anchors its work-event cursor before the initial read, coalesces a batch, and reconciles on the fleet tick interval for transitions without an event. `fleet tick --recovery` uses the same evaluation and requires an explicit program. Only explicit enforcement permits a wake. Preserve unknown evidence and handle replay without repeating a duty. | Test |
 | FR-058-AC-4 | Anchor work and coordination streams before reading live state. Coalesce relevant lane events and refresh only affected roster members. Discard raw tool chatter, foreign programs and unsupported event versions. Program changes, reconnects and the independent periodic deadline trigger full reconciliation. Events cannot authorize a wake. | Test |
-| FR-058-AC-5 | A declared accepted build wait can continue on a replacement Codex process only on the same verified host, lane, pane and attached thread, with the old process absent and the exact program, scope revision, ticket epoch, case and build attempt current. Relay changes only the recipient process on the unexpired lease. The retained Stop and case lease prove the original acceptance. A reminder and its recipient readback still require the exact terminal attempt, and the recipient readback requires the same spent claim. A missing or expired lease cannot authorize continuation. | Test |
+| FR-058-AC-5 | A declared accepted build wait can continue across process replacements on the same verified host, lane, pane and attached thread, with the originally accepted and immediately previous recipient processes absent and the exact program, scope revision, ticket epoch, case and build attempt current. Relay changes only the recipient process on the unexpired lease. The first accepted Stop for that lease and its case lease remain the proof across replacements and later Stop decisions. A reminder and its recipient readback require the exact terminal attempt, and the readback requires the verified recipient and same spent claim. A failed readback leaves ordinary lead check available. | Test |
 
 An enforced watch may explicitly register a wait for a Codex lead after verifying
 the program authority, current native session, exact live lane and scope, ticket
@@ -37,7 +37,7 @@ and assignment epoch. This exception cannot authorize a ticket start, blocked
 claim or close disposition; those retain their ticket-evidence freshness
 requirements. A currently verified pending move on another assigned ticket
 still refuses the wait. The watcher registration expires without renewal. The
-recovery watch and its Stop hook use a separate latest-main-Stop
+legacy recovery watch and its Stop hook use a separate latest-main-Stop
 record for the exact lane and native session, with the original audit reference.
 A later main Stop of that same session supersedes it. The watch refreshes this
 record while checking the current lease. Audit rotation and elapsed build time
@@ -87,7 +87,12 @@ process is scoped to the accepted build continuation, including the check for
 independent canonical moves. Applying this projection does not authorize
 ordinary case moves or another Stop on the replacement process. A resumed wait
 uses the existing Relay lease and its remaining retention window without
-extending its expiry or resetting the one delivery claim.
+extending its expiry or resetting the one delivery claim. The first accepted
+declared Stop is indexed by the exact scoped lease and verified build attempt.
+Later Stops cannot supersede that receipt. Lease expiry, removal or replacement
+ends its authority, as does a change to the program revision, assignment revision,
+ticket epoch, case, native thread, or build attempt. A spent claim ends reminder
+eligibility while the valid lease still permits the authenticated readback.
 
 ## Dependencies
 
