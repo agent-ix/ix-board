@@ -544,7 +544,10 @@ impl Reader<'_> {
             .iter()
             .filter(|change| !left.is_empty() && !change.status.ended)
             .map(|change| change.ticket.as_str())
-            .filter(|ticket| !self.state.names_needs(ticket))
+            .filter(|ticket| {
+                let link = |link| self.state.opens(link, ticket);
+                milestone.opens.iter().any(link) && !self.state.names_needs(ticket)
+            })
             .collect();
         let held: Vec<_> = milestone
             .opens
@@ -578,14 +581,7 @@ impl Reader<'_> {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect(),
-            holds: waiting
-                .into_iter()
-                .filter(|ticket| {
-                    held.iter()
-                        .any(|row| row.tickets.iter().any(|t| t == ticket))
-                })
-                .map(str::to_owned)
-                .collect(),
+            holds: waiting.into_iter().map(str::to_owned).collect(),
             held,
             left: left
                 .into_iter()
@@ -702,7 +698,9 @@ fn whole(plan: &Plan, rules: Option<&KindRules>, at: Option<i64>, all: bool) -> 
                     version: release.version.clone(),
                     ticket: release.ticket.clone(),
                     state: status.map(|status| status.state.clone()),
-                    progress: release.ticket.as_ref().map(|id| reader.progress(id)),
+                    progress: status
+                        .and(release.ticket.as_ref())
+                        .map(|id| reader.progress(id)),
                     ready: row.reached,
                     shipped: release
                         .ticket
@@ -904,6 +902,7 @@ pub(crate) fn text(report: &Report) -> String {
                 by.progress
             ));
         }
+        lines.extend(row.missing.iter().map(|gap| format!("  GAP: {gap}")));
     }
     for row in &report.tickets {
         lines.push(format!("ticket {}: {}", row.ticket, row.progress));
