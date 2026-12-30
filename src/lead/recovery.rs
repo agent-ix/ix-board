@@ -229,16 +229,7 @@ pub(super) fn wake_request(
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]
 fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
-    request_for(report, report.next.as_deref(), mode, key)
-}
-
-fn request_for(
-    report: &Report,
-    ticket: Option<&str>,
-    mode: Mode,
-    key: &str,
-) -> Result<Reply, &'static str> {
-    let input = request_body(report, ticket, mode, key).to_string();
+    let input = request_body(report, report.next.as_deref(), mode, key).to_string();
     if input.len() > 65_536 {
         return Err("recovery request too large");
     }
@@ -262,14 +253,6 @@ fn request_for(
         return Err("unexpected recovery reply");
     }
     Ok(reply)
-}
-
-#[implements("FR-057-AC-6")]
-pub(super) fn fence_cleanup(report: &Report, ticket: &str, key: &str) -> Result<(), &'static str> {
-    match request_for(report, Some(ticket), Mode::Claim, key)?.outcome {
-        Outcome::Claimed | Outcome::Duplicate => Ok(()),
-        _ => Err("cleanup deferral is outside the current verified assignment"),
-    }
 }
 
 #[implements("FR-057-AC-4", "FR-058-AC-1")]

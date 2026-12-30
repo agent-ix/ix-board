@@ -10,11 +10,12 @@ use std::{
 };
 
 use ix_trace_rs::implements;
+use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{Report, Target, fresh_ms, inspect_with_native, recovery, sources::journal};
+use super::{Report, Target, fresh_ms, inspect_with_native, sources::journal};
 use crate::{WorkspaceSnapshot, program_review::ProgramScope, work_scope::now_ms};
 
 const PREVIEW_AGE_MS: i64 = 20_000;
@@ -285,8 +286,7 @@ fn record(args: Args) -> Result<Receipt, &'static str> {
         &preview("--owner", &args.target.lane)?,
         &args.target_path,
     )?;
-    let mut report =
-        inspect_with_native(&args.target, false, None, None, &mut None, None, &mut None)?;
+    let report = inspect_with_native(&args.target, false, None, None, &mut None, None, &mut None)?;
     if observed_at_ms < report.scope_set_at_ms
         || !fresh_ms(now_ms(), observed_at_ms, PREVIEW_AGE_MS)
     {
@@ -304,29 +304,26 @@ fn record(args: Args) -> Result<Receipt, &'static str> {
                     .strip_prefix(&subject)
                     .is_some_and(|suffix| suffix.starts_with(':')))
     };
-    let duty = {
-        let mut matching = duties(&report).filter(matches);
-        let Some(duty) = matching.next() else {
-            return report
-                .cleanup_deferrals
-                .iter()
-                .find(|receipt| matches(&receipt.duty) && receipt.target == args.target_path)
-                .cloned()
-                .ok_or("no current cleanup duty for that exact completed ticket and merged head");
-        };
-        if matching.next().is_some() {
-            return Err("ambiguous cleanup duty for that completed ticket and merged head");
-        }
-        duty
-    };
-    if !fresh_ms(now_ms(), report.observed_at_ms, 8_000) {
-        refresh_fence(&mut report, &duty, &args.target)?;
+    let mut matching = duties(&report).filter(matches);
+    let existing = report
+        .cleanup_deferrals
+        .iter()
+        .find(|receipt| matches(&receipt.duty) && receipt.target == args.target_path);
+    let duty = matching
+        .next()
+        .or_else(|| existing.map(|receipt| receipt.duty.clone()))
+        .ok_or("no current cleanup duty for that exact completed ticket and merged head")?;
+    if matching.next().is_some() {
+        return Err("ambiguous cleanup duty for that completed ticket and merged head");
     }
+    let actor = read_actor(&report, &duty)?;
     if !fresh_ms(now_ms(), observed_at_ms, PREVIEW_AGE_MS) {
         return Err("ix-build target preview expired while checking the assignment");
     }
+    if let Some(existing) = existing {
+        return Ok(existing.clone());
+    }
     let id = duty.id()?;
-    recovery::fence_cleanup(&report, &ticket, &id)?;
     let receipt = Receipt {
         duty,
         disposition: Disposition::DoneWithDeferral,
@@ -334,32 +331,68 @@ fn record(args: Args) -> Result<Receipt, &'static str> {
         target: args.target_path,
         other_cleanup_done: true,
         observed_at_ms,
-        actor_session: report.binding.session.clone(),
+        actor_session: actor.binding.session,
     };
     save(&id, receipt)
 }
 
-fn refresh_fence(report: &mut Report, duty: &Duty, target: &Target) -> Result<(), &'static str> {
-    let work = super::read_work_with_timeout(target, None, Duration::from_secs(2))?;
+fn caller_snapshot(
+    read: impl FnOnce(&mut Command) -> Result<String, &'static str>,
+) -> Result<Snapshot, &'static str> {
+    let payload = read(Command::new("agent-msg").args(["work", "snapshot"]))?;
+    serde_json::from_str(&payload).map_err(|_| "invalid current caller snapshot")
+}
+
+#[implements("FR-057-AC-6")]
+fn read_actor(report: &Report, duty: &Duty) -> Result<Snapshot, &'static str> {
+    let mut relay = crate::program_registry::connect_within(Duration::from_millis(500))
+        .map_err(|_| "cleanup program unavailable")?;
+    let program = crate::program_registry::fetch(&mut relay, &duty.program)
+        .map_err(|_| "cleanup program unavailable")?;
+    if program.revision() != duty.program_revision {
+        return Err("cleanup program changed during verification");
+    }
+    let work = caller_snapshot(|command| {
+        crate::agents::run_with_output_limit(command, None, Duration::from_secs(2), 1024 * 1024)
+            .map_err(|_| "current caller snapshot unavailable")
+    })?;
+    let epoch = super::epochs::Epochs::read(&work)
+        .zip(work.scope.as_ref())
+        .map(|(epochs, scope)| epochs.since(&duty.ticket, scope.set_at_ms));
+    verify_actor(report, duty, &work, epoch, now_ms())?;
+    Ok(work)
+}
+
+fn verify_actor(
+    report: &Report,
+    duty: &Duty,
+    work: &Snapshot,
+    epoch: Option<i64>,
+    now: i64,
+) -> Result<(), &'static str> {
     let scope = work
         .scope
         .as_ref()
         .ok_or("missing current cleanup assignment")?;
-    if work.binding != report.binding
+    if work.version != 3
+        || !fresh_ms(now, work.observed_at_ms, 10_000)
+        || work.binding != report.binding
+        || !work.binding.address.eq_ignore_ascii_case(&duty.lane)
         || work.paused.is_some()
         || scope.set_at_ms != duty.scope_set_at_ms
+        || scope
+            .refs
+            .iter()
+            .any(|reference| reference.kind != ScopeRefKind::Ticket)
         || !scope
             .refs
             .iter()
             .map(|reference| reference.id.to_ascii_uppercase())
             .eq(duty.assigned.iter().cloned())
-        || super::epochs::Epochs::read(&work)
-            .map(|epochs| epochs.since(&duty.ticket, scope.set_at_ms))
-            != Some(duty.ticket_epoch_ms)
+        || epoch != Some(duty.ticket_epoch_ms)
     {
         return Err("cleanup assignment changed during verification");
     }
-    report.observed_at_ms = work.observed_at_ms;
     Ok(())
 }
 
@@ -473,6 +506,20 @@ mod tests {
         let mut report = decision();
         let duty = duties(&report).next().unwrap();
         assert_eq!(duty.ticket, "QSL-2");
+        let actor = caller_snapshot(|command| {
+            assert_eq!(command.get_program(), "agent-msg");
+            assert!(command.get_args().eq(["work", "snapshot"]));
+            Ok(serde_json::to_string(&work).unwrap())
+        })
+        .unwrap();
+        assert_eq!(
+            verify_actor(&report, &duty, &actor, Some(duty.ticket_epoch_ms), NOW),
+            Ok(())
+        );
+        assert!(verify_actor(&report, &duty, &actor, Some(duty.ticket_epoch_ms + 1), NOW).is_err());
+        let mut foreign = actor;
+        foreign.binding.session.push_str("-other");
+        assert!(verify_actor(&report, &duty, &foreign, Some(duty.ticket_epoch_ms), NOW).is_err());
         let receipt = Receipt {
             duty: duty.clone(),
             disposition: Disposition::DoneWithDeferral,
@@ -516,6 +563,9 @@ mod tests {
         assert_eq!(report.next.as_deref(), Some("QSL-3"));
         assert_eq!(report.action, Some("START"));
         assert_eq!(independent_wait_obligation(&report, &waiting), None);
+        crate::lead::recovery::project(&mut report, Some(Vec::new()));
+        assert_eq!(report.next.as_deref(), Some("QSL-3"));
+        assert_eq!(json!(report)["candidates"][0]["already_prompted"], false);
         assert_eq!(
             json!(report)["cleanup_deferrals"][0]["disposition"],
             "done_with_deferral"
