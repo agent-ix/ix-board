@@ -7,6 +7,9 @@ enum CauseClass { Unresolved, HoldSet, ReleaseOrDependent, TrackerChange }
 enum Outcome { Unresolved, Gain, Loss, Unchanged }
 enum PublicationSource { OrdinaryReadiness, GoverningCancellation }
 enum Coverage { Unreadable, LostWithoutSuccessor, CoveredBySuccessor }
+enum RetirementOrigin { ExactAuthenticatedE020, ForeignEvent, UnverifiedEvent }
+enum DesignCoverage { Unverified, CompatibleGoverningSuccessor, NoCompatibleGoverningSuccessor }
+enum DesignRuleEvidence { Unverified, Holds, NamedDesignFailure, UnrelatedFailure }
 record Coordinates {
   causeId: Integer;
   planRevision: Integer;
@@ -16,6 +19,12 @@ record Coordinates {
 record Receipt {
   disposition: Outcome;
   journalId: Integer;
+}
+record RetirementReceipt {
+  coordinates: Coordinates;
+  source: RetirementOrigin;
+  committedReadback: Boolean;
+  affectedRetiredRevision: Boolean;
 }
 record ReadinessEvent {
   coordinates: Coordinates;
@@ -59,6 +68,77 @@ function evaluate using v(prior: Receipt, coordinates: Coordinates, requested: C
 
 function emptyReceipt using v(): Receipt pure {
   Receipt { disposition: Outcome::Unresolved, journalId: 0 }
+}
+
+function retirementDecision using v(phase: CasePhase, coverage: DesignCoverage, designRule: DesignRuleEvidence): Outcome pure {
+  if phase = CasePhase::Missing then Outcome::Unresolved
+  else if phase != CasePhase::Ready then Outcome::Unchanged
+  else if coverage = DesignCoverage::Unverified or designRule = DesignRuleEvidence::Unverified
+    or designRule = DesignRuleEvidence::UnrelatedFailure then Outcome::Unresolved
+  else if coverage = DesignCoverage::CompatibleGoverningSuccessor then
+    if designRule = DesignRuleEvidence::Holds then Outcome::Unchanged else Outcome::Unresolved
+  else if designRule = DesignRuleEvidence::NamedDesignFailure then Outcome::Loss
+  else Outcome::Unchanged
+}
+
+function evaluateRetirement using v(prior: Receipt, requested: Coordinates, originalReceipt: RetirementReceipt,
+  ownerCurrent: Boolean, governingScopeCurrent: Boolean, phase: CasePhase, coverage: DesignCoverage,
+  designRule: DesignRuleEvidence, candidateJournal: Integer): Receipt pure {
+  if originalReceipt.source != RetirementOrigin::ExactAuthenticatedE020 or originalReceipt.committedReadback = false
+    or originalReceipt.affectedRetiredRevision = false or lookupMatches(requested,originalReceipt.coordinates) = false
+  then emptyReceipt()
+  else if prior.disposition != Outcome::Unresolved then prior
+  else if ownerCurrent and governingScopeCurrent
+  then let now: Outcome = retirementDecision(phase,coverage,designRule) in
+    Receipt { disposition: now, journalId: if now = Outcome::Loss then candidateJournal else 0 }
+  else prior
+}
+
+function retirementBoundaries using v(): Boolean pure {
+  let phases: Sequence<CasePhase>[4, 4] = sequence[CasePhase::Missing,CasePhase::Planned,CasePhase::Ready,CasePhase::OutsideReadiness] in
+  let origins: Sequence<RetirementOrigin>[3, 3] = sequence[RetirementOrigin::ExactAuthenticatedE020,
+    RetirementOrigin::ForeignEvent,RetirementOrigin::UnverifiedEvent] in
+  let coverages: Sequence<DesignCoverage>[3, 3] = sequence[DesignCoverage::Unverified,
+    DesignCoverage::CompatibleGoverningSuccessor,DesignCoverage::NoCompatibleGoverningSuccessor] in
+  let rules: Sequence<DesignRuleEvidence>[4, 4] = sequence[DesignRuleEvidence::Unverified,DesignRuleEvidence::Holds,
+    DesignRuleEvidence::NamedDesignFailure,DesignRuleEvidence::UnrelatedFailure] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true,false] in
+  let requested: Coordinates = Coordinates { causeId: 20, planRevision: 2, caseId: 3, caseRevision: 4 } in
+  let exactReceipt: RetirementReceipt = RetirementReceipt { coordinates: requested, source: RetirementOrigin::ExactAuthenticatedE020,
+    committedReadback: true, affectedRetiredRevision: true } in
+  let pending: Receipt = evaluateRetirement(emptyReceipt(),requested,exactReceipt,true,true,CasePhase::Ready,
+    DesignCoverage::Unverified,DesignRuleEvidence::NamedDesignFailure,7) in
+  let settled: Receipt = evaluateRetirement(pending,requested,exactReceipt,true,true,CasePhase::Ready,
+    DesignCoverage::NoCompatibleGoverningSuccessor,DesignRuleEvidence::NamedDesignFailure,7) in
+  let changedCase: Coordinates = Coordinates { causeId: 20, planRevision: 2, caseId: 5, caseRevision: 4 } in
+  let changedPlan: Coordinates = Coordinates { causeId: 20, planRevision: 6, caseId: 3, caseRevision: 4 } in
+  pending = emptyReceipt() and settled.disposition = Outcome::Loss and settled.journalId = 7
+    and evaluateRetirement(settled,changedCase,exactReceipt,true,true,CasePhase::Ready,
+      DesignCoverage::NoCompatibleGoverningSuccessor,DesignRuleEvidence::NamedDesignFailure,8) = emptyReceipt()
+    and evaluateRetirement(settled,changedPlan,exactReceipt,true,true,CasePhase::Ready,
+      DesignCoverage::NoCompatibleGoverningSuccessor,DesignRuleEvidence::NamedDesignFailure,8) = emptyReceipt()
+    and forall(phase in phases: forall(source in origins: forall(coverage in coverages: forall(designRule in rules:
+      forall(committed in flags: forall(affected in flags: forall(originalMatches in flags: forall(revisionMatches in flags:
+      forall(currentScope in flags:
+        let observed: Coordinates = Coordinates { causeId: if originalMatches then 20 else 21, planRevision: 2,
+          caseId: 3, caseRevision: if revisionMatches then 4 else 5 } in
+        let proof: RetirementReceipt = RetirementReceipt { coordinates: observed, source: source,
+          committedReadback: committed, affectedRetiredRevision: affected } in
+        let got: Receipt = evaluateRetirement(emptyReceipt(),requested,proof,true,currentScope,phase,coverage,designRule,7) in
+        let supported: Boolean = source = RetirementOrigin::ExactAuthenticatedE020 and committed and affected
+          and originalMatches and revisionMatches and currentScope in
+        let losesReadiness: Boolean = supported and phase = CasePhase::Ready
+          and coverage = DesignCoverage::NoCompatibleGoverningSuccessor and designRule = DesignRuleEvidence::NamedDesignFailure in
+        let holdsReadiness: Boolean = supported and (phase = CasePhase::Planned or phase = CasePhase::OutsideReadiness
+          or (phase = CasePhase::Ready and coverage != DesignCoverage::Unverified and designRule = DesignRuleEvidence::Holds)) in
+        (got.disposition = Outcome::Loss) = losesReadiness
+          and (got.disposition = Outcome::Unchanged) = holdsReadiness
+          and (got.disposition = Outcome::Unresolved) = (losesReadiness = false and holdsReadiness = false)
+          and got.journalId = (if losesReadiness then 7 else 0)
+          and (got.disposition = Outcome::Unresolved
+            or evaluateRetirement(got,requested,exactReceipt,true,true,CasePhase::Ready,
+              DesignCoverage::NoCompatibleGoverningSuccessor,DesignRuleEvidence::NamedDesignFailure,8) = got)
+      )))))))))
 }
 
 function selectConsumer using v(input: ReadinessEvent, originalReceipt: ConsumerReceipt, liveCase: Integer, liveRevision: Integer,
@@ -148,4 +228,5 @@ function checkReadiness using v(): Boolean pure {
     id,id,true,true,true,CasePhase::Planned,CauseClass::TrackerChange,RuleEvidence::AllPass,8).journalId = 8
   and evaluate(emptyReceipt(),otherCase,otherCase,true,true,true,CasePhase::Ready,CauseClass::TrackerChange,RuleEvidence::NamedFailure,9).journalId = 9
   and consumerBoundaries()
+  and retirementBoundaries()
 }

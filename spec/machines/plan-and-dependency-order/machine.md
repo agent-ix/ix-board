@@ -643,6 +643,10 @@ stateDiagram-v2
 | cancellation_readiness_outbox_nonempty | Boolean | 0..1 |  |
 | m04_t20_01_verified | Boolean | 0..1 |  |
 | m04_t20_02_verified | Boolean | 0..1 |  |
+| readiness_retirement_source | Boolean | 0..1 |  |
+| readiness_retirement_original_verified | Boolean | 0..1 |  |
+| readiness_retirement_loss_verified | Boolean | 0..1 |  |
+| readiness_retirement_unchanged_verified | Boolean | 0..1 |  |
 | readiness_ready_verified | Boolean | 0..1 |  |
 | readiness_unready_verified | Boolean | 0..1 |  |
 | readiness_unchanged_verified | Boolean | 0..1 |  |
@@ -920,7 +924,7 @@ self.m04_t20_02_verified = true
 The original cause permits a readiness gain, the exact current M06 case is Planned and the planning controller verifies every currently required G06-start operand for this case on one immutable cut. It retains the exact eligibility decision and the attributable approvals. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
 
 ```filament
-self.readiness_ready_verified = true
+self.readiness_ready_verified = true and self.readiness_retirement_source = false
 ```
 
 ### M04ReadinessUnready
@@ -928,7 +932,7 @@ self.readiness_ready_verified = true
 The original cause permits a readiness loss, the exact current M06 case is Ready and the planning controller verifies a named, applicable G06-start rule is now false for that case. It retains the declared rule and authoritative evidence of its failure. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
 
 ```filament
-self.readiness_unready_verified = true
+self.readiness_unready_verified = true and (self.readiness_retirement_source = false or (self.readiness_retirement_source = true and self.readiness_retirement_original_verified = true and self.readiness_retirement_loss_verified = true))
 ```
 
 ### M04ReadinessUnchanged
@@ -936,7 +940,7 @@ self.readiness_unready_verified = true
 Authoritative current evidence proves no readiness movement for this exact request. This includes verified inapplicability for the permitted direction, a case independently verified outside the Planned/Ready routes, a Planned case with a verified ineligible result, or a Ready case whose readiness is verified to hold. An unresolved case state, missing rule evidence needed to decide, stale scope or conflicting evidence is unknown. Apply the common exact request, current governing revision, current case revision and original cause checks at the owning readiness boundary. The Board planning controller supplies all three mutually exclusive verdict projections from the same verified evaluation cut. A missing required fact leaves the verdict projections unknown.
 
 ```filament
-self.readiness_unchanged_verified = true
+self.readiness_unchanged_verified = true and (self.readiness_retirement_source = false or (self.readiness_retirement_source = true and self.readiness_retirement_original_verified = true and self.readiness_retirement_unchanged_verified = true))
 ```
 
 ## Operations
@@ -1248,6 +1252,10 @@ Choose verified empty or verified nonempty from the one complete applicability c
 Before selection, bind the issuer-qualified original cause, exact case and case revision, governing plan and immutable revision, affected membership, and original scoped operation. Re-read the authoritative M06 state and current applicable G06-start evidence. A held plan does not make an unaffected member ineligible. For a readiness decision, use the exact holds, predecessors, grants, layer, case and other G06-start rules that this member actually depends on. A blocker addition or removal is independently attributed evidence. It cannot edit the governing plan or alone qualify E038 or E329. Verified contradictions may route the separate plan-inconsistency obligation without authorizing either readiness event.
 
 Classify permitted directions by the original qualified cause, preserving the source operation's limits under either routing machine. T09/T10 hold-set evidence permits only readiness loss. T11 release, T15 qualified dependent eligibility evidence, and the other declared readiness-gain requests from the governing commit or M06-T03 permit only readiness gain. An E030 or E205 that is routed through both machines keeps the direction established by its original operation. T20 may justify either direction for the exact affected case. A case without a permissible change may yield verified unchanged only on known inapplicability. An unresolved cause or unknown effect on that case leaves the readiness decision unresolved. Independent later evidence of a different change retains its own original cause.
+
+**Original Quoin design retirement.** Classify Quoin's canonical E020 from the original event carried by the existing typed readiness request. Only an authenticated original E020 and a durable readback from the owning Quoin M02 retirement operation establish `readiness_retirement_original_verified`. Match the original event identity and scope, the formerly approved specification revision, its exact committed retirement and declared disposition. Independently match that revision to the exact affected M06 case, case-owner revision and governing plan in the request. Retain the original Quoin receipt in the Board decision. A caller's assertion, foreign or mismatched retirement, unverified original, or unknown applicable scope leaves the arm unresolved. A verified ordinary cause sets `readiness_retirement_source` and the three retirement-only proof fields to false as inapplicable, with no requirement to read E020. A qualified E020 source sets `readiness_retirement_source` to true; unresolved source classification selects no verdict.
+
+This arm permits only readiness loss. Establish `readiness_retirement_loss_verified` only for the same currently Ready case when current authoritative readback proves that retirement made its named G06-start governing-design requirement false and that no compatible approved successor currently governs that case. A compatible successor must independently match the exact case's current governing design and approved scope. A successor named in E020 does not alone prove current coverage. A verified compatible current governing successor, a verified still-satisfied design prerequisite, or a known phase outside Ready gives `readiness_retirement_unchanged_verified` and no publication. Missing or conflicting evidence for the exact design prerequisite or applicable successor coverage leaves the Ready evaluation unresolved. A different failed start rule cannot qualify this retirement loss. Planned cases do not gain readiness through this cause. M06 retains candidate state and independently rechecks the named rule when consuming E329.
 
 The owner records at most one durable readiness disposition for the exact original cause and affected case on the pinned revision. The stable lookup is based on the original attributed cause, case identity and revision, and governing revision. The ingress row, retry count and selected event kind never enter that key. Compare the current owner, plan, case revision and affected membership at commit. Commit the verified disposition and its one applicable outbox identity together, or commit the verified unchanged receipt with no publication. An unknown or conflicting result commits no readiness disposition or outbox, retains the original cause and reports the missing evidence and owner. The original invocation may be reconciled against newly available authoritative evidence while its exact pins are still current. Stale pins authorize neither publication nor final unchanged on that invocation. Recover a lost return or unpublished committed event by original lookup and stable outbox identity. A fresh evaluation at a later revision requires its own applicable scope and cannot rewrite the original decision.
 
