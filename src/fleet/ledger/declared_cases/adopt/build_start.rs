@@ -674,18 +674,13 @@ mod tests {
             .unwrap();
         let binding = built.build_start.as_ref().unwrap();
         let source = observed.take().unwrap();
-        let output = std::process::Command::new(executable)
-            .args(["cancel", binding.request_id()])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "retire exact disposable build: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let current = request(binding.request_id()).unwrap();
         assert_eq!((built.revision, built.state.as_str()), (2, "Building"));
         assert_eq!(source.request_id, binding.request_id());
         assert!(binding.matches_request(&built, &source));
+        let live = !matches!(current.phase, RequestPhase::Terminal { .. });
+        let bound = binding.matches_request(&built, &current);
+        assert!(live && bound && current.observed_at_ms >= source.observed_at_ms);
         let expected = RequestBuildIdentity {
             case_id: built.case_id.clone(),
             ticket: built.ticket.clone(),
@@ -704,9 +699,9 @@ mod tests {
                 facts: [
                     (
                         "accepted_nonterminal_build_request_verified".to_owned(),
-                        Some(true),
+                        Some(live),
                     ),
-                    ("registration_binding_matches".to_owned(), Some(true)),
+                    ("registration_binding_matches".to_owned(), Some(bound)),
                 ]
                 .into(),
             })
@@ -716,8 +711,17 @@ mod tests {
         eprintln!(
             "{}",
             serde_json::json!({"previous_case_revision":1,"case_revision":2,
-            "request_id":binding.request_id(),"provider":binding.provider(),"phase":source.phase,
+            "request_id":binding.request_id(),"provider":binding.provider(),"phase":current.phase,
             "wait_rule":wait.rule_id,"wait_result":wait.effect.result})
+        );
+        let output = std::process::Command::new(executable)
+            .args(["cancel", binding.request_id()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "retire exact disposable build: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 
