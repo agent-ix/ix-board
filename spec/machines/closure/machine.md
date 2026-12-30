@@ -476,8 +476,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: RuntimeUncertain
       evidence:
-        - fact: ix://agent-ix/ix-runtime/E162
-          authority: ix://agent-ix/ix-runtime/E149
+        - fact: ix://agent-ix/ix-board/M48-EvaluateDelivery
+          authority: ix://agent-ix/ix-runtime/M26
       on_unknown: reconcile
   clocks:
     - id: partial_due
@@ -795,7 +795,7 @@ self.earlydelivery_established = true
 
 ### RuntimeUncertain
 
-The Board interruption evaluation verifies at least one original attributable Runtime E162 interruption or E149 fence for this exact generation and protected attempt. Preserve both original causes when present. The already requested close still has unresolved dispatch or result.
+The Board interruption evaluation qualifies either an original Runtime E162 interruption or an original E149 fence with M26 generation provenance for this exact protected attempt. Preserve both original causes when present. The already requested close still has unresolved dispatch or result.
 
 ```filament
 self.runtimeuncertain_established = true
