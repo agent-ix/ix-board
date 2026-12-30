@@ -16,7 +16,7 @@ use std::{
 
 use ix_trace_rs::implements;
 use redis::Commands;
-use relay_work_wire::{Binding, ScopeRefKind, Snapshot};
+use relay_work_wire::{Binding, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -144,6 +144,7 @@ enum Source {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Projection {
     pub(crate) bindings: Vec<DeclaredBinding>,
+    pub(super) terminal_bindings: Vec<DeclaredBinding>,
     /// Exact active direct worker IDs that lack a valid current declaration.
     pub(crate) unbound_child_ids: Vec<String>,
 }
@@ -152,12 +153,13 @@ impl Projection {
     pub(crate) fn binding_for(&self, child_id: &str) -> Option<&DeclaredBinding> {
         self.bindings
             .iter()
+            .chain(&self.terminal_bindings)
             .find(|binding| binding.child_id == child_id)
     }
 }
 
 /// Dispatch a managed hook invocation from stdin to its PRE or POST phase.
-pub(crate) fn handle_hook(
+pub(super) fn handle_hook(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
@@ -178,8 +180,8 @@ pub(crate) fn handle_hook(
 /// The raw input must be the event passed by the managed native hook. The
 /// function rereads the verified role rollout and checks that the exact call
 /// already exists in the active parent turn before reserving it.
-#[implements("FR-057-AC-12")]
-pub(crate) fn prepare(
+#[implements("FR-057-AC-22")]
+pub(super) fn prepare(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
@@ -207,8 +209,8 @@ pub(crate) fn prepare(
 }
 
 /// Complete a paired native PostToolUse call and atomically store its full ticket set.
-#[implements("FR-057-AC-12")]
-pub(crate) fn complete(
+#[implements("FR-057-AC-22")]
+pub(super) fn complete(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
@@ -253,8 +255,8 @@ pub(crate) fn complete(
 
 /// Repair one already-live direct child with a fresh, explicit declaration.
 /// This has distinct provenance and does not fabricate a previous native call.
-#[implements("FR-057-AC-12")]
-pub(crate) fn repair(
+#[implements("FR-057-AC-22")]
+pub(super) fn repair(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
@@ -284,30 +286,37 @@ pub(crate) fn repair(
 
 /// Read all declarations for the exact current parent assignment and reconcile
 /// them against complete native direct-child evidence.
-#[implements("FR-057-AC-12")]
+#[implements("FR-057-AC-22")]
 pub(crate) fn project(
+    program: &str,
     work: &Snapshot,
     sample: &native::Evidence,
     now_ms: i64,
+    stop_child: Option<&str>,
 ) -> Result<Projection, &'static str> {
     if !sample.matches(work, now_ms) || sample.unavailable().is_some() {
         return Err("native child inventory unavailable");
     }
-    let program = configured_program(work)?;
     let epochs = sample.epochs_for_declared_child(work)?;
-    let (parent, assigned) = verified_parent(&program, work, &epochs, false)?;
+    let (parent, assigned) = verified_parent(program, work, &epochs, false)?;
     let assigned: BTreeSet<_> = assigned.into_iter().collect();
-    let mut active = Vec::new();
-    let mut seen_live = BTreeSet::new();
+    let mut current = Vec::new();
+    let mut seen = BTreeSet::new();
     for worker in sample.workers.iter().filter(|worker| {
         worker.role == crate::agents::WorkerRole::Worker
             && worker
                 .parent_id
                 .as_ref()
                 .is_some_and(|parent| parent.0 == work.binding.session)
-            && worker.state.is_active()
+            && (worker.state.is_active()
+                || stop_child == Some(worker.id.0.as_str())
+                || worker
+                    .state_changed_at
+                    .and_then(|at| i64::try_from(at).ok())
+                    .and_then(|at| at.checked_mul(1000))
+                    .is_some_and(|at| super::fresh_ms(now_ms, at, super::REPORT_AGE_MS)))
     }) {
-        if !seen_live.insert(worker.id.0.clone())
+        if !seen.insert(worker.id.0.clone())
             || !valid_child_id(&worker.id.0)
             || worker.declared_depth.is_some_and(|depth| depth != 1)
             || !worker.descendants_complete
@@ -320,12 +329,12 @@ pub(crate) fn project(
         {
             return Err("native direct child identity is incomplete or conflicting");
         }
-        active.push(worker);
+        current.push(worker);
     }
-    if active.is_empty() {
+    if current.is_empty() {
         return Ok(Projection::default());
     }
-    if active.len() > MAX_BINDINGS {
+    if current.len() > MAX_BINDINGS {
         return Err("native direct-child inventory exceeds its bounded declaration limit");
     }
 
@@ -333,19 +342,21 @@ pub(crate) fn project(
     let key = children_key(&prefix, &parent)?;
     let mut command = redis::cmd("HMGET");
     command.arg(key);
-    for worker in &active {
+    for worker in &current {
         command.arg(&worker.id.0);
     }
     let rows: Vec<Option<String>> = command
         .query(&mut conn)
         .map_err(|_| "declared child ledger unavailable")?;
-    if rows.len() != active.len() {
-        return Err("declared child ledger returned an incomplete active-child read");
+    if rows.len() != current.len() {
+        return Err("declared child ledger returned an incomplete child read");
     }
     let mut projection = Projection::default();
-    for (worker, row) in active.into_iter().zip(rows) {
+    for (worker, row) in current.into_iter().zip(rows) {
         let Some(row) = row else {
-            projection.unbound_child_ids.push(worker.id.0.clone());
+            if worker.state.is_active() {
+                projection.unbound_child_ids.push(worker.id.0.clone());
+            }
             continue;
         };
         let binding: DeclaredBinding =
@@ -354,6 +365,7 @@ pub(crate) fn project(
             || binding.parent != parent
             || binding.child_id != worker.id.0
             || binding.tickets.is_empty()
+            || (binding.kind == Kind::Delivery && binding.tickets.len() != 1)
             || binding
                 .tickets
                 .iter()
@@ -362,7 +374,11 @@ pub(crate) fn project(
         {
             return Err("declared child declaration conflicts with the current assignment");
         }
-        projection.bindings.push(binding);
+        if worker.state.is_active() {
+            projection.bindings.push(binding);
+        } else {
+            projection.terminal_bindings.push(binding);
+        }
     }
     projection
         .bindings
@@ -545,17 +561,6 @@ fn verified_parent(
         },
         assigned,
     ))
-}
-
-fn configured_program(work: &Snapshot) -> Result<String, &'static str> {
-    let files = crate::lead::eval_sources::parent_files(&work.binding)
-        .map_err(|_| "configured role files unavailable")?;
-    let value = read_role_manifest(&files.home.join(".codex-role-lane.json"))?;
-    value["program"]
-        .as_str()
-        .filter(|program| !program.is_empty())
-        .map(str::to_owned)
-        .ok_or("role manifest program is unavailable")
 }
 
 fn verify_role_manifest(
@@ -1139,7 +1144,7 @@ mod tests {
             assignments: vec![],
             scope: Some(LaneScope {
                 refs: vec![ScopeRef {
-                    kind: ScopeRefKind::Ticket,
+                    kind: relay_work_wire::ScopeRefKind::Ticket,
                     id: "SWM-1389".into(),
                     label: None,
                 }],

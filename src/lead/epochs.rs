@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Debug, Default, Clone, Deserialize)]
-pub(super) struct Epochs {
+pub(crate) struct Epochs {
     revision: String,
     set_at_ms: i64,
     tickets: BTreeMap<String, i64>,

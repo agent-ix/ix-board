@@ -113,6 +113,29 @@ impl TurnResult {
             Self::NoApplicableTransition => 15,
         }
     }
+
+    /// Explain why a result cannot proceed to independent Stop verification.
+    #[implements("FR-057-AC-20")]
+    pub const fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Terminal | Self::Waiting => None,
+            Self::Move => Some(
+                "A next move is pending. Read the current case, perform its authorized move and report the fresh state.",
+            ),
+            Self::Blocked => {
+                Some("The case is blocked. Read the current case for its blocker and owner.")
+            }
+            Self::Unknown => {
+                Some("The case state is unknown. Read the current case and its missing evidence.")
+            }
+            Self::Ambiguous => Some(
+                "The case has ambiguous moves. Read the current case for the required resolution.",
+            ),
+            Self::NoApplicableTransition => {
+                Some("No transition applies. Read the current case and its recorded event.")
+            }
+        }
+    }
 }
 
 /// The role's report. This has no authority to verify or record a case result.
@@ -227,24 +250,7 @@ impl Declaration {
     /// Explain why a result cannot proceed to independent Stop verification.
     #[implements("FR-057-AC-20")]
     pub const fn refusal(self) -> Option<&'static str> {
-        match self.result {
-            TurnResult::Terminal | TurnResult::Waiting => None,
-            TurnResult::Move => Some(
-                "A next move is pending. Read the current case, perform its authorized move and report the fresh state.",
-            ),
-            TurnResult::Blocked => {
-                Some("The case is blocked. Read the current case for its blocker and owner.")
-            }
-            TurnResult::Unknown => {
-                Some("The case state is unknown. Read the current case and its missing evidence.")
-            }
-            TurnResult::Ambiguous => Some(
-                "The case has ambiguous moves. Read the current case for the required resolution.",
-            ),
-            TurnResult::NoApplicableTransition => {
-                Some("No transition applies. Read the current case and its recorded event.")
-            }
-        }
+        self.result.refusal()
     }
 }
 

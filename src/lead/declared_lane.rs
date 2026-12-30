@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     declared_child,
     declared_policy::{
-        BuildIdentity, BuildPhase, Decision, EffectResult, FactSource, Facts, Input, Owner, Policy,
-        PolicyError, Resolution,
+        BuildIdentity, BuildPhase, Decision, Disposition, EffectResult, FactSource, Facts, Input,
+        Owner, Policy, PolicyError, Resolution,
     },
 };
 use crate::fleet::ledger::declared_cases::{CaseRecord, Projection};
+use crate::role_state::TurnResult;
 
 pub(crate) struct LaneEvidence<'a> {
     pub(crate) scope: &'a [String],
@@ -45,6 +46,38 @@ pub(crate) struct Evaluation {
     pub(crate) lane: Decision,
     pub(crate) build_wait: Option<Decision>,
     pub(crate) counts: BTreeMap<Resolution, u64>,
+}
+
+impl Evaluation {
+    pub(super) fn stop_result(&self) -> Option<TurnResult> {
+        if self.lane.resolution != Resolution::Matched
+            || self.lane.effect.result != EffectResult::Allow
+        {
+            return None;
+        }
+        let mut blocked = false;
+        let mut waiting = false;
+        for decision in &self.cases {
+            if decision.resolution != Resolution::Matched {
+                return None;
+            }
+            match (decision.effect.result, decision.effect.disposition) {
+                (EffectResult::Handoff, None)
+                | (EffectResult::Wait, Some(Disposition::Waiting)) => waiting = true,
+                (EffectResult::Wait, Some(Disposition::Blocked)) => blocked = true,
+                (
+                    EffectResult::Settled,
+                    None | Some(Disposition::Done | Disposition::Cancelled),
+                ) => {}
+                _ => return None,
+            }
+        }
+        Some(match (waiting, blocked) {
+            (true, _) => TurnResult::Waiting,
+            (false, true) => TurnResult::Blocked,
+            (false, false) => TurnResult::Terminal,
+        })
+    }
 }
 
 pub(crate) fn evaluate(

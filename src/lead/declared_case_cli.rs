@@ -9,6 +9,7 @@ use std::{
 };
 
 use clap::Args;
+use ix_trace_rs::implements;
 use serde_json::{Value, json};
 
 use super::{Target, declared_policy, native};
@@ -35,6 +36,7 @@ pub struct AdoptArgs {
     evidence: Vec<String>,
 }
 
+#[implements("FR-057-AC-23")]
 pub(crate) fn run(args: AdoptArgs) -> ExitCode {
     match adopt(args) {
         Ok(receipt) => {

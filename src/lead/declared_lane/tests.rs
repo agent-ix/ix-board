@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+use ix_trace_rs::trace;
 use serde_json::json;
 
 use super::*;
@@ -106,11 +107,11 @@ fn exact_delivery_proves_dispatch_but_neither_audit_nor_unqualified_delegation()
     };
     let audit = declared_child::Projection {
         bindings: vec![binding("audit", &["SWM-1", "SWM-2"])],
-        unbound_child_ids: vec![],
+        ..Default::default()
     };
     let delivery = declared_child::Projection {
         bindings: vec![binding("delivery", &["SWM-1"])],
-        unbound_child_ids: vec![],
+        ..Default::default()
     };
     let answer = evaluate_case(policy, &record, Some(&audit)).unwrap();
     assert_eq!(answer.effect.result, EffectResult::Hold);
@@ -179,6 +180,48 @@ fn reviewer_move_is_visible_without_granting_the_lead_and_absent_dependency_is_n
 }
 
 #[test]
+#[trace("FR-057-AC-20")]
+fn declared_stop_result_checks_every_case_in_either_order() {
+    let policy = embedded().unwrap();
+    let children = declared_child::Projection::default();
+    let blocked = record(
+        "SWM-1",
+        "Blocked",
+        json!({"resume_state_matches":true,"blocker_verified":true,"named_owner_verified":true,"resume_registered":true}),
+        json!({"unblock":false}),
+    );
+    let delegated = record(
+        "SWM-2",
+        "Building",
+        json!({"delegation_verified":true,"exact_head_verified":false}),
+        json!({}),
+    );
+    let scope = ["SWM-1".into(), "SWM-2".into()];
+    let mut cases = Projection {
+        cases: vec![blocked.clone(), delegated],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let mut evaluation = evaluate(policy, view(&scope, &cases, &children), |_, _| {
+            HaltEvidence::Verified
+        })
+        .unwrap();
+        assert_eq!(evaluation.stop_result(), Some(TurnResult::Waiting));
+        evaluation.cases[0].resolution = Resolution::OnUnknown;
+        assert_eq!(evaluation.stop_result(), None);
+        cases.cases.reverse();
+    }
+    cases.cases = vec![blocked];
+    let scope = ["SWM-1".into()];
+    let evaluation = evaluate(policy, view(&scope, &cases, &children), |_, _| {
+        HaltEvidence::Verified
+    })
+    .unwrap();
+    assert_eq!(evaluation.stop_result(), Some(TurnResult::Blocked));
+}
+
+#[test]
+#[trace("FR-057-AC-18", "FR-057-AC-20")]
 fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() {
     let policy = embedded().unwrap();
     let children = declared_child::Projection::default();
@@ -231,6 +274,7 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
     assert_eq!(answer.lane.ticket.as_deref(), Some("SWM-2"));
     let answer = evaluate_wait(&cases, &wait, HaltEvidence::Verified);
     assert_eq!(answer.lane.effect.result, EffectResult::Allow);
+    assert_eq!(answer.stop_result(), Some(TurnResult::Waiting));
 
     wait.observed.attempt_id = "another-attempt".into();
     let answer = evaluate_wait(&cases, &wait, HaltEvidence::Verified);

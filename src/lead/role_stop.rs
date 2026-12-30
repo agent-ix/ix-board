@@ -68,7 +68,10 @@ impl Check {
                 .unwrap_or_else(|_| "ROLE_STATE unavailable".into());
             return Some(Self {
                 status: format!("Declared {status}."),
-                refusal: None,
+                refusal: match declaration.result {
+                    TurnResult::Blocked => None,
+                    result => result.refusal().map(str::to_owned),
+                },
                 result: Some(declaration.result),
             });
         }

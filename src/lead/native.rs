@@ -203,6 +203,7 @@ impl Stamp {
                 .ok_or(NativeFailure::ConflictingGraph)
         };
         Ok(Evidence {
+            declared_children: None,
             guarded: Vec::new(),
             builds: None,
             epochs: Default::default(),
@@ -216,6 +217,7 @@ impl Stamp {
 }
 
 pub(crate) struct Evidence {
+    pub(super) declared_children: Option<Result<super::declared_child::Projection, &'static str>>,
     pub(super) guarded: Vec<String>,
     pub(super) builds: Option<Vec<super::sources::Build>>,
     pub(super) epochs: super::epochs::Epochs,
@@ -287,6 +289,7 @@ impl Evidence {
     #[implements("FR-057-AC-11")]
     fn missing(work: &Snapshot, reason: &'static str) -> Self {
         Self {
+            declared_children: None,
             guarded: Vec::new(),
             builds: None,
             epochs: Default::default(),
@@ -314,6 +317,7 @@ impl Evidence {
 #[cfg(test)]
 pub(crate) fn fixture(work: &Snapshot, workers: Vec<WorkerObservation>) -> Evidence {
     Evidence {
+        declared_children: None,
         guarded: Vec::new(),
         builds: None,
         epochs: Default::default(),

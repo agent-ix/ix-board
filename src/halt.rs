@@ -612,20 +612,31 @@ impl Input {
     }
 
     pub(crate) fn codex_wait_credentials(&self) -> Option<(String, String, String)> {
-        let mut payloads = self
+        let mut tickets = BTreeSet::new();
+        let mut waiting = None;
+        for payload in self
             .last_assistant_message()?
             .lines()
-            .filter_map(|line| line.strip_prefix("HALT "));
-        let payload = payloads.next()?;
-        if payload.len() > 2048 || payloads.next().is_some() {
-            return None;
+            .filter_map(|line| line.strip_prefix("HALT "))
+            .take(65)
+        {
+            if payload.len() > 2048 || tickets.len() == 64 {
+                return None;
+            }
+            let declaration: Declaration = serde_json::from_str(payload).ok()?;
+            let ticket = declaration.ticket.to_ascii_uppercase();
+            if !crate::work_scope::is_ticket_identifier(&ticket) || !tickets.insert(ticket.clone())
+            {
+                return None;
+            }
+            if let Disposition::Waiting { job, wake } = declaration.disposition {
+                crate::lead::codex_wake::lease_id(&wake)?;
+                if waiting.replace((ticket, job, wake)).is_some() {
+                    return None;
+                }
+            }
         }
-        let declaration: Declaration = serde_json::from_str(payload).ok()?;
-        let Disposition::Waiting { job, wake } = declaration.disposition else {
-            return None;
-        };
-        crate::lead::codex_wake::lease_id(&wake)?;
-        Some((declaration.ticket.to_ascii_uppercase(), job, wake))
+        waiting
     }
 
     pub(crate) fn install_declared_wait_lease(&mut self, wake: &str, lease: LeaseEvidence) -> bool {
@@ -658,8 +669,10 @@ impl Input {
         context: &Context<'_>,
         ticket: &str,
         facts: &Facts,
-        expected: crate::lead::declared_policy::EffectResult,
+        expected: &crate::lead::declared_policy::Effect,
+        case_references: &[String],
     ) -> Result<(), &'static str> {
+        use crate::lead::declared_policy::{Disposition as Expected, EffectResult};
         let mut selected = None;
         let mut matched = 0usize;
         let mut invalid = false;
@@ -691,20 +704,34 @@ impl Input {
         }
         let declaration = selected.ok_or("HALT declaration is unavailable")?;
         let disposition_matches = matches!(
-            (expected, &declaration.disposition),
             (
-                crate::lead::declared_policy::EffectResult::Settled,
+                expected.result,
+                expected.disposition,
+                &declaration.disposition
+            ),
+            (
+                EffectResult::Settled,
+                None | Some(Expected::Done),
                 Disposition::Done { .. }
-            ) | (
-                crate::lead::declared_policy::EffectResult::Handoff,
-                Disposition::HandedOff { .. }
-            ) | (
-                crate::lead::declared_policy::EffectResult::Wait,
-                Disposition::Waiting { .. }
-            )
+            ) | (EffectResult::Handoff, None, Disposition::HandedOff { .. })
+                | (
+                    EffectResult::Wait,
+                    Some(Expected::Waiting),
+                    Disposition::Waiting { .. }
+                )
+                | (
+                    EffectResult::Wait,
+                    Some(Expected::Blocked),
+                    Disposition::Blocked { .. }
+                )
         );
         if !disposition_matches {
             return Err("HALT disposition does not match the declared case disposition");
+        }
+        if let Disposition::Blocked { evidence, .. } = &declaration.disposition
+            && !case_references.contains(evidence)
+        {
+            return Err("HALT blocker is absent from the verified case evidence");
         }
         self.verify(context, &declaration, facts, &mut None)
             .map_err(|failure| failure.reason())
@@ -734,25 +761,10 @@ impl Input {
                 Disposition::Waiting { wake, .. } if crate::lead::codex_wake::lease_id(&wake).is_some()))
     }
 
-    /// A build wait makes a claim about one lease. Additional or malformed
-    /// declarations must go through the regular ticket-disposition checks.
+    /// Name the one exact build lease among the current ticket dispositions.
     #[implements("FR-057-AC-18")]
     pub(crate) fn codex_waiting_ticket(&self) -> Option<String> {
-        let mut payloads = self
-            .last_assistant_message()?
-            .lines()
-            .filter_map(|line| line.strip_prefix("HALT "));
-        let payload = payloads.next()?;
-        if payload.len() > 2048 || payloads.next().is_some() {
-            return None;
-        }
-        let declaration: Declaration = serde_json::from_str(payload).ok()?;
-        let Disposition::Waiting { wake, .. } = declaration.disposition else {
-            return None;
-        };
-        crate::lead::codex_wake::lease_id(&wake)?;
-        crate::work_scope::is_ticket_identifier(&declaration.ticket)
-            .then(|| declaration.ticket.to_ascii_uppercase())
+        self.codex_wait_credentials().map(|(ticket, _, _)| ticket)
     }
 
     #[implements("FR-054-AC-26", "FR-057-AC-18")]
@@ -1291,15 +1303,20 @@ mod tests {
                     "{wait}\n{}",
                     r#"HALT {"ticket":"SWM-1389","state":"blocked","blocker":"SWM-1380","evidence":"linear:SWM-1380"}"#
                 ),
-                None,
+                Some("SWM-1380"),
             ),
             (
                 format!(
                     "{wait}\n{}",
                     r#"HALT {"ticket":"SWM-1389","state":"done","evidence":"linear:SWM-1389"}"#
                 ),
+                Some("SWM-1380"),
+            ),
+            (
+                format!("{wait}\n{}", wait.replace("swm-1380", "SWM-1389")),
                 None,
             ),
+            (format!("{wait}\n{wait}"), None),
             (
                 r#"HALT {"ticket":"SWM-1380","state":"waiting","job":"request-id","wake":"request-id"}"#.into(),
                 None,
@@ -1308,6 +1325,133 @@ mod tests {
             let input: Input = serde_json::from_value(json!({"last_assistant_message":message})).unwrap();
             assert_eq!(input.codex_waiting_ticket().as_deref(), expected);
         }
+    }
+
+    #[cfg(feature = "declared-lead-policy")]
+    #[test]
+    #[trace("FR-057-AC-16", "FR-057-AC-18")]
+    fn declared_stop_adapter_checks_wait_and_blocked_against_distinct_evidence() {
+        use crate::lead::declared_policy::{
+            BuildIdentity, BuildPhase, Input as PolicyInput, embedded,
+        };
+
+        let context = Context {
+            program: "AIDLC",
+            lane: "titan:dev:code",
+            session: "11111111-1111-4111-8111-111111111111",
+            child: None,
+        };
+        let policy = embedded().unwrap();
+        let identity = BuildIdentity {
+            case_id: "case-id".into(),
+            ticket: "SWM-1380".into(),
+            parent_session: context.session.into(),
+            assignment_generation: "revision-1".into(),
+            job_id: "job".into(),
+            attempt_id: "attempt".into(),
+        };
+        let build = policy
+            .evaluate(&PolicyInput::Build {
+                phase: BuildPhase::Stop,
+                state: "Building".into(),
+                facts: [
+                    "wait_registration_current",
+                    "running_build_verified",
+                    "native_wait_halt_matches",
+                    "lane_dispositions_permit_wait",
+                ]
+                .into_iter()
+                .map(|fact| (fact.to_owned(), Some(true)))
+                .collect(),
+                expected: identity.clone(),
+                observed: identity,
+            })
+            .unwrap();
+        assert_eq!(build.rule_id.as_deref(), Some("BuildWaitStop"));
+        let blocked = policy
+            .evaluate(&PolicyInput::Case {
+                state: "Blocked".into(),
+                facts: [
+                    "resume_state_matches",
+                    "blocker_verified",
+                    "named_owner_verified",
+                    "resume_registered",
+                ]
+                .into_iter()
+                .map(|fact| (fact.to_owned(), Some(true)))
+                .collect(),
+                triggers: [("unblock".into(), Some(false))].into(),
+            })
+            .unwrap();
+        assert_eq!(blocked.rule_id.as_deref(), Some("CL-STOP-09"));
+        let mut facts = codex_wait_facts(&context);
+        let binding = facts.codex.as_ref().unwrap();
+        let lease: LeaseEvidence = serde_json::from_value(json!({
+            "watcher":binding.coordinator,"recipient":binding.recipient,
+            "program_revision":1,"scope_revision":2,"scope_set_at_ms":100,
+            "ticket_epoch_ms":100,"attempt_sha256":"a".repeat(64),"queued_at_ms":200,
+            "running_at_ms":300,"expires_at_ms":65_300,"matches":true
+        }))
+        .unwrap();
+        let wake = format!("codex-wake-v2:{}", "b".repeat(64));
+        let message = format!(
+            "HALT {}\nHALT {}",
+            json!({"ticket":"SWM-1380","state":"waiting","job":"a".repeat(16),"wake":wake}),
+            json!({"ticket":"SWM-1389","state":"blocked","blocker":"SWM-1390","evidence":"linear:SWM-1390"})
+        );
+        let mut input: Input =
+            serde_json::from_value(json!({"last_assistant_message":message})).unwrap();
+        assert!(input.install_declared_wait_lease(&wake, lease));
+        assert_eq!(input.codex_waiting_ticket().as_deref(), Some("SWM-1380"));
+        let evidence = ["linear:SWM-1390".into()];
+        assert_eq!(
+            input.verify_ticket_without_journal(&context, "SWM-1380", &facts, &build.effect, &[]),
+            Ok(())
+        );
+        assert!(
+            input
+                .verify_ticket_without_journal(
+                    &context,
+                    "SWM-1389",
+                    &facts,
+                    &blocked.effect,
+                    &evidence
+                )
+                .is_err()
+        );
+        facts.tickets.insert(
+            "SWM-1389".into(),
+            TicketFacts {
+                blockers: [("SWM-1390".into(), "linear:SWM-1390".into())].into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            input
+                .verify_ticket_without_journal(&context, "SWM-1389", &facts, &blocked.effect, &[])
+                .is_err()
+        );
+        assert_eq!(
+            input.verify_ticket_without_journal(
+                &context,
+                "SWM-1389",
+                &facts,
+                &blocked.effect,
+                &evidence
+            ),
+            Ok(())
+        );
+        assert!(
+            input
+                .verify_ticket_without_journal(
+                    &context,
+                    "SWM-1389",
+                    &facts,
+                    &build.effect,
+                    &evidence
+                )
+                .is_err()
+        );
     }
 
     #[test]

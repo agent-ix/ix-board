@@ -24,7 +24,7 @@ pub(crate) struct VerifiedTarget<'a> {
 impl CaseStore {
     /// Create a case and its first history entry together. A retry may read back
     /// the exact prior adoption. It cannot replace a conflicting current case.
-    #[implements("FR-057-AC-18")]
+    #[implements("FR-057-AC-23")]
     pub(crate) fn adopt_case(
         &mut self,
         policy: &Policy,
@@ -264,6 +264,7 @@ mod tests {
 
     use super::*;
     use crate::lead::declared_policy::embedded;
+    use ix_trace_rs::trace;
     use serde_json::json;
 
     const NOW: i64 = 10_042;
@@ -326,6 +327,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-23")]
     fn exact_coordinator_adopts_a_building_case_and_retry_reads_one_receipt() {
         let policy = embedded().unwrap();
         let (program, work, assignment) = fixture();
@@ -381,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-23")]
     fn adoption_refuses_foreign_callers_tickets_native_sessions_and_untraceable_input() {
         let policy = embedded().unwrap();
         let (program, work, assignment) = fixture();
@@ -411,6 +414,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-057-AC-23")]
     fn adoption_rolls_back_the_current_row_if_the_history_insert_fails() {
         let policy = embedded().unwrap();
         let (program, work, assignment) = fixture();

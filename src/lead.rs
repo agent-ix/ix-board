@@ -204,6 +204,8 @@ impl Event {
 pub(crate) struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) declared_evaluation: Option<serde_json::Value>,
+    #[serde(skip)]
+    declared_role_result: Option<crate::role_state::TurnResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) declared_fallback_metrics: Option<declared_execution::FallbackMetrics>,
     #[serde(skip)]
@@ -504,6 +506,7 @@ fn decide_with_workers_mode(
     let slots = entry.slots.unwrap_or(1);
     let mut report = Report {
         declared_evaluation: None,
+        declared_role_result: None,
         declared_fallback_metrics: None,
         halt: None,
         builds: None,
@@ -959,6 +962,8 @@ pub(super) fn inspect_with_native_mode(
         Some(work) if !refreshed_before_probe => work,
         _ => read_work(target, event.as_ref())?,
     };
+    let declared = crate::agents::lead_eval::child_dispatch_enabled(&target.program, &work.binding)
+        .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
     let local = if native::needs_observation(&work) {
         match row {
             Some(row) => native::from_row(row, &work),
@@ -988,7 +993,18 @@ pub(super) fn inspect_with_native_mode(
         {
             sample.builds = sources::local_builds(&work.binding.address, mode.deadline);
         }
-        sample.with_epochs(&work)
+        let mut sample = sample.with_epochs(&work);
+        if declared {
+            let stop_child = event.as_ref().and_then(|event| event.agent_id.as_deref());
+            sample.declared_children = Some(declared_child::project(
+                &target.program,
+                &work,
+                &sample,
+                crate::work_scope::now_ms(),
+                stop_child,
+            ));
+        }
+        sample
     });
     let native = local.as_ref();
     if work.paused.is_none() && work.scope.is_some() && native.is_none() {
@@ -1034,6 +1050,7 @@ pub(super) fn inspect_with_native_mode(
                     native,
                     event.as_mut(),
                     now,
+                    declared,
                 );
                 return Ok(report);
             }
@@ -1177,6 +1194,18 @@ pub(super) fn inspect_with_native_mode(
                     native.is_some(),
                     now,
                 );
+                let authority =
+                    read_halt_authority(halt_mode.as_ref(), event.as_ref(), &work, current.role);
+                let mut other = halt_facts(
+                    program.scope(),
+                    &work,
+                    &snapshot,
+                    &current,
+                    authority.as_ref(),
+                    now,
+                );
+                other.tickets.remove(&waiting);
+                facts.tickets.append(&mut other.tickets);
                 facts.dependency_held_request = current.dependency_held_request;
                 // Only the Stop gate sees these freshly verified obligations.
                 report.next = current.next;
@@ -1195,11 +1224,13 @@ pub(super) fn inspect_with_native_mode(
             native,
             event.as_mut(),
             now,
+            declared,
         );
         return Ok(report);
     }
-    if require_halt && report.status != "UNKNOWN" {
-        if let Some(child) = event.as_ref().filter(|event| event.child_role().is_some()) {
+    let child = event.as_ref().filter(|event| event.child_role().is_some());
+    if require_halt && (report.status != "UNKNOWN" || (declared && child.is_some())) {
+        if let Some(child) = child {
             let Some(native) = native else {
                 return Err("native child evidence is unavailable");
             };
@@ -1220,16 +1251,7 @@ pub(super) fn inspect_with_native_mode(
             }
             report.role = child.child_role().ok_or("child role unavailable")?;
         }
-        let authority = halt_mode
-            .and_then(|mode| {
-                mode.authority
-                    .map(|path| (path, mode.deadline, mode.raw_event))
-            })
-            .zip(event.as_ref())
-            .filter(|_| matches!(report.role, "code-lead" | "reviewer"))
-            .and_then(|((config, deadline, raw_event), event)| {
-                review_authority::read(config, event, &work, raw_event, deadline)
-            });
+        let authority = read_halt_authority(halt_mode.as_ref(), event.as_ref(), &work, report.role);
         let decided_at = crate::work_scope::now_ms();
         report.halt = Some(halt_facts(
             program.scope(),
@@ -1249,10 +1271,22 @@ pub(super) fn inspect_with_native_mode(
         native,
         event.as_mut(),
         now,
+        declared,
     );
     Ok(report)
 }
 
+fn read_halt_authority(
+    mode: Option<&HaltMode<'_>>,
+    event: Option<&Event>,
+    work: &Snapshot,
+    role: &str,
+) -> Option<review_authority::Projection> {
+    let mode = mode.filter(|_| matches!(role, "code-lead" | "reviewer"))?;
+    review_authority::read(mode.authority?, event?, work, mode.raw_event, mode.deadline)
+}
+
+#[implements("FR-057-AC-18", "FR-057-AC-22")]
 fn attach_declared_evaluation(
     report: &mut Report,
     program_name: &str,
@@ -1262,8 +1296,9 @@ fn attach_declared_evaluation(
     native: Option<&native::Evidence>,
     mut event: Option<&mut Event>,
     now_ms: i64,
+    declared: bool,
 ) {
-    if !crate::agents::lead_eval::child_dispatch_granted(program_name, &work.binding).is_ok() {
+    if !declared || event.as_ref().is_some_and(|event| !event.main_stop()) {
         return;
     }
     let policy = match declared_policy::embedded() {
@@ -1341,7 +1376,9 @@ fn attach_declared_evaluation(
         Ok(_) => authority_gap = Some("program_authority"),
         Err(_) => authority_gap = Some("declared_case_storage_config"),
     }
-    let children = native.and_then(|sample| declared_child::project(work, sample, now_ms).ok());
+    let children = native
+        .and_then(|sample| sample.declared_children.as_ref())
+        .and_then(|view| view.as_ref().ok());
     if children.is_none() && authority_gap.is_none() {
         authority_gap = Some("live_child_inventory");
     }
@@ -1395,7 +1432,7 @@ fn attach_declared_evaluation(
         declared_lane::LaneEvidence {
             scope: &scope,
             projection: projection.as_ref(),
-            children: children.as_ref(),
+            children,
             authority_gap,
             halt_source_verified: scope.is_empty()
                 || (halt_facts.is_some() && halt_input.is_some()),
@@ -1406,7 +1443,8 @@ fn attach_declared_evaluation(
                 &halt_context,
                 &record.ticket,
                 facts,
-                decision.effect.result,
+                &decision.effect,
+                &record.transition.evidence,
             ) {
                 Ok(()) => declared_lane::HaltEvidence::Verified,
                 Err(reason)
@@ -1432,6 +1470,7 @@ fn attach_declared_evaluation(
         metrics.telemetry_error = telemetry_error;
     }
     report.declared_fallback_metrics = Some(metrics);
+    report.declared_role_result = evaluation.stop_result();
     report.declared_evaluation = Some(json!({
         "cases": evaluation.cases,
         "lane": evaluation.lane,
@@ -1689,7 +1728,17 @@ fn independent_wait_obligation(report: &Report, input: &crate::halt::Input) -> O
         })
 }
 
-fn declared_lane_refusal(report: &Report) -> Option<String> {
+#[implements("FR-057-AC-20", "FR-057-AC-22")]
+fn declared_stop_refusal(
+    report: &Report,
+    declared: bool,
+    role_result: Option<crate::role_state::TurnResult>,
+) -> Option<String> {
+    if declared != report.declared_evaluation.is_some() {
+        return Some(
+            "The declared role configuration changed or was unavailable during Stop.".into(),
+        );
+    }
     let evaluation = report.declared_evaluation.as_ref()?;
     if evaluation["unavailable"].as_bool() == Some(true) {
         return Some(
@@ -1699,11 +1748,14 @@ fn declared_lane_refusal(report: &Report) -> Option<String> {
                 .to_owned(),
         );
     }
-    let lane = evaluation.get("lane")?;
-    let allowed = lane["resolution"] == "matched" && lane["effect"]["result"] == "allow";
-    if allowed {
-        return None;
+    if let Some(expected) = report.declared_role_result {
+        return (role_result != Some(expected)).then(|| {
+            let result = serde_json::to_value(expected).unwrap_or(Value::Null);
+            let result = result.as_str().unwrap_or("unavailable");
+            format!("ROLE_STATE does not match the verified lane result {result}.")
+        });
     }
+    let lane = &evaluation["lane"];
     let instruction = lane["effect"]["instruction"]
         .as_str()
         .unwrap_or("Read the declared case authority and its missing evidence.");
@@ -1733,26 +1785,17 @@ impl ScopedStop<'_> {
     fn worker(&self, deadline: std::time::Instant) -> Value {
         let (raw_event, mut event) = read_stop_event(std::io::stdin(), true)
             .map_or_else(|_| (Vec::new(), None), |(raw, event)| (raw, Some(event)));
-        let declared_code_lead = self.role == Some(crate::role_state::Role::CodeLead)
-            && event.as_ref().is_some_and(|event| {
-                read_work(self.target, Some(event)).is_ok_and(|work| {
-                    crate::agents::lead_eval::child_dispatch_granted(
-                        &self.target.program,
-                        &work.binding,
-                    )
-                    .is_ok()
-                })
-            });
-        let check = self.role.and_then(|role| {
-            if declared_code_lead {
-                role_stop::Check::read_declared(
-                    role,
-                    event.as_ref(),
-                    self.assignment_file.is_some(),
-                )
-            } else {
+        let declared_code_lead = self.declared_role_mode(event.as_ref());
+        let check = self.role.and_then(|role| match declared_code_lead {
+            Ok(true) => role_stop::Check::read_declared(
+                role,
+                event.as_ref(),
+                self.assignment_file.is_some(),
+            ),
+            Ok(false) => {
                 role_stop::Check::read(role, event.as_ref(), self.assignment_file.is_some())
             }
+            Err(reason) => Some(role_stop::Check::unavailable(role, reason)),
         });
         if self.role.is_some() && check.is_none() {
             return json!({});
@@ -1777,12 +1820,30 @@ impl ScopedStop<'_> {
                 check.as_ref().and_then(|check| check.result),
             )
         } else {
-            self.registered_worker(deadline, &raw_event, &mut event)
+            self.registered_worker(
+                deadline,
+                &raw_event,
+                &mut event,
+                declared_code_lead == Ok(true),
+                check.as_ref().and_then(|check| check.result),
+            )
         };
         match check {
             Some(check) => check.apply(answer),
             None => answer,
         }
+    }
+
+    fn declared_role_mode(&self, event: Option<&Event>) -> Result<bool, &'static str> {
+        if self.assignment_file.is_some() || self.role != Some(crate::role_state::Role::CodeLead) {
+            return Ok(false);
+        }
+        let Some(event) = event.filter(|event| event.main_stop()) else {
+            return Ok(false);
+        };
+        let work = read_work(self.target, Some(event))?;
+        crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
+            .map_err(|_| "verified native role configuration is unavailable or inconsistent")
     }
 
     #[implements("FR-057-AC-18", "FR-057-AC-20")]
@@ -1791,6 +1852,8 @@ impl ScopedStop<'_> {
         deadline: std::time::Instant,
         raw_event: &[u8],
         event: &mut Option<Event>,
+        declared: bool,
+        role_result: Option<crate::role_state::TurnResult>,
     ) -> Value {
         let mode = HaltMode {
             authority: self.authority,
@@ -1830,7 +1893,8 @@ impl ScopedStop<'_> {
             };
             configured.as_str() != actual
         });
-        let declared_refusal = report.and_then(declared_lane_refusal);
+        let declared_refusal =
+            report.and_then(|report| declared_stop_refusal(report, declared, role_result));
         let refusal = if role_mismatch {
             Some("The configured role does not match the verified native assignment.")
         } else {
