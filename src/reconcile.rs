@@ -1203,6 +1203,20 @@ mod bounded_collection_tests {
         assert!(report.warnings[0].contains("agent-ix/demo"));
     }
 
+    /// The fixture is GitHub's answer to this query for `SWM-1514` on `agent-ix/ix-board`: the
+    /// filter matches inside a branch name and ignores case.
+    #[test]
+    #[trace("FR-054-AC-27")]
+    fn a_recorded_ref_search_finds_a_mid_name_branch_in_another_case() {
+        let repositories = BTreeSet::from(["agent-ix/ix-board".to_owned()]);
+        let result = search_ticket_branches(&repositories, &["SWM-1514".to_owned()], &|_| {
+            Ok(include_bytes!("../tests/fixtures/reconcile/github-branch-search.json").to_vec())
+        });
+        let branches = &result.read["agent-ix/ix-board"];
+        assert_eq!(branches.names, ["peter/swm-1514-bounded-source-check"]);
+        assert!(branches.undetermined.is_empty());
+    }
+
     #[test]
     #[trace("FR-054-AC-10", "FR-054-AC-27")]
     fn a_cut_off_branch_search_leaves_only_that_ticket_undetermined() {
