@@ -9,8 +9,6 @@ The specifications use the shared [factory operating contract](ix://agent-ix/dev
 
 ## Contents
 
-### Planning and coordination
-
 - [M01 Work intake](./work-intake/machine.md)
 - [M03 Program and scope](./program-and-scope/machine.md)
 - [M04 Plan and dependency order](./plan-and-dependency-order/machine.md)
@@ -25,10 +23,14 @@ The specifications use the shared [factory operating contract](ix://agent-ix/dev
 - [M13 Capacity and discovery](./capacity-and-discovery/FR-1573-capacity-and-discovery.md)
 - [M14 Operational intervention and escalation](./operational-intervention/FR-1574-operational-intervention.md)
 
-### Review, merge and closure
-
-- [M43 Batch](./M43.md)
-- [M44 Landing group](./M44.md)
+- [M21 Ticket handoff and adoption](FR-1584.md)
+- [M21 handoff transitions](machine_m21.md)
+- [M21 handoff subject](subject_m21.md)
+- [M43 Batch](M43.md)
+- [M43 batch review subject](M43-BatchReviewSubject.md)
+- [M43 batch evidence readback](M43-EvidenceReadback.md)
+- [M44 Landing group](M44.md)
+- [M44 landing group evidence readback](M44-EvidenceReadback.md)
 - [M45 Review](./review/machine.md)
 - [M46 Review finding and disposition](./finding/machine.md)
 - [M47 Merge authorization and execution](./merge/machine.md)
