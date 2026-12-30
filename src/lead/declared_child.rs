@@ -56,7 +56,8 @@ struct Dispatch {
 #[serde(deny_unknown_fields)]
 struct Envelope {
     format: String,
-    dispatch: Dispatch,
+    kind: Kind,
+    tickets: Vec<String>,
     /// Free task instructions are deliberately separate from the typed facts.
     task: String,
 }
@@ -430,15 +431,15 @@ fn parse_envelope(message: &str, assigned: &[String]) -> Result<(Dispatch, Strin
     {
         return Err("declared child envelope has an unsupported format or task");
     }
-    if envelope.dispatch.tickets.is_empty() {
+    if envelope.tickets.is_empty() {
         return Err("declared child ticket set is empty");
     }
-    if envelope.dispatch.kind == Kind::Delivery && envelope.dispatch.tickets.len() != 1 {
+    if envelope.kind == Kind::Delivery && envelope.tickets.len() != 1 {
         return Err("delivery declaration must name exactly one ticket");
     }
     let allowed: BTreeSet<_> = assigned.iter().map(String::as_str).collect();
     let mut tickets = BTreeSet::new();
-    for ticket in &envelope.dispatch.tickets {
+    for ticket in &envelope.tickets {
         if !crate::work_scope::is_ticket_identifier(ticket) {
             return Err("declared child ticket identifier is invalid");
         }
@@ -457,12 +458,13 @@ fn parse_envelope(message: &str, assigned: &[String]) -> Result<(Dispatch, Strin
         return Err("declared child ticket set is not represented by the current assignment");
     }
     let dispatch = Dispatch {
-        kind: envelope.dispatch.kind,
-        tickets: ordered,
+        kind: envelope.kind,
+        tickets: ordered.clone(),
     };
     let normalized = Envelope {
         format: FORMAT.to_owned(),
-        dispatch: dispatch.clone(),
+        kind: dispatch.kind,
+        tickets: ordered,
         task: envelope.task,
     };
     let bytes =
@@ -982,7 +984,8 @@ mod tests {
     fn envelope(kind: &str, tickets: &[&str]) -> String {
         serde_json::json!({
             "format": FORMAT,
-            "dispatch": {"kind":kind,"tickets":tickets},
+            "kind":kind,
+            "tickets":tickets,
             "task":"Run the separately declared task instructions."
         })
         .to_string()
@@ -1007,9 +1010,9 @@ mod tests {
     #[test]
     #[trace("FR-057-AC-12")]
     fn envelope_digest_is_normalized_but_keeps_the_separate_task_text() {
-        let first = r#"{"format":"aidlc-child-dispatch/1","dispatch":{"kind":"audit","tickets":["SWM-1308","SWM-1389"]},"task":"Audit both assignments."}"#;
-        let reordered = r#"{ "task":"Audit both assignments.","dispatch":{"tickets":["SWM-1389","SWM-1308"],"kind":"audit"},"format":"aidlc-child-dispatch/1" }"#;
-        let changed_task = r#"{"format":"aidlc-child-dispatch/1","dispatch":{"kind":"audit","tickets":["SWM-1389","SWM-1308"]},"task":"Audit the two assignments."}"#;
+        let first = r#"{"format":"aidlc-child-dispatch/1","kind":"audit","tickets":["SWM-1308","SWM-1389"],"task":"Audit both assignments."}"#;
+        let reordered = r#"{ "task":"Audit both assignments.","tickets":["SWM-1389","SWM-1308"],"kind":"audit","format":"aidlc-child-dispatch/1" }"#;
+        let changed_task = r#"{"format":"aidlc-child-dispatch/1","kind":"audit","tickets":["SWM-1389","SWM-1308"],"task":"Audit the two assignments."}"#;
         let (_, first_digest) = parse_envelope(first, &assigned()).unwrap();
         let (_, reordered_digest) = parse_envelope(reordered, &assigned()).unwrap();
         let (_, changed_task_digest) = parse_envelope(changed_task, &assigned()).unwrap();
@@ -1032,11 +1035,11 @@ mod tests {
         );
         assert!(parse_envelope(&envelope("audit", &["SWM-9999"]), &assigned()).is_err());
         assert!(parse_envelope(
-            r#"{"format":"aidlc-child-dispatch/1","dispatch":{"kind":"delivery","tickets":["SWM-1389"],"extra":true},"task":"x"}"#,
+            r#"{"format":"aidlc-child-dispatch/1","kind":"delivery","tickets":["SWM-1389"],"task":"x","extra":true}"#,
             &assigned(),
         ).is_err());
         assert!(parse_envelope(
-            r#"{"format":"aidlc-child-dispatch/2","dispatch":{"kind":"delivery","tickets":["SWM-1389"]},"task":"x"}"#,
+            r#"{"format":"aidlc-child-dispatch/2","kind":"delivery","tickets":["SWM-1389"],"task":"x"}"#,
             &assigned(),
         ).is_err());
     }
