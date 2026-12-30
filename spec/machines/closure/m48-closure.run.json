@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m48-closure.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/m48-closure",
+        "document": "m48-closure",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "CannotCloseBeforeDeclaredDelivery",
+      "arguments": []
+    }
+  }
+}

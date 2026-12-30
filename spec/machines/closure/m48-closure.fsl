@@ -1,0 +1,99 @@
+// M48 bounded transitions after one verifiable tracker-backed case proposal.
+// Positive source predicates stand for independently verified exact receipts.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Checking, Delivered, Authorized, Requested, Unconfirmed, Reconcile, Closed }
+enum PartProof { Missing, FrozenTarget, AuthorizedException, ForeignTicket, WrongTarget, UnapprovedException }
+
+record Closure {
+  phase: Phase;
+  provedDelivery: Boolean;
+  divergence: Boolean;
+  dispatched: Boolean;
+}
+
+function closureSnapshot using v(phase: Phase, provedDelivery: Boolean, divergence: Boolean, dispatched: Boolean): Closure pure {
+  Closure { phase: phase, provedDelivery: provedDelivery, divergence: divergence, dispatched: dispatched }
+}
+
+function declaredPart using v(proof: PartProof): Boolean pure {
+  proof = PartProof::FrozenTarget or proof = PartProof::AuthorizedException
+}
+
+function evaluate using v(before: Closure, partA: PartProof, partB: PartProof): Closure pure {
+  if (before.phase = Phase::Checking or before.phase = Phase::Reconcile)
+    and declaredPart(partA) and declaredPart(partB)
+  then closureSnapshot(if before.phase = Phase::Reconcile then Phase::Reconcile else Phase::Delivered,
+    true, before.divergence, before.dispatched)
+  else before
+}
+
+function authorize using v(before: Closure, acceptance: Boolean, noFinding: Boolean,
+                           exactTicket: Boolean, reservation: Boolean): Closure pure {
+  if before.phase = Phase::Delivered and before.provedDelivery and acceptance and noFinding and exactTicket and reservation
+  then closureSnapshot(Phase::Authorized, true, before.divergence, false)
+  else before
+}
+
+function submit using v(before: Closure, currentGeneration: Boolean, originalIntent: Boolean): Closure pure {
+  if before.phase = Phase::Authorized and not before.dispatched and currentGeneration and originalIntent
+  then closureSnapshot(Phase::Requested, before.provedDelivery, before.divergence, true)
+  else before
+}
+
+function loseFinish using v(before: Closure): Closure pure {
+  if before.phase = Phase::Requested then closureSnapshot(Phase::Unconfirmed, before.provedDelivery, before.divergence, true)
+  else before
+}
+
+function readClosed using v(before: Closure, exactTicket: Boolean, currentReceipt: Boolean,
+                           acceptance: Boolean, sameOriginalAttempt: Boolean): Closure pure {
+  if before.phase = Phase::Closed or not exactTicket or not currentReceipt then before
+  else if before.provedDelivery and acceptance
+    and ((before.divergence and before.phase = Phase::Reconcile)
+      or (sameOriginalAttempt and before.dispatched and
+        (before.phase = Phase::Requested or before.phase = Phase::Unconfirmed)))
+  then closureSnapshot(Phase::Closed, before.provedDelivery, before.divergence, before.dispatched)
+  else if before.phase = Phase::Checking or before.phase = Phase::Delivered or before.phase = Phase::Authorized
+  then closureSnapshot(Phase::Reconcile, before.provedDelivery, true, before.dispatched)
+  else before
+}
+
+function checkParts using v(partA: PartProof, partB: PartProof, exactTicket: Boolean,
+                            currentReceipt: Boolean, acceptance: Boolean): Boolean pure {
+  let start: Closure = closureSnapshot(Phase::Checking, false, false, false) in
+  let early: Closure = readClosed(start, exactTicket, currentReceipt, acceptance, false) in
+  let qualified: Closure = evaluate(early, partA, partB) in
+  let settled: Closure = readClosed(qualified, exactTicket, currentReceipt, acceptance, false) in
+  let declared: Boolean = declaredPart(partA) and declaredPart(partB) in
+  early.phase != Phase::Closed
+    and (settled.phase = Phase::Closed) = (declared and exactTicket and currentReceipt and acceptance)
+    and (settled.phase = Phase::Closed implies settled.provedDelivery and settled.divergence and not settled.dispatched)
+}
+
+function checkOriginal using v(noFinding: Boolean, reservation: Boolean, originalAttempt: Boolean): Boolean pure {
+  let start: Closure = closureSnapshot(Phase::Checking, false, false, false) in
+  let delivered: Closure = evaluate(start, PartProof::FrozenTarget, PartProof::FrozenTarget) in
+  let authorized: Closure = authorize(delivered, true, noFinding, true, reservation) in
+  let sent: Closure = submit(authorized, true, true) in
+  let uncertain: Closure = loseFinish(sent) in
+  let readback: Closure = readClosed(uncertain, true, true, true, originalAttempt) in
+  submit(uncertain, true, true) = uncertain
+    and not submit(authorized, false, true).dispatched
+    and not submit(authorized, true, false).dispatched
+    and (readback.phase = Phase::Closed) = (noFinding and reservation and originalAttempt)
+    and (readback.phase = Phase::Closed implies readback.provedDelivery and readback.dispatched)
+}
+
+function CannotCloseBeforeDeclaredDelivery using v(): Boolean pure {
+  let proofs: Sequence<PartProof>[6, 6] = sequence[PartProof::Missing, PartProof::FrozenTarget,
+    PartProof::AuthorizedException, PartProof::ForeignTicket, PartProof::WrongTarget, PartProof::UnapprovedException] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  forall(partA in proofs: forall(partB in proofs: forall(ticket in flags: forall(receipt in flags:
+    forall(acceptance in flags: checkParts(partA, partB, ticket, receipt, acceptance))
+  ))))
+    and forall(finding in flags: forall(reservation in flags: forall(intent in flags:
+      checkOriginal(finding, reservation, intent)
+    )))
+}
