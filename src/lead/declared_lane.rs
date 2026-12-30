@@ -384,13 +384,25 @@ pub(super) fn due_stop_tickets(
     policy: &Policy,
     projection: &Projection,
 ) -> Result<Vec<String>, PolicyError> {
-    let mut due = Vec::new();
-    for record in &projection.cases {
-        if !disposition_valid(&evaluate_case(policy, record, None)?) {
-            due.push(record.ticket.clone());
-        }
-    }
-    Ok(due)
+    let records = &projection.cases;
+    let cases = records
+        .iter()
+        .map(|record| evaluate_case(policy, record, None))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (actionable, _) = move_evidence(policy, records, &cases);
+    Ok(records
+        .iter()
+        .zip(cases)
+        .filter(|(record, decision)| {
+            actionable.contains_key(&record.ticket)
+                || record.revision == 1
+                    && record.state == "Assigned"
+                    && record.transition.to == "Assigned"
+                    && matches!(record.transition.operation.as_str(), "adopt" | "assign")
+                    && !disposition_valid(decision)
+        })
+        .map(|(record, _)| record.ticket.clone())
+        .collect())
 }
 
 fn verify_wait(

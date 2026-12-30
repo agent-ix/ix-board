@@ -693,9 +693,11 @@ impl Input {
             .filter_map(|line| serde_json::from_str::<Declaration>(line).ok())
     }
 
-    pub(crate) fn has_ticket_declaration(&self) -> bool {
+    pub(crate) fn declared_tickets(&self) -> BTreeSet<String> {
         self.declarations()
-            .any(|declaration| crate::work_scope::is_ticket_identifier(&declaration.ticket))
+            .filter(|declaration| crate::work_scope::is_ticket_identifier(&declaration.ticket))
+            .map(|declaration| declaration.ticket.to_ascii_uppercase())
+            .collect()
     }
 
     #[implements("FR-057-AC-26")]
@@ -1276,6 +1278,13 @@ fn append_to(
         &mut connection,
         false,
     )
+    .map(|_| ())
+}
+
+/// The scope fence can reject a refusal record even though the journal is available.
+pub(crate) enum RefusalAppend {
+    Stored,
+    ScopeChanged,
 }
 
 /// Append a scoped refusal using the connection that watches its protected authority.
@@ -1283,7 +1292,7 @@ pub(crate) fn append_scoped_refusal(
     context: &Context<'_>,
     event: Value,
     fence: Option<(&str, &mut redis::Connection)>,
-) -> Result<(), &'static str> {
+) -> Result<RefusalAppend, &'static str> {
     match fence {
         Some((prefix, connection)) => append_connected(
             "board:halt:events:v1",
@@ -1293,7 +1302,7 @@ pub(crate) fn append_scoped_refusal(
             connection,
             true,
         ),
-        None => append(context, vec![event]),
+        None => append(context, vec![event]).map(|()| RefusalAppend::Stored),
     }
 }
 
@@ -1304,7 +1313,7 @@ fn append_connected(
     prefix: &str,
     connection: &mut redis::Connection,
     fenced_scope: bool,
-) -> Result<(), &'static str> {
+) -> Result<RefusalAppend, &'static str> {
     static ATTEMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let attempt = ATTEMPT.get_or_init(|| {
         let host = relay_core::machine_name()
@@ -1360,17 +1369,17 @@ fn append_connected(
             .ignore();
     }
     if fenced_request_stop || fenced_scope {
-        let changed = if fenced_scope {
-            "protected Relay assignment or registration changed while recording refusal"
-        } else {
-            "declared request Stop registration or scope changed during commit"
-        };
-        return pipe
+        let result = pipe
             .query::<Option<()>>(connection)
-            .map_err(|_| "halt event journal unavailable")?
-            .ok_or(changed);
+            .map_err(|_| "halt event journal unavailable")?;
+        return match result {
+            Some(()) => Ok(RefusalAppend::Stored),
+            None if fenced_scope => Ok(RefusalAppend::ScopeChanged),
+            None => Err("declared request Stop registration or scope changed during commit"),
+        };
     }
-    pipe.query(connection)
+    pipe.query::<()>(connection)
+        .map(|()| RefusalAppend::Stored)
         .map_err(|_| "halt journal unavailable")
 }
 

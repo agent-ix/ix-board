@@ -2070,7 +2070,11 @@ impl ScopedStop<'_> {
         {
             return answer;
         }
-        let declared_code_lead = self.declared_role_mode(event.as_ref());
+        let role_mode = self.declared_role_mode(event.as_ref());
+        let declared_code_lead = role_mode
+            .as_ref()
+            .map(|(enabled, _)| *enabled)
+            .map_err(|reason| *reason);
         let check = self.role.and_then(|role| match declared_code_lead {
             Ok(true) => role_stop::Check::read_declared(
                 role,
@@ -2094,6 +2098,7 @@ impl ScopedStop<'_> {
                 event,
                 &self.halt_context(Some(event)),
                 check.scoped_refusal().as_deref(),
+                role_mode.as_ref().ok().and_then(|(_, work)| work.as_ref()),
                 deadline,
             )
         {
@@ -2133,16 +2138,21 @@ impl ScopedStop<'_> {
         }
     }
 
-    fn declared_role_mode(&self, event: Option<&Event>) -> Result<bool, &'static str> {
+    fn declared_role_mode(
+        &self,
+        event: Option<&Event>,
+    ) -> Result<(bool, Option<Snapshot>), &'static str> {
         if self.assignment_file.is_some() || self.role != Some(crate::role_state::Role::CodeLead) {
-            return Ok(false);
+            return Ok((false, None));
         }
         let Some(event) = event.filter(|event| event.main_stop()) else {
-            return Ok(false);
+            return Ok((false, None));
         };
         let work = read_work(self.target, Some(event))?;
-        crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
-            .map_err(|_| "verified native role configuration is unavailable or inconsistent")
+        let enabled =
+            crate::agents::lead_eval::child_dispatch_enabled(&self.target.program, &work.binding)
+                .map_err(|_| "verified native role configuration is unavailable or inconsistent")?;
+        Ok((enabled, Some(work)))
     }
 
     #[implements("FR-057-AC-18", "FR-057-AC-20")]

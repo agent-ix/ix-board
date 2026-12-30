@@ -514,6 +514,7 @@ mod tests {
             case_moves: BTreeMap::from([("SWM-1388".into(), vec!["close".into()])]),
             missing_case_evidence: BTreeMap::new(),
             missing_halt: Vec::new(),
+            due_stop_tickets: Vec::new(),
             missing_lane_source: None,
         };
 
@@ -545,6 +546,7 @@ mod tests {
             case_moves: BTreeMap::new(),
             missing_case_evidence: BTreeMap::new(),
             missing_halt: Vec::new(),
+            due_stop_tickets: Vec::new(),
             missing_lane_source: None,
         };
 

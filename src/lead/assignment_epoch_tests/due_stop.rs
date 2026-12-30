@@ -19,6 +19,7 @@ const FILTER: &str =
     "lead::assignment_epoch_tests::due_stop::scoped_stop_refusals_name_the_actual_due_ticket";
 const SESSION: &str = "01a2c772-538f-7051-acab-f289829675b0";
 const TURN: &str = "01a2c773-fd81-7fb1-ae9d-ac63b1ea3f44";
+const EARLIER_TICKET: &str = "SWM-1390";
 const MARKER: &str = "B1_NATIVE_WORKER ";
 
 #[test]
@@ -142,7 +143,8 @@ fn native_parent_fixture() {
     let program: crate::program_review::ProgramScope = serde_json::from_value(json!({
         "version":1,"program":PROGRAM,"coordinator":COORDINATOR,
         "lanes":[{"address":LANE,"slots":1}],
-        "scope":{"refs":[{"kind":"ticket","id":TICKET}],"set_by":COORDINATOR,"set_at_ms":42}
+        "scope":{"refs":[{"kind":"ticket","id":EARLIER_TICKET},{"kind":"ticket","id":TICKET}],
+            "set_by":COORDINATOR,"set_at_ms":42}
     }))
     .unwrap();
     relay
@@ -164,18 +166,24 @@ fn native_parent_fixture() {
     issue.state = "Coding".into();
     issue.state_name = "Coding".into();
     issue.state_type = crate::WorkflowStateType::Started;
+    let mut earlier = issue.clone();
+    earlier.id = crate::IssueId("earlier-building-case".into());
+    earlier.identifier = EARLIER_TICKET.into();
     let batch = crate::IssueBatch {
-        issues: vec![issue],
+        issues: vec![earlier, issue],
         missing: vec![],
         complete: true,
     };
     let request = AssignRequest::new(
         LANE.into(),
-        vec![ScopeRef {
-            kind: ScopeRefKind::Ticket,
-            id: TICKET.into(),
-            label: None,
-        }],
+        [EARLIER_TICKET, TICKET]
+            .into_iter()
+            .map(|ticket| ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id: ticket.into(),
+                label: None,
+            })
+            .collect(),
         None,
         COORDINATOR,
         Some(COORDINATOR.into()),
@@ -185,28 +193,35 @@ fn native_parent_fixture() {
     assert!(assigned.succeeded(), "{assigned:?}");
     let now_ms = relay.relay_now_ms().unwrap();
     let work = relay.work_snapshot(&binding, now_ms).unwrap();
+    assert_eq!(work.scope.as_ref().unwrap().refs[0].id, EARLIER_TICKET);
     let assignment = epochs::read_assignment_revision(&work).unwrap();
     let evidence = vec!["relay:protected-assignment".into()];
-    let case = CaseStore::for_fleet(&fleet)
-        .unwrap()
-        .adopt_case(
-            crate::lead::declared_policy::embedded().unwrap(),
-            &program,
-            COORDINATOR,
-            &adopt::Request {
-                lane: LANE,
-                ticket: TICKET,
-                state: "Assigned",
-                evidence: &evidence,
-            },
-            &adopt::VerifiedTarget {
-                work: &work,
-                native: &native::fixture(&work, vec![]),
-                assignment: &assignment,
-                now_ms,
-            },
-        )
-        .unwrap();
+    let mut cases = CaseStore::for_fleet(&fleet).unwrap();
+    let observed = native::fixture(&work, vec![]);
+    let target = adopt::VerifiedTarget {
+        work: &work,
+        native: &observed,
+        assignment: &assignment,
+        now_ms,
+    };
+    let mut adopt = |ticket, state| {
+        cases
+            .adopt_case(
+                crate::lead::declared_policy::embedded().unwrap(),
+                &program,
+                COORDINATOR,
+                &adopt::Request {
+                    lane: LANE,
+                    ticket,
+                    state,
+                    evidence: &evidence,
+                },
+                &target,
+            )
+            .unwrap()
+    };
+    adopt(EARLIER_TICKET, "Building");
+    let case = adopt(TICKET, "Assigned");
     let work_path = std::env::current_dir().unwrap().join("work");
     protected_file(&work_path, &serde_json::to_string(&work).unwrap());
     assert!(!crate::agents::lead_eval::child_dispatch_enabled(PROGRAM, &work.binding).unwrap());
@@ -223,13 +238,16 @@ fn native_parent_fixture() {
         (format!("ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"working\",\"result\":\"unknown\",\"next_move\":null}}\n{halt}"),
             "The case state is unknown."),
         ("ROLE_STATE {\"role\":\"code_lead\",\"state\":\"closed\",\"result\":\"terminal\",\"next_move\":null}\nHALT {\"state\":\"done\",\"evidence\":\"no-ticket\"}".into(),
-            "A separate plain HALT declaration with a ticket is required."),
+            "A separate plain HALT declaration with the due ticket is required."),
+        (format!("ROLE_STATE {{\"role\":\"code_lead\",\"state\":\"closed\",\"result\":\"terminal\",\"next_move\":null}}\nHALT {{\"ticket\":\"{EARLIER_TICKET}\",\"state\":\"done\",\"evidence\":\"different-ticket\"}}"),
+            "A separate plain HALT declaration with the due ticket is required."),
     ] {
         let answer = invoke_stop(&message);
         assert_eq!(answer["decision"], "block", "{answer}");
         let reason = answer["reason"].as_str().unwrap();
         assert!(reason.contains(expected), "{reason}");
         assert!(reason.contains(&format!("Due ticket {TICKET}.")), "{reason}");
+        assert!(!reason.contains(&format!("Due ticket {EARLIER_TICKET}.")), "{reason}");
         assert!(reason.contains(r#"ROLE_STATE {"role":"code_lead","state":"<verified role state>""#), "{reason}");
         assert!(reason.contains(&format!(r#"HALT {{"ticket":"{TICKET}","state":"<verified Stop disposition>""#)), "{reason}");
         let audit = latest_stop(&mut connection);

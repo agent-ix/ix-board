@@ -4,7 +4,7 @@
 //! Attribution for an unusable declaration on an already scoped native main Stop.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -27,23 +27,52 @@ const REFUSAL: &str = "LaneStopDeclarationRequired";
 const SOURCE_HOLD: &str = "LaneStopDeclarationAuthorityRequired";
 const READ_TIMEOUT: Duration = Duration::from_millis(500);
 
+enum DeclarationProblem<'a> {
+    Role(&'a str),
+    MissingHalt(BTreeSet<String>),
+}
+
+impl DeclarationProblem<'_> {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Role(reason) => reason,
+            Self::MissingHalt(_) => {
+                "A separate plain HALT declaration with the due ticket is required."
+            }
+        }
+    }
+
+    fn covers(&self, ticket: &str) -> bool {
+        matches!(self, Self::MissingHalt(tickets) if tickets.contains(ticket))
+    }
+}
+
 #[implements("FR-057-AC-26")]
 pub(super) fn response(
     target: &Target,
     event: &Event,
     context: &Context<'_>,
     role_refusal: Option<&str>,
+    scoped_work: Option<&Snapshot>,
     deadline: Instant,
 ) -> Option<Value> {
-    if role_refusal.is_none() && event.halt.has_ticket_declaration() {
-        return None;
-    }
     let policy = declared_policy::embedded().ok()?;
     if !policy.rule_ids().any(|rule| rule == REFUSAL) {
         return None;
     }
-    let failure =
-        role_refusal.unwrap_or("A separate plain HALT declaration with a ticket is required.");
+    let problem = role_refusal.map_or_else(
+        || DeclarationProblem::MissingHalt(event.halt.declared_tickets()),
+        DeclarationProblem::Role,
+    );
+    if matches!(problem, DeclarationProblem::MissingHalt(_))
+        && scoped_work
+            .and_then(|work| verify_scoped_work(target, work).ok())
+            .is_some_and(|scope| {
+                !scope.is_empty() && scope.iter().all(|ticket| problem.covers(ticket))
+            })
+    {
+        return None;
+    }
     let mut scoped_intake = false;
     let result = record_verified_refusal(
         target,
@@ -51,7 +80,7 @@ pub(super) fn response(
         context,
         policy,
         deadline,
-        failure,
+        &problem,
         &mut scoped_intake,
     );
     match result {
@@ -62,8 +91,10 @@ pub(super) fn response(
                 .transpose()
                 .ok()
                 .flatten();
-            let reason =
-                format!("{failure} Protected due-ticket authority is unavailable. {source}.");
+            let reason = format!(
+                "{} Protected due-ticket authority is unavailable. {source}.",
+                problem.reason()
+            );
             let row = event
                 .halt
                 .scoped_declaration_refusal_event(None, decision.as_ref(), &reason);
@@ -157,7 +188,7 @@ fn record_verified_refusal(
     context: &Context<'_>,
     policy: &Policy,
     deadline: Instant,
-    failure: &str,
+    problem: &DeclarationProblem<'_>,
     scoped_intake: &mut bool,
 ) -> Result<Option<String>, &'static str> {
     let work = super::read_work_with_timeout(target, Some(event), READ_TIMEOUT)?;
@@ -200,58 +231,91 @@ fn record_verified_refusal(
         .map_err(|_| "protected Relay assignment fence unavailable")?;
     let assignment = epochs::read_assignment_revision(&work)
         .ok_or("protected Relay ticket assignment epoch is unavailable")?;
+    let compare_relay = |connection: &mut redis::Connection, relay: &mut relay_core::Relay| {
+        let current_revision: Option<u64> = redis::cmd("HGET")
+            .arg(&program_key)
+            .arg("revision")
+            .query(connection)
+            .map_err(|_| "protected Relay program revision is unavailable")?;
+        if current_revision != Some(program.revision()) {
+            return Err("protected Relay program revision changed before refusal recording");
+        }
+        let (revision, epochs) =
+            epochs::read_scope_version(connection, &scope_versions, &target.lane)
+                .map_err(|_| "protected Relay assignment revision is unavailable")?;
+        if !assignment.matches_scope_version(revision.as_deref(), epochs.as_deref()) {
+            return Err(
+                "protected Relay assignment revision or ticket epoch changed before refusal recording",
+            );
+        }
+        let fresh = super::read_work_with_timeout(target, Some(event), READ_TIMEOUT)?;
+        verify_scoped_work(target, &fresh)?;
+        if fresh.binding != work.binding || fresh.scope != work.scope {
+            return Err(
+                "protected Relay lane scope or native binding changed before refusal recording",
+            );
+        }
+        let now = relay
+            .relay_now_ms()
+            .map_err(|_| "protected Relay clock is unavailable")?;
+        let registered = relay
+            .agents()
+            .map_err(|_| "protected Relay registration is unavailable")?;
+        if !super::declared_execution::native_registration_matches(
+            &registered.registrations,
+            &fresh.binding,
+            now,
+        ) {
+            return Err("protected Relay native registration changed before refusal recording");
+        }
+        Ok(fresh)
+    };
     let mut cases = CaseStore::refusal_reader_for_fleet(&fleet)
         .map_err(|_| "protected case source is unavailable")?;
     cases.with_stop_refusal_projection(policy, &target.program, &work, &assignment, |projection| {
         if !projection.missing_tickets.is_empty() {
             return Err("protected case revision is unavailable for the current scope");
         }
-        let due = declared_lane::due_stop_tickets(policy, &projection)
+        let mut due = declared_lane::due_stop_tickets(policy, &projection)
             .map_err(|_| "protected case obligation cannot be evaluated")?;
-        if due.is_empty() {
+        due.retain(|ticket| !problem.covers(ticket));
+        if due.is_empty() && matches!(problem, DeclarationProblem::MissingHalt(_)) {
             return Ok(None);
         }
-        let decision = stop_decision(policy, scope, due, None)?;
-        let ticket = decision.ticket.as_deref().ok_or("pinned rule returned no verified due ticket")?;
-        let case = projection.cases.iter().find(|case| case.ticket == ticket)
-            .ok_or("selected due ticket has no protected case")?;
-        let current_revision: Option<u64> = redis::cmd("HGET")
-            .arg(&program_key).arg("revision").query(&mut connection)
-            .map_err(|_| "protected Relay program revision is unavailable")?;
-        if current_revision != Some(program.revision()) {
-            return Err("protected Relay program revision changed before refusal recording");
-        }
-        let (revision, epochs) = epochs::read_scope_version(&mut connection, &scope_versions, &target.lane)
-            .map_err(|_| "protected Relay assignment revision is unavailable")?;
-        if !assignment.matches_scope_version(revision.as_deref(), epochs.as_deref()) {
-            return Err("protected Relay assignment revision or ticket epoch changed before refusal recording");
-        }
-        let fresh = super::read_work_with_timeout(target, Some(event), READ_TIMEOUT)?;
-        verify_scoped_work(target, &fresh)?;
-        if fresh.binding != work.binding || fresh.scope != work.scope {
-            return Err("protected Relay lane scope or native binding changed before refusal recording");
-        }
-        let now = relay.relay_now_ms().map_err(|_| "protected Relay clock is unavailable")?;
-        let registered = relay.agents().map_err(|_| "protected Relay registration is unavailable")?;
-        if !super::declared_execution::native_registration_matches(
-            &registered.registrations, &fresh.binding, now,
-        ) {
-            return Err("protected Relay native registration changed before refusal recording");
-        }
+        let decision = if due.is_empty() {
+            None
+        } else {
+            Some(stop_decision(policy, scope.clone(), due, None)?)
+        };
+        let fresh = compare_relay(&mut connection, &mut relay)?;
         if awaiting_assignment::scoped_native_stop(target, &fresh, event, &callback)? != origin
             || Instant::now() >= deadline
         {
             return Err("protected native Stop turn or rollout changed before refusal recording");
         }
-        let reason = declaration_reason(failure, ticket);
-        let assignment = json!({
-            "ticket":ticket, "scope_revision":assignment.revision, "scope_set_at_ms":assignment.set_at_ms,
-            "ticket_epoch_ms":case.assignment_epoch_ms, "case_id":case.case_id, "case_revision":case.revision,
-            "native_binding":work.binding,
+        let mut authority = json!({
+            "scope_revision":assignment.revision, "since_ms":assignment.set_at_ms,
+            "ordered_scope":scope, "native_binding":work.binding,
         });
-        let row = event.halt.scoped_declaration_refusal_event(Some(assignment), Some(&decision), &reason);
-        halt::append_scoped_refusal(context, row, Some((&prefix, &mut connection)))?;
-        Ok(Some(reason))
+        let reason = if let Some(decision) = &decision {
+            let ticket = decision.ticket.as_deref().ok_or("pinned rule returned no verified due ticket")?;
+            let case = projection.cases.iter().find(|case| case.ticket == ticket)
+                .ok_or("selected due ticket has no protected case")?;
+            authority["ticket"] = json!(ticket);
+            authority["ticket_epoch_ms"] = json!(case.assignment_epoch_ms);
+            authority["case_id"] = json!(case.case_id);
+            authority["case_revision"] = json!(case.revision);
+            declaration_reason(problem.reason(), ticket)
+        } else {
+            format!("{} The local assignment and case cut is verified. Its protected case records identify no verified due obligation.", problem.reason())
+        };
+        let row = event.halt.scoped_declaration_refusal_event(Some(authority), decision.as_ref(), &reason);
+        match halt::append_scoped_refusal(context, row, Some((&prefix, &mut connection)))? {
+            halt::RefusalAppend::Stored => Ok(Some(reason)),
+            halt::RefusalAppend::ScopeChanged => Err(compare_relay(&mut connection, &mut relay)
+                .err()
+                .unwrap_or("a watched protected source changed before refusal recording")),
+        }
     })
 }
 
