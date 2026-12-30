@@ -304,6 +304,7 @@ fn assigned_case_scenario() {
         None,
         now,
         true,
+        false,
     );
     let declared = report.declared_evaluation.unwrap();
     assert_eq!(declared["cases"].as_array().unwrap().len(), 1, "{declared}");

@@ -1506,7 +1506,7 @@ mod tests {
     #[trace("FR-057-AC-16", "FR-057-AC-18")]
     fn declared_stop_adapter_checks_wait_and_blocked_against_distinct_evidence() {
         use crate::lead::declared_policy::{
-            BuildIdentity, BuildPhase, Input as PolicyInput, embedded,
+            BuildIdentity, BuildPhase, Input as PolicyInput, embedded, embedded_legacy,
         };
 
         let context = Context {
@@ -1524,7 +1524,8 @@ mod tests {
             job_id: "job".into(),
             attempt_id: "attempt".into(),
         };
-        let build = policy
+        let build = embedded_legacy()
+            .unwrap()
             .evaluate(&PolicyInput::Build {
                 phase: BuildPhase::Stop,
                 state: "Building".into(),

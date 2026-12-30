@@ -31,6 +31,8 @@ pub mod eval_sources;
 mod evidence;
 pub use evidence::{Freshness, prefetch_program};
 pub mod list;
+#[cfg(target_os = "linux")]
+mod merge_recovery;
 pub(crate) mod native;
 pub(crate) mod recovery;
 pub(crate) mod resume;
@@ -90,6 +92,9 @@ pub enum Command {
     DeclareChildBinding(DeclareChildBindingArgs),
     /// Coordinator-authenticated adoption of one exact currently assigned case.
     CaseAdopt(declared_case_cli::AdoptArgs),
+    /// Close the exact current merged case and record verified tracker completion.
+    #[cfg(target_os = "linux")]
+    CaseClose(declared_case_cli::CloseArgs),
     /// Prepare a one-shot native Codex association for the specified pane and thread.
     ResumePrepare(resume::PrepareArgs),
     /// Record native proof from inside the resumed Codex process.
@@ -1126,6 +1131,7 @@ pub(super) fn inspect_with_native_mode(
                     event.as_mut(),
                     now,
                     declared,
+                    false,
                 );
                 return Ok(report);
             }
@@ -1302,6 +1308,7 @@ pub(super) fn inspect_with_native_mode(
             event.as_mut(),
             now,
             declared,
+            false,
         );
         return Ok(report);
     }
@@ -1349,6 +1356,7 @@ pub(super) fn inspect_with_native_mode(
         event.as_mut(),
         now,
         declared,
+        check_receipt,
     );
     Ok(report)
 }
@@ -1465,6 +1473,7 @@ fn declared_build_inspection(
         event.as_mut(),
         now,
         true,
+        false,
     );
     Ok(report)
 }
@@ -1507,6 +1516,7 @@ fn attach_declared_evaluation(
     mut event: Option<&mut Event>,
     now_ms: i64,
     declared: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] recover_merge: bool,
 ) {
     if !declared || event.as_ref().is_some_and(|event| !event.main_stop()) {
         return;
@@ -1571,7 +1581,28 @@ fn attach_declared_evaluation(
                             assignment,
                             now_ms,
                         ) {
-                            Ok(projected) => projection = Some(projected),
+                            Ok(projected) => {
+                                #[cfg(target_os = "linux")]
+                                let mut projected = projected;
+                                #[cfg(target_os = "linux")]
+                                if recover_merge && policy.verified_merge_trigger_facts().is_some()
+                                {
+                                    match merge_recovery::recover(
+                                        &fleet,
+                                        definition,
+                                        policy,
+                                        &crate::fleet::ledger::declared_cases::adopt::VerifiedTarget {
+                                            work, native: sample, assignment, now_ms,
+                                        },
+                                        &projected,
+                                    ) {
+                                        Ok(Some(recovered)) => projected = recovered,
+                                        Ok(None) => {}
+                                        Err(source) => authority_gap = Some(source),
+                                    }
+                                }
+                                projection = Some(projected);
+                            }
                             Err(_) => {
                                 authority_gap = Some("declared_case_projection");
                                 if report.declared_build_route
@@ -1742,6 +1773,18 @@ fn attach_declared_evaluation(
     }
     report.declared_fallback_metrics = Some(metrics);
     report.declared_role_result = evaluation.stop_result();
+    #[cfg(target_os = "linux")]
+    let close = recover_merge
+        .then(|| {
+            declared_close_command(
+                policy,
+                program_name,
+                lane,
+                &evaluation.lane,
+                projection.as_ref()?,
+            )
+        })
+        .flatten();
     if report.declared_build_route
         && authority_gap.is_none()
         && children.is_some_and(|children| children.unbound_child_ids.is_empty())
@@ -1749,12 +1792,46 @@ fn attach_declared_evaluation(
         report.declared_build_pending_move = evaluation.independent_case_move;
         report.declared_build_cases = projection;
     }
-    report.declared_evaluation = Some(json!({
+    let readback = json!({
         "cases": evaluation.cases,
         "lane": evaluation.lane,
         "build_wait": evaluation.build_wait,
         "counts": evaluation.counts,
-    }));
+    });
+    #[cfg(target_os = "linux")]
+    let readback = if let Some(close) = close {
+        let mut readback = readback;
+        readback["close"] = close;
+        readback
+    } else {
+        readback
+    };
+    report.declared_evaluation = Some(readback);
+}
+
+#[implements("FR-057-AC-27")]
+#[cfg(target_os = "linux")]
+fn declared_close_command(
+    policy: &declared_policy::Policy,
+    program: &str,
+    lane: &str,
+    decision: &declared_policy::Decision,
+    cases: &crate::fleet::ledger::declared_cases::Projection,
+) -> Option<Value> {
+    policy.verified_merge_trigger_facts()?;
+    if decision.effect.result != declared_policy::EffectResult::Move
+        || decision.effect.operation.as_deref() != Some("close")
+        || decision.effect.owner != Some(declared_policy::Owner::CodeLead)
+    {
+        return None;
+    }
+    let ticket = decision.ticket.as_deref()?;
+    let case = cases.cases.iter().find(|case| case.ticket == ticket)?;
+    Some(json!({
+        "ticket":ticket, "case_id":case.case_id, "case_revision":case.revision,
+        "argv":["ix-board","lead","case-close","--program",program,"--lane",lane,
+            "--ticket",ticket,"--case-id",case.case_id],
+    }))
 }
 
 #[implements("FR-057-AC-8", "FR-058-AC-2")]
@@ -2331,6 +2408,8 @@ pub fn run(command: Command) -> ExitCode {
             return declared_execution::declare_child_binding(args);
         }
         Command::CaseAdopt(args) => return declared_case_cli::run(args),
+        #[cfg(target_os = "linux")]
+        Command::CaseClose(args) => return declared_case_cli::run_close(args),
         Command::ResumePrepare(args) => return resume::prepare(args),
         Command::ResumeAttest(args) => return resume::attest(args),
         Command::ResumeVerify(args) => return resume::verify(args),

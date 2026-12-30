@@ -280,12 +280,27 @@ pub(super) fn resumed_build_pending_move(
     Ok(!move_evidence(policy, records, &cases).0.is_empty())
 }
 
-fn evaluate_case(
+pub(crate) fn evaluate_case(
     policy: &Policy,
     record: &CaseRecord,
     children: Option<&declared_child::Projection>,
 ) -> Result<Decision, PolicyError> {
     let mut facts = record.facts.clone();
+    let mut triggers = record.triggers.clone();
+    if record.state == "Merged"
+        && let Some(required) = policy.verified_merge_trigger_facts()
+    {
+        let answered = crate::fleet::ledger::declared_cases::adopt::verified_merge_for_case(record)
+            .is_some()
+            && triggers.get("close") != Some(&Some(false))
+            && required
+                .iter()
+                .all(|fact| facts.get(fact) != Some(&Some(false)));
+        triggers.insert("close".into(), answered.then_some(true));
+        for fact in required {
+            facts.insert(fact.clone(), answered.then_some(true));
+        }
+    }
     if policy
         .fact_sources("dispatch_verified")
         .is_some_and(|sources| {
@@ -313,7 +328,7 @@ fn evaluate_case(
     let mut decision = policy.evaluate(&Input::Case {
         state: record.state.clone(),
         facts,
-        triggers: record.triggers.clone(),
+        triggers,
     })?;
     decision.ticket = Some(record.ticket.clone());
     Ok(decision)
@@ -380,7 +395,7 @@ fn disposition_valid(decision: &Decision) -> bool {
 }
 
 #[ix_trace_rs::implements("FR-057-AC-26")]
-pub(super) fn due_stop_tickets(
+pub(crate) fn due_stop_tickets(
     policy: &Policy,
     projection: &Projection,
 ) -> Result<Vec<String>, PolicyError> {

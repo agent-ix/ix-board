@@ -46,6 +46,8 @@ pub(crate) struct CaseRecord {
     pub(crate) dependencies: Vec<String>,
     pub(crate) facts: Facts,
     pub(crate) triggers: Facts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verified_merge: Option<adopt::VerifiedMerge>,
     pub(crate) transition: CaseTransition,
 }
 
@@ -107,8 +109,8 @@ impl CaseStore {
         Self::open(&path, false).map(Some)
     }
 
-    /// Open an existing case source for a read cut guarded against concurrent writers.
-    pub(crate) fn refusal_reader_for_fleet(config: &FleetConfig) -> Result<Self, String> {
+    /// Open an existing protected case source without creating a replacement ledger.
+    pub(crate) fn existing_writer_for_fleet(config: &FleetConfig) -> Result<Self, String> {
         Self::open_with_write_access(&case_path(config)?, false, true)
     }
 
@@ -294,6 +296,7 @@ impl CaseStore {
                 dependencies: transition.dependencies.clone(),
                 facts: BTreeMap::new(),
                 triggers: BTreeMap::new(),
+                verified_merge: None,
                 transition: CaseTransition {
                     operation: "assign".to_owned(),
                     from: transition.from.clone(),

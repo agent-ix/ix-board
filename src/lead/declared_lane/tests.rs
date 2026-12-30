@@ -42,6 +42,42 @@ fn view<'a>(
 }
 
 #[test]
+#[trace("FR-057-AC-27")]
+fn recorded_case_facts_without_the_protected_merge_do_not_authorize_close() {
+    let policy = embedded().unwrap();
+    if policy.verified_merge_trigger_facts().is_none() {
+        return;
+    }
+    let mut unverified = record(
+        "SWM-3",
+        "Merged",
+        json!({"merge_verified":true,"guard:CloseAfterMerge":true}),
+        json!({"close":true}),
+    );
+    unverified.transition.evidence =
+        vec!["github:https://github.com/agent-ix/example/pull/8".into()];
+    let decision = evaluate_case(policy, &unverified, None).unwrap();
+    assert_eq!(decision.rule_id.as_deref(), Some("CL-STOP-07"));
+    assert_eq!(decision.resolution, Resolution::OnUnknown);
+    assert_eq!(decision.effect.result, EffectResult::Hold);
+    assert_eq!(
+        decision.missing_fact.as_deref(),
+        Some("recorded_case_triggers")
+    );
+    assert!(
+        due_stop_tickets(
+            policy,
+            &Projection {
+                cases: vec![unverified],
+                missing_tickets: vec![],
+            }
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
 fn independent_move_survives_unknown_case_but_missing_authority_wins_first() {
     let policy = embedded().unwrap();
     let scope = ["SWM-1".into(), "SWM-2".into()];

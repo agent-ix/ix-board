@@ -270,7 +270,7 @@ fn record_verified_refusal(
         }
         Ok(fresh)
     };
-    let mut cases = CaseStore::refusal_reader_for_fleet(&fleet)
+    let mut cases = CaseStore::existing_writer_for_fleet(&fleet)
         .map_err(|_| "protected case source is unavailable")?;
     cases.with_stop_refusal_projection(policy, &target.program, &work, &assignment, |projection| {
         if !projection.missing_tickets.is_empty() {
