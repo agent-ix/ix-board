@@ -69,6 +69,15 @@ Show the exact already-prompted build candidate only while the original
 assignment and lease remain current, the terminal attempt is locally verified,
 and relay records the same spent claim. Other tickets retain their own decisions.
 
+For the declared Codex build-only route, registration, renewal, terminal wake
+and matching recipient readback use the current protected case, Relay
+assignment, native evidence, exact ix-build attempt and, when applicable, the
+registered lease and accepted Stop. Do not open or consult a tracker source or
+cached snapshot for this route. Journal the native decision with the same
+scope, attempt and receipt identities. Legacy wake behavior and ordinary
+tracker-derived duties retain their current evidence requirements.
+
 ## Dependencies
+
 
 - FR-057 and FR-059, declared in the frontmatter relationships.
