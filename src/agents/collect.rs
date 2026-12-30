@@ -295,7 +295,14 @@ pub(super) fn evaluation_rollouts(
     let adapter = adapter_for("codex").ok_or("Codex parser unavailable")?;
     let mut parent = None;
     let mut children = BTreeMap::new();
-    for path in codex_paths(home, Some(scope), &mut availability, &mut budget) {
+    let paths = codex_paths(
+        home,
+        Some(scope),
+        &mut availability,
+        &mut budget,
+        &mut Vec::new(),
+    );
+    for path in paths {
         let header = match read_header(&path, adapter, &mut budget) {
             Ok(header) => header,
             Err("header_empty") => continue,

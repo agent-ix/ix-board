@@ -164,12 +164,12 @@ fn stop_queue_command(child: &mut Child) {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct QueueJob<'a> {
-    pub(crate) id: u64,
-    pub(crate) ticket: &'a str,
-    pub(crate) state: &'a str,
-    pub(crate) admission: Option<&'a str>,
-    pub(crate) host: Option<&'a str>,
+struct QueueJob<'a> {
+    id: u64,
+    ticket: &'a str,
+    state: &'a str,
+    admission: Option<&'a str>,
+    host: Option<&'a str>,
 }
 
 /// Reconcile a normal C6 verdict against independently bracketed central inventory.
@@ -310,10 +310,7 @@ fn has_empty_sample(program: &str, lane: &str, source: &str) -> bool {
         })
 }
 
-pub(crate) fn lane_jobs<'a>(
-    report: &'a Value,
-    lane: &str,
-) -> Result<BTreeMap<u64, QueueJob<'a>>, String> {
+fn lane_jobs<'a>(report: &'a Value, lane: &str) -> Result<BTreeMap<u64, QueueJob<'a>>, String> {
     let rows = report["jobs"]
         .as_array()
         .ok_or("central queue did not return a job inventory")?;
