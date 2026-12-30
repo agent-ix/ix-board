@@ -411,7 +411,7 @@ pub(crate) fn run(args: LiveArgs) -> Result<(), String> {
 }
 
 fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
-    let board = approved_board(&args.board)?;
+    let board = approved_board(&args.board, args.scenario != Scenario::DeclaredPlan)?;
     if args.scenario == Scenario::DeclaredPlan {
         return native_plan::provision(args, &board, root);
     }
@@ -2043,9 +2043,12 @@ fn link_rollout(source: &Path, destination: &Path) -> Result<(), String> {
     })
 }
 
-fn approved_board(path: &Path) -> Result<PathBuf, String> {
+fn approved_board(path: &Path, require_native_stop: bool) -> Result<PathBuf, String> {
     if !path.is_absolute() || !is_executable(path) {
         return Err("--board must name an absolute executable Board path".into());
+    }
+    if !require_native_stop {
+        return Ok(path.to_path_buf());
     }
     let output = Command::new(path)
         .args(["lead", "recover", "--help"])
