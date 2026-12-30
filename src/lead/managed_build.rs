@@ -387,3 +387,46 @@ fn commit_fence(
         .map_err(|_| UNKNOWN)?
         .ok_or_else(|| CONFLICT.into())
 }
+
+#[cfg(all(test, feature = "declared-lead-policy"))]
+pub(crate) fn private_test_provider<'a>(
+    executable: &Path,
+    worktree: &'a Path,
+    lane: &str,
+    ticket: &str,
+) -> Result<
+    (
+        crate::fleet::ledger::declared_cases::adopt::BuildProvider,
+        impl FnOnce() -> Result<String, String> + use<'a>,
+        impl Fn(&str) -> Result<crate::fleet::contract::ixbuild::RequestObservation, String> + use<>,
+    ),
+    String,
+> {
+    let settings =
+        toml::toml! { [managed_build] executable = (executable.to_str().ok_or(UNKNOWN)?) };
+    let tool = std::rc::Rc::new(BuildTool::configured(Some(&toml::Value::Table(settings)))?);
+    let reader = tool.clone();
+    let provider = tool.provider("titan")?;
+    let workload = std::env::current_exe().map_err(|_| UNKNOWN)?;
+    let args = StartArgs {
+        target: Target {
+            program: "AIDLC".into(),
+            lane: lane.into(),
+        },
+        ticket: ticket.into(),
+        case_id: String::new(),
+        class: "point".into(),
+        command: vec![
+            workload.to_str().ok_or(UNKNOWN)?.to_owned(),
+            "--exact".into(),
+            "fleet::ledger::declared_cases::adopt::build_start::tests::private_provider_workload"
+                .into(),
+            "--ignored".into(),
+        ],
+    };
+    Ok((
+        provider,
+        move || tool.submit(worktree, &args),
+        move |request| reader.request(request),
+    ))
+}

@@ -33,6 +33,8 @@ pub use evidence::{Freshness, prefetch_program};
 pub mod list;
 #[cfg(target_os = "linux")]
 mod managed_build;
+#[cfg(all(test, target_os = "linux", feature = "declared-lead-policy"))]
+pub(crate) use managed_build::private_test_provider;
 #[cfg(target_os = "linux")]
 mod merge_recovery;
 pub(crate) mod native;

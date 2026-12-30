@@ -630,4 +630,100 @@ mod tests {
         );
         assert_eq!(read_live.get(), 0);
     }
+
+    #[test]
+    #[ignore = "runs a real build request in an explicitly private ix-build provider"]
+    #[trace("FR-057-AC-28", "FR-058-AC-2")]
+    fn normal_adapter_joins_a_real_private_provider_accepted_request() {
+        let policy = declared_policy::embedded().unwrap();
+        assert!(policy.has_managed_build_start());
+        let executable = PathBuf::from(std::env::var_os("IX_BOARD_PRIVATE_BUILD_TOOL").unwrap());
+        let state = PathBuf::from(std::env::var_os("IX_BUILD_STATE").unwrap())
+            .canonicalize()
+            .unwrap();
+        let config = PathBuf::from(std::env::var_os("IX_BUILD_CONFIG").unwrap())
+            .canonicalize()
+            .unwrap();
+        let worktree = state.parent().unwrap();
+        assert!(
+            worktree.starts_with("/mnt/build/aidlc-swm-1389") && config.parent() == Some(worktree)
+        );
+        let (_directory, mut store, case) = assigned(policy);
+        let (provider, submit, request) =
+            crate::lead::private_test_provider(&executable, worktree, LANE, TICKET).unwrap();
+        let observed = Cell::new(None);
+        let built = store
+            .start_managed_build(
+                policy,
+                &case,
+                "private-real-provider".into(),
+                BuildStartSources {
+                    check_authority: || Ok(()),
+                    check_handoff: || Ok(()),
+                    read_provider: || Ok(provider),
+                    submit,
+                    read_request: |id: &str| {
+                        let source = request(id)?;
+                        observed.set(Some(source.clone()));
+                        Ok(source)
+                    },
+                    read_commit: |_: &BuildStartBinding| Ok(None),
+                    commit_fence: |_: &BuildStartCommit| Ok(()),
+                },
+            )
+            .unwrap();
+        let binding = built.build_start.as_ref().unwrap();
+        let source = observed.take().unwrap();
+        let output = std::process::Command::new(executable)
+            .args(["cancel", binding.request_id()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "retire exact disposable build: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!((built.revision, built.state.as_str()), (2, "Building"));
+        assert_eq!(source.request_id, binding.request_id());
+        assert!(binding.matches_request(&built, &source));
+        let expected = RequestBuildIdentity {
+            case_id: built.case_id.clone(),
+            ticket: built.ticket.clone(),
+            parent_session: built.binding.session.clone(),
+            assignment_generation: built.scope_revision.clone(),
+            request_id: binding.request_id().into(),
+            job_id: None,
+            attempt_id: None,
+        };
+        let wait = policy
+            .evaluate(&Input::RequestBuild {
+                phase: BuildPhase::Register,
+                state: built.state.clone(),
+                expected: expected.clone(),
+                observed: expected,
+                facts: [
+                    (
+                        "accepted_nonterminal_build_request_verified".to_owned(),
+                        Some(true),
+                    ),
+                    ("registration_binding_matches".to_owned(), Some(true)),
+                ]
+                .into(),
+            })
+            .unwrap();
+        assert_eq!(wait.rule_id.as_deref(), Some("BuildWaitRegister"));
+        assert_eq!(wait.effect.result, EffectResult::RegisterWait);
+        eprintln!(
+            "{}",
+            serde_json::json!({"previous_case_revision":1,"case_revision":2,
+            "request_id":binding.request_id(),"provider":binding.provider(),"phase":source.phase,
+            "wait_rule":wait.rule_id,"wait_result":wait.effect.result})
+        );
+    }
+
+    #[test]
+    #[ignore = "payload executed by the explicitly private provider fixture"]
+    fn private_provider_workload() {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+    }
 }
