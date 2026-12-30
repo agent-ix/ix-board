@@ -3,7 +3,7 @@
 
 //! Read-only source access for the code-lead evaluator.
 
-use std::{process::Command, time::Duration};
+use std::{path::PathBuf, process::Command, time::Duration};
 
 use relay_work_wire::{Binding, Snapshot};
 use serde_json::Value;
@@ -78,6 +78,36 @@ pub fn native(binding: &Binding) -> Result<Probe, String> {
 /// Read the native lifecycle from the exact live local Codex process.
 #[cfg(not(target_os = "linux"))]
 pub fn native(_: &Binding) -> Result<Probe, String> {
+    Err("verified local Codex evaluation requires Linux".into())
+}
+
+/// Existing rollout files for the verified native incarnation.
+pub struct RoleFiles {
+    /// Configured Codex home of the selected process.
+    pub home: PathBuf,
+    /// Herdr socket of the selected process.
+    pub socket: PathBuf,
+    /// Parent Codex rollout of this session.
+    pub parent: PathBuf,
+    /// Direct child rollouts of the same native session.
+    pub children: Vec<PathBuf>,
+}
+
+/// Resolve native sources using the role home from the verified resident process.
+#[cfg(target_os = "linux")]
+pub fn role_files(binding: &Binding) -> Result<RoleFiles, String> {
+    let (home, socket, parent, children) = crate::agents::lead_eval::role_files(binding)?;
+    Ok(RoleFiles {
+        home,
+        socket,
+        parent,
+        children,
+    })
+}
+
+/// Resolve native sources using the role home from the verified resident process.
+#[cfg(not(target_os = "linux"))]
+pub fn role_files(_: &Binding) -> Result<RoleFiles, String> {
     Err("verified local Codex evaluation requires Linux".into())
 }
 

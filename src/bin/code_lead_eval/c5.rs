@@ -390,7 +390,112 @@ fn accepted_live_wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_board::agents::{AgentId, Availability, Lifecycle, SessionFiles};
     use ix_trace_rs::trace;
+    use serde_json::json;
+
+    fn live_sample(state: WorkerState, end: Option<u64>) -> (LaneObservation, Value, Value) {
+        let lane = "test:work:lead";
+        let work = serde_json::from_value(json!({
+            "version": 3, "observed_at_ms": 103000,
+            "binding": {"machine":"test","pane":"w1:p1","session":"session","process_id":5,"kind":"codex","address":lane},
+            "scope": null, "paused": null, "assignments": [],
+        })).unwrap();
+        let native = Probe {
+            started_at: 101,
+            finished_at: 102,
+            sessions: [(
+                "session".to_owned(),
+                SessionFiles {
+                    parent_lifecycle: Lifecycle {
+                        state,
+                        identity: Some((AgentId("session".into()), None)),
+                        generation: Some("real-turn".into()),
+                        execution_started_at: Some(100),
+                        execution_ended_at: end,
+                        ..Lifecycle::default()
+                    },
+                    transcript_availability: Availability::available(),
+                    ..SessionFiles::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Probe::default()
+        };
+        let board = json!({"program":"TEST","lane":lane,"scope_set_at_ms":80000,
+            "status":"IN_FLIGHT","native_complete":true,"assigned":["SWM-TEST"]});
+        let status = |at| {
+            json!({"host":"test","observed_at_ms":at,"requests":[
+                {"request_id":"request-exact","owner":lane,"ticket":"SWM-TEST",
+                    "running_at_ms":100200,"lifecycle_state":"running"}
+            ]})
+        };
+        (
+            LaneObservation {
+                work,
+                board: Ok(board),
+                native: Ok(native),
+            },
+            status(100800),
+            status(103000),
+        )
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn live_open_turn_requires_owned_build_and_independent_duty_evidence() {
+        let (mut sample, before, after) = live_sample(WorkerState::Running, None);
+        let verdict = evaluate_live(&sample, before.clone(), after.clone(), Ok(json!({})));
+        assert!(matches!(verdict, Verdict::Fail(reason) if reason.contains("open_for_ms=1800")));
+        sample.board.as_mut().unwrap()["candidates"] = json!([{"ticket":"SWM-OTHER"}]);
+        assert!(matches!(
+            evaluate_live(&sample, before.clone(), after, Ok(json!({}))),
+            Verdict::Skip(_)
+        ));
+        let mut no_build = before.clone();
+        no_build["requests"] = json!([]);
+        assert!(matches!(
+            evaluate_live(&sample, before, no_build, Ok(json!({}))),
+            Verdict::Fail(_)
+        ));
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2", "FR-058-AC-3")]
+    fn live_closed_wait_requires_exact_native_stop_and_authoritative_obligation() {
+        let (sample, before, after) = live_sample(WorkerState::Completed, Some(102));
+        assert!(matches!(
+            evaluate_live(&sample, before.clone(), after.clone(), Ok(json!({}))),
+            Verdict::Skip(_)
+        ));
+        let digest = format!("{:x}", Sha256::digest(b"request-exact"));
+        let base = json!({"program":"TEST","lane":"test:work:lead","session":"session",
+            "attempt":"stop-attempt","child":null,"observed_ms":101900});
+        let mut decision = base.clone();
+        decision["event"] = json!({"decision_point":"stop_legitimacy","answer":"allow","facts":{
+            "assignment":{"since_ms":80000},"open_obligation":null,"decision_inputs":{"evidence_unavailable":false},
+            "source_evidence":[{"ticket":"SWM-TEST","source_evidence":{"kind":"wake","verified":true,
+                "job":{"id":&digest[..16],"live":true},"registry":{"available":true,"requested_id":"exact-wake",
+                    "codex":{"matches":true,"attempt_sha256":digest,"running_at_ms":100200,"scope_set_at_ms":80000,
+                        "recipient":sample.work.binding}}}}]}});
+        let mut declared = base;
+        declared["event"] = json!({"outcome":"accepted","declaration":{"ticket":"SWM-TEST","state":"waiting",
+            "job":&digest[..16],"wake":"exact-wake"}});
+        let mut events = json!({"halt_declarations":[{"data":decision},{"data":declared}]});
+        assert!(matches!(
+            evaluate_live(&sample, before.clone(), after.clone(), Ok(events.clone())),
+            Verdict::Pass(_)
+        ));
+        events["halt_declarations"][0]["data"]["event"]["facts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("open_obligation");
+        assert!(matches!(
+            evaluate_live(&sample, before, after, Ok(events)),
+            Verdict::Skip(_)
+        ));
+    }
 
     #[test]
     #[trace("FR-058-AC-2", "FR-058-AC-3")]

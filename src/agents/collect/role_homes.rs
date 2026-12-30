@@ -18,6 +18,14 @@ pub(crate) struct RoleHomeScope {
 }
 
 impl RoleHomeScope {
+    pub(crate) fn verified_environment(role_home: PathBuf, socket: PathBuf, lane: String) -> Self {
+        Self {
+            role_home,
+            socket,
+            lane,
+        }
+    }
+
     pub(crate) fn from_env(lane_key: &str) -> Option<Self> {
         Some(Self {
             role_home: std::env::var_os("CODEX_HOME")?.into(),

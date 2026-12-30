@@ -277,6 +277,51 @@ fn codex_paths(
     }
     files
 }
+
+/// Discover the exact thread and direct children using the same alias and
+/// ancestry rules as the live native probe.
+#[cfg(target_os = "linux")]
+pub(super) fn evaluation_rollouts(
+    home: &Path,
+    scope: &RoleHomeScope,
+    session: &str,
+) -> Result<(PathBuf, Vec<PathBuf>), &'static str> {
+    let mut availability = Availability::available();
+    let mut budget = Budget {
+        remaining: MAX_IDENTITY_READ_BYTES,
+        record_limit: 4 * 1024 * 1024,
+        deadline: Instant::now() + Duration::from_secs(6),
+    };
+    let adapter = adapter_for("codex").ok_or("Codex parser unavailable")?;
+    let mut parent = None;
+    let mut children = BTreeMap::new();
+    for path in codex_paths(home, Some(scope), &mut availability, &mut budget) {
+        let header = match read_header(&path, adapter, &mut budget) {
+            Ok(header) => header,
+            Err("header_empty") => continue,
+            Err(reason) => return Err(reason),
+        };
+        let Some((id, linked_parent)) = header.identity else {
+            continue;
+        };
+        if id.0 == session && linked_parent.is_none() {
+            if parent.replace(path).is_some() {
+                return Err("multiple native rollout files claim the same parent session");
+            }
+        } else if linked_parent.is_some_and(|id| id.0 == session)
+            && children.insert(id, path).is_some()
+        {
+            return Err("multiple rollout files claim the same native child session");
+        }
+    }
+    if !availability.complete || !availability.reasons.is_empty() {
+        return Err("native rollout discovery was incomplete");
+    }
+    Ok((
+        parent.ok_or("verified Codex session has no matching native rollout")?,
+        children.into_values().collect(),
+    ))
+}
 #[implements("FR-018-AC-20")]
 fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str> {
     retry_sample(|| {

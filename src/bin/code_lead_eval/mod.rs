@@ -10,6 +10,8 @@ pub(super) mod lifecycle;
 pub(super) mod lifecycle_cli;
 pub(super) mod live_capture;
 pub(super) mod live_lane;
+pub(super) mod live_table;
+pub(super) mod live_wait;
 pub(super) mod scope;
 pub(super) mod stop;
 pub(super) mod stop_cli;
