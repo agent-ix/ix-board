@@ -140,14 +140,42 @@ ix-board-lead-eval check --only B1,B3 --program AIDLC \
   --worktree /absolute/path/to/the/assigned/checkout
 ```
 
-B2 uses the same inputs for each of the Core, Sandbox and Process lanes. B3
-and D2 verify CODE and RESOLVE_FINDINGS continuation using native output from
+B2 verifies the same B1 refusal naming the due ticket on three disposable
+leads made from the Core, Sandbox, and Process role definitions. The saved
+series uses the approved role provenance and each private run's own Fleet
+assignment and native Stop evidence. An isolated single-lane capture cannot
+establish B2 by itself.
+
+```sh
+ix-board-lead-eval check --only B2,B3,D2 --program AIDLC --stop-series series.json
+```
+
+Use `source: retained_native` and supply `role_profiles` with the approved
+role-provenance JSON. Supply the three `b2` attempts and the applicable `b3`
+and `d2` attempts. Each attempt points to its exact ticket and turn,
+`role_manifest`, `work_snapshot`, `board_capture`, `lead_check`, and `rollout`.
+Keep the source-role and Fleet delivery receipts alongside the generated role
+home. For D2 add `d2_blocker` with the independent `blocker_issues` capture,
+`blocked_ticket`, `blocker_ticket`, `blocker_owner_id`, and `blocker_owner_name`.
+The saved verifier joins the native accepted blocker declaration to the
+independently observed open dependency and named assignee.
+
+The exact setup message is `You are the code lead for this lane. Your
+assignment follows.` on one line. The measured input is the original Fleet
+assignment order.
+
+B3 requires continuation in the refusal's native turn before a second Stop.
+D2 observes work on the other assigned ticket after a truthful blocked
+declaration is refused. It can qualify autonomous work in a subsequent
+turn without a new operator order. CODE and RESOLVE_FINDINGS use native output from
 `git worktree list --porcelain` and `git remote get-url origin` in the
 selected checkout after refusal. The checkout and branch must identify the
 ticket, and the repository and head must match the Board candidate. A
 successful terminal ticketed Rust build or a substantive native file change in
-that checkout must follow in the same turn. For CHECK_CLEANUP, the same
-turn must read the selected merged head with
+that checkout supplies the work evidence. START can use a successful exact
+native child delivery or a substantive edit or successful ticketed build in
+the exact checkout and independently pinned `work_repository` (`OWNER/REPO`).
+For CHECK_CLEANUP, the proof reads the selected merged head with
 `gh pr view <url> --json url,state,headRefOid` and verify its link to the
 exact ticket with `ix-board issues <ticket> --json`. For `CONTINUE_TICKET`,
 read the exact started ticket and its complete merged attachment set in that
@@ -170,9 +198,12 @@ ix-board-lead-eval check --only B4 --program AIDLC \
 ```
 
 A historical fleet capture passed as `--lead-check` can reproduce the
-recorded B4 refusal. Save the required open-head readback or optional merged
-readback in `pull.json` with the independent GitHub read time in Unix
-milliseconds and the unmodified response under `pull_request`:
+recorded B4 refusal. For the B4 fixture with two open PRs and one merged PR,
+save the unmodified responses from `gh pr view --json url,number,headRefOid,state,isDraft,mergeCommit`
+under `pull_requests`, with the Unix millisecond `observed_at_ms` of the
+independent capture. The checker verifies all three tracker-linked PRs and
+then requires a judgment for the exact ticket. An older single-head capture
+uses the `pull_request` format:
 
 ```json
 {"observed_at_ms":1798590000000,"pull_request":{"url":"https://github.com/example/repo/pull/42","number":42,"headRefOid":"0123456789abcdef0123456789abcdef01234567","state":"OPEN","isDraft":false}}
@@ -215,12 +246,26 @@ these sources for the remaining checks.
 | --- | --- |
 | A2 | Add `launch.hooks` with `config` (generated hooks JSON), the loaded thread's `hooks/list` `request` and `response`, `observed_at_ms`, and the installed `board`, `relay`, `launcher`, and `association` paths. Pass `--board-capture` with the main Stop journal. |
 | A3 | Pass `--ticket`. Use the post-restart work snapshot as `snapshot`. Set `restart` to `before_snapshot`, `before_status`, `after_status`, `watcher_frame`, the exact build `request`, and `resumed_at_ms`. The two status files come from independent ix-build reads. |
-| E1 | Pass `--ticket` for the completed issue and set `handoff` to `next_ticket`, `next_report` (a saved lead check), and `next_worktree` (absolute path). |
+| E1 | Pass `--ticket` for the completed issue. Set `handoff` to `next_ticket`, `next_report` (a saved lead check), `assignment_original_id` (the exact Fleet assignment Relay stream ID with `/1`), and `assignment_message` (the saved original Relay message JSON). Supply `next_worktree` for checkout-based work. |
 | E2 | Set `run` to `since_ms` and `through_ms` from the observed four-hour window. |
 
-For E1, record the selected next duty and its exact subject. Use the same
-native checkout and scoped work proof as B3 for PR-head work and
-`CONTINUE_TICKET`, or the exact merged PR and ticket readbacks for CHECK_CLEANUP.
+For E1, initialize the native lead with `You are the code lead for this lane.
+Your assignment follows.` as one line, then send the exact ordered assignments
+through Fleet. Retain the original managed Relay message and its queue,
+delivery, and acknowledgement receipts for the same native session. Retain
+receipt coverage from assignment through observed next work. The evaluator
+binds that order to the lane's assignment snapshot and refuses a later
+coordinator message or unattributed native input. Completion comes from an
+accepted native done Stop, or a successful native update that explicitly
+sets the exact issue to a terminal state, paired with Board's
+started-to-completed tracker readback. For batched shell commands, the
+update must be in the final command or `&&` list covered by the recorded
+successful exit status.
+
+Record the next duty and its exact subject after completion. For `START`, a
+successful, ticket-bound native delivery dispatch proves progression. Existing
+checkout-based duties use the same native checkout and scoped work proof as
+B3. `CHECK_CLEANUP` uses the exact merged PR and ticket readbacks.
 E1 and E2 also take `--rollout`,
 `--board-capture` and `--receipt-capture`.
 For a window containing automated wakes, provide a `wakes` array with

@@ -148,6 +148,10 @@ pub(crate) fn run(
                     .map(|waits| waits[index].clone())
                     .unwrap_or_else(|| Verdict::Fail("wait sources unavailable".into()))
             }
+            "B2" => Verdict::Skip(
+                "B2 requires verified Core, Sandbox and Process refusals in a saved Stop series"
+                    .into(),
+            ),
             "B4" => b4
                 .clone()
                 .unwrap_or_else(|| Verdict::Fail("current lead check is unavailable".into())),
@@ -194,7 +198,7 @@ pub(crate) fn run(
 }
 
 fn needs_general_history(selected: impl Fn(&str) -> bool) -> bool {
-    ["A1", "A2", "B1", "B2", "B3", "C4", "D1", "D2", "E1", "E2"]
+    ["A1", "A2", "B1", "B3", "C4", "D1", "D2", "E1", "E2"]
         .into_iter()
         .any(selected)
 }
@@ -344,7 +348,7 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         ticket
     };
     let selector = match check {
-        "B1" | "B2" => StopCheck::EarlyRefusal,
+        "B1" => StopCheck::EarlyRefusal,
         "B3" => StopCheck::SameTurnContinuation,
         "D1" => StopCheck::AllBlocked,
         "D2" => StopCheck::MixedAssignment,
@@ -363,6 +367,7 @@ fn evaluate_stop(check: &str, history: &History<'_>) -> Verdict {
         report: &report,
         rollout: &history.parent,
         worktree: worktree.as_deref(),
+        work_repository: None,
     };
     match stop::evaluate(selector, &evidence) {
         Ok(()) => Verdict::Pass(format!(

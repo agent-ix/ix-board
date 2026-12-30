@@ -4,7 +4,7 @@
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Read},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -19,6 +19,7 @@ pub(crate) struct Native {
     pub(super) settings: Vec<Setting>,
     pub(super) approvals: Vec<i64>,
     pub(super) uncertain_turns: Vec<i64>,
+    pub(super) uncertain_handoff_inputs: Vec<i64>,
     pub(super) hooks: Vec<Text>,
     pub(super) inputs: Vec<Text>,
     pub(super) turns: Vec<Turn>,
@@ -40,9 +41,20 @@ pub(super) struct Turn {
     pub(super) start: i64,
     pub(super) end: Option<i64>,
     pub(super) completed: bool,
-    root_completion: bool,
+    pub(super) root_completion: bool,
     pub(super) final_message: Option<Text>,
     pub(super) work: Vec<Work>,
+    pub(super) dispatch: Vec<Work>,
+    pub(super) terminal_tracker_updates: Vec<(i64, String)>,
+    handoff_inputs: Vec<(Text, bool)>,
+    bootstrap_work_items: usize,
+    launcher_probe: Option<LauncherProbe>,
+    launcher_response: bool,
+}
+
+struct LauncherProbe {
+    command: Text,
+    run_root: PathBuf,
 }
 
 pub(crate) struct CompletedTurn<'a> {
@@ -116,6 +128,50 @@ impl Native {
             .flat_map(|turn| turn.work.iter().map(|work| (work.at_ms, &work.item)))
     }
 
+    /// A native user input can appear in both projections. Match the occurrences
+    /// one for one in the same turn, preserving additional inputs in either.
+    pub(super) fn handoff_inputs(&self, lane: &str) -> Vec<&Text> {
+        let mut inputs = Vec::new();
+        let workspace = lane.split(':').nth(1);
+        for (index, turn) in self.turns.iter().enumerate() {
+            if index == 0
+                && turn.completed
+                && turn.root_completion
+                && turn.launcher_response
+                && turn.bootstrap_work_items == 1
+                && turn.handoff_inputs.len() == 1
+                && turn.dispatch.is_empty()
+                && turn.launcher_probe.as_ref().is_some_and(|probe| {
+                    probe.run_root.file_name().and_then(|name| name.to_str()) == workspace
+                })
+            {
+                continue;
+            }
+            let mut response = std::collections::BTreeMap::new();
+            for (text, is_response) in &turn.handoff_inputs {
+                if *is_response {
+                    *response.entry(text.value.as_str()).or_insert(0) += 1;
+                }
+            }
+            inputs.extend(
+                turn.handoff_inputs
+                    .iter()
+                    .filter_map(|(text, is_response)| {
+                        if !is_response
+                            && let Some(copies) = response.get_mut(text.value.as_str())
+                            && *copies > 0
+                        {
+                            *copies -= 1;
+                            None
+                        } else {
+                            Some(text)
+                        }
+                    }),
+            );
+        }
+        inputs
+    }
+
     /// Return millisecond evidence for the latest closed root turn.
     pub(crate) fn completed_root_turn(&self, id: &str) -> Option<CompletedTurn<'_>> {
         let turn = self.turns.last()?;
@@ -183,6 +239,31 @@ impl Native {
                 Some("event_msg") => {
                     result.observe(payload, session, at_ms, at_ms >= retain_from, &mut cursor)?
                 }
+                Some("response_item")
+                    if at_ms >= retain_from
+                        && payload["type"] == "message"
+                        && payload["role"] == "user" =>
+                {
+                    result.observe_user_response(payload, at_ms, cursor);
+                }
+                Some("response_item")
+                    if at_ms >= retain_from
+                        && (payload["type"] == "function_call_output"
+                            || payload["type"] == "function_call"
+                                && payload["name"] == "spawn_agent") =>
+                {
+                    let turn_id = payload["turn_id"].as_str().or_else(|| {
+                        payload["internal_chat_message_metadata_passthrough"]["turn_id"].as_str()
+                    });
+                    if let Some(index) =
+                        cursor.filter(|index| turn_id == Some(result.turns[*index].id.as_str()))
+                    {
+                        result.turns[index].dispatch.push(Work {
+                            at_ms,
+                            item: payload.clone(),
+                        });
+                    }
+                }
                 Some("token_usage_record")
                     if payload["thread_id"] == session
                         && cursor.is_some()
@@ -227,6 +308,12 @@ impl Native {
                     root_completion: false,
                     final_message: None,
                     work: Vec::new(),
+                    dispatch: Vec::new(),
+                    terminal_tracker_updates: Vec::new(),
+                    handoff_inputs: Vec::new(),
+                    bootstrap_work_items: 0,
+                    launcher_probe: None,
+                    launcher_response: false,
                 });
                 *cursor = Some(self.turns.len() - 1);
             }
@@ -271,13 +358,87 @@ impl Native {
         Ok(())
     }
 
+    fn observe_user_response(&mut self, payload: &Value, at_ms: i64, cursor: Option<usize>) {
+        let metadata = &payload["internal_chat_message_metadata_passthrough"];
+        let mut value = String::new();
+        let Some(parts) = payload["content"].as_array() else {
+            self.uncertain_handoff_inputs.push(at_ms);
+            return;
+        };
+        let kinds = metadata["content_item_kinds"].as_array();
+        let provenance = metadata["content_item_metadata"].as_array();
+        for (index, part) in parts.iter().enumerate() {
+            let kind = kinds
+                .and_then(|items| items.get(index))
+                .and_then(Value::as_str);
+            let source = provenance
+                .and_then(|items| items.get(index))
+                .map(|item| &item["provenance"]);
+            if source.is_some_and(|source| {
+                (source["type"] == "agents_md" && kind == Some("agents_md.instructions"))
+                    || (source["type"] == "harness"
+                        && source["hook"] == false
+                        && kind == Some("environments.environment_context"))
+                    || (source["type"] == "harness"
+                        && source["hook"] == true
+                        && part["text"]
+                            .as_str()
+                            .is_some_and(|text| !text.contains("[ix-relay] from ")))
+            }) {
+                continue;
+            }
+            let Some(text) = part["text"].as_str() else {
+                self.uncertain_handoff_inputs.push(at_ms);
+                continue;
+            };
+            value.push_str(text);
+        }
+        if !value.is_empty() {
+            let turn = payload["turn_id"]
+                .as_str()
+                .or_else(|| metadata["turn_id"].as_str());
+            if let Some(index) = cursor.filter(|index| turn == Some(self.turns[*index].id.as_str()))
+            {
+                let turn = &mut self.turns[index];
+                turn.launcher_response |= index == 0
+                    && turn.handoff_inputs.is_empty()
+                    && turn.launcher_probe.as_ref().is_some_and(|probe| {
+                        at_ms >= probe.command.at_ms
+                            && launcher_response(payload, &probe.command.value)
+                    });
+                turn.handoff_inputs.push((Text { at_ms, value }, true));
+            } else {
+                self.uncertain_handoff_inputs.push(at_ms);
+            }
+        }
+    }
+
     #[implements("FR-053-AC-6")]
     fn item(&mut self, index: usize, item: &Value, at_ms: i64) -> Result<(), String> {
+        if index == 0
+            && matches!(
+                item["type"].as_str(),
+                Some("CommandExecution" | "FileChange" | "AgentMessage")
+            )
+        {
+            let turn = &mut self.turns[index];
+            turn.bootstrap_work_items += 1;
+            if item["type"] == "CommandExecution" && item["source"] == "user_shell" {
+                turn.launcher_probe = launcher_probe(item, at_ms);
+            }
+        }
         match item["type"].as_str() {
-            Some("UserMessage") => self.inputs.push(Text {
-                at_ms,
-                value: text(item)?,
-            }),
+            Some("UserMessage") => {
+                let value = text(item)?;
+                self.turns[index].handoff_inputs.push((
+                    Text {
+                        at_ms,
+                        value: value.clone(),
+                    },
+                    false,
+                ));
+                self.inputs.push(Text { at_ms, value });
+            }
             Some("HookPrompt") => {
                 let fragments = item["fragments"]
                     .as_array()
@@ -294,6 +455,13 @@ impl Native {
                         .as_str()
                         .ok_or("native hook fragment has no text")?;
                     if text.contains("[ix-relay] from ") {
+                        self.turns[index].handoff_inputs.push((
+                            Text {
+                                at_ms,
+                                value: text.into(),
+                            },
+                            false,
+                        ));
                         self.inputs.push(Text {
                             at_ms,
                             value: text.into(),
@@ -309,6 +477,20 @@ impl Native {
                 }
             }
             Some("CommandExecution" | "FileChange") if item["status"] == "completed" => {
+                if item["type"] == "CommandExecution"
+                    && item["exit_code"] == 0
+                    && matches!(
+                        item["source"].as_str(),
+                        Some("unified_exec_startup" | "unified_exec_interaction")
+                    )
+                    && let Some(output) = item["aggregated_output"].as_str()
+                {
+                    self.turns[index].terminal_tracker_updates.extend(
+                        super::tracker_update::completed_tickets(&item["command"], output)
+                            .into_iter()
+                            .map(|ticket| (at_ms, ticket.to_owned())),
+                    );
+                }
                 if item["type"] == "FileChange"
                     && item["changes"].as_object().is_some_and(|changes| {
                         changes.values().any(|change| {
@@ -328,6 +510,80 @@ impl Native {
         }
         Ok(())
     }
+}
+
+fn launcher_probe(item: &Value, at_ms: i64) -> Option<LauncherProbe> {
+    if item["status"] != "completed" || item["exit_code"] != 0 || item["aggregated_output"] != "" {
+        return None;
+    }
+    let [shell, flag, command] = item["command"].as_array()?.as_slice() else {
+        return None;
+    };
+    if shell != "/bin/bash" || flag != "-lc" {
+        return None;
+    }
+    let command = command.as_str()?;
+    // The stock launcher resolves the configured Board and Relay paths and
+    // publishes the readback by renaming the file in its one probe directory.
+    let rest = command.strip_prefix(concat!(
+        r#"umask 077; resolved=$(command -v ix-board) && target=$(/usr/bin/readlink -e -- "$resolved") && "#,
+        r#"relay_resolved=$(command -v agent-msg) && relay_real=$(/usr/bin/readlink -e -- "$relay_resolved") && [ "$relay_resolved" = '"#,
+    ))?;
+    let (link, rest) = rest.split_once(r#"' ] && [ "$relay_real" = '"#)?;
+    let root = link.strip_suffix("/lead-home/.role-bin/agent-msg")?;
+    if !safe_absolute(Path::new(root)) || root.chars().any(char::is_control) || root.contains('\'')
+    {
+        return None;
+    }
+    let (target, rest) = rest.split_once(
+        r#"' ] && printf "%s\\n" "$CODEX_THREAD_ID" "$resolved" "$target" "$relay_resolved" "$relay_real" > '"#,
+    )?;
+    if target != format!("{root}/artifacts/agent-msg") {
+        return None;
+    }
+    let (pending, rename) = rest.split_once("' && /usr/bin/mv -- '")?;
+    let proof_dir = pending.strip_suffix("/pending")?;
+    let nonce = proof_dir.strip_prefix(&format!("{root}/lead-home/.role-bin/launch-proof."))?;
+    if nonce.len() != 8
+        || !nonce.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        || rename != format!("{pending}' '{proof_dir}/readback'")
+    {
+        return None;
+    }
+    Some(LauncherProbe {
+        command: Text {
+            at_ms,
+            value: command.into(),
+        },
+        run_root: PathBuf::from(root),
+    })
+}
+
+fn launcher_response(payload: &Value, command: &str) -> bool {
+    let metadata = &payload["internal_chat_message_metadata_passthrough"];
+    if metadata["content_item_kinds"] != json!(["shell.user_command"])
+        || metadata["content_item_metadata"]
+            != json!([{"provenance":{"type":"harness","hook":false}}])
+    {
+        return false;
+    }
+    let Some([part]) = payload["content"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    part["type"] == "input_text"
+        && part["text"]
+            .as_str()
+            .and_then(|text| {
+                text.strip_prefix("<user_shell_command>\n<command>\n")?
+                    .strip_suffix(" seconds\nOutput:\n\n</result>\n</user_shell_command>")?
+                    .split_once("\n</command>\n<result>\nExit code: 0\nDuration: ")
+            })
+            .is_some_and(|(recorded, duration)| {
+                recorded == command
+                    && duration
+                        .parse::<f64>()
+                        .is_ok_and(|seconds| seconds.is_finite() && seconds >= 0.0)
+            })
 }
 
 fn retained_work(item: &Value) -> Option<Value> {

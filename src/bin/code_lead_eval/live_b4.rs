@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use ix_board::{
-    Issue, IssueBatch,
+    Issue, IssueBatch, PullRequestStatus,
     lead::eval_sources::{self, BoardRead},
     work_scope::{is_ticket_identifier, now_ms},
 };
@@ -33,6 +33,23 @@ pub(crate) fn evaluate(program: &str, sample: &LaneObservation) -> Verdict {
                 "lane assignment or native process changed during attachment verification".into(),
             );
         }
+        let mut judged_tickets = Vec::new();
+        for issue in issues
+            .issues
+            .iter()
+            .filter(|issue| issue.pull_requests.len() > 1)
+        {
+            let ticket = issue.identifier.as_str();
+            if let Ok(candidate) = stop::exact_candidate(report, ticket) {
+                verify_pr_subject(ticket, candidate, &issues)?;
+                judged_tickets.push(ticket);
+            }
+        }
+        if judged_tickets.is_empty() {
+            return Ok(Verdict::Skip(
+                "no current Board judgment was observed for an assigned ticket with several pull requests".into(),
+            ));
+        }
         let current_duty = judgment
             .duty
             .map(|(ticket, candidate)| {
@@ -54,12 +71,117 @@ pub(crate) fn evaluate(program: &str, sample: &LaneObservation) -> Verdict {
             )
         };
         Ok(Verdict::Pass(format!(
-            "{}{current_duty}; verified attachment inventory for {} assigned tickets, {inventory} linked PRs{pending}",
+            "{}{current_duty}; judged {}; verified attachment inventory for {} assigned tickets, {inventory} linked PRs{pending}",
             judgment.status,
+            judged_tickets.join(", "),
             judgment.assigned.len()
         )))
     })();
     result.unwrap_or_else(Verdict::Fail)
+}
+
+/// Qualify the fixed B4 fixture using the complete, independently observed PR set.
+pub(super) fn evaluate_fixture(
+    program: &str,
+    lane: &str,
+    ticket: &str,
+    report: &Value,
+    issues: &IssueBatch,
+    provider: &Value,
+    at: i64,
+) -> Result<(), String> {
+    if report["program"] != program || report["lane"] != lane {
+        return Err("Board judgment is outside the exact fixture program and lane".into());
+    }
+    let fixture_tickets = BTreeSet::from([ticket]);
+    verify_inventory(&fixture_tickets, issues)?;
+    let heads = verify_fixture_pulls(&issues.issues[0], provider, at)?;
+    let judgment = judged_lane(report, at)?;
+    if judgment.assigned != fixture_tickets {
+        return Err("Board judgment does not cover exactly the fixture ticket".into());
+    }
+    let candidate = stop::exact_candidate(report, ticket)?;
+    verify_pr_subject(ticket, candidate, issues)?;
+    let subject = candidate["subject"].as_str().unwrap_or_default();
+    if subject.starts_with("https://github.com/") {
+        for target in subject.split(", ") {
+            let (url, head) = target
+                .split_once('@')
+                .ok_or("PR judgment has no exact head")?;
+            let head = head.split(':').next().unwrap_or_default();
+            if !heads.contains(&(url, head)) {
+                return Err("PR judgment does not bind the independently observed head".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_fixture_pulls<'a>(
+    issue: &Issue,
+    provider: &'a Value,
+    at: i64,
+) -> Result<BTreeSet<(&'a str, &'a str)>, String> {
+    if !provider["observed_at_ms"].as_i64().is_some_and(|observed| {
+        observed > 0 && observed <= at && at.saturating_sub(observed) <= 60_000
+    }) {
+        return Err("independent GitHub capture is stale or has no observation time".into());
+    }
+    let pulls = provider["pull_requests"]
+        .as_array()
+        .filter(|pulls| pulls.len() == 3)
+        .ok_or("B4 requires three independent GitHub pull-request records")?;
+    let open = issue
+        .pull_requests
+        .iter()
+        .filter(|pull| pull.status == PullRequestStatus::Open && !pull.draft)
+        .count();
+    let merged = issue
+        .pull_requests
+        .iter()
+        .filter(|pull| pull.status == PullRequestStatus::Merged)
+        .count();
+    if issue.pull_requests.len() != 3 || open != 2 || merged != 1 {
+        return Err(
+            "B4 requires two open pull requests and one merged pull request on the same ticket"
+                .into(),
+        );
+    }
+    let mut urls = BTreeSet::new();
+    let mut heads = BTreeSet::new();
+    for pull in pulls {
+        let url = pull["url"].as_str().ok_or("GitHub record has no PR URL")?;
+        let tracker = issue
+            .pull_requests
+            .iter()
+            .find(|attached| attached.url == url && pull["number"] == attached.number)
+            .ok_or("GitHub pull request differs from the tracker attachment")?;
+        let state = match tracker.status {
+            PullRequestStatus::Open => "OPEN",
+            PullRequestStatus::Merged => "MERGED",
+            _ => return Err("tracker PR has an unexpected state".into()),
+        };
+        if pull["state"] != state
+            || pull["isDraft"] != false
+            || !urls.insert(url)
+            || (state == "MERGED" && exact_head(&pull["mergeCommit"]["oid"]).is_none())
+        {
+            return Err(
+                "GitHub PR state, merge receipt, or identity conflicts with the fixture".into(),
+            );
+        }
+        heads.insert((
+            url,
+            exact_head(&pull["headRefOid"]).ok_or("GitHub pull head is unavailable")?,
+        ));
+    }
+    Ok(heads)
+}
+
+fn exact_head(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 struct Judgment<'a> {
@@ -288,6 +410,70 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    #[test]
+    #[trace("FR-057-AC-6", "FR-057-AC-15")]
+    fn b4_fixture_checks_the_judgment_with_two_open_prs_and_one_merge() {
+        const TICKET: &str = "SWM-1522";
+        const PROGRAM: &str = "AIDLC_SW1500_B4";
+        const LANE: &str = "titan:swm1500-b4:lead";
+        let at = 1_800_000_000_000;
+        let repo = "https://github.com/acme/orders/pull/";
+        let urls = [format!("{repo}1"), format!("{repo}2"), format!("{repo}3")];
+        let head = "a".repeat(40);
+        let issues: IssueBatch = serde_json::from_value(json!({
+            "complete":true,"missing":[],"issues":[{
+                "id":TICKET,"identifier":TICKET,"title":"Multi-PR fixture","state":"Coding",
+                "state_name":"Coding","state_type":"started","team_key":"SWM",
+                "priority":0.0,"sort_order":0.0,"blocked_by":[],
+                "attachment_urls":urls,"attachments_complete":true,"pull_requests":[
+                    {"url":urls[0],"repo":"orders","number":1,"status":"open","draft":false},
+                    {"url":urls[1],"repo":"orders","number":2,"status":"open","draft":false},
+                    {"url":urls[2],"repo":"orders","number":3,"status":"merged","draft":false}
+                ]
+            }]
+        }))
+        .unwrap();
+        let provider = json!({"observed_at_ms":at,"pull_requests":[
+            {"url":urls[0],"number":1,"headRefOid":head,"isDraft":false,"state":"OPEN"},
+            {"url":urls[1],"number":2,"headRefOid":"b".repeat(40),"isDraft":false,"state":"OPEN"},
+            {"url":urls[2],"number":3,"headRefOid":"c".repeat(40),"isDraft":false,"state":"MERGED",
+                "mergeCommit":{"oid":"d".repeat(40)}}
+        ]});
+        let report = json!({
+            "program":PROGRAM,"lane":LANE,"status":"CONTINUE","native_complete":true,
+            "role":"code-lead","observed_at_ms":at,"assigned":[TICKET],"gaps":[],
+            "next":TICKET,"action":"CHECK_MERGE", "candidates":[{
+                "ticket":TICKET,"action":"CHECK_MERGE","already_prompted":false,
+                "subject":format!("{}@{head}", urls[0])
+            }]
+        });
+
+        assert!(evaluate_fixture(PROGRAM, LANE, TICKET, &report, &issues, &provider, at).is_ok());
+        let mut unknown = report.clone();
+        unknown["status"] = json!("UNKNOWN");
+        unknown["gaps"] = json!([format!("{TICKET}: multiple PRs require a scoped request")]);
+        let reason =
+            evaluate_fixture(PROGRAM, LANE, TICKET, &unknown, &issues, &provider, at).unwrap_err();
+        assert!(
+            reason.contains("multiple PRs require a scoped request"),
+            "{reason}"
+        );
+        let mut wrong_head = report.clone();
+        wrong_head["candidates"][0]["subject"] = json!(format!("{}@{}", urls[0], "e".repeat(40)));
+        assert!(
+            evaluate_fixture(PROGRAM, LANE, TICKET, &wrong_head, &issues, &provider, at)
+                .unwrap_err()
+                .contains("independently observed head")
+        );
+        let mut missing_merge = provider.clone();
+        missing_merge["pull_requests"][2]["mergeCommit"] = Value::Null;
+        assert!(
+            evaluate_fixture(PROGRAM, LANE, TICKET, &report, &issues, &missing_merge, at)
+                .unwrap_err()
+                .contains("merge receipt")
+        );
+    }
 
     #[test]
     #[trace("FR-057-AC-6", "FR-057-AC-15")]
