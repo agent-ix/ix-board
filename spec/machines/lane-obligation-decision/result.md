@@ -6,7 +6,7 @@ object: enumeration
 ---
 # [M11-LaneObligationResult] M11 lane obligation result
 
-The [owning decision table](FR-1571-lane-obligation-decision.md) evaluates the exact role, assignment revision and sealed evidence. The resulting value accompanies role, assignment or verified-empty subject, observation revision, authority facts and relevant evidence references. It is not a stored lifecycle state. It grants no claim, wait or provider effect.
+The [owning decision table](FR-1571-lane-obligation-decision.md) evaluates the exact declared role and assignment revision on sealed evidence. The resulting value carries the verified M12 role and task kind definitions, case and their revisions for an assigned subject, or the lane declaration and verified-empty proof for an unassigned subject. It retains the observation revision, authority facts and evidence references. It grants no claim, wait or provider effect.
 
 ## Values
 

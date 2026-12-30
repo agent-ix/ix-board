@@ -10,7 +10,7 @@ relationships:
 
 ## Description
 
-The ix-board obligation evaluator shall produce one typed M11 decision for one role at an exact assignment revision. A lane with no assignment requires a successful current empty read from the M12 authority. A request-only role requires a current subscription even when its assignment is empty. M11 is a pure decision table with no initial, persisted, or terminal state. Complete concerns the named assignment and leaves later lane decisions available for reevaluation.
+The ix-board obligation evaluator shall produce one typed M11 decision for one declared role at an exact assignment revision. A lane with no assignment requires a successful current empty read from the M12 authority. A request-only capability requires a current subscription even when its assignment is empty. M11 is a pure decision table with no initial, persisted, or terminal state. Complete concerns the named assignment and leaves later lane decisions available for reevaluation.
 
 ## Behavior
 
@@ -18,21 +18,23 @@ The ix-board obligation evaluator shall produce one typed M11 decision for one r
 |---|---|---|
 | Control | M03 program control and M09 lane control, each with its current revision and applicability | A verified pause restricts action. An unknown applicable control leaves dependent duty guards unknown |
 | Activity | M10's exact subject, class, evidence and freshness | Unknown and Unreachable establish no verified inactivity, vacancy or abandonment |
-| Assignment | M12's ordered tickets, current ownership epochs and adoption generation or verified empty proof | Missing or conflicted observations cannot stand for an empty list |
+| Assignment | Current M12 assignments or verified empty proof. For each assignment compare `role_definition`, `role_definition_revision`, `task_kind_definition`, `task_kind_definition_revision`, `case` and `case_revision` against authoritative declarations, case kind, current ownership epoch and adoption generation | An absent, stale or mismatched binding leaves the dependent case unknown. Missing or conflicted observations cannot stand for an empty list |
 | Obligations | Applicable case rows selected using FR-020, exact children and execution receipts, and M24's waits | Preserve every unknown, ambiguity and unsupported case result with the appropriate source |
 | Capacity | M13's current fact for this work type, declared slot limit and pending reservations | No capacity-based allocation or availability on an unmeasured fact |
 
 Construct the eligible candidate set before applying the lane projection. A candidate is the sole move selected by the owning machine after evaluating every potentially applicable guard for the exact actor, event and immutable revision. Its due time and applicability must be established on that snapshot. For a repair that concerns a missing or lost fact, the separate owning recovery operation must explicitly authorize the repair. A missing wait read alone establishes neither a missing wait nor permission to replace one. A valid claim is acquired later through M14 and the effect owner's authority is rechecked at dispatch.
+
+Resolve applicable duties, delivery and request-only capabilities, and their policy from versioned declarations. Their names describe capabilities used by these rules. A new role or task kind can use existing rules through its approved definitions. When current policy excludes a capability, the corresponding rule is inapplicable. Unavailable capability evidence or policy leaves the dependent classification unknown. For an unassigned lane, use the current lane declaration and its policy alongside M12's verified empty proof.
 
 | Rule | First matching condition | Decision and attached evidence |
 |---|---|---|
 | M11-D01 | Verified control pause applies, without an independently verified, expressly pause-exempt candidate | Paused with both control references, retained custody and named suppression |
 | M11-D02 | One or more authorized, due candidates remain after control and independence checks | Continue with the first candidate in assignment order and other independent candidates. A verified pause restricts this list to the explicit exemptions |
 | M11-D03 | A fact needed by the remaining classification is unknown, conflicting, stale or unsupported | Unknown with affected fact, issuer, duty and needed evidence. Treat an applicable ambiguous or no-applicable-transition case as divergence for M32, not as an action |
-| M11-D04 | Delivery lane, verified empty assignment, M10 Idle with applicable idle proof | Unassigned with empty evidence. Allocation is a separate eligibility explanation requiring current Enabled control, M13 capacity, mode and layer checks |
+| M11-D04 | Declared delivery capability under current policy, verified empty assignment, M10 Idle with applicable idle proof | Unassigned with empty evidence. Allocation is a separate eligibility explanation requiring current Enabled control, M13 capacity, mode and layer checks |
 | M11-D05 | Owned execution is verified, or owned work has a matching registered wait | InFlight with each active resource or registered wait. Physical execution can be known while its Stop resume is not, so report resume evidence independently |
 | M11-D06 | At least one remaining duty exists, and every remaining duty has a verified external blocker or named current wait | Blocked with owner, evidence, exact reopening condition and wait when applicable |
-| M11-D07 | Request-only specialist has authoritatively available capacity and a current subscription | Available with a role-specific capacity and subscription reference |
+| M11-D07 | Declared request-only capability under current policy has authoritatively available capacity and a current subscription | Available with a role-specific capacity and subscription reference |
 | M11-D08 | A nonempty held-case set contains only terminal results, and every child, intent, resource, prerequisite and live resume is discharged | Complete with case outcomes and qualified receipts. M49 alone may release capacity |
 | M11-D09 | No preceding proof establishes a classification | Unknown with the named uncovered decision facts. Never implicitly treat an incomplete role as complete |
 
@@ -65,7 +67,7 @@ M11 owns no clock. It reads M10/M14's assigned-idle 600-second condition and M06
 
 Keep the M10 activity reducer, M12 ownership record, M13 status, FR-020 selector and existing action-provider adapters. Replace the status selection in src/lead.rs and src/fleet/signals.rs with one typed projection. Keep action execution in src/lead/duty.rs and src/lead/recovery.rs under M14 and remove competing next-duty selection there. Remove the rule that any Started ticket added to a delivery queue is actionable. T3 §9.3 assigns these changes to the future implementation ticket.
 
-The local FSL request m11-obligations.run.json checks 192 combinations of two applicable or inapplicable guard values, control, due and pause-exemption evidence. Its explicit witnesses exercise all eight result labels, an otherwise-safe candidate with unrelated unknown evidence and blocked shared control. M11 has no state graph to exhaust. The FSL 0.4.1 run returned true. A mutation that admitted an applicable unknown guard returned false. This finite model uses sealed abstract inputs, without establishing producer validity or actual effect execution.
+The local FSL request m11-obligations.run.json checks 384 combinations of two applicable or inapplicable guard values, control, due time, pause exemption and declaration qualification. It checks all 64 combinations of matching or mismatched role, task and case coordinates, plus absent policy, unverified authority, a case of another kind and admission of a newly declared role and kind. Its explicit witnesses exercise all eight result labels, an otherwise-safe candidate with unrelated unknown evidence and blocked shared control. M11 has no state graph to exhaust. The finite model assumes sealed abstract inputs. Provider authenticity and effect execution require independent checks.
 
 ## Proposed decisions
 

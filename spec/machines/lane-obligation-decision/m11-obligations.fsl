@@ -13,14 +13,29 @@ record Result {
   offersIndependent: Boolean;
 }
 
+record AssignmentBinding {
+  roleDefinition: Int[0, 10];
+  roleRevision: Int[0, 10];
+  taskDefinition: Int[0, 10];
+  taskRevision: Int[0, 10];
+  caseIdentity: Int[0, 10];
+  caseRevision: Int[0, 10];
+}
+
+function exactBinding using v(expected: AssignmentBinding, observed: AssignmentBinding,
+  caseKind: Int[0, 10], verifiedCurrent: Boolean, applicablePolicy: Boolean): Boolean pure {
+  verifiedCurrent and applicablePolicy and expected = observed and caseKind = expected.taskDefinition
+}
+
 function qualified using v(a: Guard, b: Guard): Boolean pure {
   a != Guard::UnknownGuard and b != Guard::UnknownGuard
     and ((a = Guard::TrueGuard and b != Guard::TrueGuard)
       or (b = Guard::TrueGuard and a != Guard::TrueGuard))
 }
 
-function admitted using v(a: Guard, b: Guard, due: Boolean, control: Control, pauseExempt: Boolean): Boolean pure {
-  qualified(a, b) and due
+function admitted using v(a: Guard, b: Guard, due: Boolean, control: Control,
+  pauseExempt: Boolean, bindingQualified: Boolean): Boolean pure {
+  qualified(a, b) and due and bindingQualified
     and (control = Control::Enabled or (control = Control::Paused and pauseExempt))
 }
 
@@ -45,22 +60,47 @@ function guardCases using v(): Boolean pure {
   let controls: Sequence<Control>[3, 3] = sequence[Control::Enabled, Control::Paused, Control::Unverified] in
   let bools: Sequence<Boolean>[2, 2] = sequence[true, false] in
   forall(a in guards: forall(b in guards: forall(control in controls:
-    forall(due in bools: forall(pauseExempt in bools:
-      let isVisible: Boolean = admitted(a, b, due, control, pauseExempt) in
-      (not isVisible or (due and a != Guard::UnknownGuard and b != Guard::UnknownGuard
+    forall(due in bools: forall(pauseExempt in bools: forall(binding in bools:
+      let isVisible: Boolean = admitted(a, b, due, control, pauseExempt, binding) in
+      (not isVisible or (due and binding and a != Guard::UnknownGuard and b != Guard::UnknownGuard
         and ((a = Guard::TrueGuard) != (b = Guard::TrueGuard))
         and control != Control::Unverified and (control != Control::Paused or pauseExempt)))
-      and (not (due and control = Control::Enabled and a = Guard::TrueGuard
+      and (not (due and binding and control = Control::Enabled and a = Guard::TrueGuard
         and b = Guard::FalseGuard) or isVisible)
-    )))))
+    ))))))
+}
+
+function bindingCases using v(): Boolean pure {
+  let ids: Sequence<Int[0, 10]>[2, 2] = sequence[2, 7] in
+  let revisions: Sequence<Int[0, 10]>[2, 2] = sequence[3, 5] in
+  let pinned: AssignmentBinding = AssignmentBinding {
+    roleDefinition: 2, roleRevision: 3, taskDefinition: 2, taskRevision: 3, caseIdentity: 2, caseRevision: 3
+  } in
+  let newlyDeclared: AssignmentBinding = AssignmentBinding {
+    roleDefinition: 7, roleRevision: 5, taskDefinition: 7, taskRevision: 5, caseIdentity: 7, caseRevision: 5
+  } in
+  forall(roleId in ids: forall(roleRev in revisions: forall(taskId in ids: forall(taskRev in revisions:
+    forall(caseId in ids: forall(caseRev in revisions:
+      let seen: AssignmentBinding = AssignmentBinding {
+        roleDefinition: roleId, roleRevision: roleRev, taskDefinition: taskId, taskRevision: taskRev,
+        caseIdentity: caseId, caseRevision: caseRev
+      } in
+      exactBinding(pinned, seen, 2, true, true) =
+        (roleId = 2 and roleRev = 3 and taskId = 2 and taskRev = 3 and caseId = 2 and caseRev = 3)
+    ))))))
+  and not exactBinding(pinned, pinned, 7, true, true)
+  and not exactBinding(pinned, pinned, 2, false, true)
+  and not exactBinding(pinned, pinned, 2, true, false)
+  and admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Enabled, false,
+    exactBinding(newlyDeclared, newlyDeclared, 7, true, true))
 }
 
 function checkModel using v(): Boolean pure {
-  let blockedCase: Boolean = admitted(Guard::UnknownGuard, Guard::TrueGuard, true, Control::Enabled, false) in
-  let nextCase: Boolean = admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Enabled, false) in
-  let noSharedControl: Boolean = admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Unverified, true) in
+  let blockedCase: Boolean = admitted(Guard::UnknownGuard, Guard::TrueGuard, true, Control::Enabled, false, true) in
+  let nextCase: Boolean = admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Enabled, false, true) in
+  let noSharedControl: Boolean = admitted(Guard::TrueGuard, Guard::Inapplicable, true, Control::Unverified, true, true) in
   let independent: Result = decide(Control::Enabled, blockedCase, nextCase, true, false, false, false, false, false) in
-  guardCases()
+  guardCases() and bindingCases()
     and (independent.verdict = Choice::Continue and not independent.offersFirst and independent.offersIndependent)
     and decide(Control::Unverified, false, noSharedControl, true, true, true, true, true, true).verdict = Choice::Unknown
     and decide(Control::Paused, false, false, true, false, false, false, false, false).verdict = Choice::Paused

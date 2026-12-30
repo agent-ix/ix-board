@@ -4,6 +4,8 @@ title: "M12 Assignment and ownership epoch"
 type: state_machine
 object: state_machine
 relationships:
+  - type: references
+    target: ix://agent-ix/ix-board/Assignment
   - type: consumes
     target: ix://agent-ix/ix-board/M12-ReservationRequested
   - type: consumes
@@ -470,6 +472,8 @@ operating_contract:
   guards:
     - clause: ReservationAdmitted
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -480,6 +484,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: ReservationCommitAuthorized
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -530,11 +536,15 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: AdoptionCurrent
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: MemberActivationCurrent
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -545,6 +555,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: TransferWhole
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -565,16 +577,22 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: AppendAdmitted
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferFenced
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
     - clause: TransferPartialCommitted
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -590,6 +608,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: TransferPartialDispatchPending
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -600,6 +620,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: TransferPartialDelivered
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -610,6 +632,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: TransferPartialAdopted
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -620,6 +644,8 @@ operating_contract:
       on_unknown: wait-for-evidence
     - clause: TransferPartialActive
       evidence:
+        - fact: ix://agent-ix/ix-board/Assignment
+          authority: ix://agent-ix/ix-board/FR-1572
         - fact: ix://agent-ix/ix-board/FR-1572
           authority: ix://agent-ix/ix-board/FR-1572
       on_unknown: wait-for-evidence
@@ -688,6 +714,9 @@ stateDiagram-v2
 
 | Field | Type | Multiplicity | Constraints |
 |---|---|---|---|
+| declaredbindingcurrent_established | Boolean | 1..1 | |
+| catalogueprojectionapplicable_established | Boolean | 1..1 | |
+| catalogueprojectionrecorded_established | Boolean | 1..1 | |
 | reservationadmitted_established | Boolean | 1..1 | |
 | reservationdefinitivelydenied_established | Boolean | 1..1 | |
 | reservationcommitauthorized_established | Boolean | 1..1 | |
@@ -724,14 +753,26 @@ stateDiagram-v2
 
 ## Invariants
 
+Listed outgoing events are the applicable catalogue projections of a committed result. E073 and E074 require actual ordered tracker ticket bindings that match their payloads. A standalone non-ticket case has a durable commit available by original lookup and no ticket-order publication. E075 resolves the Assignment reference and bound case independently of E073 or E074 publication. No message can substitute for the active Board adoption receipt.
+
 The properties are projections of positively qualified guards at one recorded revision. An unknown input remains unknown in the owning selector. The Boolean clause never converts it into a verified false or a permitted move.
+
+The declared-binding predicate resolves each participating [Assignment](assignment.md) case binding and compares the exact pinned role identity and revision, task-kind identity and revision, case and case revision with the current owning evidence. It also checks role eligibility for that declared kind and the exact epoch where authority has been issued. Transfer checks both fenced predecessor scope and qualified successor bindings. This is one evidence rule for all declarations. No role name, rule order or list position can supply a substitute.
+
+### CatalogueOutboxExact
+
+The Board verifies whether the row's reservation or ticket-order projection is applicable from the exact committed references and its unchanged catalogue shape. Record one stable outbox identity in the protected transaction exactly when that projection is applicable. When the projection is inapplicable, persist the full authoritative Assignment or reservation result without a projection entry. An unresolved applicability comparison cannot prove the postcondition. E077 is the separate transfer disposition.
+
+```filament
+self.catalogueprojectionrecorded_established = self.catalogueprojectionapplicable_established
+```
 
 ### ReservationAdmitted
 
-All applicable reservation guards true against the exact proposal, all members compared and no provider custody gap.
+All applicable reservation guards are true for the original proposal. The exact case bindings, approvals and provider custody are compared before any claim.
 
 ```filament
-self.reservationadmitted_established = true
+self.reservationadmitted_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### ReservationDefinitivelyDenied
@@ -744,18 +785,18 @@ self.reservationdefinitivelydenied_established = true
 
 ### ReservationCommitAuthorized
 
-The exact current reservation revision still holds all original exclusive claims. The request matches its original lookup and ordered member set. Verify each immutable M05 preparation receipt against the exact owning grant and held claim, original member, reservation and lookup, and current compared revisions. Each receipt qualifies the original spend without posting it.
+The exact current reservation revision still holds all original exclusive claims and pins the same case binding coordinates as the proposal. The request matches its original lookup and bound case set. Verify each applicable M05 preparation receipt against the exact owning grant and held claim, original member, reservation, lookup and current revisions. Each receipt qualifies the original spend without posting it.
 
 ```filament
-self.reservationcommitauthorized_established = true
+self.reservationcommitauthorized_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### ReservationCommitProved
 
-Durable readback by the original lookup proves one atomic Board write of the full ordered set, the corresponding M12 epochs, the M05 spends and stable E073/E036 outbox identities. Replay returns the same result.
+Durable readback by the original lookup proves one atomic Board write of the exact case bindings, corresponding epochs, required M05 spends and stable outbox identities for applicable publications. A qualified ticket-order projection records E073. The original Assignment readback is available whether that projection applies or not. Replay returns the same result.
 
 ```filament
-self.reservationcommitproved_established = true
+self.reservationcommitproved_established = true and self.catalogueprojectionrecorded_established = self.catalogueprojectionapplicable_established
 ```
 
 ### OriginalUncertain
@@ -832,18 +873,18 @@ self.exactacceptance_established = true
 
 ### AdoptionCurrent
 
-Consumption, explicit acceptance, case revision, recipient and member epochs match authoritative current values.
+Consumption, explicit acceptance, recipient generation and exact case and epoch match the current authoritative Assignment binding and its declaration revisions. On first Change adoption, the exact verified original M06 E039 can establish the Assigned successor revision of the pinned Ready case. Compare the durable move and both revisions against identical case, assignment, epoch, lane and declaration bindings. An unrelated revision does not qualify. The adoption commit records the independent active receipt and E075 together. Prior M05 accounting is read back without spending again.
 
 ```filament
-self.adoptioncurrent_established = true
+self.adoptioncurrent_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### MemberActivationCurrent
 
-A distinct M06 case-owner qualification recorded after the exact current E075 adoption verifies the member, epoch, order and case revisions, actor generation and receipt. Verify predecessor settlement where applicable. Historical E039 cannot establish this guard.
+A distinct qualification by the declared case owner after exact current E075 adoption verifies the binding, epoch, case and order revisions, actor generation and receipt. M06 supplies qualification for its own change cases. Verify predecessor settlement for ordered members where applicable. Historical E039 cannot establish this guard.
 
 ```filament
-self.memberactivationcurrent_established = true
+self.memberactivationcurrent_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### ReturnedMemberClose
@@ -859,7 +900,7 @@ self.returnedmemberclose_established = true
 Transfer custody is complete, exact successor was verified, and no old member remains.
 
 ```filament
-self.transferwhole_established = true
+self.transferwhole_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### WithdrawalCustody
@@ -888,10 +929,10 @@ self.newsessionverified_established = true
 
 ### AppendAdmitted
 
-All added member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting E074 for the addition. Preserve existing claims and epochs.
+All added ticket bindings, member claims, authority, eligibility, operation, scope and measurable capacity were verified together. Require exact durable M05 preparations and compare both owners' pins in the joint write before emitting the applicable E074 ticket projection. Preserve existing claims and epochs.
 
 ```filament
-self.appendadmitted_established = true
+self.appendadmitted_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### TransferFenced
@@ -899,7 +940,7 @@ self.appendadmitted_established = true
 Verified current scoped transfer request and old authority fence have been recorded before replacement.
 
 ```filament
-self.transferfenced_established = true
+self.transferfenced_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### TransferPartialCommitted
@@ -907,7 +948,7 @@ self.transferfenced_established = true
 Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Committed.
 
 ```filament
-self.transferpartialcommitted_established = true
+self.transferpartialcommitted_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### RestoreCommitted
@@ -931,7 +972,7 @@ self.wholesupersession_established = true
 Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly DispatchPending.
 
 ```filament
-self.transferpartialdispatchpending_established = true
+self.transferpartialdispatchpending_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### RestoreDispatchPending
@@ -947,7 +988,7 @@ self.restoredispatchpending_established = true
 Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Delivered.
 
 ```filament
-self.transferpartialdelivered_established = true
+self.transferpartialdelivered_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### RestoreDelivered
@@ -963,7 +1004,7 @@ self.restoredelivered_established = true
 Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Adopted.
 
 ```filament
-self.transferpartialadopted_established = true
+self.transferpartialadopted_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### RestoreAdopted
@@ -979,7 +1020,7 @@ self.restoreadopted_established = true
 Complete verified transfer custody, an independently qualified successor, some original members retained, and the preserved prior state is exactly Active.
 
 ```filament
-self.transferpartialactive_established = true
+self.transferpartialactive_established = true and self.declaredbindingcurrent_established = true
 ```
 
 ### RestoreActive
@@ -994,9 +1035,11 @@ self.restoreactive_established = true
 
 ### m12_t02
 
-M12-T02 records the qualified M12-ReservationRequested boundary for Proposed to Reserved.  See the owning specification for input and effect details.
+M12-T02 records the exact durable reservation of the bound cases. Record E072 in the outbox only for an exact reservation and grant that meet the catalogue declaration.
 
 Pre: ReservationAdmitted
+
+Post: CatalogueOutboxExact
 
 ### m12_t03
 
@@ -1006,7 +1049,7 @@ Pre: ReservationDefinitivelyDenied
 
 ### m12_t05
 
-M12-T05 compares and commits the M12 reservation and M05 preparations in one authoritative Board transaction for the original lookup. The assignment, epochs, permanent grant spends and stable E073/E036 publication records become durable together. Qualify presentation and publication from exact commit readback. An uncertain write stays Reserved and reconciles by the original lookup.
+M12-T05 compares and commits the M12 reservation and M05 preparations in one authoritative Board transaction for the original lookup. The case bindings, epochs, required grant spends and publication records that match their existing catalogue shapes become durable together. Qualify presentation and publication from exact commit readback. An uncertain write stays Reserved and reconciles by the original lookup.
 
 Pre: ReservationCommitAuthorized
 
@@ -1120,6 +1163,8 @@ M12-T25 records the qualified M12-TransferSettlement boundary for TransferPendin
 
 Pre: TransferWhole
 
+Post: CatalogueOutboxExact
+
 ### m12_t30
 
 M12-T30 records the qualified M12-WithdrawalRequested boundary for Active to Cancelled.  See the owning specification for input and effect details.
@@ -1150,6 +1195,8 @@ M12-T19C records the qualified M12-AppendRequested boundary for Committed to Com
 
 Pre: AppendAdmitted
 
+Post: CatalogueOutboxExact
+
 ### m12_t23c
 
 M12-T23C records the qualified E076 boundary for Committed to TransferPending.  See the owning specification for input and effect details.
@@ -1161,6 +1208,8 @@ Pre: TransferFenced
 M12-T24C records the qualified M12-TransferSettlement boundary for TransferPending to Committed.  See the owning specification for input and effect details.
 
 Pre: TransferPartialCommitted
+
+Post: CatalogueOutboxExact
 
 ### m12_t27c
 
@@ -1186,6 +1235,8 @@ M12-T19P records the qualified M12-AppendRequested boundary for DispatchPending 
 
 Pre: AppendAdmitted
 
+Post: CatalogueOutboxExact
+
 ### m12_t23p
 
 M12-T23P records the qualified E076 boundary for DispatchPending to TransferPending.  See the owning specification for input and effect details.
@@ -1197,6 +1248,8 @@ Pre: TransferFenced
 M12-T24P records the qualified M12-TransferSettlement boundary for TransferPending to DispatchPending.  See the owning specification for input and effect details.
 
 Pre: TransferPartialDispatchPending
+
+Post: CatalogueOutboxExact
 
 ### m12_t27p
 
@@ -1222,6 +1275,8 @@ M12-T19D records the qualified M12-AppendRequested boundary for Delivered to Del
 
 Pre: AppendAdmitted
 
+Post: CatalogueOutboxExact
+
 ### m12_t23d
 
 M12-T23D records the qualified E076 boundary for Delivered to TransferPending.  See the owning specification for input and effect details.
@@ -1233,6 +1288,8 @@ Pre: TransferFenced
 M12-T24D records the qualified M12-TransferSettlement boundary for TransferPending to Delivered.  See the owning specification for input and effect details.
 
 Pre: TransferPartialDelivered
+
+Post: CatalogueOutboxExact
 
 ### m12_t27d
 
@@ -1258,6 +1315,8 @@ M12-T19A records the qualified M12-AppendRequested boundary for Adopted to Adopt
 
 Pre: AppendAdmitted
 
+Post: CatalogueOutboxExact
+
 ### m12_t23a
 
 M12-T23A records the qualified E076 boundary for Adopted to TransferPending.  See the owning specification for input and effect details.
@@ -1269,6 +1328,8 @@ Pre: TransferFenced
 M12-T24A records the qualified M12-TransferSettlement boundary for TransferPending to Adopted.  See the owning specification for input and effect details.
 
 Pre: TransferPartialAdopted
+
+Post: CatalogueOutboxExact
 
 ### m12_t27a
 
@@ -1288,6 +1349,8 @@ M12-T19V records the qualified M12-AppendRequested boundary for Active to Active
 
 Pre: AppendAdmitted
 
+Post: CatalogueOutboxExact
+
 ### m12_t23v
 
 M12-T23V records the qualified E076 boundary for Active to TransferPending.  See the owning specification for input and effect details.
@@ -1300,6 +1363,8 @@ M12-T24V records the qualified M12-TransferSettlement boundary for TransferPendi
 
 Pre: TransferPartialActive
 
+Post: CatalogueOutboxExact
+
 ### m12_t27v
 
 M12-T27V records the qualified M12-TransferCancellationRequested boundary for TransferPending to Active.  See the owning specification for input and effect details.
@@ -1310,9 +1375,9 @@ Pre: RestoreActive
 
 | State | Description |
 |---|---|
-| Proposed | Current proposal with no ticket claim |
+| Proposed | Current declared case proposal without an ownership claim |
 | Reserved | Exclusive proposal claims await exact settlement |
-| Committed | An ordered assignment exists without delivery |
+| Committed | A durable case assignment exists without delivery |
 | DispatchPending | Exact message awaits transport evidence |
 | Delivered | Transport proof exists and adoption remains to be proved |
 | Adopted | Current recipient owns the order but the first case need not be active |

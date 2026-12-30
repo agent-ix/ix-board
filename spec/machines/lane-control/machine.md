@@ -525,6 +525,8 @@ Every command has exact scope, actor, control revision and original request ID. 
 
 For completion and retirement consume independent current proof from M12 (assignments/reservations), M10/M28 (owned activity and child), M24 (wait), M26 (native custody), M35 (worktree), M59 (resource settlement), M18 (mail) and M31 (effect status). M13 supplies the qualified capacity basis for its own drain. M14 alone records any resulting intervention and disposition. Ended execution and retained resource custody are distinct.
 
+For any assignment-dependent custody or capacity assertion, use the current M12 record and verify the exact declared role and task kind definitions and their revisions, the matching case of that kind and case revision, and the existing ownership coordinates. Use the governing capacity rule for that declaration and lane. Missing definitions, policy or matching assignment evidence cannot prove a resource available, drained or absent. Operator control and capacity-controller commands retain their independently declared scoped authorities.
+
 ## Clocks and proposed decisions
 
 | Clock or policy | Proposed disposition |
