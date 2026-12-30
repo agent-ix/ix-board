@@ -298,7 +298,7 @@ fn declared_stop_result_checks_every_case_in_either_order() {
 #[test]
 #[trace("FR-057-AC-18", "FR-057-AC-20")]
 fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() {
-    let policy = embedded().unwrap();
+    let policy = crate::lead::declared_policy::embedded_legacy().unwrap();
     let children = declared_child::Projection::default();
     let scope = ["SWM-1".into(), "SWM-2".into()];
     let mut cases = Projection {
@@ -306,9 +306,8 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
             record("SWM-1", "Building", json!({}), json!({})),
             record(
                 "SWM-2",
-                "Blocked",
-                json!({"resume_state_matches":true,"blocker_verified":true,
-                    "named_owner_verified":true,"resume_registered":true}),
+                "Closed",
+                json!({"close_evidence_verified":true,"registered_resume_settled":true}),
                 json!({}),
             ),
         ],
@@ -365,7 +364,12 @@ fn declared_build_wait_uses_other_dispositions_before_final_halt_verification() 
     );
 
     wait.observed.attempt_id = "attempt".into();
-    cases.cases[1] = verified_merged_record("SWM-2");
+    cases.cases[1] = record(
+        "SWM-2",
+        "Merged",
+        json!({"merge_verified":true,"guard:CloseAfterMerge":true}),
+        json!({"close":true}),
+    );
     let answer = evaluate_wait(&cases, &wait, HaltEvidence::Verified);
     assert_eq!(
         answer.build_wait.unwrap().resolution,

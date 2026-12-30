@@ -280,7 +280,9 @@ fn native_parent_fixture(declared: bool) {
         declared
     );
     if !declared {
-        let answer = invoke_stop(&done_declarations(&ordered_tickets));
+        let cache = Path::new("ordinary-control-cache.sqlite3");
+        protected_file(cache, "ordinary path must consult tracker cache");
+        let answer = invoke_stop_at(&done_declarations(&ordered_tickets), Some(cache));
         let reason = answer["reason"].as_str().unwrap();
         assert!(reason.contains("tracker cache unavailable"), "{reason}");
         assert!(
@@ -392,6 +394,10 @@ fn native_parent_fixture(declared: bool) {
 }
 
 fn invoke_stop(message: &str) -> Value {
+    invoke_stop_at(message, None)
+}
+
+fn invoke_stop_at(message: &str, cache: Option<&Path>) -> Value {
     let role = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
     let rollout = role
         .join("sessions")
@@ -410,7 +416,11 @@ fn invoke_stop(message: &str) -> Value {
     );
     let event = json!({"hook_event_name":"Stop","stop_hook_active":false,"session_id":SESSION,
         "turn_id":TURN,"transcript_path":rollout,"last_assistant_message":message});
-    let mut callback = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if let Some(cache) = cache {
+        command.env("IX_BOARD_CACHE_PATH", cache);
+    }
+    let mut callback = command
         .args(["--exact", FILTER, "--nocapture"])
         .env(RUN, "callback")
         .stdin(Stdio::piped())
