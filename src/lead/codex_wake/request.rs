@@ -423,7 +423,6 @@ fn result(
 }
 
 fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -> Task {
-    let digest = format!("{:x}", Sha256::digest(lease.request.request_id.as_bytes()));
     Task {
         ticket: lease.request.ticket.clone(),
         action: if completion.terminal_state == "succeeded" {
@@ -431,7 +430,10 @@ fn terminal_task(lease: &CodexWakeLeaseV2, completion: &CodexWakeCompletionV2) -
         } else {
             "CHECK_BUILD"
         },
-        subject: format!("build-{}-{}", &digest[..16], completion.terminal_state),
+        subject: format!(
+            "build-request-{}-{}",
+            lease.request.request_id, completion.terminal_state
+        ),
     }
 }
 
@@ -461,6 +463,16 @@ fn current_case<'a>(
     recipient: &WorkBinding,
     accepted: Option<&AcceptedRequestWait>,
 ) -> Result<&'a CaseRecord, &'static str> {
+    if lease.request.program != report.program
+        || lease.request.program_revision != report.program_revision
+        || !lease.request.lane.eq_ignore_ascii_case(&report.lane)
+        || lease.request.scope_set_at_ms != report.scope_set_at_ms
+        || work_binding(&report.binding).as_ref() != Some(recipient)
+    {
+        return Err(
+            "declared request wait is outside the current program, recipient or assignment",
+        );
+    }
     let ticket = &lease.request.ticket;
     let resumed = accepted.filter(|wait| wait.recipient() != recipient);
     let (case, assignment) = if let Some(wait) = resumed {
