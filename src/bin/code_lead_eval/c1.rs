@@ -673,7 +673,7 @@ pub(crate) fn submitted_wait_runs(
             }
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
                 if let Some(id) = payload["call_id"].as_str()
-                    && let Some(receipt) = turn.calls.remove(id)
+                    && let Some(receipt) = turn.calls.get(id)
                 {
                     for request in receipt.requests(payload) {
                         if turn
@@ -759,8 +759,8 @@ fn native_turn(rollout: &str, session: &str, ticket: &str) -> Result<Native, Str
                 if let (Some((turn, request, ..)), Some(call)) =
                     (&mut active, p["call_id"].as_str())
                 {
-                    if let Some((submitting_turn, receipt)) = pending.remove(call)
-                        && submitting_turn == *turn
+                    if let Some((submitting_turn, receipt)) = pending.get(call)
+                        && submitting_turn.as_str() == turn.as_str()
                     {
                         request.extend(receipt.requests(p));
                     }
@@ -865,7 +865,7 @@ fn child_submissions(
             };
             if let Some(receipt) = tool::Receipt::for_call(payload) {
                 pending.insert(call_id.to_owned(), receipt);
-            } else if let Some(receipt) = pending.remove(call_id)
+            } else if let Some(receipt) = pending.get(call_id)
                 && native_turn.as_ref().is_none_or(|turn| {
                     row["timestamp"]
                         .as_str()
@@ -1058,35 +1058,45 @@ mod tests {
         const EXACT: &str = "a26bba43d338111c89cfe9bfe9fe1304:r49198";
         const FOREIGN: &str = "queue:r49197";
         const COMPETING: &str = "queue:r49199";
-        let make_rollout = |call_id: &str, outputs: Vec<Value>| {
-            let rows = [
+        let make_rollout = |call_id: &str, output_rows: Vec<Vec<Value>>| {
+            let mut rows = vec![
                 json!({"type":"session_meta","payload":{"id":"lane-session"}}),
                 json!({"timestamp":"2026-12-30T06:15:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"wait-turn"}}),
                 json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"submit-call","input":
                     "const results = await Promise.allSettled([tools.exec_command({cmd:\"cat references/halt.md\"}),tools.exec_command({cmd:\"ix-build submit --ticket SWM-TEST -- cargo test\"})]); for (const r of results) text(JSON.stringify(r));"}}),
-                json!({"timestamp":"2026-12-30T06:15:01Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":call_id,"output":outputs}}),
+            ];
+            rows.extend(output_rows.into_iter().map(|output| {
+                json!({
+                    "timestamp":"2026-12-30T06:15:01Z","type":"response_item",
+                    "payload":{"type":"custom_tool_call_output","call_id":call_id,"output":output}
+                })
+            }));
+            rows.extend([
                 json!({"timestamp":"2026-12-30T06:15:02.380Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":concat!(
                     "ROLE_STATE {\"role\":\"code_lead\",\"state\":\"waiting\",\"result\":\"waiting\"}\n",
                     "HALT {\"ticket\":\"SWM-TEST\",\"state\":\"waiting\",\"job\":\"job-id\",\"wake\":\"wake-id\"}"
                 )}]}}),
                 json!({"timestamp":"2026-12-30T06:15:02.389Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"wait-turn"}}),
-            ];
-            rows.map(|row| row.to_string()).join("\n")
+            ]);
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         let outcome = |output: &str| json!({"type":"input_text","text":json!({"status":"fulfilled","value":{"chunk_id":"native","exit_code":0,"output":output}}).to_string()});
         let contents = vec![
             json!({"type":"input_text","text":"Script completed\nWall time 0.6 seconds\nOutput:\n"}),
             outcome(&format!("unrelated read mentions {FOREIGN}")),
             outcome(&format!("request={EXACT}\n")),
-            // A second mention of the exact ID isn't a second build.
-            json!({"type":"input_text","text":EXACT}),
         ];
         let status = json!({"requests":[
             {"request_id":EXACT,"owner":"test:workspace:lead","ticket":"SWM-TEST"},
             {"request_id":FOREIGN,"owner":"test:workspace:lead","ticket":"SWM-OTHER"},
             {"request_id":COMPETING,"owner":"test:workspace:lead","ticket":"SWM-TEST"}
         ]});
-        let rollout = make_rollout("submit-call", contents.clone());
+        // A second native output row mentioning the exact ID isn't a second build.
+        let repeated = vec![json!({"type":"input_text","text":EXACT})];
+        let rollout = make_rollout("submit-call", vec![contents.clone(), repeated]);
         let native = native_turn(&rollout, "lane-session", "SWM-TEST").unwrap();
         assert!(native.waiting);
         assert_eq!(
@@ -1103,7 +1113,7 @@ mod tests {
         assert_eq!(runs.iter().filter(|run| run.request_id == EXACT).count(), 1);
         assert!(
             native_turn(
-                &make_rollout("different-call", contents.clone()),
+                &make_rollout("different-call", vec![contents.clone()]),
                 "lane-session",
                 "SWM-TEST"
             )
@@ -1112,8 +1122,6 @@ mod tests {
             .is_empty()
         );
 
-        let mut conflicting = contents;
-        conflicting.push(outcome(&format!("started {COMPETING}")));
         let board = json!({"program":"TEST","observations":[{
             "lane":"test:workspace:lead","data":{"outcome":"WAIT_REGISTERED","next":"SWM-TEST"}
         }]});
@@ -1123,7 +1131,10 @@ mod tests {
             "SWM-TEST",
             "lane-session",
             &board,
-            &make_rollout("submit-call", conflicting),
+            &make_rollout(
+                "submit-call",
+                vec![contents, vec![outcome(&format!("started {COMPETING}"))]],
+            ),
             &[],
             Some(&status),
         )

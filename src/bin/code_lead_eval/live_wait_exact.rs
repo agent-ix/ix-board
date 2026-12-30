@@ -317,6 +317,16 @@ pub(super) fn terminal_in_submission_turn(
     else {
         return Ok(None);
     };
+    let Some((queued, running, finished)) = build["queued_at_ms"]
+        .as_i64()
+        .zip(build["running_at_ms"].as_i64())
+        .zip(build["finished_at_ms"].as_i64())
+        .map(|((queued, running), finished)| (queued, running, finished))
+    else {
+        return Err(
+            "terminal ix-build request has no exact queue, running or completion time".into(),
+        );
+    };
     let runs = c1::submitted_wait_runs(&observation.parent, &observation.work.binding.session)?;
     let mut matching = runs.iter().filter(|run| {
         run.request_id == request && (run.started_at_ms..=run.submitted_at_ms).contains(&queued)
@@ -343,16 +353,6 @@ pub(super) fn terminal_in_submission_turn(
                 .into(),
         );
     }
-    let Some((queued, running, finished)) = build["queued_at_ms"]
-        .as_i64()
-        .zip(build["running_at_ms"].as_i64())
-        .zip(build["finished_at_ms"].as_i64())
-        .map(|((queued, running), finished)| (queued, running, finished))
-    else {
-        return Err(
-            "terminal ix-build request has no exact queue, running or completion time".into(),
-        );
-    };
     let observed = run.completed_at_ms.unwrap_or(run.observed_through_ms);
     if build["owner"] != lane
         || build["ticket"] != reference.id
