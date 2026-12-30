@@ -1,0 +1,230 @@
+// Bounded M05 model for two fixed members (and the single-member case).
+// The serialized input is the protected grant compare-and-set boundary.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Member { None, First, Second }
+enum Epoch { Old, Current }
+enum Evidence { Verified, Refused, Unknown }
+enum Input { Claim, Consume, FinalNonCommit, Withdraw, Due, FinalEndingFact }
+enum Output { Unchanged, Reserved, SpentOnce, Released }
+enum EndingSource { Proposed, Approved, Enabled, PartlyConsumed, Claimed, Terminal }
+enum Ending { Exhausted, Revoked, Expired }
+enum EndingProjection { NoProjection, ReadRecordedEnding }
+
+record Grant {
+  permitOpen: Boolean;
+  secondEligible: Boolean;
+  endingPending: Boolean;
+  heldMember: Member;
+  claimEpoch: Epoch;
+  firstSpent: Boolean;
+  secondSpent: Boolean;
+}
+
+record Step { grantAfter: Grant; output: Output; }
+
+function eligible using v(g: Grant, requested: Member): Boolean pure {
+  (requested = Member::First and not g.firstSpent)
+  or (requested = Member::Second and g.secondEligible and not g.secondSpent)
+}
+
+function matchesClaim using v(g: Grant, requested: Member, epoch: Epoch): Boolean pure {
+  requested != Member::None and g.heldMember = requested and g.claimEpoch = epoch
+}
+
+function initial using v(secondEligible: Boolean): Grant pure {
+  Grant { permitOpen: true, secondEligible: secondEligible, endingPending: false,
+    heldMember: Member::None, claimEpoch: Epoch::Current, firstSpent: false, secondSpent: false }
+}
+
+function step using v(g: Grant, input: Input, requested: Member, epoch: Epoch,
+                     evidence: Evidence): Step pure {
+  if input = Input::Claim and g.permitOpen and not g.endingPending and g.heldMember = Member::None
+    and eligible(g, requested) and epoch = Epoch::Current and evidence = Evidence::Verified then
+    Step { grantAfter: Grant { permitOpen: g.permitOpen, secondEligible: g.secondEligible,
+      endingPending: g.endingPending, heldMember: requested, claimEpoch: epoch,
+      firstSpent: g.firstSpent, secondSpent: g.secondSpent }, output: Output::Reserved }
+  else if input = Input::Consume and matchesClaim(g, requested, epoch)
+    and eligible(g, requested) and evidence = Evidence::Verified then
+    let spentFirstAfter: Boolean = g.firstSpent or requested = Member::First in
+    let spentSecondAfter: Boolean = g.secondSpent or requested = Member::Second in
+    Step { grantAfter: Grant { permitOpen: not g.endingPending and not (spentFirstAfter and (spentSecondAfter or not g.secondEligible)),
+      secondEligible: g.secondEligible, endingPending: false,
+      heldMember: Member::None, claimEpoch: g.claimEpoch, firstSpent: spentFirstAfter, secondSpent: spentSecondAfter },
+      output: Output::SpentOnce }
+  else if input = Input::FinalNonCommit and matchesClaim(g, requested, epoch)
+    and evidence = Evidence::Verified then
+    Step { grantAfter: Grant { permitOpen: g.permitOpen and not g.endingPending,
+      secondEligible: g.secondEligible, endingPending: false,
+      heldMember: Member::None, claimEpoch: g.claimEpoch, firstSpent: g.firstSpent,
+      secondSpent: g.secondSpent }, output: Output::Released }
+  else Step { grantAfter: g, output: Output::Unchanged }
+}
+
+function boundedTransitions using v(): Boolean pure {
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  let members: Sequence<Member>[3, 3] = sequence[Member::None, Member::First, Member::Second] in
+  let inputs: Sequence<Input>[6, 6] = sequence[Input::Claim, Input::Consume,
+    Input::FinalNonCommit, Input::Withdraw, Input::Due, Input::FinalEndingFact] in
+  let epochs: Sequence<Epoch>[2, 2] = sequence[Epoch::Old, Epoch::Current] in
+  let grades: Sequence<Evidence>[3, 3] = sequence[Evidence::Unknown, Evidence::Refused, Evidence::Verified] in
+  forall(open in flags: forall(secondEligible in flags: forall(pending in flags:
+    forall(firstSpent in flags: forall(secondSpent in flags: forall(heldMember in members:
+    forall(claimEpoch in epochs: forall(input in inputs: forall(requested in members:
+    forall(epoch in epochs: forall(evidence in grades:
+    let original: Grant = Grant { permitOpen: open, secondEligible: secondEligible,
+      endingPending: pending, heldMember: heldMember, claimEpoch: claimEpoch,
+      firstSpent: firstSpent, secondSpent: secondSpent } in
+    let answer: Step = step(original, input, requested, epoch, evidence) in
+    (not firstSpent or answer.grantAfter.firstSpent)
+    and (not secondSpent or answer.grantAfter.secondSpent)
+    and (answer.output != Output::SpentOnce or (input = Input::Consume
+      and matchesClaim(original, requested, epoch) and eligible(original, requested)
+      and evidence = Evidence::Verified))
+    and (answer.output != Output::Reserved or (open and not pending and heldMember = Member::None
+      and epoch = Epoch::Current and eligible(original, requested) and evidence = Evidence::Verified))
+    and ((input != Input::Due and input != Input::Withdraw and input != Input::FinalEndingFact)
+      or (answer.output = Output::Unchanged and answer.grantAfter = original))
+    and ((input != Input::FinalNonCommit or evidence = Evidence::Verified) or answer.output = Output::Unchanged)
+    )))))))))))
+}
+
+function replayTrace using v(secondEligible: Boolean): Boolean pure {
+  let firstClaim: Step = step(initial(secondEligible), Input::Claim, Member::First, Epoch::Current, Evidence::Verified) in
+  let competing: Step = step(firstClaim.grantAfter, Input::Claim, Member::Second, Epoch::Current, Evidence::Verified) in
+  let stale: Step = step(competing.grantAfter, Input::Consume, Member::First, Epoch::Old, Evidence::Verified) in
+  let uncertain: Step = step(stale.grantAfter, Input::FinalNonCommit, Member::First, Epoch::Current, Evidence::Unknown) in
+  let due: Step = step(uncertain.grantAfter, Input::Due, Member::First, Epoch::Current, Evidence::Verified) in
+  let spent: Step = step(due.grantAfter, Input::Consume, Member::First, Epoch::Current, Evidence::Verified) in
+  let duplicate: Step = step(spent.grantAfter, Input::Consume, Member::First, Epoch::Current, Evidence::Verified) in
+  let returned: Step = step(duplicate.grantAfter, Input::Withdraw, Member::First, Epoch::Current, Evidence::Verified) in
+  let attemptedReuse: Step = step(returned.grantAfter, Input::Claim, Member::First, Epoch::Current, Evidence::Verified) in
+  firstClaim.output = Output::Reserved and competing.output = Output::Unchanged
+    and stale.output = Output::Unchanged and uncertain.output = Output::Unchanged and due.output = Output::Unchanged
+    and spent.output = Output::SpentOnce and duplicate.output = Output::Unchanged
+    and returned.grantAfter.firstSpent and attemptedReuse.output = Output::Unchanged
+}
+
+function endingTrace using v(): Boolean pure {
+  let heldMember: Step = step(initial(true), Input::Claim, Member::First, Epoch::Current, Evidence::Verified) in
+  let finalRead: Step = step(heldMember.grantAfter, Input::FinalEndingFact, Member::First, Epoch::Current, Evidence::Verified) in
+  // Assume separate qualified pending control has already fenced new authority.
+  // This is a test starting state, not a legal input branch for E037.
+  let pendingGrant: Grant = Grant { permitOpen: false, secondEligible: true,
+    endingPending: true, heldMember: Member::First, claimEpoch: Epoch::Current,
+    firstSpent: false, secondSpent: false } in
+  let pendingFinalRead: Step = step(pendingGrant, Input::FinalEndingFact, Member::First, Epoch::Current, Evidence::Verified) in
+  let spend: Step = step(pendingGrant, Input::Consume, Member::First, Epoch::Current, Evidence::Verified) in
+  let releasedStep: Step = step(pendingGrant, Input::FinalNonCommit, Member::First, Epoch::Current, Evidence::Verified) in
+  finalRead.output = Output::Unchanged and finalRead.grantAfter = heldMember.grantAfter
+    and pendingFinalRead.output = Output::Unchanged and pendingFinalRead.grantAfter = pendingGrant
+    and spend.output = Output::SpentOnce and spend.grantAfter.firstSpent and not spend.grantAfter.permitOpen
+    and releasedStep.output = Output::Released and not releasedStep.grantAfter.firstSpent
+    and not releasedStep.grantAfter.permitOpen
+}
+
+function projectEnding using v(source: EndingSource, outcome: Ending, exactFact: Boolean,
+                               exactReceipt: Boolean): EndingProjection pure {
+  if exactFact and exactReceipt and
+    ((outcome = Ending::Exhausted and (source = EndingSource::Enabled or source = EndingSource::PartlyConsumed))
+     or (outcome = Ending::Revoked and source != EndingSource::Claimed and source != EndingSource::Terminal)
+     or (outcome = Ending::Expired and
+       (source = EndingSource::Approved or source = EndingSource::Enabled or source = EndingSource::PartlyConsumed)))
+    then EndingProjection::ReadRecordedEnding
+  else EndingProjection::NoProjection
+}
+
+function endingProjectionCases using v(): Boolean pure {
+  let states: Sequence<EndingSource>[6, 6] = sequence[EndingSource::Proposed, EndingSource::Approved,
+    EndingSource::Enabled, EndingSource::PartlyConsumed, EndingSource::Claimed, EndingSource::Terminal] in
+  let endings: Sequence<Ending>[3, 3] = sequence[Ending::Exhausted, Ending::Revoked, Ending::Expired] in
+  forall(source in states: forall(outcome in endings:
+    projectEnding(source, outcome, false, true) = EndingProjection::NoProjection
+    and projectEnding(source, outcome, true, false) = EndingProjection::NoProjection
+  ))
+  and projectEnding(EndingSource::Enabled, Ending::Exhausted, true, true) = EndingProjection::ReadRecordedEnding
+  and projectEnding(EndingSource::Approved, Ending::Revoked, true, true) = EndingProjection::ReadRecordedEnding
+  and projectEnding(EndingSource::PartlyConsumed, Ending::Expired, true, true) = EndingProjection::ReadRecordedEnding
+  and projectEnding(EndingSource::Proposed, Ending::Exhausted, true, true) = EndingProjection::NoProjection
+  and projectEnding(EndingSource::Claimed, Ending::Revoked, true, true) = EndingProjection::NoProjection
+}
+
+
+enum Preparation { Missing, Stale, ExactHeldClaim }
+enum JournalRead { Absent, Incomplete, Durable }
+enum CommitRef { NoCommit, OriginalCommit }
+enum PublishedFact { GrantSpent, AssignmentCommitted }
+enum ObservationRef { Original, Unrelated }
+
+record JointLedger {
+  grantA: Grant;
+  grantB: Grant;
+  assignmentEpochsIssued: Boolean;
+  commitRef: CommitRef;
+  grantFactsRecorded: Boolean;
+  assignmentFactRecorded: Boolean;
+}
+
+function jointSnapshot using v(a: Grant, b: Grant): JointLedger pure {
+  JointLedger { grantA: a, grantB: b, assignmentEpochsIssued: false,
+    commitRef: CommitRef::NoCommit, grantFactsRecorded: false, assignmentFactRecorded: false }
+}
+
+function settleTogether using v(before: JointLedger, prepA: Preparation, prepB: Preparation,
+                                settlement: JournalRead, assignmentAuthorized: Boolean): JointLedger pure {
+  // Both M05 preparations and the assignment compare belong to this transaction.
+  let spentA: Step = step(before.grantA, Input::Consume, Member::First, Epoch::Current, Evidence::Verified) in
+  let spentB: Step = step(before.grantB, Input::Consume, Member::First, Epoch::Current, Evidence::Verified) in
+  if before.commitRef = CommitRef::NoCommit and assignmentAuthorized
+    and prepA = Preparation::ExactHeldClaim and prepB = Preparation::ExactHeldClaim
+    and spentA.output = Output::SpentOnce and spentB.output = Output::SpentOnce
+    and settlement = JournalRead::Durable
+  then JointLedger { grantA: spentA.grantAfter, grantB: spentB.grantAfter,
+    assignmentEpochsIssued: true, commitRef: CommitRef::OriginalCommit,
+    grantFactsRecorded: true, assignmentFactRecorded: true }
+  else before
+}
+
+function readObservation using v(read: JointLedger, fact: PublishedFact, reference: ObservationRef): CommitRef pure {
+  if read.commitRef = CommitRef::OriginalCommit and reference = ObservationRef::Original
+    and read.grantFactsRecorded and read.assignmentFactRecorded and read.assignmentEpochsIssued
+    and read.grantA.firstSpent and read.grantB.firstSpent
+    and (fact = PublishedFact::GrantSpent or fact = PublishedFact::AssignmentCommitted)
+  then read.commitRef
+  else CommitRef::NoCommit
+}
+
+function checkJointSettlement using v(): Boolean pure {
+  let preps: Sequence<Preparation>[3, 3] = sequence[Preparation::Missing, Preparation::Stale, Preparation::ExactHeldClaim] in
+  let durability: Sequence<JournalRead>[3, 3] = sequence[JournalRead::Absent, JournalRead::Incomplete, JournalRead::Durable] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  let firstHeld: Step = step(initial(true), Input::Claim, Member::First, Epoch::Current, Evidence::Verified) in
+  let secondHeld: Step = step(initial(false), Input::Claim, Member::First, Epoch::Current, Evidence::Verified) in
+  let held: JointLedger = jointSnapshot(firstHeld.grantAfter, secondHeld.grantAfter) in
+  let both: JointLedger = settleTogether(held, Preparation::ExactHeldClaim, Preparation::ExactHeldClaim, JournalRead::Durable, true) in
+  let observedFirst: CommitRef = readObservation(both, PublishedFact::GrantSpent, ObservationRef::Original) in
+  let observedSecond: CommitRef = readObservation(both, PublishedFact::AssignmentCommitted, ObservationRef::Original) in
+  let duplicate: CommitRef = readObservation(both, PublishedFact::GrantSpent, ObservationRef::Original) in
+  forall(prepA in preps: forall(prepB in preps: forall(receipt in durability: forall(authorized in flags:
+    let outcome: JointLedger = settleTogether(held, prepA, prepB, receipt, authorized) in
+    if prepA = Preparation::ExactHeldClaim and prepB = Preparation::ExactHeldClaim
+      and receipt = JournalRead::Durable and authorized
+    then outcome = both
+    else outcome = held
+  ))))
+    and not held.grantA.firstSpent and not held.grantB.firstSpent and not held.assignmentEpochsIssued
+    and readObservation(held, PublishedFact::GrantSpent, ObservationRef::Original) = CommitRef::NoCommit
+    and readObservation(held, PublishedFact::AssignmentCommitted, ObservationRef::Original) = CommitRef::NoCommit
+    and both.grantA.firstSpent and both.grantB.firstSpent and both.assignmentEpochsIssued
+    and observedFirst = CommitRef::OriginalCommit and observedSecond = observedFirst and duplicate = observedFirst
+    and readObservation(both, PublishedFact::AssignmentCommitted, ObservationRef::Unrelated) = CommitRef::NoCommit
+    and settleTogether(both, Preparation::ExactHeldClaim, Preparation::ExactHeldClaim, JournalRead::Durable, true) = both
+    and settleTogether(jointSnapshot(firstHeld.grantAfter, initial(false)), Preparation::ExactHeldClaim,
+      Preparation::ExactHeldClaim, JournalRead::Durable, true).commitRef = CommitRef::NoCommit
+}
+
+function checkGrant using v(): Boolean pure {
+  boundedTransitions() and replayTrace(false) and replayTrace(true) and endingTrace() and endingProjectionCases()
+    and checkJointSettlement()
+}

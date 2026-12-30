@@ -1,0 +1,140 @@
+// M06 start and protected merge selection, bounded at one case revision.
+// Typed evidence is supplied by attributed providers after exact binding.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum CaseState { Ready, Assigned, Building, InReview, Merged }
+enum Grade { VerifiedTrue, VerifiedFalse, Unknown }
+enum RequestFact { NoFact, WorktreeBound, Submitted, AcceptedQueued, AcceptedAdmitted, AcceptedRunning, AdmittedOnly, TerminalRead, CommittedE040 }
+enum Action { CommitStart, AuthorizeMerge, ObserveProviderMerge }
+enum Source { BoardCaseController, Other }
+enum Answer { NoMove, Started, MergePermission, ExternalMergeObservation }
+
+record Evidence {
+  approval: Grade;
+  grant: Grade;
+  actorBinding: Grade;
+  exactReceipt: Grade;
+  exactCandidate: Grade;
+  independentReview: Grade;
+  m47Intent: Grade;
+  source: Source;
+  currentRevision: Boolean;
+  currentEpoch: Boolean;
+}
+
+predicate qualifiesStartFact using v(fact: RequestFact): Boolean {
+  fact = RequestFact::WorktreeBound or fact = RequestFact::AcceptedQueued
+    or fact = RequestFact::AcceptedAdmitted or fact = RequestFact::AcceptedRunning
+}
+
+predicate exactBoardCase using v(e: Evidence): Boolean {
+  e.source = Source::BoardCaseController and e.currentRevision and e.currentEpoch
+    and e.actorBinding = Grade::VerifiedTrue
+}
+
+function assess using v(caseState: CaseState, action: Action, fact: RequestFact, e: Evidence): Answer pure {
+  if action = Action::ObserveProviderMerge and e.exactReceipt = Grade::VerifiedTrue then
+    Answer::ExternalMergeObservation
+  else if action = Action::CommitStart and caseState = CaseState::Assigned and exactBoardCase(e)
+    and e.approval = Grade::VerifiedTrue and e.grant = Grade::VerifiedTrue
+    and e.exactReceipt = Grade::VerifiedTrue and qualifiesStartFact(fact) then Answer::Started
+  else if action = Action::AuthorizeMerge and caseState = CaseState::InReview and exactBoardCase(e)
+    and e.approval = Grade::VerifiedTrue and e.exactCandidate = Grade::VerifiedTrue
+    and e.independentReview = Grade::VerifiedTrue and e.m47Intent = Grade::VerifiedTrue then Answer::MergePermission
+  else Answer::NoMove
+}
+
+function startTable using v(): Boolean pure {
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Unknown, Grade::VerifiedFalse, Grade::VerifiedTrue] in
+  let states: Sequence<CaseState>[5, 5] = sequence[CaseState::Ready, CaseState::Assigned,
+    CaseState::Building, CaseState::InReview, CaseState::Merged] in
+  let facts: Sequence<RequestFact>[9, 9] = sequence[RequestFact::NoFact, RequestFact::WorktreeBound,
+    RequestFact::Submitted, RequestFact::AcceptedQueued, RequestFact::AcceptedAdmitted,
+    RequestFact::AcceptedRunning, RequestFact::AdmittedOnly, RequestFact::TerminalRead, RequestFact::CommittedE040] in
+  let sources: Sequence<Source>[2, 2] = sequence[Source::BoardCaseController, Source::Other] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  forall(state in states: forall(fact in facts: forall(approval in grades:
+    forall(grant in grades: forall(actor in grades: forall(receipt in grades:
+    forall(source in sources: forall(revision in flags: forall(epoch in flags:
+      let evidence: Evidence = Evidence { approval: approval, grant: grant,
+        actorBinding: actor, exactReceipt: receipt, exactCandidate: Grade::Unknown,
+        independentReview: Grade::Unknown, m47Intent: Grade::Unknown, source: source,
+        currentRevision: revision, currentEpoch: epoch } in
+      let allowed: Boolean = state = CaseState::Assigned and qualifiesStartFact(fact)
+        and approval = Grade::VerifiedTrue and grant = Grade::VerifiedTrue
+        and actor = Grade::VerifiedTrue and receipt = Grade::VerifiedTrue
+        and source = Source::BoardCaseController and revision and epoch in
+      (assess(state, Action::CommitStart, fact, evidence) = Answer::Started) = allowed
+    )))))))))
+}
+
+function mergeTable using v(): Boolean pure {
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Unknown, Grade::VerifiedFalse, Grade::VerifiedTrue] in
+  let states: Sequence<CaseState>[5, 5] = sequence[CaseState::Ready, CaseState::Assigned,
+    CaseState::Building, CaseState::InReview, CaseState::Merged] in
+  let sources: Sequence<Source>[2, 2] = sequence[Source::BoardCaseController, Source::Other] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  forall(state in states: forall(approval in grades: forall(actor in grades:
+    forall(candidate in grades: forall(review in grades: forall(m47 in grades:
+    forall(source in sources: forall(revision in flags: forall(epoch in flags:
+      let evidence: Evidence = Evidence { approval: approval, grant: Grade::Unknown,
+        actorBinding: actor, exactReceipt: Grade::VerifiedTrue, exactCandidate: candidate,
+        independentReview: review, m47Intent: m47, source: source,
+        currentRevision: revision, currentEpoch: epoch } in
+      let allowed: Boolean = state = CaseState::InReview and approval = Grade::VerifiedTrue
+        and actor = Grade::VerifiedTrue and candidate = Grade::VerifiedTrue and review = Grade::VerifiedTrue
+        and m47 = Grade::VerifiedTrue and source = Source::BoardCaseController and revision and epoch in
+      ((assess(state, Action::AuthorizeMerge, RequestFact::NoFact, evidence) = Answer::MergePermission) = allowed)
+      and (assess(state, Action::ObserveProviderMerge, RequestFact::NoFact, evidence) = Answer::ExternalMergeObservation)
+    )))))))))
+}
+
+function providerFactsAreDistinct using v(): Boolean pure {
+  let evidence: Evidence = Evidence { approval: Grade::VerifiedTrue, grant: Grade::VerifiedTrue,
+    actorBinding: Grade::VerifiedTrue, exactReceipt: Grade::VerifiedTrue, exactCandidate: Grade::VerifiedFalse,
+    independentReview: Grade::Unknown, m47Intent: Grade::Unknown, source: Source::BoardCaseController,
+    currentRevision: true, currentEpoch: true } in
+  assess(CaseState::Assigned, Action::CommitStart, RequestFact::AcceptedQueued, evidence) = Answer::Started
+    and assess(CaseState::Assigned, Action::CommitStart, RequestFact::Submitted, evidence) = Answer::NoMove
+    and assess(CaseState::Assigned, Action::CommitStart, RequestFact::AdmittedOnly, evidence) = Answer::NoMove
+    and assess(CaseState::Assigned, Action::CommitStart, RequestFact::TerminalRead, evidence) = Answer::NoMove
+    and assess(CaseState::Assigned, Action::CommitStart, RequestFact::CommittedE040, evidence) = Answer::NoMove
+    and assess(CaseState::InReview, Action::ObserveProviderMerge, RequestFact::NoFact, evidence) = Answer::ExternalMergeObservation
+    and assess(CaseState::InReview, Action::AuthorizeMerge, RequestFact::NoFact, evidence) = Answer::NoMove
+}
+
+enum RecordedTarget { Unavailable, BuildingProjection, FixingProjection }
+record ReplayView {
+  target: RecordedTarget;
+  stateWrite: Boolean;
+  dispatch: Boolean;
+  emit: Boolean;
+}
+
+// T07/T08 read the original commit. They never enter the CommitStart selector.
+function projectE040 using v(fact: RequestFact, receipt: Grade, identityMatches: Boolean,
+                    recordedTarget: RecordedTarget): ReplayView pure {
+  let projection: RecordedTarget =
+    if fact = RequestFact::CommittedE040 and receipt = Grade::VerifiedTrue and identityMatches
+    then recordedTarget else RecordedTarget::Unavailable in
+  ReplayView { target: projection, stateWrite: false, dispatch: false, emit: false }
+}
+
+function replayProjections using v(): Boolean pure {
+  let facts: Sequence<RequestFact>[2, 2] = sequence[RequestFact::CommittedE040, RequestFact::AcceptedQueued] in
+  let grades: Sequence<Grade>[3, 3] = sequence[Grade::Unknown, Grade::VerifiedFalse, Grade::VerifiedTrue] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[false, true] in
+  let targets: Sequence<RecordedTarget>[3, 3] = sequence[RecordedTarget::Unavailable,
+    RecordedTarget::BuildingProjection, RecordedTarget::FixingProjection] in
+  forall(fact in facts: forall(receipt in grades: forall(matches in flags: forall(target in targets:
+    let accepted: Boolean = fact = RequestFact::CommittedE040 and receipt = Grade::VerifiedTrue and matches in
+    let view: ReplayView = projectE040(fact, receipt, matches, target) in
+    (accepted and view.target = target or not accepted and view.target = RecordedTarget::Unavailable)
+    and not view.stateWrite and not view.dispatch and not view.emit
+  ))))
+}
+
+function checkChangeAuthority using v(): Boolean pure {
+  startTable() and mergeTable() and providerFactsAreDistinct() and replayProjections()
+}

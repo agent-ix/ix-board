@@ -1,0 +1,135 @@
+// M12 single-ticket authority witness. A serialized compare-and-write of
+// the whole record is an assumption, as is qualified final custody proof.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Owner { Nobody, First, Second }
+enum Epoch { Unissued, Original, Successor }
+enum LedgerRevision { Zero, Reserved, Committed, Fenced, Replaced }
+enum Proof { Verified, Unknown, Contradicted }
+enum GrantPrepare { Absent, Stale, ExactHeldClaim }
+enum Presentation { Proposed, Reserved, Committed, DispatchPending, Delivered, Adopted, Active,
+  TransferPending, Released, Superseded, Refused, Cancelled }
+
+record Entry {
+  owner: Owner;
+  pending: Owner;
+  epoch: Epoch;
+  revision: LedgerRevision;
+  fenced: Boolean;
+}
+
+function entry using v(owner: Owner, pending: Owner, epoch: Epoch, revision: LedgerRevision,
+                       fenced: Boolean): Entry pure {
+  Entry { owner: owner, pending: pending, epoch: epoch, revision: revision, fenced: fenced }
+}
+
+function reserve using v(before: Entry, expected: LedgerRevision, caller: Owner, evidence: Proof): Entry pure {
+  if expected = before.revision and before.owner = Owner::Nobody and before.pending = Owner::Nobody
+       and before.epoch = Epoch::Unissued and caller != Owner::Nobody and evidence = Proof::Verified
+  then entry(Owner::Nobody, caller, Epoch::Unissued, LedgerRevision::Reserved, false)
+  else before
+}
+
+function commitAuthorized using v(before: Entry, expected: LedgerRevision, caller: Owner, preparation: GrantPrepare): Boolean pure {
+  expected = before.revision and before.revision = LedgerRevision::Reserved and before.owner = Owner::Nobody
+    and before.pending = caller and caller != Owner::Nobody and preparation = GrantPrepare::ExactHeldClaim
+}
+
+function commitOwner using v(before: Entry, expected: LedgerRevision, caller: Owner,
+                              preparation: GrantPrepare, durableCommit: Proof): Entry pure {
+  if commitAuthorized(before, expected, caller, preparation) and durableCommit = Proof::Verified
+  then entry(caller, Owner::Nobody, Epoch::Original, LedgerRevision::Committed, false)
+  else before
+}
+
+function newlyPublished using v(before: Entry, settled: Entry): Boolean pure {
+  before.revision = LedgerRevision::Reserved and settled.revision = LedgerRevision::Committed
+}
+
+function fence using v(before: Entry, expected: LedgerRevision, successor: Owner, authority: Proof): Entry pure {
+  if expected = before.revision and before.revision = LedgerRevision::Committed
+    and before.owner != Owner::Nobody and successor != Owner::Nobody and before.owner != successor
+    and authority = Proof::Verified
+  then entry(before.owner, successor, before.epoch, LedgerRevision::Fenced, true)
+  else before
+}
+
+function transfer using v(before: Entry, expected: LedgerRevision, successor: Owner, custody: Proof): Entry pure {
+  if expected = before.revision and before.revision = LedgerRevision::Fenced and before.fenced
+    and before.pending = successor and successor != Owner::Nobody and custody = Proof::Verified
+  then entry(successor, Owner::Nobody, Epoch::Successor, LedgerRevision::Replaced, false)
+  else before
+}
+
+function hasAuthority using v(read: Entry, caller: Owner, epoch: Epoch): Boolean pure {
+  read.owner = caller and caller != Owner::Nobody and read.epoch = epoch
+    and epoch != Epoch::Unissued and not read.fenced
+}
+
+function attemptPair using v(firstActor: Owner, secondActor: Owner, proof: Proof): Boolean pure {
+  let start: Entry = entry(Owner::Nobody, Owner::Nobody, Epoch::Unissued, LedgerRevision::Zero, false) in
+  let claimed: Entry = reserve(start, LedgerRevision::Zero, firstActor, Proof::Verified) in
+  let raced: Entry = reserve(claimed, LedgerRevision::Zero, secondActor, Proof::Verified) in
+  let rejected: Entry = commitOwner(raced, LedgerRevision::Reserved, secondActor, GrantPrepare::ExactHeldClaim, Proof::Verified) in
+  let uncertainCommit: Entry = commitOwner(rejected, LedgerRevision::Reserved, firstActor, GrantPrepare::ExactHeldClaim, proof) in
+  let missingGrant: Entry = commitOwner(rejected, LedgerRevision::Reserved, firstActor, GrantPrepare::Absent, Proof::Verified) in
+  let stalePrepare: Entry = commitOwner(rejected, LedgerRevision::Reserved, firstActor, GrantPrepare::Stale, Proof::Verified) in
+  let live: Entry = commitOwner(rejected, LedgerRevision::Reserved, firstActor, GrantPrepare::ExactHeldClaim, Proof::Verified) in
+  let replayed: Entry = commitOwner(live, LedgerRevision::Reserved, firstActor, GrantPrepare::ExactHeldClaim, Proof::Verified) in
+  let old: Entry = fence(live, LedgerRevision::Committed, secondActor, Proof::Verified) in
+  let uncertain: Entry = transfer(old, LedgerRevision::Fenced, secondActor, proof) in
+  let moved: Entry = transfer(old, LedgerRevision::Fenced, secondActor, Proof::Verified) in
+  raced.pending = firstActor and rejected.owner = Owner::Nobody and rejected.pending = firstActor
+    and commitAuthorized(rejected, LedgerRevision::Reserved, firstActor, GrantPrepare::ExactHeldClaim)
+    and (proof = Proof::Verified or (uncertainCommit = rejected and not newlyPublished(rejected, uncertainCommit)))
+    and missingGrant = rejected and stalePrepare = rejected and newlyPublished(rejected, live)
+    and replayed = live and not newlyPublished(live, replayed)
+    and hasAuthority(live, firstActor, Epoch::Original) and not hasAuthority(live, secondActor, Epoch::Original)
+    and not hasAuthority(old, firstActor, Epoch::Original)
+    and not hasAuthority(old, secondActor, Epoch::Successor)
+    and (proof = Proof::Verified or (uncertain.fenced and uncertain.owner = firstActor))
+    and hasAuthority(moved, secondActor, Epoch::Successor) and not hasAuthority(moved, firstActor, Epoch::Original)
+    and not hasAuthority(moved, firstActor, Epoch::Successor)
+    and transfer(moved, LedgerRevision::Fenced, firstActor, Proof::Verified).owner = secondActor
+}
+
+enum ActivationSignal { HistoricalAssignment, QualifiedAfterAdoption }
+
+function qualifyMember using v(before: Presentation, signal: ActivationSignal, exactAdoption: Boolean,
+                           exactMemberScope: Boolean, predecessorSettled: Boolean): Presentation pure {
+  if before = Presentation::Adopted and signal = ActivationSignal::QualifiedAfterAdoption
+    and exactAdoption and exactMemberScope and predecessorSettled
+  then Presentation::Active
+  else before
+}
+
+// The two projection paths exhibit all terminal states and all normal
+// presentation states. Recovery proof remains independent of this graph.
+function normal using v(state: Presentation): Presentation pure {
+  if state = Presentation::Proposed then Presentation::Reserved
+  else if state = Presentation::Reserved then Presentation::Committed
+  else if state = Presentation::Committed then Presentation::DispatchPending
+  else if state = Presentation::DispatchPending then Presentation::Delivered
+  else if state = Presentation::Delivered then Presentation::Adopted
+  else if state = Presentation::Active then Presentation::Released
+  else if state = Presentation::TransferPending then Presentation::Superseded
+  else state
+}
+
+function checkModel using v(): Boolean pure {
+  let values: Sequence<Proof>[3, 3] = sequence[Proof::Verified, Proof::Unknown, Proof::Contradicted] in
+  let adopted: Presentation = normal(normal(normal(normal(normal(Presentation::Proposed))))) in
+  let active: Presentation = qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, true, true, true) in
+  forall(proof in values: attemptPair(Owner::First, Owner::Second, proof)
+    and attemptPair(Owner::Second, Owner::First, proof))
+    and active = Presentation::Active
+    and qualifyMember(adopted, ActivationSignal::HistoricalAssignment, true, true, true) = Presentation::Adopted
+    and qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, false, true, true) = Presentation::Adopted
+    and qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, true, false, true) = Presentation::Adopted
+    and qualifyMember(adopted, ActivationSignal::QualifiedAfterAdoption, true, true, false) = Presentation::Adopted
+    and normal(active) = Presentation::Released
+    and normal(Presentation::TransferPending) = Presentation::Superseded
+    and normal(Presentation::Refused) = Presentation::Refused
+    and normal(Presentation::Cancelled) = Presentation::Cancelled
+}

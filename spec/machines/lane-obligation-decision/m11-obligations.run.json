@@ -1,0 +1,16 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "m11-obligations.fsl",
+        "authority": "agent-ix/ix-board",
+        "identity": "agent-ix/ix-board/FR-1571/finite",
+        "document": "m11-obligations",
+        "formal_revision": 1
+      }
+    },
+    "call": { "function": "checkModel", "arguments": [] }
+  }
+}

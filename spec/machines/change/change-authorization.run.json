@@ -1,0 +1,16 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "change-authorization.fsl",
+        "authority": "agent-ix",
+        "identity": "agent-ix/ix-board/M06/change-authorization",
+        "document": "M06",
+        "formal_revision": 1
+      }
+    },
+    "call": { "function": "checkChangeAuthority", "arguments": [] }
+  }
+}

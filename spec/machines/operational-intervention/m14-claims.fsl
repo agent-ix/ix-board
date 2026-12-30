@@ -1,0 +1,159 @@
+// M14 finite claimId and attempt witness for two contenders and two ordinals.
+// One serialized authoritative compare-and-write and qualified provider
+// evidence are assumptions of this abstract ledger.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Status { Observed, Due, Claimed, Sent, AwaitingUptake, Cooldown, Escalated, Recovering,
+  Resolved, Withdrawn, Superseded }
+enum Executor { NoExecutor, Tick, Recovery }
+enum Claim { NoClaim, TickFirst, RecoveryFirst, TickReplacement, RecoveryReplacement, TickSecond, RecoverySecond }
+enum Revision { Initial, FirstClaim, UnusedRelease, Replacement, FirstOutcome, OpenSecond, SecondClaim, SecondOutcome }
+enum Proof { Unknown, FinallyUnattempted, Applied, FinallyRefused }
+type Spent = Int[0, 2];
+
+record Ledger {
+  status: Status;
+  claimant: Executor;
+  claimId: Claim;
+  revision: Revision;
+  spent: Spent;
+}
+
+function snapshot using v(status: Status, claimant: Executor, claimId: Claim,
+                          revision: Revision, spent: Spent): Ledger pure {
+  Ledger { status: status, claimant: claimant, claimId: claimId, revision: revision, spent: spent }
+}
+
+function take using v(old: Ledger, expected: Revision, claimant: Executor, exactAuthority: Boolean): Ledger pure {
+  if old.status != Status::Due or old.revision != expected or not exactAuthority
+    or claimant = Executor::NoExecutor or old.claimant != Executor::NoExecutor then old
+  else if old.revision = Revision::Initial then
+    snapshot(Status::Claimed, claimant,
+      if claimant = Executor::Tick then Claim::TickFirst else Claim::RecoveryFirst,
+      Revision::FirstClaim, old.spent)
+  else if old.revision = Revision::UnusedRelease then
+    snapshot(Status::Claimed, claimant,
+      if claimant = Executor::Tick then Claim::TickReplacement else Claim::RecoveryReplacement,
+      Revision::Replacement, old.spent)
+  else if old.revision = Revision::OpenSecond then
+    snapshot(Status::Claimed, claimant,
+      if claimant = Executor::Tick then Claim::TickSecond else Claim::RecoverySecond,
+      Revision::SecondClaim, old.spent)
+  else old
+}
+
+function settle using v(old: Ledger, original: Claim, proof: Proof, exactCustody: Boolean): Ledger pure {
+  if old.status != Status::Claimed or old.claimId != original or not exactCustody or proof = Proof::Unknown then old
+  else if proof = Proof::FinallyUnattempted and old.revision = Revision::FirstClaim then
+    snapshot(Status::Due, Executor::NoExecutor, Claim::NoClaim, Revision::UnusedRelease, old.spent)
+  else if proof = Proof::FinallyUnattempted then old
+  else if old.revision = Revision::FirstClaim or old.revision = Revision::Replacement then
+    snapshot(if proof = Proof::Applied then Status::Sent else Status::Cooldown, Executor::NoExecutor,
+      Claim::NoClaim, Revision::FirstOutcome, 1)
+  else if old.revision = Revision::SecondClaim then
+    snapshot(if proof = Proof::Applied then Status::Sent else Status::Cooldown, Executor::NoExecutor,
+      Claim::NoClaim, Revision::SecondOutcome, 2)
+  else old
+}
+
+function nextAttempt using v(old: Ledger, qualifiedCooldown: Boolean, priorDischarged: Boolean,
+                             conditionCurrent: Boolean): Ledger pure {
+  if qualifiedCooldown and priorDischarged and conditionCurrent
+    and (old.status = Status::Sent or old.status = Status::Cooldown) then
+    if old.revision = Revision::FirstOutcome then
+      snapshot(Status::Due, Executor::NoExecutor, Claim::NoClaim, Revision::OpenSecond, old.spent)
+    else if old.revision = Revision::SecondOutcome then
+      snapshot(Status::Escalated, Executor::NoExecutor, Claim::NoClaim, old.revision, old.spent)
+    else old
+  else old
+}
+
+function checkAttempts using v(firstActor: Executor, secondActor: Executor, firstProof: Proof): Boolean pure {
+  let due: Ledger = snapshot(Status::Due, Executor::NoExecutor, Claim::NoClaim, Revision::Initial, 0) in
+  let winner: Ledger = take(due, Revision::Initial, firstActor, true) in
+  let race: Ledger = take(winner, Revision::Initial, secondActor, true) in
+  let expiredUnknown: Ledger = settle(race, winner.claimId, Proof::Unknown, true) in
+  let finallyAbsent: Ledger = settle(expiredUnknown, winner.claimId, Proof::FinallyUnattempted, true) in
+  let replacement: Ledger = take(finallyAbsent, Revision::UnusedRelease, secondActor, true) in
+  let obsolete: Ledger = settle(replacement, winner.claimId, Proof::Applied, true) in
+  let spentFirst: Ledger = settle(obsolete, replacement.claimId, firstProof, true) in
+  let duplicateReceipt: Ledger = settle(spentFirst, replacement.claimId, firstProof, true) in
+  let notYet: Ledger = nextAttempt(duplicateReceipt, true, false, true) in
+  let cooled: Ledger = nextAttempt(notYet, true, true, true) in
+  let newClaim: Ledger = take(cooled, Revision::OpenSecond, firstActor, true) in
+  let spentSecond: Ledger = settle(newClaim, newClaim.claimId, Proof::Applied, true) in
+  let repeatedSecond: Ledger = settle(spentSecond, newClaim.claimId, Proof::Applied, true) in
+  winner.claimant = firstActor and race.claimant = firstActor and race.claimId = winner.claimId
+    and expiredUnknown.status = Status::Claimed and expiredUnknown.spent = 0
+    and take(expiredUnknown, Revision::FirstClaim, secondActor, true).claimId = winner.claimId
+    and finallyAbsent.status = Status::Due and finallyAbsent.spent = 0
+    and replacement.claimant = secondActor and replacement.claimId != winner.claimId
+    and obsolete.claimId = replacement.claimId and obsolete.spent = 0
+    and spentFirst.spent = 1 and duplicateReceipt.spent = 1 and notYet.revision = Revision::FirstOutcome
+    and cooled.status = Status::Due and newClaim.claimId != replacement.claimId
+    and spentSecond.spent = 2 and repeatedSecond.spent = 2
+    and nextAttempt(repeatedSecond, true, true, true).status = Status::Escalated
+}
+
+// Projection witnesses for states whose provider responsibilities are not
+// executed by the claimId ledger. Each edge requires its named evidence.
+enum Observation { Deadline, Delivered, Uptake, Cleared, Withdrawn, Superseded }
+enum TerminalCustody { NoAdmittedClaim, SettledOrdinal, AcceptedM31Handoff, UnverifiedCustody }
+
+function isTerminal using v(status: Status): Boolean pure {
+  status = Status::Resolved or status = Status::Withdrawn or status = Status::Superseded
+}
+
+function project using v(before: Status, inputEvent: Observation, qualified: Boolean,
+                          custody: TerminalCustody): Status pure {
+  if not qualified or isTerminal(before) then before
+  else if inputEvent = Observation::Withdrawn and custody != TerminalCustody::UnverifiedCustody then Status::Withdrawn
+  else if inputEvent = Observation::Superseded and custody != TerminalCustody::UnverifiedCustody then Status::Superseded
+  else if inputEvent = Observation::Cleared and custody != TerminalCustody::UnverifiedCustody then Status::Resolved
+  else if before = Status::Observed and inputEvent = Observation::Deadline then Status::Due
+  else if before = Status::Sent and inputEvent = Observation::Delivered then Status::AwaitingUptake
+  else if before = Status::AwaitingUptake and inputEvent = Observation::Uptake then Status::Recovering
+  else before
+}
+
+record LateAccounting {
+  status: Status;
+  debits: Int[0, 2];
+}
+
+function reconcileLate using v(before: LateAccounting, custody: TerminalCustody,
+                                exactReceipt: Boolean, ownedByM31: Boolean): LateAccounting pure {
+  if isTerminal(before.status) and custody = TerminalCustody::AcceptedM31Handoff
+    and exactReceipt and ownedByM31 and before.debits = 0
+  then LateAccounting { status: before.status, debits: 1 }
+  else before
+}
+
+function checkTerminal using v(ending: Observation, terminal: Status): Boolean pure {
+  let before: LateAccounting = LateAccounting {
+    status: project(Status::Recovering, ending, true, TerminalCustody::AcceptedM31Handoff), debits: 0
+  } in
+  let applied: LateAccounting = reconcileLate(before, TerminalCustody::AcceptedM31Handoff, true, true) in
+  project(Status::Recovering, ending, true, TerminalCustody::UnverifiedCustody) = Status::Recovering
+    and project(Status::Recovering, ending, true, TerminalCustody::SettledOrdinal) = terminal
+    and project(Status::Observed, ending, true, TerminalCustody::NoAdmittedClaim) = terminal
+    and reconcileLate(before, TerminalCustody::AcceptedM31Handoff, false, true).debits = 0
+    and reconcileLate(before, TerminalCustody::AcceptedM31Handoff, true, false).debits = 0
+    and before.status = terminal and applied.status = terminal and applied.debits = 1
+    and reconcileLate(applied, TerminalCustody::AcceptedM31Handoff, true, true) = applied
+}
+
+function checkModel using v(): Boolean pure {
+  checkAttempts(Executor::Tick, Executor::Recovery, Proof::Applied)
+    and checkAttempts(Executor::Recovery, Executor::Tick, Proof::Applied)
+    and checkAttempts(Executor::Tick, Executor::Recovery, Proof::FinallyRefused)
+    and checkAttempts(Executor::Recovery, Executor::Tick, Proof::FinallyRefused)
+    and project(Status::Observed, Observation::Deadline, true, TerminalCustody::UnverifiedCustody) = Status::Due
+    and project(Status::Sent, Observation::Delivered, true, TerminalCustody::UnverifiedCustody) = Status::AwaitingUptake
+    and project(Status::AwaitingUptake, Observation::Uptake, true, TerminalCustody::UnverifiedCustody) = Status::Recovering
+    and checkTerminal(Observation::Cleared, Status::Resolved)
+    and checkTerminal(Observation::Withdrawn, Status::Withdrawn)
+    and checkTerminal(Observation::Superseded, Status::Superseded)
+    and project(Status::AwaitingUptake, Observation::Cleared, false, TerminalCustody::SettledOrdinal) = Status::AwaitingUptake
+}

@@ -1,0 +1,142 @@
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Class { Paused, Unreachable, Dead, Blocked, Waiting, Idle, Loop, Stuck, Working, Unknown }
+enum Turn { Open, Closed, Indeterminate }
+enum Activity { Live, VerifiedEmpty, Incomplete }
+enum Recency { WithinWindow, Silent, UnknownTime }
+enum PrFact { Open, Empty, Unavailable }
+
+record Cut {
+  paused: Boolean;
+  skew: Boolean;
+  failedHost: Boolean;
+  recentRecord: Boolean;
+  liveBuildOrChild: Boolean;
+  ended: Boolean;
+  blockingDialog: Boolean;
+  turn: Turn;
+  activity: Activity;
+  looping: Boolean;
+  recency: Recency;
+  hookFresh: Boolean;
+  displayLegacyIdle: Boolean;
+  openPr: PrFact;
+  contradiction: Boolean;
+  currentContinuity: Boolean;
+}
+
+record Decision { outcome: Class; idleProof: Boolean; }
+
+function interior using v(c: Cut): Class pure {
+  if c.paused then Class::Paused
+  else if c.skew then Class::Unknown
+  else if c.failedHost and not c.recentRecord and not c.hookFresh and not c.liveBuildOrChild and not c.ended
+    then Class::Unreachable
+  else if c.ended then Class::Dead
+  else if c.blockingDialog then Class::Blocked
+  else if c.activity = Activity::Live then Class::Waiting
+  else if c.turn = Turn::Closed and c.activity = Activity::VerifiedEmpty then Class::Idle
+  else if c.turn = Turn::Open and c.looping then Class::Loop
+  else if c.turn = Turn::Open and c.recency = Recency::WithinWindow then Class::Working
+  else if c.turn = Turn::Open and c.recency = Recency::Silent and c.activity = Activity::VerifiedEmpty then Class::Stuck
+  else if c.turn = Turn::Indeterminate and c.hookFresh then Class::Working
+  else if c.turn = Turn::Indeterminate and c.displayLegacyIdle then Class::Idle
+  else Class::Unknown
+}
+
+function decide using v(c: Cut): Decision pure {
+  let provisional: Class = interior(c) in
+  let resultClass: Class =
+    if c.contradiction and (provisional = Class::Idle or provisional = Class::Stuck) then Class::Unknown
+    else if provisional = Class::Idle and c.turn = Turn::Indeterminate and c.openPr = PrFact::Open
+      then Class::Waiting
+    else provisional in
+  Decision { outcome: resultClass,
+    idleProof: resultClass = Class::Idle and c.turn = Turn::Closed and c.activity = Activity::VerifiedEmpty
+      and c.currentContinuity and not c.contradiction }
+}
+
+function checkIdleBoundary using v(isCurrent: Boolean, gapCovered: Boolean,
+                                   verifiedIdle: Boolean, boundary: Int[0, 10000], elapsedAt: Int[0, 10000]): Boolean pure {
+  isCurrent and gapCovered and verifiedIdle and elapsedAt >= boundary and elapsedAt - boundary >= 600
+}
+
+function evidenceCases using v(): Boolean pure {
+  let turns: Sequence<Turn>[3, 3] = sequence[Turn::Closed, Turn::Open, Turn::Indeterminate] in
+  let activities: Sequence<Activity>[3, 3] = sequence[Activity::Live, Activity::VerifiedEmpty, Activity::Incomplete] in
+  let prs: Sequence<PrFact>[3, 3] = sequence[PrFact::Open, PrFact::Empty, PrFact::Unavailable] in
+  let flags: Sequence<Boolean>[2, 2] = sequence[true, false] in
+  forall(turn in turns: forall(activity in activities: forall(pr in prs:
+    forall(contradiction in flags: forall(continuity in flags: forall(paused in flags:
+      let c: Cut = Cut {
+        paused: paused, skew: false, failedHost: false, recentRecord: false, liveBuildOrChild: false,
+        ended: false, blockingDialog: false, turn: turn, activity: activity,
+        looping: false, recency: Recency::Silent, hookFresh: false,
+        displayLegacyIdle: true, openPr: pr, contradiction: contradiction, currentContinuity: continuity
+      } in
+      let d: Decision = decide(c) in
+      (d.idleProof = (turn = Turn::Closed and activity = Activity::VerifiedEmpty
+        and not paused and not contradiction and continuity))
+      and (not paused or d.outcome = Class::Paused)
+      and (paused or activity != Activity::Live or d.outcome = Class::Waiting)
+      and (paused or turn != Turn::Closed or activity != Activity::VerifiedEmpty
+        or not contradiction or d.outcome = Class::Unknown)
+      and (turn != Turn::Closed or activity != Activity::Incomplete or paused or d.outcome = Class::Unknown)
+      and (turn != Turn::Indeterminate or not d.idleProof)
+    ))))))
+}
+
+function timeCases using v(): Boolean pure {
+  not checkIdleBoundary(true, true, true, 1000, 1599)
+  and checkIdleBoundary(true, true, true, 1000, 1600)
+  and not checkIdleBoundary(true, false, true, 1000, 1600)
+  and not checkIdleBoundary(false, true, true, 1000, 1600)
+  and not checkIdleBoundary(true, true, false, 1000, 1600)
+  and not checkIdleBoundary(true, true, true, 1000, 999)
+}
+
+function detailCase using v(paused: Boolean, skew: Boolean, failedHost: Boolean,
+                            ended: Boolean, blocked: Boolean, looping: Boolean,
+                            hookFresh: Boolean): Class pure {
+  let c: Cut = Cut {
+    paused: paused, skew: skew, failedHost: failedHost, recentRecord: hookFresh, liveBuildOrChild: false,
+    ended: ended, blockingDialog: blocked, turn: Turn::Open,
+    activity: Activity::VerifiedEmpty, looping: looping, recency: Recency::WithinWindow,
+    hookFresh: hookFresh, displayLegacyIdle: false, openPr: PrFact::Unavailable,
+    contradiction: false, currentContinuity: false
+  } in decide(c).outcome
+}
+
+function edgeCases using v(): Boolean pure {
+  detailCase(true, true, true, true, true, true, true) = Class::Paused
+  and detailCase(false, true, true, true, true, true, true) = Class::Unknown
+  and detailCase(false, false, true, false, false, false, false) = Class::Unreachable
+  and detailCase(false, false, true, true, false, false, false) = Class::Dead
+  and detailCase(false, false, false, false, true, true, true) = Class::Blocked
+  and detailCase(false, false, false, false, false, true, true) = Class::Loop
+  and detailCase(false, false, false, false, false, false, true) = Class::Working
+}
+
+function hostCase using v(recentRecord: Boolean, hookFresh: Boolean,
+                          liveBuildOrChild: Boolean, failedHost: Boolean): Class pure {
+  let c: Cut = Cut {
+    paused: false, skew: false, failedHost: failedHost, recentRecord: recentRecord,
+    liveBuildOrChild: liveBuildOrChild, ended: false, blockingDialog: false,
+    turn: Turn::Open, activity: Activity::Live, looping: false,
+    recency: Recency::Silent, hookFresh: hookFresh, displayLegacyIdle: false,
+    openPr: PrFact::Unavailable, contradiction: false, currentContinuity: false
+  } in decide(c).outcome
+}
+
+function hostPriorityCases using v(): Boolean pure {
+  hostCase(false, false, false, true) = Class::Unreachable
+  and hostCase(true, false, false, true) = Class::Waiting
+  and hostCase(false, true, false, true) = Class::Waiting
+  and hostCase(false, false, true, true) = Class::Waiting
+  and hostCase(false, false, false, false) = Class::Waiting
+}
+
+function checkLaneActivity using v(): Boolean pure {
+  evidenceCases() and timeCases() and edgeCases() and hostPriorityCases()
+}
