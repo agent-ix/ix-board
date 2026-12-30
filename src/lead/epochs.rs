@@ -105,14 +105,43 @@ impl Epochs {
             .ok()?;
         conn.set_read_timeout(Some(timeout)).ok()?;
         conn.set_write_timeout(Some(timeout)).ok()?;
-        let lane = work.binding.address.to_lowercase();
-        let (revision, json) = redis::cmd("HMGET")
-            .arg(format!("{}lane:scope-versions", settings.prefix.value))
-            .arg(&lane)
-            .arg(format!("epoch:{lane}"))
-            .query(&mut conn)
-            .ok()?;
+        let key = scope_versions_key(&settings.prefix.value);
+        let (revision, json) = read_scope_version(&mut conn, &key, &work.binding.address).ok()?;
         Self::parse(work, revision, json)
+    }
+}
+
+pub(super) fn scope_versions_key(prefix: &str) -> String {
+    format!("{prefix}lane:scope-versions")
+}
+
+pub(super) fn read_scope_version(
+    conn: &mut redis::Connection,
+    key: &str,
+    lane: &str,
+) -> redis::RedisResult<(Option<String>, Option<String>)> {
+    let lane = lane.to_lowercase();
+    redis::cmd("HMGET")
+        .arg(key)
+        .arg(&lane)
+        .arg(format!("epoch:{lane}"))
+        .query(conn)
+}
+
+impl AssignmentRevision {
+    pub(super) fn matches_scope_version(
+        &self,
+        version: Option<&str>,
+        record: Option<&str>,
+    ) -> bool {
+        version == Some(self.revision.as_str())
+            && record
+                .and_then(|record| serde_json::from_str::<Epochs>(record).ok())
+                .is_some_and(|epochs| {
+                    epochs.revision == self.revision
+                        && epochs.set_at_ms == self.set_at_ms
+                        && epochs.tickets == self.tickets
+                })
     }
 }
 

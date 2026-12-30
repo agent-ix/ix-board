@@ -25,7 +25,12 @@ use super::{
     epochs::{AssignmentRevision, Epochs},
     native,
 };
+use crate::agents::lead_eval::NativeChildHookCaller;
 use crate::program_registry;
+
+#[cfg(test)]
+#[path = "../../tests/support/relay.rs"]
+mod test_relay;
 
 const FORMAT: &str = "aidlc-child-dispatch/1";
 const MAX_HOOK_BYTES: usize = 128 * 1024;
@@ -163,12 +168,13 @@ pub(super) fn handle_hook(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
+    callback: &NativeChildHookCaller,
     raw_event: &[u8],
 ) -> Result<Value, &'static str> {
     let event = parse_hook(raw_event)?;
     match event.hook_event_name.as_str() {
-        "PreToolUse" => prepare(program, work, epochs, raw_event),
-        "PostToolUse" => complete(program, work, epochs, raw_event).and_then(|binding| {
+        "PreToolUse" => prepare(program, work, epochs, callback, raw_event),
+        "PostToolUse" => complete(program, work, epochs, callback, raw_event).and_then(|binding| {
             serde_json::to_value(binding).map_err(|_| "declared child binding serialization failed")
         }),
         _ => Err("expected a native spawn PreToolUse or PostToolUse event"),
@@ -185,6 +191,7 @@ pub(super) fn prepare(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
+    callback: &NativeChildHookCaller,
     raw_event: &[u8],
 ) -> Result<Value, &'static str> {
     let event = parse_hook(raw_event)?;
@@ -204,6 +211,7 @@ pub(super) fn prepare(
         envelope_sha256,
     };
     let (prefix, mut conn) = connect()?;
+    callback.check_current()?;
     reserve(&mut conn, &prefix, &prepared)?;
     Ok(json!({"reserved":true,"envelope_sha256":prepared.envelope_sha256}))
 }
@@ -214,6 +222,7 @@ pub(super) fn complete(
     program: &str,
     work: &Snapshot,
     epochs: &Epochs,
+    callback: &NativeChildHookCaller,
     raw_event: &[u8],
 ) -> Result<DeclaredBinding, &'static str> {
     let event = parse_hook(raw_event)?;
@@ -249,6 +258,7 @@ pub(super) fn complete(
         committed_at_ms: crate::work_scope::now_ms(),
     };
     let (prefix, mut conn) = connect()?;
+    callback.check_current()?;
     commit(&mut conn, &prefix, &prepared, &binding)?;
     Ok(binding)
 }
@@ -286,7 +296,7 @@ pub(super) fn repair(
 
 /// Read all declarations for the exact current parent assignment and reconcile
 /// them against complete native direct-child evidence.
-#[implements("FR-057-AC-22")]
+#[implements("FR-057-AC-22", "FR-057-AC-24")]
 pub(crate) fn project(
     program: &str,
     work: &Snapshot,
@@ -299,7 +309,7 @@ pub(crate) fn project(
     }
     let epochs = sample.epochs_for_declared_child(work)?;
     let (parent, assigned) = verified_parent(program, work, &epochs, false)?;
-    let assigned: BTreeSet<_> = assigned.into_iter().collect();
+    let assigned_ids: BTreeSet<_> = assigned.iter().collect();
     let mut current = Vec::new();
     let mut seen = BTreeSet::new();
     for worker in sample.workers.iter().filter(|worker| {
@@ -352,6 +362,7 @@ pub(crate) fn project(
         return Err("declared child ledger returned an incomplete child read");
     }
     let mut projection = Projection::default();
+    let mut rollout = None;
     for (worker, row) in current.into_iter().zip(rows) {
         let Some(row) = row else {
             if worker.state.is_active() {
@@ -369,10 +380,28 @@ pub(crate) fn project(
             || binding
                 .tickets
                 .iter()
-                .any(|ticket| !assigned.contains(ticket))
+                .any(|ticket| !assigned_ids.contains(ticket))
             || binding.tickets.iter().collect::<BTreeSet<_>>().len() != binding.tickets.len()
         {
             return Err("declared child declaration conflicts with the current assignment");
+        }
+        if binding.source == Source::NativeSpawn {
+            let (_, records) = match &mut rollout {
+                Some(rollout) => rollout,
+                None => {
+                    let files = crate::lead::eval_sources::parent_files(&work.binding).map_err(
+                        |_| "verified native parent rollout unavailable for child binding",
+                    )?;
+                    let records = read_parent_records(&files.parent)?;
+                    rollout.insert((files, records))
+                }
+            };
+            if !binding_confirmed(&binding, records, &assigned)? {
+                if worker.state.is_active() {
+                    projection.unbound_child_ids.push(worker.id.0.clone());
+                }
+                continue;
+            }
         }
         if worker.state.is_active() {
             projection.bindings.push(binding);
@@ -380,11 +409,49 @@ pub(crate) fn project(
             projection.terminal_bindings.push(binding);
         }
     }
+    if let Some((files, _)) = rollout {
+        let after = crate::lead::eval_sources::parent_files(&work.binding)
+            .map_err(|_| "verified native parent changed during child binding confirmation")?;
+        if after.parent != files.parent || after.socket != files.socket || after.home != files.home
+        {
+            return Err("verified native parent changed during child binding confirmation");
+        }
+    }
     projection
         .bindings
         .sort_by(|a, b| a.child_id.cmp(&b.child_id));
     projection.unbound_child_ids.sort();
     Ok(projection)
+}
+
+#[implements("FR-057-AC-24")]
+fn binding_confirmed(
+    binding: &DeclaredBinding,
+    records: &[Value],
+    assigned: &[String],
+) -> Result<bool, &'static str> {
+    let call = binding
+        .call
+        .as_ref()
+        .ok_or("stored native child binding has no call identity")?;
+    if call.session_id != binding.parent.binding.session {
+        return Err("stored native child binding has a different parent session");
+    }
+    let Some(parsed) = matching_parent_call(records, &call.turn_id, &call.tool_use_id)? else {
+        return Ok(false);
+    };
+    let (dispatch, digest) = parse_envelope(&parsed.message, assigned)?;
+    if dispatch.kind != binding.kind
+        || dispatch.tickets != binding.tickets
+        || digest != binding.envelope_sha256
+    {
+        return Err("stored native child binding does not match its protected dispatch envelope");
+    }
+    match parsed.response {
+        Some(output) if returned_agent_id(&output)? == binding.child_id => Ok(true),
+        Some(_) => Err("stored native child binding does not match the protected spawn result"),
+        None => Ok(false),
+    }
 }
 
 fn parse_hook(bytes: &[u8]) -> Result<HookEvent, &'static str> {
@@ -643,8 +710,10 @@ fn verify_parent_call(
         let files = crate::lead::eval_sources::parent_files(&work.binding)
             .map_err(|_| "verified native parent rollout unavailable")?;
         let records = read_parent_records(&files.parent)?;
-        let parsed = matching_parent_call(&records, &call.turn_id, &call.tool_use_id)?;
-        if parsed.message != message
+        let parsed = matching_parent_call(&records, &call.turn_id, &call.tool_use_id)?
+            .ok_or("exact native spawn call is missing")?;
+        if !parsed.active
+            || parsed.message != message
             || (require_unanswered && parsed.response.is_some())
             || parsed
                 .response
@@ -673,6 +742,7 @@ fn verify_parent_call(
 struct ParentCall {
     message: String,
     response: Option<String>,
+    active: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -680,7 +750,7 @@ fn matching_parent_call(
     records: &[Value],
     expected_turn: &str,
     expected_call: &str,
-) -> Result<ParentCall, &'static str> {
+) -> Result<Option<ParentCall>, &'static str> {
     let mut active_turn = None::<String>;
     let mut matches = Vec::<(String, Option<String>)>::new();
     for record in records {
@@ -717,19 +787,26 @@ fn matching_parent_call(
                 if payload["call_id"].as_str() == Some(expected_call) =>
             {
                 if let Some((_, output)) = matches.last_mut() {
-                    *output = payload["output"].as_str().map(str::to_owned);
+                    let raw = payload["output"]
+                        .as_str()
+                        .ok_or("protected spawn output is malformed")?;
+                    if output.replace(raw.to_owned()).is_some() {
+                        return Err("protected spawn output is ambiguous");
+                    }
                 }
             }
             _ => {}
         }
     }
-    let [(message, response)] = matches.as_slice() else {
-        return Err("exact native spawn call is missing or ambiguous");
-    };
-    Ok(ParentCall {
-        message: message.clone(),
-        response: response.clone(),
-    })
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(message, response)] => Ok(Some(ParentCall {
+            message: message.clone(),
+            response: response.clone(),
+            active: active_turn.as_deref() == Some(expected_turn),
+        })),
+        _ => Err("exact native spawn call is ambiguous"),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -866,6 +943,42 @@ fn children_key(prefix: &str, parent: &Parent) -> Result<String, &'static str> {
     ))
 }
 
+/// Relay changes the revision and ticket epochs in the same scope write. Hold a
+/// WATCH on that hash from the exact lane read until the child ledger EXEC.
+#[implements("FR-057-AC-24")]
+fn watch_assignment(
+    conn: &mut redis::Connection,
+    prefix: &str,
+    parent: &Parent,
+) -> Result<(), &'static str> {
+    let key = super::epochs::scope_versions_key(prefix);
+    redis::cmd("WATCH")
+        .arg(&key)
+        .exec(conn)
+        .map_err(|_| "native child assignment fence unavailable")?;
+    let (version, record) = super::epochs::read_scope_version(conn, &key, &parent.binding.address)
+        .map_err(|_| "native child assignment fence unavailable")?;
+    if !parent
+        .assignment
+        .matches_scope_version(version.as_deref(), record.as_deref())
+    {
+        redis::cmd("UNWATCH")
+            .exec(conn)
+            .map_err(|_| "native child assignment fence unavailable")?;
+        return Err("native child assignment revision or ticket epochs changed");
+    }
+    Ok(())
+}
+
+fn exec_watched<T: redis::FromRedisValue>(
+    conn: &mut redis::Connection,
+    pipe: &redis::Pipeline,
+) -> Result<T, &'static str> {
+    pipe.query::<Option<T>>(conn)
+        .map_err(|_| "declared child ledger unavailable")?
+        .ok_or("Relay scope data changed during the child ledger write")
+}
+
 fn reserve(
     conn: &mut redis::Connection,
     prefix: &str,
@@ -876,21 +989,18 @@ fn reserve(
     if encoded.len() > MAX_HOOK_BYTES {
         return Err("native reservation exceeds its bound");
     }
-    let inserted: Option<String> = redis::cmd("SET")
+    watch_assignment(conn, prefix, &prepared.parent)?;
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .cmd("SET")
         .arg(&key)
         .arg(&encoded)
         .arg("NX")
         .arg("EX")
         .arg(RECORD_TTL_SECONDS)
-        .query(conn)
-        .map_err(|_| "declared child ledger unavailable")?;
-    if inserted.is_some() {
-        return Ok(());
-    }
-    let existing: Option<String> = conn
-        .get(&key)
-        .map_err(|_| "declared child ledger unavailable")?;
-    if existing.as_deref() == Some(encoded.as_str()) {
+        .get(&key);
+    let (inserted, existing): (Option<String>, Option<String>) = exec_watched(conn, &pipe)?;
+    if inserted.is_some() || existing.as_deref() == Some(encoded.as_str()) {
         Ok(())
     } else {
         Err("native spawn tuple is already reserved by a different declaration")
@@ -923,7 +1033,10 @@ fn commit(
         serde_json::to_string(prepared).map_err(|_| "native reservation is invalid")?;
     let binding_json =
         serde_json::to_string(binding).map_err(|_| "declared child binding is invalid")?;
-    let result: i32 = redis::cmd("EVAL")
+    watch_assignment(conn, prefix, &prepared.parent)?;
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .cmd("EVAL")
         .arg(COMMIT)
         .arg(2)
         .arg(call)
@@ -932,9 +1045,8 @@ fn commit(
         .arg(&binding.child_id)
         .arg(&binding_json)
         .arg(MAX_BINDINGS)
-        .arg(RECORD_TTL_SECONDS)
-        .query(conn)
-        .map_err(|_| "declared child ledger unavailable")?;
+        .arg(RECORD_TTL_SECONDS);
+    let (result,): (i32,) = exec_watched(conn, &pipe)?;
     script_result(result)
 }
 
@@ -1108,17 +1220,164 @@ mod tests {
                 }
             }),
         ];
-        let call = matching_parent_call(&records, "turn-1", "call-1").unwrap();
+        let call = matching_parent_call(&records, "turn-1", "call-1")
+            .unwrap()
+            .unwrap();
+        assert!(call.active);
         assert!(call.response.is_none());
         assert_eq!(call.message, message);
-        assert!(matching_parent_call(&records, "turn-2", "call-1").is_err());
-        assert!(matching_parent_call(&records, "turn-1", "call-2").is_err());
+        assert!(
+            matching_parent_call(&records, "turn-2", "call-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            matching_parent_call(&records, "turn-1", "call-2")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    fn test_child_binding(message: &str, assigned: &[String]) -> DeclaredBinding {
+        let (dispatch, digest) = parse_envelope(message, assigned).unwrap();
+        DeclaredBinding {
+            schema: 1,
+            parent: Parent {
+                program: "AIDLC".into(),
+                binding: test_work().binding,
+                assignment: AssignmentRevision {
+                    revision: "1".into(),
+                    set_at_ms: 1,
+                    tickets: [("SWM-1389".into(), 1)].into(),
+                },
+            },
+            child_id: "01a2b3c4-d5e6-47f8-9012-3456789abcde".into(),
+            kind: dispatch.kind,
+            tickets: dispatch.tickets,
+            source: Source::NativeSpawn,
+            call: Some(Call {
+                session_id: "parent".into(),
+                turn_id: "turn-1".into(),
+                tool_use_id: "call-1".into(),
+            }),
+            envelope_sha256: digest,
+            committed_at_ms: 1,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn native_callback_receipt_is_provisional_until_exact_protected_output() {
+        let assigned = assigned();
+        let message = envelope("delivery", &["SWM-1389"]);
+        let mut binding = test_child_binding(&message, &assigned);
+        let mut records = vec![
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent",
+                "arguments":json!({"message":message}).to_string()}}),
+        ];
+        assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(false));
+        let output = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1",
+            "output":json!({"agent_id":binding.child_id}).to_string()}});
+        records.push(output.clone());
+        records.push(
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}),
+        );
+        assert!(
+            !matching_parent_call(&records, "turn-1", "call-1")
+                .unwrap()
+                .unwrap()
+                .active
+        );
+        assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(true));
+        let mut earlier_child = binding.clone();
+        earlier_child.call.as_mut().unwrap().turn_id = "earlier-turn".into();
+        earlier_child.call.as_mut().unwrap().tool_use_id = "earlier-call".into();
+        earlier_child.child_id = "01a2b3c4-d5e6-47f8-9012-3456789abcdf".into();
+        assert_eq!(
+            binding_confirmed(&earlier_child, &records, &assigned),
+            Ok(false)
+        );
+        assert_eq!(binding_confirmed(&binding, &records, &assigned), Ok(true));
+        binding.child_id = "01a2b3c4-d5e6-47f8-9012-3456789abcdf".into();
+        assert!(binding_confirmed(&binding, &records, &assigned).is_err());
+        records.push(output);
+        assert!(matching_parent_call(&records, "turn-1", "call-1").is_err());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn native_callback_ledger_rejects_missing_stale_and_concurrent_revisions() {
+        let relay = test_relay::TestRelay::with_programs([]);
+        let client = redis::Client::open(relay.url.as_str()).unwrap();
+        let mut conn = client.get_connection().unwrap();
+        let mut writer = client.get_connection().unwrap();
+        let prefix = &relay.prefix;
+        let binding = test_child_binding(&envelope("delivery", &["SWM-1389"]), &assigned());
+        let prepared = Prepared {
+            schema: 1,
+            parent: binding.parent.clone(),
+            call: binding.call.clone().unwrap(),
+            dispatch: Dispatch {
+                kind: binding.kind,
+                tickets: binding.tickets.clone(),
+            },
+            envelope_sha256: binding.envelope_sha256.clone(),
+        };
+        let call = reservation_key(prefix, &prepared).unwrap();
+        let children = children_key(prefix, &prepared.parent).unwrap();
+        let scope = super::super::epochs::scope_versions_key(prefix);
+        let lane = &prepared.parent.binding.address;
+        let epoch = format!("epoch:{lane}");
+        let set_revision = |writer: &mut redis::Connection, version: &str| {
+            let mut record = serde_json::to_value(&prepared.parent.assignment).unwrap();
+            record["revision"] = json!(version);
+            redis::pipe()
+                .atomic()
+                .hset(&scope, lane, version)
+                .ignore()
+                .hset(&scope, &epoch, record.to_string())
+                .ignore()
+                .exec(writer)
+                .unwrap();
+        };
+
+        assert!(reserve(&mut conn, prefix, &prepared).is_err());
+        assert!(!conn.exists::<_, bool>(&call).unwrap());
+        set_revision(&mut writer, "2");
+        assert!(reserve(&mut conn, prefix, &prepared).is_err());
+        assert!(!conn.exists::<_, bool>(&call).unwrap());
+        set_revision(&mut writer, "1");
+        reserve(&mut conn, prefix, &prepared).unwrap();
+        let reserved = conn.get::<_, String>(&call).unwrap();
+
+        set_revision(&mut writer, "2");
+        assert!(commit(&mut conn, prefix, &prepared, &binding).is_err());
+        assert_eq!(conn.get::<_, String>(&call).unwrap(), reserved);
+        assert!(!conn.exists::<_, bool>(&children).unwrap());
+
+        // A scope write after the matching read must abort the atomic write too.
+        set_revision(&mut writer, "1");
+        watch_assignment(&mut conn, prefix, &prepared.parent).unwrap();
+        set_revision(&mut writer, "2");
+        let mut racing_write = redis::pipe();
+        racing_write.atomic().set(&call, "changed").ignore();
+        assert!(exec_watched::<()>(&mut conn, &racing_write).is_err());
+        assert_eq!(conn.get::<_, String>(&call).unwrap(), reserved);
+
+        set_revision(&mut writer, "1");
+        commit(&mut conn, prefix, &prepared, &binding).unwrap();
+        assert!(
+            conn.hexists::<_, _, bool>(&children, &binding.child_id)
+                .unwrap()
+        );
     }
 
     #[test]
     #[trace("FR-057-AC-22")]
     fn hook_tuple_requires_exact_live_parent_session_and_call_fields() {
-        let event: HookEvent = serde_json::from_value(json!({
+        let mut event: HookEvent = serde_json::from_value(json!({
             "hook_event_name":"PreToolUse","session_id":"parent","turn_id":"turn-1",
             "tool_use_id":"call-1","tool_name":"spawn_agent",
             "tool_input":{"message":envelope("audit", &["SWM-1389"])}
@@ -1126,6 +1385,8 @@ mod tests {
         .unwrap();
         let work = test_work();
         assert_eq!(call_from(&event, &work).unwrap().tool_use_id, "call-1");
+        event.session_id = "foreign".into();
+        assert!(call_from(&event, &work).is_err());
     }
 
     fn test_work() -> Snapshot {

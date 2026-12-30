@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use std::{
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::Read,
     os::unix::fs::MetadataExt,
@@ -10,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use ix_trace_rs::implements;
 use relay_work_wire::Binding;
 use serde_json::Value;
 
@@ -214,6 +216,61 @@ pub(crate) fn child_dispatch_granted(program: &str, binding: &Binding) -> Result
     )
 }
 
+/// The held Codex incarnation behind an authenticated stock hook callback.
+pub(crate) struct NativeChildHookCaller {
+    process: CodexProcess,
+    start_ticks: u64,
+}
+
+impl NativeChildHookCaller {
+    pub(crate) fn check_current(&self) -> Result<(), &'static str> {
+        self.process
+            .owns_callback(self.start_ticks)
+            .then_some(())
+            .ok_or("native child callback lacks the current Codex parent process ancestry")
+    }
+}
+
+/// Authenticate a stock callback without relying on a model shell's thread environment.
+#[implements("FR-057-AC-24")]
+pub(crate) fn child_hook_caller(
+    program: &str,
+    binding: &Binding,
+) -> Result<NativeChildHookCaller, &'static str> {
+    let (process, _, home, socket) = configured_role(binding)
+        .map_err(|_| "native child callback lacks the verified local Codex role process")?;
+    let start_ticks = process
+        .start_ticks()
+        .ok_or("native Codex parent generation is unavailable")?;
+    let caller = NativeChildHookCaller {
+        process,
+        start_ticks,
+    };
+    caller.check_current()?;
+    if !callback_context_matches(binding, &home, &socket, |name| std::env::var_os(name)) {
+        return Err("native child callback context does not match the verified parent role");
+    }
+    let role = read_role_json(&home.join(".codex-role-lane.json"), 4096)
+        .map_err(|_| "native child callback role configuration is unavailable")?;
+    if !role_child_dispatch(&role, program, &binding.address, &socket)? {
+        return Err("declared child dispatch is not granted by the exact native role manifest");
+    }
+    caller.check_current()?;
+    Ok(caller)
+}
+
+fn callback_context_matches(
+    binding: &Binding,
+    home: &Path,
+    socket: &Path,
+    mut value: impl FnMut(&str) -> Option<OsString>,
+) -> bool {
+    value("HERDR_PANE_ID").as_deref() == Some(OsStr::new(&binding.pane))
+        && value("CODEX_HOME").as_deref() == Some(home.as_os_str())
+        && value("HERDR_SOCKET_PATH").as_deref() == Some(socket.as_os_str())
+        && value("CODEX_THREAD_ID").is_none_or(|thread| thread == binding.session.as_str())
+}
+
 /// Read whether the exact native lane opted in. A failed verification is not a legacy role.
 pub(crate) fn child_dispatch_enabled(program: &str, binding: &Binding) -> Result<bool, String> {
     if binding.kind != "codex" {
@@ -391,6 +448,39 @@ mod tests {
 
     use super::role_child_dispatch;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-24")]
+    fn stock_native_callback_context_allows_missing_shell_thread_and_requires_exact_binding() {
+        use std::collections::BTreeMap;
+
+        let binding = relay_work_wire::Binding {
+            machine: "titan".into(),
+            pane: "w1:p1".into(),
+            session: "current-thread".into(),
+            process_id: 123,
+            kind: "codex".into(),
+            address: "titan:dev:lead".into(),
+        };
+        let home = Path::new("/roles/lead");
+        let socket = Path::new("/run/herdr.sock");
+        let mut environment = BTreeMap::from([
+            ("HERDR_PANE_ID", "w1:p1"),
+            ("CODEX_HOME", "/roles/lead"),
+            ("HERDR_SOCKET_PATH", "/run/herdr.sock"),
+        ]);
+        let matches = |environment: &BTreeMap<&str, &str>| {
+            super::callback_context_matches(&binding, home, socket, |name| {
+                environment.get(name).map(|value| (*value).into())
+            })
+        };
+        assert!(matches(&environment));
+        environment.insert("CODEX_THREAD_ID", "foreign-thread");
+        assert!(!matches(&environment));
+        environment.remove("CODEX_THREAD_ID");
+        environment.insert("HERDR_PANE_ID", "w1:p2");
+        assert!(!matches(&environment));
+    }
 
     #[test]
     #[trace("FR-057-AC-22")]
