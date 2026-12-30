@@ -39,12 +39,13 @@ The observer does not steer the lead.
 Pass `--ticket SWM-1446` in either case. Use a new program named
 `AIDLC_SW1500_<run>`, a workspace named `swm1500-<run>`, and absolute output
 paths in an unused run directory. `--board` names the executable for both the
-generated Stop and the role's Board commands. Pin the same evaluator used on
+generated Stop and the role's Board commands. Pass the exact model available
+to the fixture's Codex account with `--model`. Pin the same evaluator used on
 the real lanes with `--table` and `--table-sha256`.
 
 ```sh
 IX_BOARD_ROLE_LAUNCHER=/absolute/path/to/dev-team/scripts/codex-role-lane \
-  ix-board-lead-eval live --scenario d1 --ticket SWM-1446 \
+  ix-board-lead-eval live --scenario d1 --ticket SWM-1446 --model gpt-6-luna \
     --program "AIDLC_SW1500_$run" --lane "titan:swm1500-$run:lead" \
     --session "$run" --fixture-source "$checkout" \
     --role-definition "$output/role.json" --rollout "$output/lead.jsonl" \
@@ -60,7 +61,8 @@ missing, the driver reports `NO DATA` for the expected attempt. A D2 lead can
 take the runnable duty without attempting a blocked exit. The three table
 verdicts remain the evaluator's own outputs. If startup cannot verify the
 native session and its work snapshot, the driver retains setup diagnostics
-and reports `NO DATA` without running the table.
+and reports `NO DATA` without running the table. A native rejection of the
+selected model also reports `NO DATA` and retains the reported reason.
 
 ## Build watcher
 

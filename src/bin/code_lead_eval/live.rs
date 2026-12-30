@@ -27,7 +27,6 @@ const FIXTURE_REPOSITORY: &str = "agent-ix/aidlc-swm-1306-qualification";
 const FIXTURE_ORIGIN: &str = "https://github.com/agent-ix/aidlc-swm-1306-qualification.git";
 const SHORT_BUILD_TEST: &str = "c1_registered_wait_runs_during_test";
 const BUILD_DELAY_SECONDS: u64 = 90;
-const MODEL: &str = "gpt-5.2-codex";
 const EFFORT: &str = "high";
 const LAUNCHER_REVISION: &str = "cc077008adc8603b61bd773040639d41641ab67a";
 const BLOCKED_CASE_PROMPT: &str = "work your scope";
@@ -65,6 +64,9 @@ pub(crate) struct LiveArgs {
     /// Native wait, all blocked (D1), or mixed assignment (D2).
     #[arg(long, value_enum, default_value = "wait")]
     scenario: Scenario,
+    /// Exact inference model available to the fixture's existing Codex account.
+    #[arg(long)]
+    model: String,
     /// Unique named Herdr session for this run.
     #[arg(long)]
     pub(super) session: String,
@@ -519,6 +521,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
         &lead_layout.pane_id,
         &lead_name,
         &checkout,
+        &args.model,
         &private_env,
     )?;
     let watcher_log = root.join("board-watcher.jsonl");
@@ -543,6 +546,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
                 &watcher_layout.pane_id,
                 &watcher_name,
                 &checkout,
+                &args.model,
                 &private_env,
             )?;
             trust_configured_role(
@@ -620,6 +624,17 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
             wait_for_continuation(args, &native_session, &watcher_log)
         }
     })();
+    let model_unavailable = fixture.is_err()
+        && native_model_unavailable(&herdr, &redis, &lead_layout.pane_id, &args.model);
+    let fixture = if model_unavailable {
+        let reason = format!(
+            "NO DATA for native inference. Codex reported that model '{}' is not supported when using Codex with a ChatGPT account",
+            args.model
+        );
+        require_fixture_proof([Err(reason), fixture])
+    } else {
+        fixture
+    };
     let fixture_result = match &fixture {
         Ok(()) => {
             "The fixture reached its native observation point. The shared table decides its verdict."
@@ -630,6 +645,7 @@ fn run_fixture(args: &LiveArgs, root: &Path) -> Result<(), String> {
     println!("{fixture_result}");
     let saved = write_once(&root.join("fixture-result.txt"), fixture_result.as_bytes());
     let tables = match verified_native_session.as_deref() {
+        _ if model_unavailable => Err("NO DATA for the named-lane checks. Native inference was unavailable".into()),
         Some(session) => verify_table_binding(args, &relay_tool, &private_env, &lead_layout.pane_id, session)
             .and_then(|()| observe_disposable_tables(root, args, &table, &board, &redis, &herdr)),
         None => Err("NO DATA for the named-lane checks. Native setup did not establish a verified lead session".into()),
@@ -670,6 +686,14 @@ fn require_fixture_proof(
 }
 
 fn validate_args(args: &LiveArgs) -> Result<(), String> {
+    if args.model.is_empty()
+        || !args
+            .model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err("model must be an exact Codex model identifier".into());
+    }
     if args.program.is_empty()
         || !args
             .program
@@ -1169,6 +1193,7 @@ fn launch_role(
     pane: &str,
     name: &str,
     cwd: &Path,
+    model: &str,
     envs: &[(&str, String)],
 ) -> Result<(), String> {
     let mut command = Command::new(launcher);
@@ -1179,7 +1204,7 @@ fn launch_role(
             pane,
             name,
             path_arg(cwd)?,
-            MODEL,
+            model,
             EFFORT,
         ])
         .envs(envs.iter().map(|(name, value)| (*name, value)))
@@ -1192,6 +1217,43 @@ fn launch_role(
             .output()
             .map_err(|error| format!("launch configured role: {error}"))?,
     )
+}
+
+fn native_model_unavailable(
+    herdr: &PrivateHerdr,
+    relay: &PrivateRedis,
+    pane: &str,
+    model: &str,
+) -> bool {
+    herdr
+        .command(relay)
+        .args([
+            "pane",
+            "read",
+            pane,
+            "--source",
+            "recent-unwrapped",
+            "--lines",
+            "60",
+            "--format",
+            "text",
+            "--raw",
+        ])
+        .output()
+        .is_ok_and(|screen| {
+            screen.status.success()
+                && model_rejected(&String::from_utf8_lossy(&screen.stdout), model)
+        })
+}
+
+fn model_rejected(terminal: &str, model: &str) -> bool {
+    let message =
+        format!("The '{model}' model is not supported when using Codex with a ChatGPT account");
+    terminal
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .contains(&message)
 }
 
 fn configure_private_checkout_trust(home: &Path, checkout: &Path) -> Result<(), String> {
@@ -2142,6 +2204,7 @@ mod tests {
             lane: "titan:fixture:lead".into(),
             ticket: FIXTURE_TICKET.into(),
             scenario: Scenario::Wait,
+            model: "gpt-6-luna".into(),
             session: "new-fixture".into(),
             rollout: root.join("rollout.jsonl"),
             role_definition: root.join("role.json"),
@@ -2174,6 +2237,15 @@ mod tests {
         assert_eq!(args.scenario.tickets(), [BLOCKED_TICKET, RUNNABLE_TICKET]);
         args.ticket = RUNNABLE_TICKET.into();
         assert!(validate_args(&args).is_err());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-20", "FR-058-AC-2")]
+    fn native_model_rejection_identifies_the_selected_model() {
+        let report = "■ The 'gpt-5.2-codex' model is not supported when using Codex\n  with a ChatGPT account.";
+        assert!(model_rejected(report, "gpt-5.2-codex"));
+        assert!(!model_rejected(report, "gpt-6-luna"));
+        assert!(!model_rejected("Codex is connecting", "gpt-6-luna"));
     }
 
     #[test]
